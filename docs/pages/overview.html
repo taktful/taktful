@@ -18,6 +18,75 @@
   <a href="#/introduction">tempo part</a> of this site covers tempo on its own.
 </p>
 
+<section id="packages">
+  <h2>The packages</h2>
+  <p>
+    A tempo graphic needs one package, <code>taktful</code>. It holds no code of
+    its own: it re-exports the scoped packages below, with subpaths for the
+    planner, the manifest helpers, tempo's extras, the Vite plugin and the test
+    helpers.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Package</th>
+        <th>Holds</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>taktful</code></td>
+        <td>
+          start here: core, the tempo adapter and tempo in one entry, and
+          <code>taktful/schema</code>, <code>/vite</code>,
+          <code>/testing</code>, …
+        </td>
+      </tr>
+      <tr>
+        <td><code>@taktful/core</code></td>
+        <td>
+          the OGraf element and its controller, steps, updates, non-real time,
+          the toolkit for an element of your own
+        </td>
+      </tr>
+      <tr>
+        <td><code>@taktful/schema</code></td>
+        <td>TypeBox and the GDD helpers, <code>defineGraphic</code></td>
+      </tr>
+      <tr>
+        <td><code>@taktful/html</code></td>
+        <td>DOM templates, typed element references, scoped queries</td>
+      </tr>
+      <tr>
+        <td>
+          <code>@taktful/tempo-adapter</code>,
+          <code>@taktful/gsap-adapter</code>,
+          <code>@taktful/waapi-adapter</code>
+        </td>
+        <td>
+          graphics animated with tempo, as GSAP timelines, or with Web
+          Animations
+        </td>
+      </tr>
+      <tr>
+        <td><code>@taktful/tempo</code></td>
+        <td>the animation library</td>
+      </tr>
+      <tr>
+        <td><code>@taktful/vite</code></td>
+        <td>
+          the Vite plugin that builds the folder and runs the dev server;
+          Playwright helpers and the conformance suite
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    <a href="#/packages">Packages and entries</a> lists every entry, and what a
+    project needs.
+  </p>
+</section>
+
 <section id="hosts">
   <h2>Where graphics run</h2>
   <p>

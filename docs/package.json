@@ -10,8 +10,17 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@taktful/core": "workspace:*",
+    "@taktful/gsap-adapter": "workspace:*",
     "@taktful/html": "workspace:*",
-    "@taktful/tempo": "workspace:*"
+    "@taktful/schema": "workspace:*",
+    "@taktful/tempo": "workspace:*",
+    "@taktful/tempo-adapter": "workspace:*",
+    "@taktful/vite": "workspace:*",
+    "@taktful/waapi-adapter": "workspace:*",
+    "gsap": "3.15.1",
+    "lit": "3.3.3",
+    "taktful": "workspace:*"
   },
   "devDependencies": {
     "@playwright/test": "1.65.0",

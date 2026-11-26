@@ -172,12 +172,39 @@ importers:
 
   docs:
     dependencies:
+      '@taktful/core':
+        specifier: workspace:*
+        version: link:../packages/core
+      '@taktful/gsap-adapter':
+        specifier: workspace:*
+        version: link:../packages/gsap-adapter
       '@taktful/html':
         specifier: workspace:*
         version: link:../packages/html
+      '@taktful/schema':
+        specifier: workspace:*
+        version: link:../packages/schema
       '@taktful/tempo':
         specifier: workspace:*
         version: link:../packages/tempo
+      '@taktful/tempo-adapter':
+        specifier: workspace:*
+        version: link:../packages/tempo-adapter
+      '@taktful/vite':
+        specifier: workspace:*
+        version: link:../packages/vite
+      '@taktful/waapi-adapter':
+        specifier: workspace:*
+        version: link:../packages/waapi-adapter
+      gsap:
+        specifier: 3.15.1
+        version: 3.15.1
+      lit:
+        specifier: 3.3.3
+        version: 3.3.3
+      taktful:
+        specifier: workspace:*
+        version: link:../packages/taktful
     devDependencies:
       '@playwright/test':
         specifier: 1.65.0

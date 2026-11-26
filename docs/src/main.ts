@@ -1,7 +1,7 @@
 import './style.css';
 import { mountDemo, mountSource, type Mounted } from './harness.ts';
 import { highlight } from './highlight.ts';
-import { LANDING, NAV, PAGES } from './nav.ts';
+import { inGraphic, LANDING, NAV, needsOf, PAGES, type Page } from './nav.ts';
 
 const pages = import.meta.glob<string>('../pages/*.html', {
   query: '?raw',
@@ -119,6 +119,41 @@ function route() {
 
 const pageTitles = Object.fromEntries(PAGES.map((p) => [p.slug, p.title]));
 const pageParts = Object.fromEntries(PAGES.map((p) => [p.slug, p.part]));
+const pageBySlug = new Map(PAGES.map((p) => [p.slug, p]));
+
+const codes = (names: string[]) =>
+  names.map((n) => `<code>${n}</code>`).join(', ');
+
+/**
+ * The line under a page's heading: what its code imports and, in the taktful
+ * part, what a project needs for it, derived from the imports.
+ */
+function importsLine(page: Page): HTMLElement | null {
+  if (!page.imports?.length) return null;
+  const p = document.createElement('p');
+  p.className = 'imports';
+  let html = `Imports ${codes(page.imports)}.`;
+  if (page.part === 'tempo') {
+    const mapped = page.imports.flatMap((s) => inGraphic(s) ?? []);
+    const parts: string[] = [];
+    if (mapped.length) parts.push(codes([...new Set(mapped)]));
+    if (page.imports.includes('@taktful/html'))
+      parts.push(
+        '<code>html</code> and <code>collectRefs</code> come with <code>taktful</code>, <code>within</code> needs <code>@taktful/html</code>'
+      );
+    html += ` In a graphic: ${parts.join('; ')}.`;
+  } else {
+    html += ` Needs ${codes(needsOf(page.imports))}.`;
+    const adapter = page.imports.some((s) =>
+      /^@taktful\/(gsap|waapi)-adapter$/.test(s)
+    );
+    if (adapter && !page.imports.includes('taktful'))
+      html +=
+        ' Beside tempo graphics, take core\'s names from <code>taktful</code> (<a href="#/packages/install">Packages</a>).';
+  }
+  p.innerHTML = html;
+  return p;
+}
 
 /** Counts page changes, so a mount that finishes late knows it is stale. */
 let generation = 0;
@@ -133,6 +168,8 @@ function show(slug: string): Promise<unknown> {
   const html = pageHtml(slug);
   content.innerHTML =
     html ?? `<h1>${pageTitles[slug]}</h1><p>This page is not written yet.</p>`;
+  const line = importsLine(pageBySlug.get(slug)!);
+  if (line) content.querySelector('h1')?.after(line);
   // The suffix says which part of the site the page is in.
   document.title = `${pageTitles[slug]} · ${pageParts[slug]}`;
 

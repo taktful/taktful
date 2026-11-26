@@ -9,6 +9,12 @@ export type PartName = 'taktful' | 'tempo';
 export interface NavPage {
   slug: string;
   title: string;
+  /**
+   * The bare specifiers the page's shown code imports, in the line under its
+   * heading; the page test checks them against the code. null for a page
+   * that compares or lists, and shows no line.
+   */
+  imports: string[] | null;
 }
 
 export interface NavGroup {
@@ -27,7 +33,13 @@ export const NAV: NavPart[] = [
     groups: [
       {
         group: 'Getting started',
-        pages: [{ slug: 'overview', title: 'Overview' }],
+        pages: [{ slug: 'overview', title: 'Overview', imports: null }],
+      },
+      {
+        group: 'Reference',
+        pages: [
+          { slug: 'packages', title: 'Packages and entries', imports: null },
+        ],
       },
     ],
   },
@@ -36,55 +48,162 @@ export const NAV: NavPart[] = [
     groups: [
       {
         group: 'Getting started',
-        pages: [{ slug: 'introduction', title: 'Introduction' }],
+        pages: [
+          {
+            slug: 'introduction',
+            title: 'Introduction',
+            imports: [
+              '@taktful/html',
+              '@taktful/tempo',
+              '@taktful/tempo/motion',
+              '@taktful/tempo/shader',
+              '@taktful/tempo/split',
+            ],
+          },
+        ],
       },
       {
         group: 'Animating',
         pages: [
-          { slug: 'tweens', title: 'Tweens and targets' },
-          { slug: 'properties', title: 'Properties and values' },
-          { slug: 'tween-options', title: 'Tween options' },
-          { slug: 'keyframes', title: 'Keyframes' },
-          { slug: 'stagger', title: 'Stagger' },
-          { slug: 'value-maps', title: 'Value maps' },
+          {
+            slug: 'tweens',
+            title: 'Tweens and targets',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
+          {
+            slug: 'properties',
+            title: 'Properties and values',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
+          {
+            slug: 'tween-options',
+            title: 'Tween options',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
+          {
+            slug: 'keyframes',
+            title: 'Keyframes',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
+          {
+            slug: 'stagger',
+            title: 'Stagger',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
+          {
+            slug: 'value-maps',
+            title: 'Value maps',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
         ],
       },
       {
         group: 'Composing',
         pages: [
-          { slug: 'timeline', title: 'Timeline' },
-          { slug: 'combinators', title: 'Combinators' },
-          { slug: 'precedence', title: 'Capture and precedence' },
+          {
+            slug: 'timeline',
+            title: 'Timeline',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
+          {
+            slug: 'combinators',
+            title: 'Combinators',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
+          {
+            slug: 'precedence',
+            title: 'Capture and precedence',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
         ],
       },
       {
         group: 'Easing',
-        pages: [{ slug: 'easing', title: 'Easing' }],
+        pages: [
+          {
+            slug: 'easing',
+            title: 'Easing',
+            imports: ['@taktful/html', '@taktful/tempo', '@taktful/tempo/ease'],
+          },
+        ],
       },
       {
         group: 'Playing',
         pages: [
-          { slug: 'player', title: 'Player' },
-          { slug: 'program', title: 'Program and export' },
-          { slug: 'markers', title: 'Markers' },
-          { slug: 'clock', title: 'Clocks and time' },
+          {
+            slug: 'player',
+            title: 'Player',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
+          {
+            slug: 'program',
+            title: 'Program and export',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
+          {
+            slug: 'markers',
+            title: 'Markers',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
+          {
+            slug: 'clock',
+            title: 'Clocks and time',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
         ],
       },
       {
         group: 'Helpers',
         pages: [
-          { slug: 'paths', title: 'Motion paths and drawing' },
-          { slug: 'morph', title: 'Morph' },
-          { slug: 'text', title: 'Text' },
-          { slug: 'motion', title: 'Wiggle, noise and physics' },
-          { slug: 'shader', title: 'Shader targets' },
+          {
+            slug: 'paths',
+            title: 'Motion paths and drawing',
+            imports: ['@taktful/html', '@taktful/tempo', '@taktful/tempo/path'],
+          },
+          {
+            slug: 'morph',
+            title: 'Morph',
+            imports: ['@taktful/html', '@taktful/tempo', '@taktful/tempo/path'],
+          },
+          {
+            slug: 'text',
+            title: 'Text',
+            imports: [
+              '@taktful/html',
+              '@taktful/tempo',
+              '@taktful/tempo/split',
+              '@taktful/tempo/text',
+            ],
+          },
+          {
+            slug: 'motion',
+            title: 'Wiggle, noise and physics',
+            imports: [
+              '@taktful/html',
+              '@taktful/tempo',
+              '@taktful/tempo/motion',
+            ],
+          },
+          {
+            slug: 'shader',
+            title: 'Shader targets',
+            imports: [
+              '@taktful/html',
+              '@taktful/tempo',
+              '@taktful/tempo/shader',
+            ],
+          },
         ],
       },
       {
         group: 'Reference',
         pages: [
-          { slug: 'utilities', title: 'Utilities and errors' },
-          { slug: 'api', title: 'API index' },
+          {
+            slug: 'utilities',
+            title: 'Utilities and errors',
+            imports: ['@taktful/html', '@taktful/tempo'],
+          },
+          { slug: 'api', title: 'API index', imports: [] },
         ],
       },
     ],
@@ -104,3 +223,96 @@ export const PAGES: Page[] = NAV.flatMap(({ part, groups }) =>
 
 /** The page `#/` and unknown routes open. */
 export const LANDING = 'overview';
+
+/**
+ * What a project needs for each specifier a page imports: the package and
+ * its peers (optional peers too for a test entry). The page test checks each
+ * workspace row against the packages' package.json. Entries that are not for
+ * graphic authors have no row, so a page that imports one fails.
+ */
+export const NEEDS: Record<string, string[]> = {
+  taktful: ['taktful', 'vite'],
+  ...Object.fromEntries(
+    [
+      'plan',
+      'schema',
+      'split',
+      'shader',
+      'path',
+      'text',
+      'motion',
+      'ease',
+      'vite',
+    ].map((e) => [`taktful/${e}`, ['taktful', 'vite']])
+  ),
+  ...Object.fromEntries(
+    ['testing', 'conformance', 'soak'].map((e) => [
+      `taktful/${e}`,
+      ['taktful', 'vite', '@playwright/test'],
+    ])
+  ),
+  '@taktful/core': ['@taktful/core'],
+  '@taktful/core/animator': ['@taktful/core'],
+  '@taktful/core/plan': ['@taktful/core'],
+  '@taktful/schema': ['@taktful/schema'],
+  '@taktful/vite': ['@taktful/vite', 'vite'],
+  ...Object.fromEntries(
+    ['testing', 'conformance', 'soak'].map((e) => [
+      `@taktful/vite/${e}`,
+      ['@taktful/vite', 'vite', '@playwright/test'],
+    ])
+  ),
+  '@taktful/gsap-adapter': [
+    '@taktful/gsap-adapter',
+    '@taktful/core',
+    '@taktful/schema',
+    'gsap',
+  ],
+  '@taktful/waapi-adapter': [
+    '@taktful/waapi-adapter',
+    '@taktful/core',
+    '@taktful/schema',
+  ],
+  '@taktful/tempo-adapter': [
+    '@taktful/tempo-adapter',
+    '@taktful/core',
+    '@taktful/schema',
+    '@taktful/tempo',
+  ],
+  '@taktful/tempo': ['@taktful/tempo'],
+  ...Object.fromEntries(
+    ['split', 'shader', 'ease', 'path', 'text', 'motion'].map((e) => [
+      `@taktful/tempo/${e}`,
+      ['@taktful/tempo'],
+    ])
+  ),
+  '@taktful/html': ['@taktful/html'],
+  vite: ['vite'],
+  '@playwright/test': ['@playwright/test'],
+  gsap: ['gsap'],
+  lit: ['lit'],
+};
+
+/** The entries whose code needs Playwright: their rows add its optional peer. */
+export const TEST_ENTRIES = [
+  'taktful/testing',
+  'taktful/conformance',
+  'taktful/soak',
+  '@taktful/vite/testing',
+  '@taktful/vite/conformance',
+  '@taktful/vite/soak',
+];
+
+/** What a project needs for a page's imports, sorted. */
+export function needsOf(imports: string[]): string[] {
+  const out = new Set<string>();
+  for (const s of imports) for (const n of NEEDS[s] ?? [s]) out.add(n);
+  return [...out].sort();
+}
+
+/** A tempo specifier's name in a graphic: `@taktful/tempo/x` is `taktful/x`. */
+export function inGraphic(specifier: string): string | undefined {
+  if (specifier === '@taktful/tempo') return 'taktful';
+  const m = specifier.match(/^@taktful\/tempo\/(.+)$/);
+  return m ? `taktful/${m[1]}` : undefined;
+}

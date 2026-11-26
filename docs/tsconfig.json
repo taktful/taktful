@@ -3,5 +3,12 @@
   "compilerOptions": {
     "types": ["vite/client"]
   },
-  "include": ["src", "demos", "tests", "vite.config.ts", "playwright.config.ts"]
+  "include": [
+    "src",
+    "demos",
+    "checks",
+    "tests",
+    "vite.config.ts",
+    "playwright.config.ts"
+  ]
 }

@@ -1,11 +1,20 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readdirSync, readFileSync } from 'node:fs';
-import { LANDING, PAGES } from '../src/nav.ts';
+import { LANDING, NEEDS, PAGES, TEST_ENTRIES } from '../src/nav.ts';
 import {
   codeBlocks,
+  DISPLAY_ONLY,
+  entries,
+  importedNames,
   installCommands,
+  packageOf,
+  packageRows,
   pageSource,
   proseInstalls,
+  reachedSpecifiers,
+  repoFile,
+  shownImports,
+  workspacePackages,
 } from './lib.ts';
 
 // Every page in the nav exists, every demo on it mounts without an error,
@@ -564,4 +573,135 @@ test('leaving a page disconnects its demos’ resize observers', async ({
   // Only the demos on the page now are observed.
   await page.waitForTimeout(200);
   expect(await live()).toBe(await page.locator('[data-demo]').count());
+});
+
+test("each page's imports line equals what its shown code imports", () => {
+  const bad: string[] = [];
+  for (const { slug, imports, part, group } of PAGES) {
+    if (imports === null) {
+      if (!DISPLAY_ONLY.includes(slug))
+        bad.push(`${slug}: imports: null, but it is not a display-only page`);
+      continue;
+    }
+    // Test files count on the pages about testing.
+    const tests = slug === 'first-graphic' || group === 'Testing';
+    const shown = shownImports(slug, tests && part === 'taktful');
+    if (JSON.stringify([...imports].sort()) !== JSON.stringify(shown.imports))
+      bad.push(
+        `${slug}: imports ${JSON.stringify(imports)}, its code imports ${JSON.stringify(shown.imports)}`
+      );
+    for (const file of shown.unshown)
+      bad.push(
+        `${slug}: a data-code="none" demo re-exports ${file}, not shown`
+      );
+  }
+  expect(bad).toEqual([]);
+});
+
+test('NEEDS: a row for every import, each agreeing with the package', () => {
+  const bad: string[] = [];
+  for (const { slug, imports } of PAGES)
+    for (const s of imports ?? [])
+      if (!NEEDS[s]) bad.push(`${slug} imports ${s}, which has no NEEDS row`);
+  const packages = new Map(workspacePackages().map((p) => [p.name, p]));
+  const specifiers = new Set(entries().map((e) => e.specifier));
+  for (const [specifier, needs] of Object.entries(NEEDS)) {
+    const pkg = packages.get(packageOf(specifier));
+    if (!pkg) {
+      if (JSON.stringify(needs) !== JSON.stringify([specifier]))
+        bad.push(`${specifier}: not a workspace package, needs itself only`);
+      continue;
+    }
+    if (!specifiers.has(specifier)) bad.push(`${specifier}: no such entry`);
+    const expected = new Set([
+      pkg.name,
+      ...pkg.peers,
+      ...(TEST_ENTRIES.includes(specifier) ? pkg.optionalPeers : []),
+    ]);
+    if (
+      JSON.stringify([...expected].sort()) !== JSON.stringify([...needs].sort())
+    )
+      bad.push(
+        `${specifier}: needs ${JSON.stringify(needs)}, the package gives ${JSON.stringify([...expected])}`
+      );
+  }
+  // The test entries are @taktful/vite's entries that reach Playwright, and
+  // the front package's entries that re-export one of them.
+  for (const { specifier, file } of entries()) {
+    let test: boolean;
+    if (packageOf(specifier) === '@taktful/vite')
+      test = reachedSpecifiers(file).has('@playwright/test');
+    else if (packageOf(specifier) === 'taktful')
+      test = [...reachedSpecifiers(file)].some(
+        (s) => s !== specifier && TEST_ENTRIES.includes(s)
+      );
+    else continue;
+    if (test !== TEST_ENTRIES.includes(specifier))
+      bad.push(
+        `${specifier}: ${test ? 'reaches' : 'does not reach'} @playwright/test`
+      );
+  }
+  expect(bad).toEqual([]);
+});
+
+test('the Packages page lists every entry, its names and re-exports', () => {
+  const html = pageSource('packages');
+  const rows = [
+    ...packageRows(html, 'front').map((r) => ({ ...r, section: 'front' })),
+    ...packageRows(html, 'scoped').map((r) => ({ ...r, section: 'scoped' })),
+    ...packageRows(html, 'internal').map((r) => ({
+      ...r,
+      section: 'internal',
+    })),
+  ];
+  const bad: string[] = [];
+  const all = entries();
+  const known = new Set(all.map((e) => e.specifier));
+  for (const r of rows)
+    if (!known.has(r.entry)) bad.push(`${r.section}: ${r.entry} is no entry`);
+  for (const { specifier, file, pkg } of all) {
+    // Every package exports ./package.json, for tools; #internal says so.
+    if (specifier.endsWith('/package.json')) continue;
+    const mine = rows.filter((r) => r.entry === specifier);
+    const front = pkg.name === 'taktful';
+    if (!mine.length) bad.push(`${specifier} is not on the page`);
+    for (const r of mine)
+      if (front !== (r.section === 'front'))
+        bad.push(`${specifier} is under #${r.section}`);
+    if (front) {
+      const re = [...reachedSpecifiers(file)].sort();
+      const listed = mine.flatMap((r) => r.re).sort();
+      if (JSON.stringify(re) !== JSON.stringify(listed))
+        bad.push(`${specifier} re-exports ${re}, the page says ${listed}`);
+    }
+  }
+  expect(html).toMatch(/<code>\.\/package\.json<\/code>/);
+  // The names come from docs/checks/package-names, which pnpm check
+  // type-checks: a removed name fails there, a listed name not in it here.
+  const checked = new Map<string, Set<string>>();
+  for (const pkg of workspacePackages()) {
+    const src = repoFile(`docs/checks/package-names/${pkg.dir}.ts`);
+    for (const [specifier, names] of importedNames(src)) {
+      if (packageOf(specifier) !== pkg.name)
+        bad.push(`package-names/${pkg.dir}.ts imports ${specifier}`);
+      checked.set(specifier, names);
+    }
+  }
+  const listed = new Map<string, Set<string>>();
+  for (const r of rows)
+    listed.set(r.entry, new Set([...(listed.get(r.entry) ?? []), ...r.names]));
+  for (const specifier of new Set([...checked.keys(), ...listed.keys()])) {
+    const a = [...(checked.get(specifier) ?? [])].sort();
+    const b = [...(listed.get(specifier) ?? [])].sort();
+    if (JSON.stringify(a) !== JSON.stringify(b))
+      bad.push(`${specifier}: package-names has ${a}, the page lists ${b}`);
+  }
+  // Published, the same entries point at dist.
+  for (const pkg of workspacePackages())
+    if (
+      JSON.stringify(Object.keys(pkg.publishExports ?? {})) !==
+      JSON.stringify(Object.keys(pkg.exports))
+    )
+      bad.push(`${pkg.name}: publishConfig.exports has other keys`);
+  expect(bad).toEqual([]);
 });

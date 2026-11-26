@@ -1,0 +1,555 @@
+<h1>Packages and entries</h1>
+<p class="lede">
+  taktful is nine packages. Most graphics need one of them,
+  <code>taktful</code>, which re-exports the others a tempo graphic uses. This
+  page lists every package and entry, and what a project needs.
+</p>
+
+<section id="install">
+  <h2>What a project needs</h2>
+  <p>
+    The packages are not on npm yet. Until they are, a project lives in the
+    taktful repository, next to the examples. The lists below are what a
+    project's <code>package.json</code> names.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>A project with</th>
+        <th>Needs</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>tempo graphics</td>
+        <td>
+          <code>taktful</code>, <code>vite</code>, and
+          <code>@playwright/test</code> for the tests
+        </td>
+      </tr>
+      <tr>
+        <td>GSAP graphics only</td>
+        <td>
+          <code>@taktful/core</code>, <code>@taktful/schema</code>,
+          <code>@taktful/vite</code>, <code>@taktful/gsap-adapter</code>,
+          <code>gsap</code>, <code>vite</code>
+        </td>
+      </tr>
+      <tr>
+        <td>Web Animations graphics only</td>
+        <td>
+          <code>@taktful/core</code>, <code>@taktful/schema</code>,
+          <code>@taktful/vite</code>, <code>@taktful/waapi-adapter</code>,
+          <code>vite</code>
+        </td>
+      </tr>
+      <tr>
+        <td>tempo graphics and GSAP or Web Animations graphics</td>
+        <td>
+          <code>taktful</code>, <code>vite</code>, and the adapter at the same
+          version as <code>taktful</code>
+        </td>
+      </tr>
+      <tr>
+        <td>tempo without OGraf</td>
+        <td>
+          <code>@taktful/tempo</code>, and <code>@taktful/html</code> for
+          <code>within</code>
+        </td>
+      </tr>
+      <tr>
+        <td>an adapter for another library</td>
+        <td><code>@taktful/core</code>, <code>@taktful/schema</code></td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    A tempo project doesn't list <code>@taktful/tempo</code>: its names come
+    from <code>taktful</code>. A second tempo at another version would be a
+    second copy in the bundle, and the build warns when it finds two copies of
+    <code>@taktful/tempo</code> or <code>@taktful/core</code>.
+  </p>
+  <p>
+    With GSAP or Web Animations graphics beside tempo graphics, take core's
+    names from <code>taktful</code>, not from <code>@taktful/core</code>. With
+    strict peers (<code>auto-install-peers=false</code>, Yarn PnP) the adapter's
+    peers on core and schema are unmet: list <code>@taktful/core</code> and
+    <code>@taktful/schema</code> as well, at the same version.
+  </p>
+  <p>
+    Each page that shows code says under its heading what the code imports and
+    what a project needs for it.
+  </p>
+</section>
+
+<section id="front">
+  <h2><code>taktful</code>'s entries</h2>
+  <p>
+    <code>taktful</code> holds no code of its own. Each entry re-exports a
+    scoped package's entry, so a graphic gets the same bindings from either
+    name.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Entry</th>
+        <th>Re-exports</th>
+        <th>For</th>
+        <th>Names, among others</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr data-entry="taktful">
+        <td><code>taktful</code></td>
+        <td class="re">
+          <code>@taktful/core</code>, <code>@taktful/tempo-adapter</code>,
+          <code>@taktful/tempo</code>
+        </td>
+        <td>a graphic: the element, the hooks' helpers, tempo</td>
+        <td class="names">
+          <code>tempoElement</code>, <code>createTempoGraphic</code>,
+          <code>tempoSetup</code>, <code>timeline</code>,
+          <code>createPlayer</code>, <code>html</code>,
+          <code>collectRefs</code>, <code>loadFont</code>,
+          <code>preloadImage</code>, <code>UnsupportedError</code>,
+          <code>OgrafGraphic</code>
+        </td>
+      </tr>
+      <tr data-entry="taktful/plan">
+        <td><code>taktful/plan</code></td>
+        <td class="re"><code>@taktful/core/plan</code></td>
+        <td>
+          the planner, for non-real time only; import it with
+          <code>import()</code>
+        </td>
+        <td class="names">
+          <code>planSchedule</code>, <code>statesFrom</code>
+        </td>
+      </tr>
+      <tr data-entry="taktful/schema">
+        <td><code>taktful/schema</code></td>
+        <td class="re"><code>@taktful/schema</code></td>
+        <td>a manifest</td>
+        <td class="names">
+          <code>defineGraphic</code>, <code>gdd</code>, <code>Type</code>,
+          <code>DataOf</code>
+        </td>
+      </tr>
+      <tr data-entry="taktful/split">
+        <td><code>taktful/split</code></td>
+        <td class="re"><code>@taktful/tempo/split</code></td>
+        <td>splitting text, <a href="#/text">Text</a></td>
+        <td class="names"><code>split</code>, <code>lines</code></td>
+      </tr>
+      <tr data-entry="taktful/shader">
+        <td><code>taktful/shader</code></td>
+        <td class="re"><code>@taktful/tempo/shader</code></td>
+        <td>shader targets, <a href="#/shader">Shader targets</a></td>
+        <td class="names">
+          <code>createGlslShader</code>, <code>createWgslShader</code>,
+          <code>shaderTime</code>
+        </td>
+      </tr>
+      <tr data-entry="taktful/path">
+        <td><code>taktful/path</code></td>
+        <td class="re"><code>@taktful/tempo/path</code></td>
+        <td>
+          <a href="#/paths">Motion paths and drawing</a>,
+          <a href="#/morph">Morph</a>
+        </td>
+        <td class="names">
+          <code>motionPath</code>, <code>drawPath</code>,
+          <code>measurePath</code>, <code>morph</code>
+        </td>
+      </tr>
+      <tr data-entry="taktful/text">
+        <td><code>taktful/text</code></td>
+        <td class="re"><code>@taktful/tempo/text</code></td>
+        <td><a href="#/text">Text</a></td>
+        <td class="names"><code>typewriter</code>, <code>scramble</code></td>
+      </tr>
+      <tr data-entry="taktful/motion">
+        <td><code>taktful/motion</code></td>
+        <td class="re"><code>@taktful/tempo/motion</code></td>
+        <td><a href="#/motion">Wiggle, noise and physics</a></td>
+        <td class="names">
+          <code>wiggle</code>, <code>noise</code>, <code>squash</code>,
+          <code>physics</code>
+        </td>
+      </tr>
+      <tr data-entry="taktful/ease">
+        <td><code>taktful/ease</code></td>
+        <td class="re"><code>@taktful/tempo/ease</code></td>
+        <td><a href="#/easing">Easing</a></td>
+        <td class="names"><code>customEase</code>, <code>easeFromCss</code></td>
+      </tr>
+      <tr data-entry="taktful/vite">
+        <td><code>taktful/vite</code></td>
+        <td class="re"><code>@taktful/vite</code></td>
+        <td>
+          <code>vite.config.ts</code>: the plugin and its options, nothing else
+        </td>
+        <td class="names">
+          <code>taktful</code>, <code>TaktfulOptions</code>,
+          <code>ChunkOptions</code>
+        </td>
+      </tr>
+      <tr data-entry="taktful/testing">
+        <td><code>taktful/testing</code></td>
+        <td class="re"><code>@taktful/vite/testing</code></td>
+        <td>Playwright tests of the built folder</td>
+        <td class="names">
+          <code>playwrightConfig</code>, <code>mount</code>,
+          <code>ografLiveEqualsExport</code>, <code>ografThumbnail</code>,
+          <code>chunkName</code>
+        </td>
+      </tr>
+      <tr data-entry="taktful/conformance">
+        <td><code>taktful/conformance</code></td>
+        <td class="re"><code>@taktful/vite/conformance</code></td>
+        <td>the conformance suite</td>
+        <td class="names"><code>ografConformance</code></td>
+      </tr>
+      <tr data-entry="taktful/soak">
+        <td><code>taktful/soak</code></td>
+        <td class="re"><code>@taktful/vite/soak</code></td>
+        <td>soak tests</td>
+        <td class="names">
+          <code>soakTest</code>, <code>soakUntil</code>, <code>seeded</code>,
+          <code>soakTables</code>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    A manifest imports <code>taktful/schema</code>, not the main entry: the dev
+    server imports each manifest in Node, and the main entry is DOM code.
+  </p>
+</section>
+
+<section id="scoped">
+  <h2>The scoped packages</h2>
+  <p>
+    The code is in the <code>@taktful/*</code> packages.
+    <code>taktful</code> mirrors the entries a tempo graphic uses. The others
+    stay scoped: the GSAP and Web Animations adapters, <code>within</code> in
+    <code>@taktful/html</code>, and <code>@taktful/core/animator</code> for
+    adapter authors.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Entry</th>
+        <th>Holds</th>
+        <th>In <code>taktful</code></th>
+        <th>Names, among others</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr data-entry="@taktful/core">
+        <td><code>@taktful/core</code></td>
+        <td>
+          the controller, the element functions without an animation library,
+          animation handles, CSS eases, the DOM helpers
+        </td>
+        <td><code>taktful</code></td>
+        <td class="names">
+          <code>ografElement</code>, <code>createGraphic</code>,
+          <code>ografSetup</code>, <code>forwardOgrafMethods</code>,
+          <code>GraphicController</code>, <code>UnsupportedError</code>,
+          <code>withResult</code>, <code>webAnimation</code>,
+          <code>cssTransition</code>, <code>runningAnimations</code>,
+          <code>timedAnimation</code>, <code>cssEase</code>,
+          <code>cssLinear</code>, <code>cssLinearEase</code>,
+          <code>loadFont</code>, <code>preloadImage</code>,
+          <code>loadBudget</code>, <code>html</code>, <code>collectRefs</code>,
+          <code>OgrafGraphic</code>, <code>Graphic</code>,
+          <code>GraphicHooks</code>, <code>AnimationHandle</code>,
+          <code>Animator</code>, <code>AnimatorHost</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/core/animator">
+        <td><code>@taktful/core/animator</code></td>
+        <td>
+          for adapter authors: non-real time by replay, and the planner's types
+          (tempo's own, and may change)
+        </td>
+        <td>no</td>
+        <td class="names">
+          <code>replay</code>, <code>ReplayParts</code>, <code>Planner</code>,
+          <code>FrameState</code>, <code>Refused</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/core/plan">
+        <td><code>@taktful/core/plan</code></td>
+        <td>the planner, for non-real time</td>
+        <td><code>taktful/plan</code></td>
+        <td class="names">
+          <code>planSchedule</code>, <code>statesFrom</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/schema">
+        <td><code>@taktful/schema</code></td>
+        <td>TypeBox, the GDD helpers, <code>defineGraphic</code></td>
+        <td><code>taktful/schema</code></td>
+        <td class="names">
+          <code>defineGraphic</code>, <code>gdd</code>, <code>Type</code>,
+          <code>DataOf</code>, <code>GraphicDescriptor</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/html">
+        <td><code>@taktful/html</code></td>
+        <td>DOM templates, typed element references, scoped queries</td>
+        <td>
+          <code>html</code> and <code>collectRefs</code> through core;
+          <code>within</code> no
+        </td>
+        <td class="names">
+          <code>html</code>, <code>collectRefs</code>, <code>within</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/tempo">
+        <td><code>@taktful/tempo</code></td>
+        <td>
+          the animation library: timelines, tweens, combinators, eases, player,
+          program (<a href="#/introduction">the tempo part</a>)
+        </td>
+        <td><code>taktful</code></td>
+        <td class="names">
+          <code>timeline</code>, <code>to</code>, <code>fromTo</code>,
+          <code>seq</code>, <code>par</code>, <code>createPlayer</code>,
+          <code>createProgram</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/tempo/split">
+        <td><code>@taktful/tempo/split</code></td>
+        <td>splitting text</td>
+        <td><code>taktful/split</code></td>
+        <td class="names"><code>split</code>, <code>lines</code></td>
+      </tr>
+      <tr data-entry="@taktful/tempo/shader">
+        <td><code>@taktful/tempo/shader</code></td>
+        <td>shader targets</td>
+        <td><code>taktful/shader</code></td>
+        <td class="names">
+          <code>createGlslShader</code>, <code>createWgslShader</code>,
+          <code>shaderTime</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/tempo/ease">
+        <td><code>@taktful/tempo/ease</code></td>
+        <td>eases from CSS and from curves</td>
+        <td><code>taktful/ease</code></td>
+        <td class="names"><code>customEase</code>, <code>easeFromCss</code></td>
+      </tr>
+      <tr data-entry="@taktful/tempo/path">
+        <td><code>@taktful/tempo/path</code></td>
+        <td>motion paths, drawing, morphing</td>
+        <td><code>taktful/path</code></td>
+        <td class="names">
+          <code>motionPath</code>, <code>drawPath</code>,
+          <code>measurePath</code>, <code>morph</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/tempo/text">
+        <td><code>@taktful/tempo/text</code></td>
+        <td>text effects</td>
+        <td><code>taktful/text</code></td>
+        <td class="names"><code>typewriter</code>, <code>scramble</code></td>
+      </tr>
+      <tr data-entry="@taktful/tempo/motion">
+        <td><code>@taktful/tempo/motion</code></td>
+        <td>wiggle, noise, squash, physics</td>
+        <td><code>taktful/motion</code></td>
+        <td class="names">
+          <code>wiggle</code>, <code>noise</code>, <code>squash</code>,
+          <code>physics</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/tempo-adapter">
+        <td><code>@taktful/tempo-adapter</code></td>
+        <td>graphics animated with tempo</td>
+        <td><code>taktful</code></td>
+        <td class="names">
+          <code>tempoElement</code>, <code>createTempoGraphic</code>,
+          <code>tempoSetup</code>, <code>tempoAnimator</code>,
+          <code>TempoHooks</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/gsap-adapter">
+        <td><code>@taktful/gsap-adapter</code></td>
+        <td>graphics animated as GSAP timelines</td>
+        <td>no</td>
+        <td class="names">
+          <code>gsapElement</code>, <code>createGsapGraphic</code>,
+          <code>gsapSetup</code>, <code>gsapAnimator</code>,
+          <code>GsapHooks</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/waapi-adapter">
+        <td><code>@taktful/waapi-adapter</code></td>
+        <td>graphics animated with Web Animations</td>
+        <td>no</td>
+        <td class="names">
+          <code>waapiElement</code>, <code>createWaapiGraphic</code>,
+          <code>waapiSetup</code>, <code>waapiAnimator</code>,
+          <code>chain</code>, <code>stagger</code>, <code>WaapiHooks</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/vite">
+        <td><code>@taktful/vite</code></td>
+        <td>the Vite plugin: builds the folder, runs the dev server</td>
+        <td><code>taktful/vite</code>, the plugin's names only</td>
+        <td class="names">
+          <code>taktful</code>, <code>TaktfulOptions</code>,
+          <code>ChunkOptions</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/vite/testing">
+        <td><code>@taktful/vite/testing</code></td>
+        <td>Playwright helpers for built graphics</td>
+        <td><code>taktful/testing</code></td>
+        <td class="names">
+          <code>playwrightConfig</code>, <code>mount</code>,
+          <code>ografLiveEqualsExport</code>, <code>ografThumbnail</code>,
+          <code>chunkName</code>, <code>readManifest</code>,
+          <code>frameOf</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/vite/conformance">
+        <td><code>@taktful/vite/conformance</code></td>
+        <td>the conformance suite</td>
+        <td><code>taktful/conformance</code></td>
+        <td class="names">
+          <code>ografConformance</code>, <code>conformanceProfiles</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/vite/soak">
+        <td><code>@taktful/vite/soak</code></td>
+        <td>soak tests</td>
+        <td><code>taktful/soak</code></td>
+        <td class="names">
+          <code>soakTest</code>, <code>soakUntil</code>, <code>seeded</code>,
+          <code>soakTables</code>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="internal">
+  <h2>Not for graphic authors</h2>
+  <p>
+    These entries and names are exported for taktful's own packages and tests.
+    <code>taktful</code> doesn't mirror them, and no page here imports them.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Entry</th>
+        <th>Who uses it</th>
+        <th>Names</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr data-entry="@taktful/core/check">
+        <td><code>@taktful/core/check</code></td>
+        <td>
+          the plugin and the conformance suite: core's JSON Schema check,
+          defaults and conversion
+        </td>
+        <td class="names">
+          <code>check</code>, <code>convert</code>, <code>createDefault</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/schema/validate">
+        <td><code>@taktful/schema/validate</code></td>
+        <td>
+          the plugin and the conformance suite: a manifest checked against the
+          official schema
+        </td>
+        <td class="names"><code>validateManifest</code></td>
+      </tr>
+      <tr data-entry="@taktful/schema/spec-revision">
+        <td><code>@taktful/schema/spec-revision</code></td>
+        <td>
+          the conformance suite: the OGraf revision the checks were written
+          against
+        </td>
+        <td class="names">
+          <code>OGRAF_SPEC</code>, <code>OGRAF_SPEC_NAME</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/vite/renderer">
+        <td><code>@taktful/vite/renderer</code></td>
+        <td>
+          the dev server, the tests and this site: mounts a graphic as OGraf
+          DevTool does, and a clock a test moves by hand
+        </td>
+        <td class="names">
+          <code>mountGraphic</code>, <code>manualClock</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/vite">
+        <td><code>@taktful/vite</code></td>
+        <td>
+          the plugin's tests: which modules go in the
+          <code>runtime-export</code>, <code>tempo</code> and
+          <code>tempo-export</code> chunks
+        </td>
+        <td class="names">
+          <code>coreExportModules</code>,
+          <code>tempoAdapterExportModules</code>,
+          <code>frontExportModules</code>, <code>frontTempoModules</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/vite">
+        <td><code>@taktful/vite</code></td>
+        <td>
+          the plugin's tests: how a module is found, and which chunk it goes in
+        </td>
+        <td class="names">
+          <code>sourcePath</code>, <code>findOwnModules</code>,
+          <code>chunkGroupTests</code>, <code>packageChunk</code>
+        </td>
+      </tr>
+      <tr data-entry="@taktful/vite">
+        <td><code>@taktful/vite</code></td>
+        <td>the tests' preview server: where the renderer page is served</td>
+        <td class="names"><code>PREVIEW_RENDERER_PATH</code></td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Every package also exports <code>./package.json</code>, for tools that read
+    the package's version.
+  </p>
+</section>
+
+<section id="split">
+  <h2>Keeping the split</h2>
+  <p>
+    The main entry is what a graphic loads in real time. The planner is only in
+    <code>taktful/plan</code>, and the build puts each engine's export code in
+    chunks of its own, which a real-time load doesn't fetch.
+  </p>
+  <ul>
+    <li>
+      Named imports keep the split. So does
+      <code>import * as T from 'taktful'</code> used as <code>T.name</code>.
+    </li>
+    <li>
+      <code>T[key]</code>, or passing <code>T</code> on, keeps every module,
+      tempo's included.
+    </li>
+    <li>
+      The planner comes in with <code>import('taktful/plan')</code>, where
+      non-real time needs it. A static import of it puts it in every load.
+    </li>
+    <li>
+      The dev server doesn't tree-shake: there, a graphic that imports anything
+      from <code>taktful</code> loads tempo's modules too. More requests, the
+      same behaviour.
+    </li>
+  </ul>
+</section>

@@ -173,6 +173,12 @@ code {
   margin: 0 0 8px;
   font: 600 32px/1.2 var(--sans);
 }
+#content .imports {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--dim);
+  max-width: 76ch;
+}
 #content .lede {
   font-size: 17px;
   color: var(--dim);

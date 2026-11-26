@@ -1,6 +1,6 @@
 // Helpers for the page tests that read pages and files in Node.
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 export const pagesDir = new URL('../pages/', import.meta.url);
 
@@ -77,4 +77,225 @@ export function proseInstalls(html: string): string[] {
       .replace(/<[^>]*>/g, ' ')
   ).replace(/\s+/g, ' ');
   return [...text.matchAll(PROSE_INSTALL)].map((m) => m[0]);
+}
+
+// What a page's code imports: the bare specifiers of `import`, `export … from`
+// and `import()`. Relative imports, asset imports (`?url`, `?inline`,
+// `?raw`) and `node:*` don't count.
+
+const IMPORT_FORMS = [
+  /\bimport\s+(?:type\s+)?(?:[\w$]+\s*,?\s*)?(?:\{[^}]*\}|\*\s*as\s+[\w$]+)?\s*from\s*(['"])([^'"\n]+)\1/g,
+  /\bimport\s*(['"])([^'"\n]+)\1/g,
+  /\bexport\s+(?:type\s+)?(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*(['"])([^'"\n]+)\1/g,
+  /\bimport\(\s*(['"])([^'"\n]+)\1/g,
+];
+
+/** Every specifier a source imports, relative ones included. */
+export function allSpecifiers(src: string): string[] {
+  const out = new Set<string>();
+  for (const form of IMPORT_FORMS)
+    for (const m of src.matchAll(form)) out.add(m[2]!);
+  return [...out];
+}
+
+/** The specifiers that count for a page's imports line. */
+export function bareSpecifiers(src: string): string[] {
+  return allSpecifiers(src).filter(
+    (s) =>
+      !s.startsWith('.') &&
+      !s.startsWith('/') &&
+      !s.startsWith('node:') &&
+      !s.includes('?')
+  );
+}
+
+/** The names each `import { … } from 'x'` of a source brings in, by `x`. */
+export function importedNames(src: string): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const m of src.matchAll(
+    /\bimport\s+(?:type\s+)?\{([^}]*)\}\s*from\s*'([^']+)'/g
+  )) {
+    const names = out.get(m[2]!) ?? new Set<string>();
+    for (const part of m[1]!.split(',')) {
+      const name = part
+        .trim()
+        .replace(/^type\s+/, '')
+        .split(/\s+as\s+/)[0]!;
+      if (name) names.add(name);
+    }
+    out.set(m[2]!, names);
+  }
+  return out;
+}
+
+export const repoRoot = new URL('../../', import.meta.url);
+
+export function repoFile(path: string): string {
+  return readFileSync(new URL(path, repoRoot), 'utf8');
+}
+
+export interface WorkspacePackage {
+  dir: string;
+  name: string;
+  exports: Record<string, string>;
+  publishExports?: Record<string, unknown>;
+  peers: string[];
+  optionalPeers: string[];
+}
+
+/** Every package under packages/, from its package.json. */
+export function workspacePackages(): WorkspacePackage[] {
+  return readdirSync(new URL('packages/', repoRoot)).map((dir) => {
+    const json = JSON.parse(repoFile(`packages/${dir}/package.json`));
+    const meta: Record<string, { optional?: boolean }> =
+      json.peerDependenciesMeta ?? {};
+    const all = Object.keys(json.peerDependencies ?? {});
+    return {
+      dir,
+      name: json.name,
+      exports: json.exports,
+      publishExports: json.publishConfig?.exports,
+      peers: all.filter((p) => !meta[p]?.optional),
+      optionalPeers: all.filter((p) => meta[p]?.optional),
+    };
+  });
+}
+
+/** `@taktful/core/plan` → `@taktful/core`; `taktful/vite` → `taktful`. */
+export function packageOf(specifier: string): string {
+  const parts = specifier.split('/');
+  return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!;
+}
+
+/** Every entry of every workspace package, as a specifier, with its file. */
+export function entries(): {
+  specifier: string;
+  pkg: WorkspacePackage;
+  file: string;
+}[] {
+  return workspacePackages().flatMap((pkg) =>
+    Object.entries(pkg.exports).map(([sub, file]) => ({
+      specifier: sub === '.' ? pkg.name : `${pkg.name}/${sub.slice(2)}`,
+      pkg,
+      file: `packages/${pkg.dir}/${file.replace(/^\.\//, '')}`,
+    }))
+  );
+}
+
+/**
+ * The bare specifiers a module reaches: its own, and those of the relative
+ * modules it imports, followed through.
+ */
+export function reachedSpecifiers(path: string): Set<string> {
+  const seen = new Set<string>();
+  const out = new Set<string>();
+  const visit = (file: string) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    for (const s of allSpecifiers(repoFile(file))) {
+      if (s.startsWith('.'))
+        visit(
+          new URL(s, new URL(file, repoRoot)).pathname.slice(
+            new URL(repoRoot).pathname.length
+          )
+        );
+      else out.add(s);
+    }
+  };
+  visit(path);
+  return out;
+}
+
+/** The pages that compare or list, with no imports line. */
+export const DISPLAY_ONLY = [
+  'overview',
+  'examples',
+  'engines',
+  'porting',
+  'packages',
+];
+
+/** Playwright specs and configs: their imports count on testing pages only. */
+export const isTestFile = (path: string) =>
+  /\.spec\.ts$|\/playwright[\w.]*\.config\.ts$/.test(path);
+
+/** A tag's data-* attributes, for every tag of a page that has one of them. */
+export function hosts(
+  html: string,
+  attr: 'demo' | 'source' | 'file' | 'region' | 'image'
+): { value: string; tag: string }[] {
+  return [
+    ...html.matchAll(
+      new RegExp(`<[a-z]+[^>]*\\sdata-${attr}="([^"]+)"[^>]*>`, 'g')
+    ),
+  ].map((m) => ({ value: m[1]!, tag: m[0] }));
+}
+
+/** `path#name` of a data-region: the lines between its markers. */
+export function regionText(region: string): string {
+  const [path, name] = region.split('#') as [string, string];
+  const src = repoFile(path);
+  const start = `// docs:start ${name}\n`;
+  const end = `// docs:end ${name}\n`;
+  const a = src.indexOf(start);
+  const b = src.indexOf(end);
+  if (a < 0 || b < a) throw new Error(`no region ${name} in ${path}`);
+  return src.slice(src.indexOf('\n', a) + 1, src.lastIndexOf('\n', b));
+}
+
+/**
+ * What a page's shown code imports, and the files its `data-code="none"`
+ * demos re-export that the page doesn't show with data-file.
+ */
+export function shownImports(
+  slug: string,
+  countTests: boolean
+): { imports: string[]; unshown: string[] } {
+  const html = pageSource(slug);
+  const found = new Set<string>();
+  const add = (src: string) => {
+    for (const s of bareSpecifiers(src)) found.add(s);
+  };
+  const files = new Set(hosts(html, 'file').map((h) => h.value));
+  const unshown: string[] = [];
+  for (const { value, tag } of hosts(html, 'demo')) {
+    const path = `docs/demos/${value}.ts`;
+    const src = repoFile(path);
+    if (!tag.includes('data-code="none"')) add(src);
+    else
+      for (const s of allSpecifiers(src).filter((s) => s.startsWith('.'))) {
+        const target = new URL(s, new URL(path, repoRoot)).pathname.slice(
+          new URL(repoRoot).pathname.length
+        );
+        if (!files.has(target)) unshown.push(target);
+      }
+  }
+  for (const { value } of hosts(html, 'source'))
+    add(repoFile(`docs/demos/${value}.ts`));
+  for (const path of files)
+    if (countTests || !isTestFile(path)) add(repoFile(path));
+  for (const { value } of hosts(html, 'region')) add(regionText(value));
+  for (const block of codeBlocks(html))
+    if (!block.lang || block.lang === 'ts') add(block.text);
+  return { imports: [...found].sort(), unshown };
+}
+
+/** The rows of a section of the Packages page, by data-entry. */
+export function packageRows(
+  html: string,
+  section: string
+): { entry: string; names: string[]; re: string[] }[] {
+  const body = html.match(
+    new RegExp(`<section id="${section}">([\\s\\S]*?)</section>`)
+  )?.[1];
+  if (!body) throw new Error(`no section ${section}`);
+  const codesIn = (cell: string | undefined) =>
+    [...(cell ?? '').matchAll(/<code>([^<]+)<\/code>/g)].map((m) => m[1]!);
+  return [...body.matchAll(/<tr data-entry="([^"]+)">([\s\S]*?)<\/tr>/g)].map(
+    (m) => ({
+      entry: m[1]!,
+      names: codesIn(m[2]!.match(/<td class="names">([\s\S]*?)<\/td>/)?.[1]),
+      re: codesIn(m[2]!.match(/<td class="re">([\s\S]*?)<\/td>/)?.[1]),
+    })
+  );
 }
