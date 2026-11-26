@@ -344,8 +344,14 @@ export async function mount(
   if (!append) await page.goto('/');
   const { index, loadResult, selfDefined } = await page.evaluate(
     async ({ main, clock: clockMode, tempo, ...rest }) => {
+      // Not import(): emitting the published package, tsc wraps an import()
+      // of a computed specifier in a helper of this module's, which the
+      // page, where this function runs, does not have.
+      const load = new Function('url', 'return import(url)') as (
+        url: string
+      ) => Promise<unknown>;
       const rendererUrl = '/__taktful/renderer.mjs';
-      const { mountGraphic, manualClock } = (await import(
+      const { mountGraphic, manualClock } = (await load(
         rendererUrl
       )) as typeof import('./renderer.ts');
       const clock = clockMode === 'manual' ? manualClock() : undefined;
@@ -357,7 +363,7 @@ export async function mount(
         define(name, ...args);
       };
       const componentId = Math.random().toString(36).slice(2);
-      const module = (await import(`/${main}?componentId=${componentId}`)) as {
+      const module = (await load(`/${main}?componentId=${componentId}`)) as {
         default: CustomElementConstructor;
       };
       customElements.define = define;
@@ -619,8 +625,12 @@ export async function disposeDuringLoad(
   await page.goto('/');
   return page.evaluate(
     async ({ main, assetDelay }) => {
+      // As in mount(): not import().
+      const load = new Function('url', 'return import(url)') as (
+        url: string
+      ) => Promise<unknown>;
       const componentId = Math.random().toString(36).slice(2);
-      const module = (await import(`/${main}?componentId=${componentId}`)) as {
+      const module = (await load(`/${main}?componentId=${componentId}`)) as {
         default: CustomElementConstructor;
       };
       const tag = `graphic-component-${componentId}`;

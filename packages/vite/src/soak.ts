@@ -406,12 +406,18 @@ function install(): void {
 
   (window as unknown as SoakWindow).__soak = {
     async mount(options) {
+      // Not import(): emitting the published package, tsc wraps an import()
+      // of a computed specifier in a helper of this module's, which the
+      // page, where this function runs, does not have.
+      const load = new Function('url', 'return import(url)') as (
+        url: string
+      ) => Promise<unknown>;
       const rendererUrl = '/__taktful/renderer.mjs';
-      const { mountGraphic } = (await import(
+      const { mountGraphic } = (await load(
         rendererUrl
       )) as typeof import('./renderer.ts');
       const componentId = Math.random().toString(36).slice(2);
-      const module = (await import(
+      const module = (await load(
         `/${options.main}?componentId=${componentId}`
       )) as {
         default: CustomElementConstructor;
