@@ -118,9 +118,11 @@ export async function mountSource(host: HTMLElement, name: string) {
   host.append(pre);
 }
 
-// Files a page shows whole with data-file: the docs' snippets, and the
-// example files the pages name. Fixed globs, so the site doesn't take every
-// file of every example. Paths in pages are from the repository's root.
+// Files a page shows whole with data-file or in part with data-region: the
+// docs' snippets, and the example files the pages name, one by one, so the
+// site takes no other example file. A page that names another adds it here;
+// the page tests list the two against each other. Paths in pages are from
+// the repository's root.
 const files = {
   ...import.meta.glob<string>('../snippets/**/*', {
     query: '?raw',
@@ -128,15 +130,37 @@ const files = {
   }),
   ...import.meta.glob<string>(
     [
-      '../../examples/*/src/**/*.{ts,css}',
-      '../../examples/*/{vite,playwright,playwright.soak}.config.ts',
-      '../../examples/*/{tests,soak}/*.spec.ts',
+      '../../examples/audience/src/poll-tag/graphic.ts',
+      '../../examples/audience/src/shared/poll.ts',
+      '../../examples/news/playwright.soak.config.ts',
+      '../../examples/news/soak/lower-third.spec.ts',
+      '../../examples/news/src/lower-third/graphic.ts',
+      '../../examples/news/src/shared/font.ts',
+      '../../examples/news/src/shared/text-swap.ts',
+      '../../examples/news/src/ticker/graphic.ts',
+      '../../examples/own-element/src/shared/text-box.ts',
+      '../../examples/own-element/src/text-box-by-hand/graphic.ts',
+      '../../examples/own-element/src/text-box-class/graphic.ts',
+      '../../examples/own-element/src/text-box-class/setup.ts',
+      '../../examples/own-element/src/text-box-lit/graphic.ts',
+      '../../examples/own-element/src/text-box-lit/manifest.ts',
+      '../../examples/sports/src/scoreboard/graphic.ts',
+      '../../examples/sports/src/scoreboard/manifest.ts',
+      '../../examples/starter/playwright.config.ts',
+      '../../examples/starter/src/text-box/graphic.ts',
+      '../../examples/starter/src/text-box/manifest.ts',
+      '../../examples/starter/src/text-box/style.css',
+      '../../examples/starter/tests/bundle.spec.ts',
+      '../../examples/starter/tests/live-equals-export.spec.ts',
+      '../../examples/starter/tests/text-box.spec.ts',
+      '../../examples/starter/tests/thumbnails.spec.ts',
+      '../../examples/starter/vite.config.ts',
     ],
     { query: '?raw', import: 'default' }
   ),
 };
 const images = import.meta.glob<string>(
-  '../../examples/*/src/*/thumbnail.png',
+  ['../../examples/starter/src/text-box/thumbnail.png'],
   { query: '?url', import: 'default' }
 );
 

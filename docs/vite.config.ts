@@ -11,7 +11,7 @@ export default defineConfig({
     emptyOutDir: true,
     // Every page's HTML is in the main chunk, since the filter searches the
     // section titles of all of them: over Vite's 500 kB once the site
-    // covers all of taktful (about 130 kB gzipped).
+    // covers all of taktful (about 150 kB gzipped).
     chunkSizeWarningLimit: 1000,
   },
 });

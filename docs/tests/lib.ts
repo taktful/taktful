@@ -43,7 +43,15 @@ export function installCommands(sh: string): string[] {
       .split(/\s+/)
       .map((w) => w.replace(/^[^\w@./:-]+|[^\w@./:-]+$/g, ''))
       .filter(Boolean);
-    const [tool, ...rest] = words;
+    // `NAME=value` words before the command set its environment, and
+    // `env` runs what follows them.
+    let start = 0;
+    while (
+      start < words.length &&
+      (/^[A-Za-z_]\w*=/.test(words[start]!) || words[start] === 'env')
+    )
+      start++;
+    const [tool, ...rest] = words.slice(start);
     if (!tool) continue;
     if (tool === 'npx' || tool === 'bunx') {
       bad.push(command.trim());
@@ -244,15 +252,26 @@ export function regionText(region: string): string {
 }
 
 /**
- * What a page's shown code imports, and the files its `data-code="none"`
- * demos re-export that the page doesn't show with data-file.
+ * What a page's shown code imports, the files its `data-code="none"` demos
+ * re-export that the page doesn't show with data-file, and the files and
+ * regions it names that aren't there.
  */
 export function shownImports(
   slug: string,
   countTests: boolean
-): { imports: string[]; unshown: string[] } {
+): { imports: string[]; unshown: string[]; missing: string[] } {
   const html = pageSource(slug);
   const found = new Set<string>();
+  const missing: string[] = [];
+  // A file or region that isn't there is listed, and adds nothing.
+  const read = (what: string, get: () => string) => {
+    try {
+      return get();
+    } catch (e) {
+      missing.push(`${what}: ${(e as Error).message.split('\n')[0]}`);
+      return '';
+    }
+  };
   const add = (src: string) => {
     for (const s of bareSpecifiers(src)) found.add(s);
   };
@@ -260,7 +279,7 @@ export function shownImports(
   const unshown: string[] = [];
   for (const { value, tag } of hosts(html, 'demo')) {
     const path = `docs/demos/${value}.ts`;
-    const src = repoFile(path);
+    const src = read(path, () => repoFile(path));
     if (!tag.includes('data-code="none"')) add(src);
     else
       for (const s of allSpecifiers(src).filter((s) => s.startsWith('.'))) {
@@ -270,14 +289,17 @@ export function shownImports(
         if (!files.has(target)) unshown.push(target);
       }
   }
-  for (const { value } of hosts(html, 'source'))
-    add(repoFile(`docs/demos/${value}.ts`));
+  for (const { value } of hosts(html, 'source')) {
+    const path = `docs/demos/${value}.ts`;
+    add(read(path, () => repoFile(path)));
+  }
   for (const path of files)
-    if (countTests || !isTestFile(path)) add(repoFile(path));
-  for (const { value } of hosts(html, 'region')) add(regionText(value));
+    if (countTests || !isTestFile(path)) add(read(path, () => repoFile(path)));
+  for (const { value } of hosts(html, 'region'))
+    add(read(value, () => regionText(value)));
   for (const block of codeBlocks(html))
     if (!block.lang || block.lang === 'ts') add(block.text);
-  return { imports: [...found].sort(), unshown };
+  return { imports: [...found].sort(), unshown, missing };
 }
 
 /** The rows of a section of the Packages page, by data-entry. */

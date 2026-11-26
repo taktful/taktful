@@ -1,7 +1,14 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { hookCalls } from '../checks/hook-calls.ts';
-import { LANDING, NEEDS, PAGES, TEST_ENTRIES } from '../src/nav.ts';
+import {
+  inGraphic,
+  LANDING,
+  NEEDS,
+  needsOf,
+  PAGES,
+  TEST_ENTRIES,
+} from '../src/nav.ts';
 import {
   checkLiveGraphic,
   checkScrubbedGraphic,
@@ -248,6 +255,39 @@ const AT_END: Record<string, (stage: Locator) => Promise<void>> = {
   },
 };
 
+/**
+ * The line under the heading, as rendered, against the page's `imports` in
+ * nav.ts: the imports, then what a project needs (taktful part) or the names
+ * in a graphic (tempo part). No line for `null` or `[]`.
+ */
+async function checkImportsLine(page: Page, slug: string) {
+  const { imports, part } = PAGES.find((p) => p.slug === slug)!;
+  const line = page.locator('#content h1 + p.imports');
+  if (!imports?.length) {
+    await expect(page.locator('#content p.imports')).toHaveCount(0);
+    return;
+  }
+  const head = `Imports ${imports.join(', ')}.`;
+  if (part === 'taktful') {
+    const text = (await line.textContent()) ?? '';
+    const want = `${head} Needs ${needsOf(imports).join(', ')}.`;
+    expect(text.startsWith(want), `${slug}: "${text}" starts "${want}"`).toBe(
+      true
+    );
+    return;
+  }
+  const parts: string[] = [];
+  const mapped = [...new Set(imports.flatMap((s) => inGraphic(s) ?? []))];
+  if (mapped.length) parts.push(mapped.join(', '));
+  if (imports.includes('@taktful/html'))
+    parts.push(
+      'html and collectRefs come with taktful, within needs @taktful/html'
+    );
+  await expect(line, slug).toHaveText(
+    `${head} In a graphic: ${parts.join('; ')}.`
+  );
+}
+
 const demosDir = new URL('../demos/', import.meta.url);
 const pagesDir = new URL('../pages/', import.meta.url);
 
@@ -279,6 +319,7 @@ for (const { slug } of pages) {
     await expect(page.locator('#content')).not.toContainText(
       'This page is not written yet'
     );
+    await checkImportsLine(page, slug);
 
     const demos = page.locator('[data-demo]');
     const n = await demos.count();
@@ -294,9 +335,11 @@ for (const { slug } of pages) {
       const scrub = demo.locator('input.scrub');
       if (await isGraphicDemo(demo)) {
         const checks = GRAPHIC_AT[`${slug}/${name}`];
-        if (await scrub.count())
+        if (await scrub.count()) {
+          // A scrubbed graphic's motion is checked by its own entry.
+          expect(checks, `GRAPHIC_AT has no ${slug}/${name}`).toBeDefined();
           await checkScrubbedGraphic(demo, page, name!, checks);
-        else await checkLiveGraphic(demo, page, name!, checks);
+        } else await checkLiveGraphic(demo, page, name!, checks);
       } else if (await scrub.count()) {
         const stage = demo.locator('.stage');
         await expect(scrub).toHaveAttribute('aria-label', /^Animation time/);
@@ -543,7 +586,8 @@ test('every internal link names a page, and a section on it', async ({
       hrefs: [...document.querySelectorAll('a[href^="#"]')].map((a) =>
         a.getAttribute('href')!
       ),
-      ids: [...document.querySelectorAll('[id]')].map((e) => e.id),
+      // Sections are the page's: the shell's own ids (nav, content) aren't.
+      ids: [...document.querySelectorAll('#content [id]')].map((e) => e.id),
     }));
     links.set(slug, found.hrefs);
     ids.set(slug, new Set(found.ids));
@@ -576,6 +620,37 @@ test('taktful pages have no inline TypeScript', () => {
   expect(bad).toEqual([]);
 });
 
+test('the harness takes exactly the example files the pages show', () => {
+  const named = new Set<string>();
+  for (const { slug } of PAGES) {
+    const html = pageSource(slug);
+    for (const attr of ['file', 'region', 'image'] as const)
+      for (const { value } of hosts(html, attr)) {
+        const path = value.split('#')[0]!;
+        if (path.startsWith('examples/')) named.add(path);
+      }
+  }
+  const taken = new Set(
+    [
+      ...repoFile('docs/src/harness.ts').matchAll(
+        /'\.\.\/\.\.\/(examples\/[^']+)'/g
+      ),
+    ].map((m) => m[1]!)
+  );
+  expect([...taken].sort()).toEqual([...named].sort());
+});
+
+test("GRAPHIC_AT's keys name demos on their pages", () => {
+  const bad: string[] = [];
+  for (const key of Object.keys(GRAPHIC_AT)) {
+    const [slug, name] = key.split('/') as [string, string];
+    if (!PAGES.some((p) => p.slug === slug)) bad.push(`${key}: no such page`);
+    else if (!hosts(pageSource(slug), 'demo').some((h) => h.value === name))
+      bad.push(`${key}: no data-demo="${name}" on ${slug}`);
+  }
+  expect(bad).toEqual([]);
+});
+
 test('the install-command matcher', () => {
   const cases: [string, boolean][] = [
     ['pnpm install', true],
@@ -601,6 +676,10 @@ test('the install-command matcher', () => {
     ['cd x && npm i', false],
     ['bunx x', false],
     ['bun add taktful', false],
+    ['FOO=1 npm i taktful', false],
+    ['A=1 B=2 pnpm add taktful', false],
+    ['env CI=1 npx playwright', false],
+    ['TAKTFUL_PORT_OFFSET=348 pnpm --filter @taktful/docs test:e2e', true],
   ];
   for (const [command, passes] of cases)
     expect(installCommands(command).length === 0, command).toBe(passes);
@@ -692,6 +771,7 @@ test("each page's imports line equals what its shown code imports", () => {
       bad.push(
         `${slug}: a data-code="none" demo re-exports ${file}, not shown`
       );
+    for (const what of shown.missing) bad.push(`${slug}: ${what}`);
   }
   expect(bad).toEqual([]);
 });

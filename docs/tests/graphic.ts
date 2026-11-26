@@ -32,23 +32,40 @@ export async function press(demo: Locator, label: string) {
   await settled(demo);
 }
 
-/** Every answer is 200, or what the demo's data-expects gives for its label. */
+type Expects = Record<string, number | 'message' | 'v_problems'>;
+
+const expectsOf = async (demo: Locator) =>
+  JSON.parse((await demo.getAttribute('data-expects')) ?? '{}') as Expects;
+
+/**
+ * Every answer in the log is 200 without a statusMessage, or what the
+ * demo's data-expects gives for its label (`'message'`: a 200 with one).
+ */
 async function answersAsExpected(demo: Locator, name: string) {
-  const expects = JSON.parse(
-    (await demo.getAttribute('data-expects')) ?? '{}'
-  ) as Record<string, number>;
-  const lines = await demo.locator('.log li').evaluateAll((lis) =>
-    lis.map((li) => ({
-      action: (li as HTMLElement).dataset.action ?? '',
-      status: (li as HTMLElement).dataset.status,
-      text: li.textContent ?? '',
-    }))
-  );
-  for (const line of lines)
-    expect(
-      line.status,
-      `demo ${name}: ${line.text} (expected ${expects[line.action] ?? 200})`
-    ).toBe(String(expects[line.action] ?? 200));
+  const expects = await expectsOf(demo);
+  // The schedule's line is checked by checkScrubbedGraphic.
+  const lines = await demo
+    .locator('.log li:not([data-action="setActionsSchedule"])')
+    .evaluateAll((lis) =>
+      lis.map((li) => ({
+        action: (li as HTMLElement).dataset.action ?? '',
+        status: (li as HTMLElement).dataset.status,
+        message: (li as HTMLElement).dataset.message,
+        text: li.textContent ?? '',
+      }))
+    );
+  for (const line of lines) {
+    const want = expects[line.action];
+    const status = typeof want === 'number' ? want : 200;
+    expect(line.status, `demo ${name}: ${line.text} (expected ${status})`).toBe(
+      String(status)
+    );
+    if (status === 200)
+      expect(
+        line.message !== undefined,
+        `demo ${name}: ${line.text} (a statusMessage on a 200)`
+      ).toBe(want === 'message');
+  }
   await expect(demo.locator('.log li.err'), `demo ${name}`).toHaveCount(0);
   return lines;
 }
@@ -133,19 +150,19 @@ export async function checkScrubbedGraphic(
 ) {
   await expect(demo, `demo ${name}`).toHaveAttribute('data-state', 'idle');
   await settled(demo);
-  const expects = JSON.parse(
-    (await demo.getAttribute('data-expects')) ?? '{}'
-  ) as Record<string, unknown>;
+  const expects = await expectsOf(demo);
   const schedule = demo.locator('.log li[data-action="setActionsSchedule"]');
   await expect(schedule, `demo ${name}`).toHaveCount(1);
-  expect(
-    (await schedule.getAttribute('data-problems')) !== null,
-    `demo ${name}: v_problems`
-  ).toBe(expects.schedule === 'v_problems');
-  await expect(demo.locator('.log li[data-action="load"]')).toHaveAttribute(
-    'data-status',
-    '200'
-  );
+  if (expects.schedule === 'v_problems')
+    expect(
+      await schedule.getAttribute('data-problems'),
+      `demo ${name}: v_problems`
+    ).not.toBeNull();
+  else
+    await expect(schedule, `demo ${name}: the schedule's answer`).toHaveText(
+      'setActionsSchedule: undefined'
+    );
+  await answersAsExpected(demo, name);
   const scrub = demo.locator('input.scrub');
   await expect(scrub).toHaveAttribute('aria-label', /^Graphic time/);
   const max = Number(await scrub.getAttribute('max'));

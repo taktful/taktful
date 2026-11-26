@@ -31,11 +31,12 @@ export interface GraphicDemoModule {
   until?: number;
   /**
    * For a demo that teaches a refusal: the answers it expects, by control
-   * label, and `schedule: 'v_problems'` for a schedule meant to leave an
-   * action out. Every other answer must be 200, and the schedule must
-   * resolve to `undefined`.
+   * label (`'message'` for a 200 with a `statusMessage`, such as problems
+   * with the data), and `schedule: 'v_problems'` for a schedule meant to
+   * leave an action out. Every other answer must be 200 without a
+   * `statusMessage`, and the schedule must resolve to `undefined`.
    */
-  expects?: Record<string, number | 'v_problems'>;
+  expects?: Record<string, number | 'message' | 'v_problems'>;
 }
 
 export function isGraphicModule(mod: {
@@ -97,17 +98,30 @@ export function mountGraphicDemo(
   const pending = (d: number) =>
     (host.dataset.pending = String(Number(host.dataset.pending) + d));
 
+  /**
+   * One answer in the log. A 200 with a `statusMessage` is shown with it,
+   * and is an error unless the demo expects `'message'` for the label.
+   */
   const log = (
     label: string,
-    text: string,
     status: number | null,
+    text: string,
+    message: string | undefined,
     extra: Record<string, string> = {}
   ) => {
     const want = expects[label];
     const expected = typeof want === 'number' ? want : 200;
-    const li = el('li', status === expected ? undefined : 'err', text);
+    const asExpected =
+      status === expected &&
+      (status !== 200 || (message === undefined) === (want !== 'message'));
+    const li = el(
+      'li',
+      asExpected ? undefined : 'err',
+      message === undefined ? text : `${text} (${message})`
+    );
     li.dataset.action = label;
     if (status !== null) li.dataset.status = String(status);
+    if (message !== undefined) li.dataset.message = message;
     Object.assign(li.dataset, extra);
     logBox.append(li);
     logBox.classList.add('has');
@@ -138,11 +152,11 @@ export function mountGraphicDemo(
             text += `, currentStep ${payload.currentStep}`;
           if (payload?.result !== undefined)
             text += `, result ${JSON.stringify(payload.result)}`;
-          if (status !== 200 && payload?.statusMessage)
-            text += ` (${payload.statusMessage})`;
-          log(label, text, status, extra);
+          log(label, status, text, payload?.statusMessage, extra);
         },
-        (e) => mine === round && log(label, `${method}: ${messageOf(e)}`, null)
+        (e) =>
+          mine === round &&
+          log(label, null, `${method}: ${messageOf(e)}`, undefined)
       )
       .finally(() => mine === round && pending(-1));
   };
@@ -219,7 +233,7 @@ export function mountGraphicDemo(
           current = mounted;
           const payload = mounted.loadResult as ReturnPayload | undefined;
           const status = payload?.statusCode ?? 200;
-          log('load', `load: ${status}`, status);
+          log('load', status, `load: ${status}`, payload?.statusMessage);
           if (status !== 200) {
             failed(`load: ${status} ${payload?.statusMessage ?? ''}`.trim());
             return;
@@ -258,15 +272,23 @@ export function mountGraphicDemo(
       .then(
         (answer) => {
           if (disposed) return;
+          // Logged as it came back: `undefined`, `v_problems …`, or
+          // anything else as JSON, which is an error.
           const problems = (answer as { v_problems?: unknown } | undefined)
             ?.v_problems;
           const want = expects.schedule === 'v_problems';
+          const asExpected = want
+            ? problems !== undefined
+            : answer === undefined;
           const li = el(
             'li',
-            (problems !== undefined) === want ? undefined : 'err',
-            problems === undefined
+            asExpected ? undefined : 'err',
+            answer === undefined
               ? 'setActionsSchedule: undefined'
-              : `setActionsSchedule: v_problems ${JSON.stringify(problems)}`
+              : problems !== undefined &&
+                  Object.keys(answer as object).length === 1
+                ? `setActionsSchedule: v_problems ${JSON.stringify(problems)}`
+                : `setActionsSchedule: ${JSON.stringify(answer)}`
           );
           li.dataset.action = 'setActionsSchedule';
           if (problems !== undefined)
@@ -315,18 +337,20 @@ export function mountGraphicDemo(
         try {
           const answer = await goToTime({ timestamp: t });
           const status = answer?.statusCode ?? 200;
-          if (status !== 200 && !disposed)
+          if ((status !== 200 || answer?.statusMessage) && !disposed)
             log(
               'goToTime',
-              `goToTime(${Math.round(t)}): ${status} ${answer?.statusMessage ?? ''}`.trim(),
-              status
+              status,
+              `goToTime(${Math.round(t)}): ${status}`,
+              answer?.statusMessage
             );
         } catch (e) {
           if (!disposed)
             log(
               'goToTime',
+              null,
               `goToTime(${Math.round(t)}): ${messageOf(e)}`,
-              null
+              undefined
             );
         }
       }
