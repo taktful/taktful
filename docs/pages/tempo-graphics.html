@@ -76,8 +76,8 @@
 <section id="contract">
   <h2>The render contract</h2>
   <p>
-    Non-real time doesn't replay real time. It plans the schedule once, then
-    builds the frame asked for from the latest
+    Non-real time doesn't replay real time. It plans the schedule (in stretches,
+    as frames need it), then builds the frame asked for from the latest
     <strong>export checkpoint</strong> at or before that time: a render with
     nothing placed since the last reset, such as the load, or new data off air
     after a takeout. A seek back builds only the events since then. A build from

@@ -25,12 +25,17 @@
       <code>prepare</code> or <code>render</code> refuses is left out off air;
       on air the graphic goes off air at that update, with the old data
       rendered, as in real time (see <a href="#/hooks/refusals">Refusing</a>). A
-      <code>prepare</code> refusal is found when the schedule is set and has its
-      line; a <code>render</code> refusal, on a graphic the engine draws, has
-      none and is found when planning reaches the update: at the first frame on
-      GSAP and Web Animations, at the first frame that reaches it on tempo,
-      which plans as it goes. A graphic with its own <code>seek</code> gets no
-      <code>render</code> check (see
+      refusal by <code>prepare</code> of the data an update gives is found when
+      the schedule is set and has its line. The rest have none and are found
+      when planning first reaches the update, on a graphic the engine draws: a
+      <code>render</code> refusal, and a <code>prepare</code> refusal of data
+      that appears only after a refused update. GSAP and Web Animations plan the
+      whole schedule at the first frame; tempo plans ahead of each frame, often
+      well before an update's time (see
+      <a href="#/hooks/calls"><code>goToTime</code></a
+      >). A schedule set after a <code>goToTime</code> plans at least as far as
+      that frame before it answers. A graphic with its own
+      <code>seek</code> gets no <code>render</code> check (see
       <a href="#/non-real-time/by-hand">Frames by hand</a>). It rejects when the
       schedule can't be set.
     </li>
