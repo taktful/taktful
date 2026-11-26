@@ -3,6 +3,7 @@ import {
   mountDemo,
   mountFile,
   mountImage,
+  mountRegion,
   mountSource,
   type Mounted,
 } from './harness.ts';
@@ -205,6 +206,9 @@ function show(slug: string): Promise<unknown> {
   }
   for (const host of content.querySelectorAll<HTMLElement>('[data-file]')) {
     loads.push(mountFile(host, host.dataset.file!));
+  }
+  for (const host of content.querySelectorAll<HTMLElement>('[data-region]')) {
+    loads.push(mountRegion(host, host.dataset.region!));
   }
   for (const img of content.querySelectorAll<HTMLImageElement>(
     'img[data-image]'

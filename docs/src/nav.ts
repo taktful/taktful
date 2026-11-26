@@ -64,6 +64,16 @@ export const NAV: NavPart[] = [
             title: 'Setup and hooks',
             imports: ['@taktful/html', 'taktful', 'taktful/schema'],
           },
+          {
+            slug: 'loading',
+            title: 'Data, fonts and images',
+            imports: ['taktful'],
+          },
+          {
+            slug: 'non-real-time',
+            title: 'Non-real time',
+            imports: ['taktful'],
+          },
         ],
       },
       {

@@ -1,0 +1,153 @@
+<h1>Data, fonts and images</h1>
+<p class="lede">
+  A graphic loads what it needs before it goes on air: fonts once, in
+  <code>build</code>, and what the data names, such as a logo, in
+  <code>prepare</code>. Neither may keep a graphic off air for long.
+</p>
+
+<section id="build-prepare">
+  <h2><code>build</code> and <code>prepare</code></h2>
+  <p>
+    <code>build(signal)</code> runs once, in <code>load()</code>, before the
+    first render. <code>prepare(data, signal)</code> runs before data is shown:
+    in <code>load()</code>, for an update, and for a play or custom action whose
+    data waits to be prepared. What it returns goes to
+    <code>render(data, prepared)</code>, typed. The controller awaits both.
+  </p>
+  <p>
+    The news lower third loads Inter in <code>build</code>, and its logo in
+    <code>prepare</code>:
+  </p>
+  <div data-region="examples/news/src/lower-third/graphic.ts#prepare"></div>
+  <p>Their signals abort when:</p>
+  <ul>
+    <li>
+      <code>build</code>'s: the graphic is disposed, or
+      <code>load()</code> fails after <code>setup()</code> ran. It lives as long
+      as the graphic, so pass it to listeners, fetches and timers that should
+      end with it.
+    </li>
+    <li>
+      <code>prepare</code>'s: a newer action comes, its action fails, or the
+      graphic is disposed. In <code>load()</code> it is <code>build</code>'s.
+      Once it aborts, the prepare is not waited for, and its result is not used.
+    </li>
+  </ul>
+</section>
+
+<section id="fonts">
+  <h2>Fonts</h2>
+  <p>
+    Browsers ignore <code>@font-face</code> inside a shadow root, so a graphic
+    registers its fonts on the document with <code>loadFont()</code>, under a
+    family name of its own, and its CSS names that family.
+  </p>
+  <div data-file="examples/news/src/shared/font.ts"></div>
+  <ul>
+    <li>
+      <code>loadFont()</code> never rejects. A font that fails or is slow waits
+      2 s, then the text falls back to the next family in the CSS until the font
+      arrives.
+    </li>
+    <li>
+      Import the font file with <code>?url</code>: the build emits it into the
+      folder's <code>assets/</code>, and the module loads it from there.
+    </li>
+  </ul>
+</section>
+
+<section id="images">
+  <h2>Images</h2>
+  <p>
+    <code>preloadImage(url, { signal, budget })</code> loads and decodes one
+    image, so a take never shows half of it. It never rejects: it waits 3 s,
+    then resolves <code>false</code>, and <code>render</code> can leave the
+    image out.
+  </p>
+  <ul>
+    <li>
+      A path in the data, such as a GDD <code>imagePath</code>, goes through
+      <code>graphic.assetUrl(path)</code>: a relative path resolves against the
+      graphic's folder, which needs <code>url: import.meta.url</code> next to
+      <code>setup</code>. Put such files in <code>public/</code>: the build
+      copies it next to the modules, and the dev server serves it under each
+      graphic's folder.
+    </li>
+    <li>
+      Reference the graphic's own assets from its code, with
+      <code>?url</code> imports, not with <code>url()</code> in its CSS.
+    </li>
+  </ul>
+</section>
+
+<section id="budget">
+  <h2>The load budget</h2>
+  <p>
+    The waits add up: a font in <code>build</code> and then a logo in
+    <code>prepare</code> can hold <code>load()</code> for 5 s, and OGraf DevTool
+    gives <code>load()</code> 3 s. Give each load
+    <code>graphic.loadBudget</code> as its <code>budget</code>, as the lower
+    third does, to bound them all.
+  </p>
+  <ul>
+    <li>
+      The controller starts the budget when <code>load()</code> starts, and ends
+      it when <code>load()</code> answers, however it ends.
+    </li>
+    <li>
+      While it runs, each load waits only until the budget is spent: loads that
+      finish in time count, and the rest are given up with a warning. A load's
+      own <code>timeoutMs</code> still applies when it is shorter.
+    </li>
+    <li>
+      It is 2500 ms by default. Set <code>loadBudgetMs</code> next to
+      <code>setup</code> to change it, <code>Infinity</code> for none.
+    </li>
+    <li>
+      Once it has ended, the loads of an update's <code>prepare</code> wait
+      their own timeouts again.
+    </li>
+  </ul>
+  <p>
+    Code outside a graphic makes its own with <code>loadBudget(ms)</code>, and
+    calls <code>end()</code> when its loads are over:
+  </p>
+  <div data-file="docs/snippets/loading/budget.ts"></div>
+</section>
+
+<section id="prepare-nrt">
+  <h2><code>prepare</code> in non-real time</h2>
+  <p>
+    In non-real time, <code>prepare</code> runs off air when the schedule is
+    set, once for each data value the schedule's updates give. So:
+  </p>
+  <ul>
+    <li>Its result must depend only on the data.</li>
+    <li>
+      The values' prepares run together, each called in the schedule's order.
+      Take the data from the <code>data</code> argument:
+      <code>graphic.data</code> may be another value's after an
+      <code>await</code>, and such a read warns once in the console.
+    </li>
+    <li>
+      A later <code>setActionsSchedule()</code> keeps what an earlier one
+      prepared for the values it shows again, and prepares only the new ones. A
+      prepare that failed is tried again.
+    </li>
+    <li>
+      When a prepare fails, the schedule fails, with the first failure in the
+      schedule's order.
+    </li>
+  </ul>
+</section>
+
+<section id="superseded">
+  <h2>When an update is superseded</h2>
+  <p>
+    When a newer action supersedes an update while it prepares, the update's
+    data is rendered without what <code>prepare</code> makes. So is the old data
+    shown again after a refusal partway, or a failure. The next play that goes
+    on air, custom action, or update with the same data prepares it and renders
+    it again. A stop, or a play to the end, doesn't wait for that.
+  </p>
+</section>

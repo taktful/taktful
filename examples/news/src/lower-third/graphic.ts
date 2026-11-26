@@ -58,6 +58,7 @@ export default tempoElement(descriptor, {
     const text = [refs.name, refs.title];
 
     return {
+      // docs:start prepare
       build: async () => void (await loadInter(graphic.loadBudget)),
 
       // Decode the logo before it is shown; true when it is ready.
@@ -81,6 +82,7 @@ export default tempoElement(descriptor, {
           refs.logo.setAttribute('src', logo);
         }
       },
+      // docs:end prepare
 
       // A take refuses by throwing an UnsupportedError: the play gets a 400
       // and nothing changes. In a non-real-time schedule, the play is left

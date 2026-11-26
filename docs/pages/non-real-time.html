@@ -1,0 +1,108 @@
+<h1>Non-real time</h1>
+<p class="lede">
+  A renderer that exports video doesn't play a graphic on a clock. It hands the
+  graphic every action with its time, then asks for the frames, in any order.
+  This page is what holds for every engine.
+</p>
+
+<section id="what">
+  <h2>What a host asks</h2>
+  <p>
+    The host loads the graphic with <code>renderType: 'non-realtime'</code>,
+    which needs <code>supportsNonRealTime: true</code> in the manifest. Then:
+  </p>
+  <ul>
+    <li>
+      <code>setActionsSchedule({ schedule })</code>: every action, each with its
+      <code>timestamp</code> in ms. It resolves to <code>undefined</code>, or to
+      <code>{ v_problems }</code> naming what it left out: a custom action it
+      refuses (an id it doesn't declare, a payload its schema refuses), an
+      update whose <code>prepare</code> refuses, an entry of an unknown type or
+      without a time. Problems with an update's data that
+      <code>updateAction()</code> would report go there too. A take, step or
+      takeout that a hook refuses is left out as well, as real time would refuse
+      it. It rejects when the schedule can't be set.
+    </li>
+    <li>
+      <code>goToTime({ timestamp })</code>: draw the frame at that time. A frame
+      depends only on the schedule and the time, not on the frames drawn before
+      it.
+    </li>
+  </ul>
+  <p>
+    The actions in real time (play, stop, update, custom) answer 409 on a
+    graphic loaded for non-real time, and these two answer 409 on one loaded for
+    real time.
+  </p>
+</section>
+
+<section id="scrub">
+  <h2>A schedule, scrubbed</h2>
+  <p>
+    The starter's text box, with a schedule that has an action it refuses: the
+    text box declares no custom action, so the one at 1000 ms is left out, and
+    the log shows why. The scrubber calls <code>goToTime()</code>.
+  </p>
+  <div data-demo="text-box-refused-nrt"></div>
+</section>
+
+<section id="how">
+  <h2>How each engine draws a frame</h2>
+  <ul>
+    <li>
+      tempo builds the frame from the latest export checkpoint before it, and
+      draws what real time would have shown, animations cut short by the next
+      action included.
+    </li>
+    <li>
+      GSAP and Web Animations replay the hooks as real time would have played
+      them: each hook is called after its own data is rendered, from the state
+      the animations before it leave, and one action plays at a time.
+    </li>
+    <li>
+      A graphic without an animation library draws its frames itself, with
+      <code>graphic.stateAt()</code> and a <code>seek()</code> hook (<a
+        href="#/non-real-time/by-hand"
+        >Frames by hand</a
+      >).
+    </li>
+  </ul>
+  <p>
+    Hooks run more than once in non-real time: <code>update</code>,
+    <code>stepCount</code> and <code>hold</code> are asked again as the schedule
+    is planned. Let them decide from the data and the state, and build
+    animations inside the hooks that return them.
+  </p>
+</section>
+
+<section id="checking">
+  <h2>Checking it</h2>
+  <p>
+    <code>ografLiveEqualsExport()</code> from <code>taktful/testing</code> plays
+    a list of actions live, on a clock the test moves, then draws the same
+    schedule in non-real time and compares every frame. It works for every
+    engine. The starter's <code>live-equals-export.spec.ts</code> is one (<a
+      href="#/first-graphic/tests"
+      >Its tests</a
+    >).
+  </p>
+</section>
+
+<section id="by-hand">
+  <h2>Frames by hand</h2>
+  <p>
+    A graphic without tempo, GSAP or Web Animations gives a
+    <code>seek(ms)</code> hook, which the controller calls for each frame.
+    <code>graphic.stateAt(ms, lengths)</code> says what the schedule shows at
+    that time: on air or not, the phase and its progress, the data, and the
+    update in progress. <code>lengths</code> gives a length per kind of
+    animation (<code>take</code>, <code>takeout</code>, <code>step</code>,
+    <code>custom</code>, <code>updateOut</code>, <code>updateIn</code>), or a
+    function of the segment for one that varies.
+  </p>
+  <p>
+    Such a graphic gets data prepared only as the schedule's entries give it:
+    data that appears only after a refused update is shown without what
+    <code>prepare</code> makes.
+  </p>
+</section>

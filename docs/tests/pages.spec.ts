@@ -152,6 +152,18 @@ const GRAPHIC_AT: Record<string, GraphicChecks> = {
   'first-graphic/starter-text-box-nrt': {
     after: motion('.box', 'opacity', [350, 550], [0, 1]),
   },
+  // The same take, in a schedule with a refused action.
+  'non-real-time/text-box-refused-nrt': {
+    async after(demo, page) {
+      await expect(
+        demo.locator('.log li[data-action="setActionsSchedule"]')
+      ).toHaveAttribute(
+        'data-problems',
+        JSON.stringify(['At 1000 ms: No custom action "highlight"; left out'])
+      );
+      await motion('.box', 'opacity', [350, 550], [0, 1])!(demo, page);
+    },
+  },
 };
 // Checked on the first frame of a scrubbed demo.
 const AT_START: Record<string, (stage: Locator) => Promise<void>> = {};
@@ -313,9 +325,13 @@ for (const { slug } of pages) {
     }
     // Files shown whole, and images, found and mounted.
     await expect(
-      page.locator('[data-file]:not(:has(pre, .demo-error))')
+      page.locator(
+        ':is([data-file], [data-region]):not(:has(pre, .demo-error))'
+      )
     ).toHaveCount(0);
-    await expect(page.locator('[data-file] .demo-error')).toHaveCount(0);
+    await expect(
+      page.locator(':is([data-file], [data-region]) .demo-error')
+    ).toHaveCount(0);
     for (const img of await page.locator('img[data-image]').all())
       await expect
         .poll(() => img.evaluate((i: HTMLImageElement) => i.naturalWidth))
@@ -789,6 +805,24 @@ test('every file a page names exists', () => {
       if (!exists(value)) bad.push(`${slug}: file ${value}`);
     for (const { value } of hosts(html, 'image'))
       if (!exists(value)) bad.push(`${slug}: image ${value}`);
+    // A region's markers are there once each, in order.
+    for (const { value } of hosts(html, 'region')) {
+      const [path, name] = value.split('#') as [string, string];
+      if (!exists(path)) {
+        bad.push(`${slug}: region ${value}, no file`);
+        continue;
+      }
+      const lines = repoFile(path)
+        .split('\n')
+        .map((l) => l.trim());
+      const at = (m: string) =>
+        lines.flatMap((l, i) => (l === `// docs:${m} ${name}` ? [i] : []));
+      const [start, end] = [at('start'), at('end')];
+      if (start.length !== 1 || end.length !== 1 || start[0]! > end[0]!)
+        bad.push(
+          `${slug}: region ${value}, markers at ${start} and ${end}, not once each in order`
+        );
+    }
   }
   expect(bad).toEqual([]);
 });

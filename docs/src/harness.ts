@@ -181,6 +181,45 @@ export async function mountFile(host: HTMLElement, path: string) {
   }
 }
 
+/** Strips the indent every non-empty line shares. */
+function dedent(src: string): string {
+  const lines = src.split('\n');
+  const indent = Math.min(
+    ...lines.filter((l) => l.trim()).map((l) => l.match(/^ */)![0].length)
+  );
+  return lines.map((l) => l.slice(indent)).join('\n');
+}
+
+/**
+ * Shows a named region of a file, `path#name`: the lines between
+ * `// docs:start name` and `// docs:end name`, without the markers, under
+ * the file's path. For a page that explains part of a long file.
+ */
+export async function mountRegion(host: HTMLElement, region: string) {
+  const [path = '', name = ''] = region.split('#');
+  const load = files[globKey(path)];
+  host.classList.add('file');
+  try {
+    if (!load) throw new Error(`no file ${path}`);
+    const lines = (await load()).split('\n');
+    const at = (marker: string) =>
+      lines.findIndex((l) => l.trim() === `// docs:${marker} ${name}`);
+    const start = at('start');
+    const end = at('end');
+    if (start < 0 || end < start)
+      throw new Error(`no region ${name} in ${path}`);
+    const src = dedent(lines.slice(start + 1, end).join('\n'));
+    const pre = el('pre', 'code');
+    const code = el('code');
+    code.innerHTML = highlight(src);
+    pre.append(code);
+    host.append(el('div', 'file-name', `${path}, ${name}`), pre);
+  } catch (e) {
+    host.dataset.state = 'error';
+    host.append(el('div', 'demo-error', String((e as Error)?.message ?? e)));
+  }
+}
+
 /** Points an `<img data-image>` at the file's URL. */
 export async function mountImage(img: HTMLImageElement, path: string) {
   const load = images[globKey(path)];
