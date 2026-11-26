@@ -1,0 +1,108 @@
+<h1>Writing an adapter</h1>
+<p class="lede">
+  An adapter teaches the controller to play another animation library: how to
+  play an animation in real time, and how to draw a non-real-time frame. The
+  GSAP and Web Animations adapters are two; this page builds a toy one.
+</p>
+
+<section id="animator">
+  <h2>An animator</h2>
+  <p>
+    The controller takes an animator factory in its options. It calls the
+    factory with an <code>AnimatorHost</code>: the graphic's stage, its hooks
+    once <code>load()</code> ran them, its render type, and for non-real time
+    the frame state. The factory returns an <code>Animator</code>:
+  </p>
+  <ul>
+    <li>
+      <code>toHandle(animation)</code>: an <code>AnimationHandle</code> for an
+      animation a hook built, with <code>finished</code>,
+      <code>finish()</code> and <code>cancel()</code>, which the action queue
+      waits for, finishes and cancels.
+    </li>
+    <li>
+      <code>hookKeys</code>: hooks the adapter adds, such as GSAP's
+      <code>rest</code>. A key outside them and core's fails the load.
+    </li>
+    <li>
+      <code>reset</code> and <code>clear</code>: the rest state when the hooks
+      have no <code>reset()</code>, and what to let go of before it.
+    </li>
+    <li>
+      <code>seek</code> and <code>teardown</code>: non-real-time frames when the
+      hooks have no <code>seek()</code>.
+    </li>
+  </ul>
+  <div data-file="docs/snippets/adapters/drawn.ts"></div>
+</section>
+
+<section id="replay">
+  <h2>Non-real time by replay</h2>
+  <p>
+    <code>replay(graphic, parts)</code> from
+    <code>@taktful/core/animator</code> gives <code>seek()</code> and
+    <code>teardown()</code>: for each frame it replays the schedule as real time
+    would have played it, each hook called after its own data is rendered.
+    <code>ReplayParts</code> says how to draw one part, the animation one hook
+    returned:
+  </p>
+  <ul>
+    <li><code>build(returned)</code>: the part, made right after the hook;</li>
+    <li><code>length(part)</code>: how long it plays, in ms;</li>
+    <li>
+      <code>place(part, elapsed)</code>: drawn as it is <code>elapsed</code> ms
+      in;
+    </li>
+    <li>
+      <code>toEnd(part)</code>: drawn at its end, as a newer action leaves it;
+    </li>
+    <li>
+      <code>revert(part)</code>: undo what it drew, newest first, so the next
+      frame can start over.
+    </li>
+  </ul>
+  <p>A graphic on the toy adapter:</p>
+  <div data-file="docs/snippets/adapters/graphic.ts"></div>
+</section>
+
+<section id="lazy">
+  <h2>Loading code for one render type</h2>
+  <p>
+    <code>beforeSetup()</code> runs in <code>load()</code> once the render type
+    is known, before <code>setup()</code>: it returns a promise the load waits
+    for, or <code>undefined</code> to go on at once. tempo imports its export
+    walk there, on a non-real-time load only, so a real-time graphic never
+    fetches it. A rejection fails the load before <code>setup()</code>, and the
+    element may be loaded again.
+  </p>
+  <p>
+    Keep such a module out of the real-time chunks: import it only with
+    <code>import()</code>, and with <code>import type</code> elsewhere. Under
+    <code>verbatimModuleSyntax</code>, <code>import { type X }</code> stays a
+    static import.
+  </p>
+</section>
+
+<section id="planning">
+  <h2>Planning</h2>
+  <p>
+    <code>@taktful/core/animator</code> also exports the planner's types,
+    <code>Planner</code>, <code>FrameState</code> and <code>Refused</code>, and
+    <code>@taktful/core/plan</code> its values, <code>planSchedule</code> and
+    <code>statesFrom</code>. The tempo adapter walks the schedule with them.
+    They are tempo's own for now, and may change before a release.
+  </p>
+</section>
+
+<section id="element">
+  <h2>An element function</h2>
+  <p>
+    The controller takes the animator as its <code>animator</code> option.
+    <code>elementOf(descriptor, create)</code> makes the element class from a
+    function that makes the controller, as <code>drawnElement()</code> does
+    above. Type the options with <code>SetupOptions</code>, and the hooks with
+    <code>GraphicHooks</code> and the adapter's own keys, as
+    <code>tempoElement()</code>, <code>gsapElement()</code> and
+    <code>waapiElement()</code> do.
+  </p>
+</section>

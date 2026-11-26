@@ -159,6 +159,30 @@ export const NAV: NavPart[] = [
         ],
       },
       {
+        group: 'Going further',
+        pages: [
+          {
+            slug: 'own-element',
+            title: 'An element of your own',
+            imports: [
+              '@taktful/waapi-adapter',
+              'lit',
+              'taktful',
+              'taktful/plan',
+            ],
+          },
+          {
+            slug: 'adapters',
+            title: 'Writing an adapter',
+            imports: [
+              '@taktful/core',
+              '@taktful/core/animator',
+              '@taktful/schema',
+            ],
+          },
+        ],
+      },
+      {
         group: 'Reference',
         pages: [
           { slug: 'packages', title: 'Packages and entries', imports: null },

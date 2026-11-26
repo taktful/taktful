@@ -268,6 +268,10 @@ for (const { slug } of pages) {
       // Chromium's own message when requestAdapter() gives null, as it does
       // here with no WebGPU flags: the WGSL demo then shows its fallback.
       if (wgsl && m.text() === 'No available adapters.') return;
+      // Lit's development build, which the dev server resolves, says so;
+      // the built site takes its production build (built.spec.ts).
+      if (slug === 'own-element' && m.text().startsWith('Lit is in dev mode'))
+        return;
       if (m.type() === 'error' || m.type() === 'warning') errors.push(m.text());
     });
     await page.goto(`/#/${slug}`);
@@ -655,6 +659,8 @@ test('leaving a page disconnects its demos’ resize observers', async ({
     'first-graphic',
     'tweens',
     'tempo-graphics',
+    'tweens',
+    'own-element',
     'tweens',
     'easing',
     'tweens',

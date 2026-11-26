@@ -1,0 +1,119 @@
+<h1>An element of your own</h1>
+<p class="lede">
+  <code>tempoElement()</code> and the other element functions write a plain
+  <code>HTMLElement</code> whose OGraf methods hand over to a controller. When
+  the element should be yours, write the class. The own-element examples make
+  the starter's text box three ways.
+</p>
+
+<section id="why">
+  <h2>When to write the class</h2>
+  <ul>
+    <li>The element extends another class, such as <code>LitElement</code>.</li>
+    <li>It has methods or properties of its own, for a page that hosts it.</li>
+    <li>A method does more than hand over to the controller.</li>
+  </ul>
+  <p>
+    Otherwise the element functions are less code, and the class is the same.
+  </p>
+</section>
+
+<section id="controller">
+  <h2>Owning the controller</h2>
+  <p>
+    <code>createTempoGraphic(host, descriptor, options)</code> makes the
+    controller an element function would, for the element given;
+    <code>createGsapGraphic()</code>, <code>createWaapiGraphic()</code> and
+    <code>createGraphic()</code> do the same for the other engines. The options
+    are those of the element function: <code>styles</code>, <code>url</code>,
+    <code>setup</code>, and <code>root</code> to render into a root the element
+    already owns instead of a new shadow root.
+  </p>
+  <p>
+    <code>OgrafGraphic&lt;typeof descriptor&gt;</code> is the spec's web
+    component interface, typed from the descriptor: the data's type, and
+    <code>goToTime</code> and <code>setActionsSchedule</code> required when the
+    descriptor supports non-real time.
+  </p>
+</section>
+
+<section id="forward">
+  <h2>Handing the methods over</h2>
+  <p>
+    <code>forwardOgrafMethods(Class, descriptor, controllerOf)</code> writes the
+    methods that only hand over, so the class keeps what is its own. Each gives
+    its params to the controller <code>controllerOf(element)</code> returns.
+    <code>goToTime</code> and <code>setActionsSchedule</code> come only when the
+    descriptor supports non-real time, and a method the class writes itself is
+    kept.
+  </p>
+  <div data-file="examples/own-element/src/text-box-class/graphic.ts"></div>
+  <ul>
+    <li>Call it from a static block, where the private field can be read.</li>
+    <li>
+      Declare the methods with an interface of the class's name. It stands in
+      for <code>implements</code>: TypeScript merges it into the class, and only
+      declarations local to the module merge, so the class is exported on its
+      own line.
+    </li>
+    <li>
+      The setup is a <code>tempoSetup()</code> of its own (<a
+        href="#/sharing/setups"
+        >A setup on its own</a
+      >).
+    </li>
+  </ul>
+  <div data-demo="own-element-class" data-code="none"></div>
+</section>
+
+<section id="lit">
+  <h2>A LitElement</h2>
+  <p>
+    Lit draws the box in its own <code>render()</code>, into the controller's
+    stage, which <code>createRenderRoot()</code> returns, so the box is laid out
+    at the graphic's resolution and scaled with it. The controller runs the
+    protocol, and the hooks animate with Web Animations (<code
+      >createWaapiGraphic()</code
+    >
+    from <code>@taktful/waapi-adapter</code>). Lit owns the box's
+    <code>style</code> attribute, so the rest state is in the CSS, not in
+    <code>rest()</code>. A new colour changes in place. It is real time only.
+  </p>
+  <div data-file="examples/own-element/src/text-box-lit/graphic.ts"></div>
+  <div data-demo="own-element-lit" data-code="none"></div>
+  <p>
+    Under the dev server, Lit's development build logs "Lit is in dev mode"; the
+    build takes its production build.
+  </p>
+</section>
+
+<section id="by-hand">
+  <h2>The protocol by hand</h2>
+  <p>
+    <code>text-box-by-hand</code> writes the whole protocol from core's toolkit,
+    with no controller: <code>attachStage</code>, <code>GraphicData</code>,
+    <code>ActionQueue</code>, <code>resolveTargetStep</code>, <code>ok</code>,
+    <code>played</code> and <code>failure</code>, <code>tempoHandle()</code> for
+    the queue, and tempo's own player and program, all from
+    <code>taktful</code>. It is a reference for what the controller does, not a
+    starting point.
+  </p>
+  <p>
+    Its <code>load()</code> imports the planner from
+    <code>taktful/plan</code> with <code>import()</code>, on a non-real-time
+    load only, so real time never loads it:
+  </p>
+  <div
+    data-region="examples/own-element/src/text-box-by-hand/graphic.ts#load"
+  ></div>
+  <p>
+    <code>goToTime()</code> plans the schedule with <code>planSchedule()</code>,
+    then places each animation that has started on a manual program and writes
+    the frame:
+  </p>
+  <div
+    data-region="examples/own-element/src/text-box-by-hand/graphic.ts#goToTime"
+  ></div>
+  <div data-file="examples/own-element/src/text-box-by-hand/graphic.ts"></div>
+  <div data-demo="own-element-by-hand" data-code="none"></div>
+</section>

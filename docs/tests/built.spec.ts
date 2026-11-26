@@ -68,3 +68,19 @@ test('hooks: the scoreboard loads its font from the built assets', async ({
     )
   ).toBe(true);
 });
+
+test("own element: its three graphics answer, on Lit's production build", async ({
+  page,
+}) => {
+  await page.goto('/#/own-element');
+  for (const name of [
+    'own-element-class',
+    'own-element-lit',
+    'own-element-by-hand',
+  ]) {
+    const demo = page.locator(`[data-demo="${name}"]`);
+    await demo.scrollIntoViewIfNeeded();
+    await checkLiveGraphic(demo, page, name);
+  }
+  // The console fixture fails the test on "Lit is in dev mode", a warning.
+});

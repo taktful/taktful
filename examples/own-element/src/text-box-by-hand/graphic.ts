@@ -146,6 +146,7 @@ export default class TextBox
 
   // ------------------------------------------------------------ protocol
 
+  // docs:start load
   load(params: LoadParams<Partial<Data>>): Promise<ReturnPayload> {
     if (this.#state !== 'new') {
       return Promise.resolve({ statusCode: 409, statusMessage: 'Not new' });
@@ -208,6 +209,7 @@ export default class TextBox
     this.#state = 'loaded';
     return ok(merged.problems);
   }
+  // docs:end load
 
   /** A second call resolves with the first, once everything is torn down. */
   dispose(): Promise<ReturnPayload> {
@@ -365,6 +367,7 @@ export default class TextBox
     return undefined;
   }
 
+  // docs:start goToTime
   async goToTime(params?: GoToTimeParams): Promise<ReturnPayload> {
     if (this.#state !== 'loaded') {
       return { statusCode: 409, statusMessage: 'Not loaded' };
@@ -432,4 +435,5 @@ export default class TextBox
     program.write(ms);
     this.#render(plan.dataAt(ms));
   }
+  // docs:end goToTime
 }
