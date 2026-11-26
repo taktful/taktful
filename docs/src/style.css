@@ -568,3 +568,42 @@ pre.code code {
   overflow: hidden;
   background: #4a5568;
 }
+
+/* A file shown whole: its path above it, or folded behind it when long. */
+.file {
+  margin: 14px 0;
+}
+.file pre.code {
+  margin: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.file .file-name,
+.file .fold > summary {
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  background: var(--panel);
+  color: var(--dim);
+  font: 12px var(--mono);
+}
+.file .fold > summary {
+  cursor: pointer;
+  border-bottom: 1px solid var(--line);
+  border-radius: 6px;
+}
+.file .fold[open] > summary {
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+}
+.file .fold > summary:hover {
+  color: var(--accent);
+}
+#content img[data-image] {
+  display: block;
+  max-width: 100%;
+  margin: 14px 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}

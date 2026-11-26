@@ -1,0 +1,662 @@
+<h1>Examples</h1>
+<p class="lede">
+  The repository's <code>examples/</code> folder has six sets of graphics. Each
+  set is one Vite project that builds one OGraf folder: a show's graphics with
+  one design, the way a renderer loads them and a team ships them.
+</p>
+
+<section id="sets">
+  <h2>The example sets</h2>
+  <p>
+    Nothing in one set reaches into another, so any of them can be copied to
+    start a project. Run one with
+    <code>pnpm --filter example-&lt;set&gt; dev</code>
+    from the repository's root: the dev server shows a harness for the set's
+    graphics.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Set</th>
+        <th>What it is</th>
+        <th>Graphics</th>
+        <th>Dev server port</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/starter"
+            ><code>starter</code></a
+          >
+        </td>
+        <td>The project to copy: one text box</td>
+        <td>text-box</td>
+        <td>4410</td>
+      </tr>
+      <tr>
+        <td>
+          <a href="https://github.com/taktful/taktful/tree/main/examples/news"
+            ><code>news</code></a
+          >
+        </td>
+        <td>A news channel's set</td>
+        <td>lower-third, lower-third-glsl, ticker, logo</td>
+        <td>4420</td>
+      </tr>
+      <tr>
+        <td>
+          <a href="https://github.com/taktful/taktful/tree/main/examples/sports"
+            ><code>sports</code></a
+          >
+        </td>
+        <td>A match</td>
+        <td>scoreboard, countdown, goal</td>
+        <td>4430</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/audience"
+            ><code>audience</code></a
+          >
+        </td>
+        <td>Viewers taking part</td>
+        <td>chat-message, poll-tag, poll-result, quiz</td>
+        <td>4440</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/own-element"
+            ><code>own-element</code></a
+          >
+        </td>
+        <td>The starter's text box in an element of your own</td>
+        <td>text-box-class, text-box-lit, text-box-by-hand</td>
+        <td>4450</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/song-contest"
+            ><code>song-contest</code></a
+          >
+        </td>
+        <td>An international song contest's final</td>
+        <td>running-order, act, scoreboard, twelve-points, voting</td>
+        <td>4460</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    <code>pnpm --filter example-&lt;set&gt; test:e2e</code> builds a set and
+    tests it. Each set's <code>tests/</code> has a spec per graphic (own-element
+    has one for its three ways), and <code>live-equals-export.spec.ts</code>.
+    Most sets also have <code>thumbnails.spec.ts</code>, and some
+    <code>on-air.spec.ts</code>, for their graphics on air together. The tests
+    serve the built folder on the dev server's port plus one.
+    <code>TAKTFUL_PORT_OFFSET=100</code> moves the tests' ports, for a second
+    checkout.
+  </p>
+</section>
+
+<section id="want">
+  <h2>I want to…</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>…</th>
+        <th>Look at</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>start a graphic</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/starter/src/text-box"
+            ><code>starter/src/text-box</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>change text in place, without taking it out</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/lower-third"
+            ><code>news/src/lower-third</code></a
+          >, <code>textSwap()</code> in
+          <a
+            href="https://github.com/taktful/taktful/blob/main/examples/news/src/shared/text-swap.ts"
+            ><code>news/src/shared/text-swap.ts</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>show an image named in the data</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/lower-third"
+            ><code>news/src/lower-third</code></a
+          >,
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/logo"
+            ><code>news/src/logo</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>refuse an action (no take without a name)</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/lower-third"
+            ><code>news/src/lower-third</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>keep something moving while on air (a crawl, a clock)</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/ticker"
+            ><code>news/src/ticker</code></a
+          >,
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/sports/src/countdown"
+            ><code>sports/src/countdown</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>animate with tempo, live equal to export</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/starter/src/text-box"
+            ><code>starter/src/text-box</code></a
+          >,
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/lower-third"
+            ><code>news/src/lower-third</code></a
+          >,
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/sports/src/goal"
+            ><code>sports/src/goal</code></a
+          >,
+          <a
+            href="https://github.com/taktful/taktful/blob/main/examples/audience/src/shared/slab.ts"
+            ><code>audience/src/shared/slab.ts</code></a
+          >, any <code>tests/live-equals-export.spec.ts</code>
+        </td>
+      </tr>
+      <tr>
+        <td>draw with a shader (experimental)</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/lower-third-glsl"
+            ><code>news/src/lower-third-glsl</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>animate with Web Animations</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/logo"
+            ><code>news/src/logo</code></a
+          >,
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/own-element/src/text-box-lit"
+            ><code>own-element/src/text-box-lit</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>have steps</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/sports/src/scoreboard"
+            ><code>sports/src/scoreboard</code></a
+          >,
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/audience/src/quiz"
+            ><code>audience/src/quiz</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>a custom action with a payload and a result</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/sports/src/scoreboard"
+            ><code>sports/src/scoreboard</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>take itself out after a while</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/audience/src/poll-tag"
+            ><code>audience/src/poll-tag</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>share hooks between graphics</td>
+        <td>
+          <code>pollTag()</code> in
+          <a
+            href="https://github.com/taktful/taktful/blob/main/examples/audience/src/shared/poll.ts"
+            ><code>audience/src/shared/poll.ts</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>draw every state from the data, and animate between two</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/song-contest/src/scoreboard"
+            ><code>song-contest/src/scoreboard</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>reorder rows with an animation</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/song-contest/src/scoreboard"
+            ><code>song-contest/src/scoreboard</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>split text into letters</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/song-contest/src/voting"
+            ><code>song-contest/src/voting</code></a
+          >,
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/sports/src/goal"
+            ><code>sports/src/goal</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>load a font</td>
+        <td>
+          <code>font.ts</code> in
+          <a
+            href="https://github.com/taktful/taktful/blob/main/examples/news/src/shared/font.ts"
+            ><code>news/src/shared/font.ts</code></a
+          >
+          or
+          <a
+            href="https://github.com/taktful/taktful/blob/main/examples/audience/src/shared/font.ts"
+            ><code>audience/src/shared/font.ts</code></a
+          >,
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/sports/src/countdown"
+            ><code>sports/src/countdown</code></a
+          >
+          (before drawing text on a canvas)
+        </td>
+      </tr>
+      <tr>
+        <td>draw non-real-time frames myself</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/own-element/src/text-box-by-hand"
+            ><code>own-element/src/text-box-by-hand</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>use tempo without the controller</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/own-element/src/text-box-by-hand"
+            ><code>own-element/src/text-box-by-hand</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>use my own class, or Lit</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/own-element"
+            ><code>own-element</code></a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>ship thumbnails</td>
+        <td>a set's <code>tests/thumbnails.spec.ts</code></td>
+      </tr>
+      <tr>
+        <td>test a graphic (the OGraf conformance suite, screenshots)</td>
+        <td>
+          any <code>tests/&lt;graphic&gt;.spec.ts</code>,
+          <a
+            href="https://github.com/taktful/taktful/blob/main/examples/starter/tests/text-box.spec.ts"
+            ><code>starter/tests/text-box.spec.ts</code></a
+          >
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="features">
+  <h2>Which graphic shows what</h2>
+  <p>
+    Each graphic as <code>&lt;set&gt;/&lt;id&gt;</code>: two sets have a
+    <code>scoreboard</code>.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Graphic</th>
+        <th>Animation</th>
+        <th>Steps</th>
+        <th>Non-real time</th>
+        <th>Updates in place</th>
+        <th>Custom action</th>
+        <th>Also</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/starter/src/text-box"
+            ><code>starter/text-box</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td></td>
+        <td></td>
+        <td>the smallest setup</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/lower-third"
+            ><code>news/lower-third</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>text</td>
+        <td>no payload</td>
+        <td>an image from the data, a refusal, Inter</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/lower-third-glsl"
+            ><code>news/lower-third-glsl</code></a
+          >
+        </td>
+        <td>tempo, a GLSL shader</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>the glow</td>
+        <td></td>
+        <td>experimental; needs Chromium 136</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/ticker"
+            ><code>news/ticker</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>items</td>
+        <td></td>
+        <td>runs on after the play, Inter</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/news/src/logo"
+            ><code>news/logo</code></a
+          >
+        </td>
+        <td>Web Animations</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>opacity</td>
+        <td>no payload</td>
+        <td>an image from the data</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/sports/src/scoreboard"
+            ><code>sports/scoreboard</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>2</td>
+        <td>yes</td>
+        <td>scores</td>
+        <td>payload, result</td>
+        <td>Inter</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/sports/src/countdown"
+            ><code>sports/countdown</code></a
+          >
+        </td>
+        <td>tempo (canvas)</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>live</td>
+        <td></td>
+        <td>runs on after the play, Inter</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/sports/src/goal"
+            ><code>sports/goal</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>headline</td>
+        <td></td>
+        <td>staggered letters, Inter</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/audience/src/chat-message"
+            ><code>audience/chat-message</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td></td>
+        <td></td>
+        <td>Open Sans, a failing font</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/audience/src/poll-tag"
+            ><code>audience/poll-tag</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>0</td>
+        <td>yes</td>
+        <td></td>
+        <td></td>
+        <td>takes itself out, Open Sans</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/audience/src/poll-result"
+            ><code>audience/poll-result</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>bars</td>
+        <td></td>
+        <td>Open Sans</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/audience/src/quiz"
+            ><code>audience/quiz</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>3</td>
+        <td></td>
+        <td>shares</td>
+        <td></td>
+        <td>Open Sans</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/own-element/src/text-box-class"
+            ><code>own-element/text-box-class</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td></td>
+        <td></td>
+        <td>a class of your own around a shared setup</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/own-element/src/text-box-lit"
+            ><code>own-element/text-box-lit</code></a
+          >
+        </td>
+        <td>Web Animations</td>
+        <td>1</td>
+        <td></td>
+        <td>colour</td>
+        <td></td>
+        <td>a LitElement</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/own-element/src/text-box-by-hand"
+            ><code>own-element/text-box-by-hand</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td></td>
+        <td></td>
+        <td>the protocol without a controller, frames by hand</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/song-contest/src/running-order"
+            ><code>song-contest/running-order</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>entries</td>
+        <td></td>
+        <td>full screen, flags from the data, Outfit</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/song-contest/src/act"
+            ><code>song-contest/act</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>text</td>
+        <td></td>
+        <td>Outfit</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/song-contest/src/scoreboard"
+            ><code>song-contest/scoreboard</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>the reveal</td>
+        <td></td>
+        <td>rows that move, a refusal, Outfit</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/song-contest/src/twelve-points"
+            ><code>song-contest/twelve-points</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>text</td>
+        <td></td>
+        <td>a shine that lets go, Outfit</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/song-contest/src/voting"
+            ><code>song-contest/voting</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>letters</td>
+        <td></td>
+        <td>split in render, Outfit</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="copy">
+  <h2>Starting from one</h2>
+  <p>
+    Copy the set next to it in <code>examples/</code>, as
+    <a href="#/first-graphic/start">Your first graphic</a> describes for the
+    starter.
+  </p>
+</section>

@@ -1,5 +1,5 @@
 import { expect, test as base } from '@playwright/test';
-import { checkLiveGraphic } from './graphic.ts';
+import { checkLiveGraphic, checkScrubbedGraphic, motion } from './graphic.ts';
 
 // The built site, served by `vite preview`: what the dev server can't show,
 // such as assets and lazy chunks the build emits, and production builds of
@@ -27,4 +27,20 @@ test('overview: the starter graphic loads, autoplays and answers', async ({
   await page.goto('/#/overview');
   const demo = page.locator('[data-demo="starter-text-box"]');
   await checkLiveGraphic(demo, page, 'starter-text-box');
+});
+
+test("first graphic: the starter's files from the bundle, and its frames", async ({
+  page,
+}) => {
+  await page.goto('/#/first-graphic');
+  // data-file blocks read the example's source, built into the site.
+  await expect(
+    page.locator('[data-file="examples/starter/src/text-box/graphic.ts"] pre')
+  ).toContainText('export default tempoElement(descriptor, {');
+  // Scrubbing loads the lazy export chunks the build emitted.
+  const demo = page.locator('[data-demo="starter-text-box-nrt"]');
+  await demo.scrollIntoViewIfNeeded();
+  await checkScrubbedGraphic(demo, page, 'starter-text-box-nrt', {
+    after: motion('.box', 'opacity', [350, 550], [0, 1]),
+  });
 });

@@ -1,0 +1,188 @@
+<h1>Your first graphic</h1>
+<p class="lede">
+  The repository's starter is one graphic, a text box that slides in, and
+  everything a graphic needs around it. This page runs it, builds it, tests it,
+  and walks through its files.
+</p>
+
+<section id="start">
+  <h2>Starting a project</h2>
+  <p>
+    You need Node 24 and pnpm. The packages are not on npm yet, so a project
+    lives in the taktful repository, next to the examples:
+  </p>
+  <pre><code data-lang="sh">git clone https://github.com/taktful/taktful
+cd taktful
+pnpm install
+pnpm --filter example-starter exec playwright install chromium</code></pre>
+  <p>
+    The last line downloads the browser the tests run in. Then, from the
+    repository's root:
+  </p>
+  <pre><code data-lang="sh">pnpm --filter example-starter dev       # the dev server, http://localhost:4410
+pnpm --filter example-starter build     # examples/starter/dist, the folder a renderer opens
+pnpm --filter example-starter test:e2e  # builds, then runs the tests</code></pre>
+  <p>
+    One of the tests compares a screenshot of the graphic on air with
+    <code>tests/text-box.spec.ts-snapshots/text-box-chromium-linux.png</code>.
+    That picture was taken on Linux, with the system's <code>system-ui</code>
+    font. On macOS or Windows there is no picture for the platform, and on
+    another Linux the font may differ. Write your own first, then run the tests
+    to compare against it:
+  </p>
+  <pre><code data-lang="sh">pnpm --filter example-starter test:e2e --update-snapshots text-box
+pnpm --filter example-starter test:e2e</code></pre>
+  <p>
+    The <code>text-box</code> at the end runs only the screenshot's spec, so the
+    other specs don't rewrite the thumbnail at the same time.
+  </p>
+  <p>
+    A project of your own is a copy of <code>examples/starter</code> next to it
+    in <code>examples/</code>; its <code>tsconfig.json</code> extends the
+    repository's. In the copy, change <code>name</code> in
+    <code>package.json</code>, the dev server's port in
+    <code>vite.config.ts</code> and the test server's in
+    <code>playwright.config.ts</code>, then run <code>pnpm install</code>.
+  </p>
+</section>
+
+<section id="needs">
+  <h2>What a project depends on</h2>
+  <p>
+    <code>taktful</code> and <code>vite</code>, and
+    <code>@playwright/test</code> for the tests: the starter's
+    <code>package.json</code> lists these, and the line under this page's
+    heading says the same.
+  </p>
+  <div class="note">
+    Once the packages are on npm, these are the packages a new project installs,
+    and this page will show the command. Until then there is none: a package
+    named <code>taktful</code> is already on npm, and it is not this one.
+  </div>
+</section>
+
+<section id="layout">
+  <h2>Files</h2>
+  <p>
+    The plugin finds the graphics: every folder in <code>src/</code> with a
+    <code>manifest.ts</code> is one. The starter has one, <code>text-box</code>.
+  </p>
+  <div data-file="examples/starter/vite.config.ts"></div>
+  <p>
+    Next to the manifest: <code>graphic.ts</code>, the element;
+    <code>style.css</code>, the box as it is off air; and
+    <code>thumbnail.png</code>, the picture an operator sees for the graphic.
+    The build lists the thumbnail in the graphic's <code>.ograf.json</code>.
+  </p>
+  <img
+    data-image="examples/starter/src/text-box/thumbnail.png"
+    alt="The text box's thumbnail: the box on air over a grey backdrop"
+    width="480"
+    height="270"
+  />
+</section>
+
+<section id="manifest">
+  <h2>The manifest</h2>
+  <p>
+    <code>manifest.ts</code> describes the graphic once, for the code and for
+    the <code>.ograf.json</code> the build writes: its id, its data fields with
+    their defaults, how many steps it has, and how long each action takes.
+  </p>
+  <div data-file="examples/starter/src/text-box/manifest.ts"></div>
+  <p>
+    <code>Data</code> is the type of the graphic's data, from the schema. A
+    manifest imports <code>taktful/schema</code>, not <code>taktful</code>: the
+    dev server imports manifests in Node.
+  </p>
+</section>
+
+<section id="graphic">
+  <h2>The graphic</h2>
+  <p>
+    <code>graphic.ts</code> exports the element. <code>setup()</code> runs once
+    per load: it builds the DOM in <code>graphic.stage</code> and returns the
+    hooks. <code>render</code> puts the data in; <code>take</code> and
+    <code>takeout</code> return tempo timelines. Updates, the action queue,
+    <code>skipAnimation</code> and non-real time come from the library.
+  </p>
+  <div data-file="examples/starter/src/text-box/graphic.ts"></div>
+  <p>
+    The take has no start values: it animates from wherever the box is. Off air,
+    that is where the stylesheet puts it.
+  </p>
+</section>
+
+<section id="stylesheet">
+  <h2>The stylesheet</h2>
+  <p>
+    The stylesheet is the graphic off air: hidden, and where the take starts.
+    The graphic's DOM is in a shadow root, and <code>styles</code> puts the
+    stylesheet there.
+  </p>
+  <div data-file="examples/starter/src/text-box/style.css"></div>
+</section>
+
+<section id="run">
+  <h2>Run it</h2>
+  <p>
+    The dev server shows a harness for the graphics in the folder, and reloads
+    on every edit. It makes the checks the build makes, and shows problems in
+    the terminal and above the harness's controls. Below, the same graphic,
+    mounted the way a renderer mounts it:
+  </p>
+  <div data-demo="starter-text-box" data-code="none"></div>
+  <p>
+    The built folder, <code>examples/starter/dist</code>, is what a renderer
+    opens: <code>text-box.ograf.json</code>, <code>text-box.mjs</code>, and the
+    chunks and assets they share. To try it in
+    <a href="https://ograf-devtool.superfly.tv">OGraf DevTool</a>, build, then
+    open that folder from your disk.
+  </p>
+</section>
+
+<section id="export">
+  <h2>Frame by frame</h2>
+  <p>
+    A renderer that exports video loads the graphic for non-real time. It hands
+    the graphic every action with its time, then asks for each frame with
+    <code>goToTime()</code>. The graphic draws the frame for that time, whatever
+    it drew before. Move the scrubber:
+  </p>
+  <div data-demo="starter-text-box-nrt"></div>
+  <p>
+    The text box needs no code for this: the same <code>take</code> and
+    <code>takeout</code> give every frame.
+  </p>
+</section>
+
+<section id="tests">
+  <h2>Its tests</h2>
+  <p>
+    The tests serve the built folder with <code>vite preview</code>, on the port
+    in <code>playwright.config.ts</code>, and load each graphic as OGraf DevTool
+    does.
+  </p>
+  <div data-file="examples/starter/playwright.config.ts"></div>
+  <p>
+    <code>text-box.spec.ts</code> runs the OGraf conformance suite on the
+    graphic, and compares a screenshot of it on air.
+  </p>
+  <div data-file="examples/starter/tests/text-box.spec.ts"></div>
+  <p>
+    <code>live-equals-export.spec.ts</code> plays a list of actions live, on a
+    clock the test moves, then draws the same schedule in non-real time, and
+    compares every frame.
+  </p>
+  <div data-file="examples/starter/tests/live-equals-export.spec.ts"></div>
+  <p>
+    <code>thumbnails.spec.ts</code> writes <code>thumbnail.png</code> when it is
+    missing, and checks that the built manifest lists it.
+  </p>
+  <div data-file="examples/starter/tests/thumbnails.spec.ts"></div>
+  <p>
+    <code>bundle.spec.ts</code> checks what a load fetches: real time doesn't
+    load the code that draws frames for export.
+  </p>
+  <div data-file="examples/starter/tests/bundle.spec.ts"></div>
+</section>

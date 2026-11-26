@@ -118,6 +118,80 @@ export async function mountSource(host: HTMLElement, name: string) {
   host.append(pre);
 }
 
+// Files a page shows whole with data-file: the docs' snippets, and the
+// example files the pages name. Fixed globs, so the site doesn't take every
+// file of every example. Paths in pages are from the repository's root.
+const files = {
+  ...import.meta.glob<string>('../snippets/**/*', {
+    query: '?raw',
+    import: 'default',
+  }),
+  ...import.meta.glob<string>(
+    [
+      '../../examples/*/src/**/*.{ts,css}',
+      '../../examples/*/{vite,playwright,playwright.soak}.config.ts',
+      '../../examples/*/{tests,soak}/*.spec.ts',
+    ],
+    { query: '?raw', import: 'default' }
+  ),
+};
+const images = import.meta.glob<string>(
+  '../../examples/*/src/*/thumbnail.png',
+  { query: '?url', import: 'default' }
+);
+
+/** A path from the repository's root, as a key of the globs above. */
+function globKey(path: string): string {
+  return path.startsWith('docs/') ? `../${path.slice(5)}` : `../../${path}`;
+}
+
+/** Files longer than this are shown folded. */
+const FOLD_LINES = 80;
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Shows a file whole, under its path. In docs/snippets, the lines before a
+ * `// ---` line are set-up the page doesn't show. TypeScript is
+ * highlighted; CSS and the rest are shown as written.
+ */
+export async function mountFile(host: HTMLElement, path: string) {
+  const load = files[globKey(path)];
+  host.classList.add('file');
+  try {
+    if (!load) throw new Error(`no file ${path}`);
+    let src = (await load()).replace(/\n+$/, '');
+    if (path.startsWith('docs/snippets/') && src.includes('\n// ---\n'))
+      src = src.slice(src.indexOf('\n// ---\n') + 8);
+    const pre = el('pre', 'code');
+    const code = el('code');
+    code.innerHTML = path.endsWith('.ts') ? highlight(src) : escapeHtml(src);
+    pre.append(code);
+    const lines = src.split('\n').length;
+    if (lines > FOLD_LINES) {
+      const fold = el('details', 'fold');
+      fold.append(el('summary', undefined, `${path} · ${lines} lines`), pre);
+      host.append(fold);
+    } else host.append(el('div', 'file-name', path), pre);
+  } catch (e) {
+    host.dataset.state = 'error';
+    host.append(el('div', 'demo-error', String((e as Error)?.message ?? e)));
+  }
+}
+
+/** Points an `<img data-image>` at the file's URL. */
+export async function mountImage(img: HTMLImageElement, path: string) {
+  const load = images[globKey(path)];
+  if (!load) {
+    img.alt = `no image ${path}`;
+    img.dataset.state = 'error';
+    return;
+  }
+  img.src = await load();
+}
+
 /** Drops the demo's own scaffolding comments; everything else is shown. */
 function trimSource(src: string): string {
   return src.replace(/\n+$/, '');

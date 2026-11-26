@@ -1,9 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { LANDING, NEEDS, PAGES, TEST_ENTRIES } from '../src/nav.ts';
 import {
   checkLiveGraphic,
+  checkScrubbedGraphic,
   isGraphicDemo,
+  motion,
+  starterLive,
   type GraphicChecks,
 } from './graphic.ts';
 import {
@@ -14,10 +17,12 @@ import {
   installCommands,
   packageOf,
   packageRows,
+  hosts,
   pageSource,
   proseInstalls,
   reachedSpecifiers,
   repoFile,
+  repoRoot,
   shownImports,
   workspacePackages,
 } from './lib.ts';
@@ -113,7 +118,13 @@ const LIVE: Record<string, (demo: Locator, page: Page) => Promise<void>> = {
 };
 // Graphic-mode demos' concrete checks, by `<slug>/<name>`: the same demo can
 // be on more than one page.
-const GRAPHIC_AT: Record<string, GraphicChecks> = {};
+const GRAPHIC_AT: Record<string, GraphicChecks> = {
+  'first-graphic/starter-text-box': starterLive,
+  // The take runs from 200 to 700 ms: opacity 0 to 1.
+  'first-graphic/starter-text-box-nrt': {
+    after: motion('.box', 'opacity', [350, 550], [0, 1]),
+  },
+};
 // Checked on the first frame of a scrubbed demo.
 const AT_START: Record<string, (stage: Locator) => Promise<void>> = {};
 // A masked word is hidden when it lies wholly below its mask's clip edge,
@@ -233,12 +244,10 @@ for (const { slug } of pages) {
       await expect(demo.locator('.demo-error'), `demo ${name}`).toHaveCount(0);
       const scrub = demo.locator('input.scrub');
       if (await isGraphicDemo(demo)) {
-        await checkLiveGraphic(
-          demo,
-          page,
-          name!,
-          GRAPHIC_AT[`${slug}/${name}`]
-        );
+        const checks = GRAPHIC_AT[`${slug}/${name}`];
+        if (await scrub.count())
+          await checkScrubbedGraphic(demo, page, name!, checks);
+        else await checkLiveGraphic(demo, page, name!, checks);
       } else if (await scrub.count()) {
         const stage = demo.locator('.stage');
         await expect(scrub).toHaveAttribute('aria-label', /^Animation time/);
@@ -274,6 +283,15 @@ for (const { slug } of pages) {
       }
       await expect(demo.locator('.demo-error'), `demo ${name}`).toHaveCount(0);
     }
+    // Files shown whole, and images, found and mounted.
+    await expect(
+      page.locator('[data-file]:not(:has(pre, .demo-error))')
+    ).toHaveCount(0);
+    await expect(page.locator('[data-file] .demo-error')).toHaveCount(0);
+    for (const img of await page.locator('img[data-image]').all())
+      await expect
+        .poll(() => img.evaluate((i: HTMLImageElement) => i.naturalWidth))
+        .toBeGreaterThan(0);
     // The webgpu project is for the WGSL demo: it ran here, and was scrubbed.
     if (test.info().project.name === 'webgpu') {
       await expect(
@@ -581,7 +599,15 @@ test('leaving a page disconnects its demos’ resize observers', async ({
     page.evaluate(
       () => (window as unknown as { liveObservers: number }).liveObservers
     );
-  for (const slug of ['tweens', 'stagger', 'tweens', 'easing', 'tweens']) {
+  for (const slug of [
+    'tweens',
+    'stagger',
+    'tweens',
+    'first-graphic',
+    'tweens',
+    'easing',
+    'tweens',
+  ]) {
     await page.goto(`/#/${slug}`);
     await expect(page.locator('[data-demo]:not([data-state])')).toHaveCount(0);
   }
@@ -718,5 +744,108 @@ test('the Packages page lists every entry, its names and re-exports', () => {
       JSON.stringify(Object.keys(pkg.exports))
     )
       bad.push(`${pkg.name}: publishConfig.exports has other keys`);
+  expect(bad).toEqual([]);
+});
+
+test('every file a page names exists', () => {
+  const bad: string[] = [];
+  const exists = (path: string) => existsSync(new URL(path, repoRoot));
+  for (const { slug } of PAGES) {
+    const html = pageSource(slug);
+    for (const { value } of hosts(html, 'demo'))
+      if (!exists(`docs/demos/${value}.ts`)) bad.push(`${slug}: demo ${value}`);
+    for (const { value } of hosts(html, 'source'))
+      if (!exists(`docs/demos/${value}.ts`))
+        bad.push(`${slug}: source ${value}`);
+    for (const { value } of hosts(html, 'file'))
+      if (!exists(value)) bad.push(`${slug}: file ${value}`);
+    for (const { value } of hosts(html, 'image'))
+      if (!exists(value)) bad.push(`${slug}: image ${value}`);
+  }
+  expect(bad).toEqual([]);
+});
+
+test('every snippet is shown by a page', () => {
+  test.skip(!!only, 'only some pages');
+  const dir = new URL('../snippets/', import.meta.url);
+  const snippets = existsSync(dir)
+    ? (readdirSync(dir, { recursive: true }) as string[])
+        .filter((f) => statSync(new URL(f, dir)).isFile())
+        .map((f) => `docs/snippets/${f}`)
+    : [];
+  const shown = new Set(
+    PAGES.flatMap(({ slug }) => {
+      const html = pageSource(slug);
+      return [
+        ...hosts(html, 'file').map((h) => h.value),
+        ...hosts(html, 'region').map((h) => h.value.split('#')[0]!),
+      ];
+    })
+  );
+  expect(snippets.filter((f) => !shown.has(f))).toEqual([]);
+});
+
+test('the Examples page: its sets, every graphic, and links that exist', async () => {
+  const html = pageSource('examples');
+  const section = (id: string) =>
+    html.match(new RegExp(`<section id="${id}">([\\s\\S]*?)</section>`))![1]!;
+  const rows = (body: string) =>
+    [...body.matchAll(/<tr>([\s\S]*?)<\/tr>/g)]
+      .map((m) =>
+        [...m[1]!.matchAll(/<td>([\s\S]*?)<\/td>/g)].map((c) =>
+          c[1]!.replace(/<[^>]*>/g, '').trim()
+        )
+      )
+      .filter((cells) => cells.length);
+  const examples = new URL('examples/', repoRoot);
+  const sets = readdirSync(examples).filter((d) =>
+    existsSync(new URL(`${d}/package.json`, examples))
+  );
+  expect(
+    rows(section('sets'))
+      .map((r) => r[0])
+      .sort()
+  ).toEqual(sets.sort());
+
+  const manifests: Record<string, { steps: number; nrt: boolean }> = {};
+  for (const set of sets) {
+    const src = new URL(`${set}/src/`, examples);
+    if (!existsSync(src)) continue;
+    for (const id of readdirSync(src)) {
+      const file = new URL(`${id}/manifest.ts`, src);
+      if (!existsSync(file)) continue;
+      const d = (await import(file.href)).default;
+      manifests[`${set}/${id}`] = {
+        steps: d.stepCount,
+        nrt: d.supportsNonRealTime === true,
+      };
+    }
+  }
+  const table = Object.fromEntries(
+    rows(section('features')).map((r) => [
+      r[0]!,
+      { steps: Number(r[2]), nrt: r[3] === 'yes' },
+    ])
+  );
+  expect(Object.keys(table).sort()).toEqual(Object.keys(manifests).sort());
+  expect(table).toEqual(manifests);
+});
+
+test('every GitHub link into the repository names a path that exists', () => {
+  const bad: string[] = [];
+  for (const { slug } of PAGES) {
+    const html = pageSource(slug);
+    for (const m of html.matchAll(
+      /https:\/\/github\.com\/taktful\/taktful\/(tree|blob)\/main\/([^"#?]+)/g
+    )) {
+      const url = new URL(m[2]!, repoRoot);
+      const ok =
+        existsSync(url) &&
+        (m[1] === 'tree'
+          ? statSync(url).isDirectory()
+          : statSync(url).isFile());
+      if (!ok) bad.push(`${slug}: ${m[0]}`);
+    }
+  }
   expect(bad).toEqual([]);
 });

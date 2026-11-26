@@ -1,4 +1,8 @@
-import type { PlayActionResult, ReturnPayload } from '@taktful/core';
+import type {
+  PlayActionResult,
+  ReturnPayload,
+  ScheduledAction,
+} from '@taktful/core';
 import {
   mountGraphic,
   type Mounted as MountedGraphic,
@@ -18,10 +22,20 @@ export interface GraphicDemoModule {
   /** One button each: `{ label: [customActionId, payload] }`. */
   actions?: Record<string, [string, unknown]>;
   /**
-   * For a demo that teaches a refusal: the answers it expects, by control
-   * label. Every other answer must be 200.
+   * With a schedule the graphic loads for non-real time: the harness hands
+   * it to `setActionsSchedule()`, and the bar is a scrubber that calls
+   * `goToTime()`.
    */
-  expects?: Record<string, number>;
+  schedule?: ScheduledAction[];
+  /** The scrubber's end in ms; by default the last timestamp + 1000. */
+  until?: number;
+  /**
+   * For a demo that teaches a refusal: the answers it expects, by control
+   * label, and `schedule: 'v_problems'` for a schedule meant to leave an
+   * action out. Every other answer must be 200, and the schedule must
+   * resolve to `undefined`.
+   */
+  expects?: Record<string, number | 'v_problems'>;
 }
 
 export function isGraphicModule(mod: {
@@ -57,7 +71,8 @@ const messageOf = (e: unknown) => String((e as Error)?.message ?? e);
 
 /**
  * Mounts the graphic and builds its controls. `data-state` is set once the
- * load has answered: `live`, or `error` with the error box and no controls.
+ * load has answered: `live` in real time, `idle` for a scrubber once the
+ * schedule is set, or `error` with the error box and no controls.
  */
 export function mountGraphicDemo(
   mod: GraphicDemoModule,
@@ -88,7 +103,8 @@ export function mountGraphicDemo(
     status: number | null,
     extra: Record<string, string> = {}
   ) => {
-    const expected = expects[label] ?? 200;
+    const want = expects[label];
+    const expected = typeof want === 'number' ? want : 200;
     const li = el('li', status === expected ? undefined : 'err', text);
     li.dataset.action = label;
     if (status !== null) li.dataset.status = String(status);
@@ -190,7 +206,7 @@ export function mountGraphicDemo(
     };
     mountGraphic(mod.default, {
       container: screen,
-      renderType: 'realtime',
+      renderType: mod.schedule ? 'non-realtime' : 'realtime',
       resolution: RESOLUTION,
       data: mod.data,
     })
@@ -208,6 +224,10 @@ export function mountGraphicDemo(
             failed(`load: ${status} ${payload?.statusMessage ?? ''}`.trim());
             return;
           }
+          if (mod.schedule) {
+            scheduled(mounted, mod.schedule, failed);
+            return;
+          }
           host.dataset.state = 'live';
           if (!bar.childElementCount) controls();
           autoplay();
@@ -215,6 +235,110 @@ export function mountGraphicDemo(
         (e) => failed(`load: ${messageOf(e)}`)
       )
       .finally(() => mine === round && pending(-1));
+  };
+
+  /**
+   * Non-real time: the schedule, then a scrubber. goToTime() runs one call
+   * at a time, and the latest time asked wins.
+   */
+  const scheduled = (
+    mounted: MountedGraphic,
+    schedule: ScheduledAction[],
+    failed: (text: string) => void
+  ) => {
+    const element = mounted.element;
+    if (!element.setActionsSchedule || !element.goToTime) {
+      failed('the graphic has no setActionsSchedule() or goToTime()');
+      return;
+    }
+    const goToTime = element.goToTime.bind(element);
+    pending(1);
+    element
+      .setActionsSchedule({ schedule })
+      .then(
+        (answer) => {
+          if (disposed) return;
+          const problems = (answer as { v_problems?: unknown } | undefined)
+            ?.v_problems;
+          const want = expects.schedule === 'v_problems';
+          const li = el(
+            'li',
+            (problems !== undefined) === want ? undefined : 'err',
+            problems === undefined
+              ? 'setActionsSchedule: undefined'
+              : `setActionsSchedule: v_problems ${JSON.stringify(problems)}`
+          );
+          li.dataset.action = 'setActionsSchedule';
+          if (problems !== undefined)
+            li.dataset.problems = JSON.stringify(problems);
+          logBox.append(li);
+          logBox.classList.add('has');
+          scrubber(goToTime, schedule);
+          host.dataset.state = 'idle';
+        },
+        (e) => !disposed && failed(`setActionsSchedule: ${messageOf(e)}`)
+      )
+      .finally(() => !disposed && pending(-1));
+  };
+
+  const scrubber = (
+    goToTime: NonNullable<MountedGraphic['element']['goToTime']>,
+    schedule: ScheduledAction[]
+  ) => {
+    const end =
+      mod.until ?? Math.max(0, ...schedule.map((a) => a.timestamp)) + 1000;
+    const range = el('input', 'scrub');
+    range.type = 'range';
+    const section = host.closest('section')?.querySelector('h2')
+      ?.firstChild?.textContent;
+    range.setAttribute(
+      'aria-label',
+      section ? `Graphic time: ${section}` : 'Graphic time'
+    );
+    range.min = '0';
+    range.max = String(end);
+    range.step = 'any';
+    range.value = '0';
+    const clock = el('span', 'timecode');
+    bar.replaceChildren(range, clock);
+
+    let wanted: number | null = null;
+    let busy = false;
+    const go = async () => {
+      if (busy) return;
+      busy = true;
+      pending(1);
+      while (wanted !== null && !disposed) {
+        const t = wanted;
+        wanted = null;
+        clock.textContent = `${Math.round(t)} / ${end} ms`;
+        try {
+          const answer = await goToTime({ timestamp: t });
+          const status = answer?.statusCode ?? 200;
+          if (status !== 200 && !disposed)
+            log(
+              'goToTime',
+              `goToTime(${Math.round(t)}): ${status} ${answer?.statusMessage ?? ''}`.trim(),
+              status
+            );
+        } catch (e) {
+          if (!disposed)
+            log(
+              'goToTime',
+              `goToTime(${Math.round(t)}): ${messageOf(e)}`,
+              null
+            );
+        }
+      }
+      busy = false;
+      if (!disposed) pending(-1);
+    };
+    const seek = (t: number) => {
+      wanted = t;
+      void go();
+    };
+    range.addEventListener('input', () => seek(Number(range.value)));
+    seek(0);
   };
 
   function rebuild() {

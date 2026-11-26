@@ -1,5 +1,11 @@
 import './style.css';
-import { mountDemo, mountSource, type Mounted } from './harness.ts';
+import {
+  mountDemo,
+  mountFile,
+  mountImage,
+  mountSource,
+  type Mounted,
+} from './harness.ts';
 import { highlight } from './highlight.ts';
 import { inGraphic, LANDING, NAV, needsOf, PAGES, type Page } from './nav.ts';
 
@@ -196,6 +202,14 @@ function show(slug: string): Promise<unknown> {
   }
   for (const host of content.querySelectorAll<HTMLElement>('[data-source]')) {
     loads.push(mountSource(host, host.dataset.source!));
+  }
+  for (const host of content.querySelectorAll<HTMLElement>('[data-file]')) {
+    loads.push(mountFile(host, host.dataset.file!));
+  }
+  for (const img of content.querySelectorAll<HTMLImageElement>(
+    'img[data-image]'
+  )) {
+    loads.push(mountImage(img, img.dataset.image!));
   }
 
   // Section anchors and the table of contents.

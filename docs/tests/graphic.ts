@@ -2,6 +2,7 @@
 // built.spec.ts.
 
 import { expect, type Locator, type Page } from '@playwright/test';
+import { frameOf } from '@taktful/vite/testing';
 
 /** Is this demo an OGraf graphic on a screen? */
 export async function isGraphicDemo(demo: Locator): Promise<boolean> {
@@ -94,3 +95,153 @@ export async function checkLiveGraphic(
     `demo ${name} after Rebuild`
   ).toEqual(['load: 200']);
 }
+
+/** The mounted graphic element: in its layer, on the demo's screen. */
+export const graphicOf = (demo: Locator) =>
+  demo.locator('.screen > [drawable] > [drawable]');
+
+/** Moves the scrubber to `t` and waits for goToTime() to answer. */
+export async function seek(demo: Locator, t: number) {
+  await demo.locator('input.scrub').fill(String(t));
+  await settled(demo);
+}
+
+/** What the graphic shows, as the tests of built graphics read it. */
+export const frame = (demo: Locator) => graphicOf(demo).evaluate(frameOf);
+
+/** A computed style of an element in the graphic's shadow root. */
+export const styleIn = (demo: Locator, selector: string, property: string) =>
+  graphicOf(demo).evaluate(
+    (g, [selector, property]) => {
+      const e = g.shadowRoot?.querySelector(selector!);
+      if (!e) throw new Error(`no ${selector} in the graphic`);
+      return getComputedStyle(e).getPropertyValue(property!);
+    },
+    [selector, property] as const
+  );
+
+/**
+ * A non-real-time graphic demo: its load and schedule, then the scrubber.
+ * Seeking moves the frame, and seeking back repeats one. That the motion is
+ * right is for the demo's own checks.
+ */
+export async function checkScrubbedGraphic(
+  demo: Locator,
+  page: Page,
+  name: string,
+  checks: GraphicChecks = {}
+) {
+  await expect(demo, `demo ${name}`).toHaveAttribute('data-state', 'idle');
+  await settled(demo);
+  const expects = JSON.parse(
+    (await demo.getAttribute('data-expects')) ?? '{}'
+  ) as Record<string, unknown>;
+  const schedule = demo.locator('.log li[data-action="setActionsSchedule"]');
+  await expect(schedule, `demo ${name}`).toHaveCount(1);
+  expect(
+    (await schedule.getAttribute('data-problems')) !== null,
+    `demo ${name}: v_problems`
+  ).toBe(expects.schedule === 'v_problems');
+  await expect(demo.locator('.log li[data-action="load"]')).toHaveAttribute(
+    'data-status',
+    '200'
+  );
+  const scrub = demo.locator('input.scrub');
+  await expect(scrub).toHaveAttribute('aria-label', /^Graphic time/);
+  const max = Number(await scrub.getAttribute('max'));
+  // A fill of the value already there fires no input: move off 0 first.
+  await seek(demo, max / 2);
+  await seek(demo, 0);
+  const first = await frame(demo);
+  const frames: string[] = [];
+  for (const f of [0.25, 0.5, 0.6, 1]) {
+    await seek(demo, max * f);
+    frames.push(await frame(demo));
+  }
+  expect(
+    frames.some((f) => f !== first),
+    `demo ${name} changes the frame`
+  ).toBe(true);
+  await seek(demo, max * 0.25);
+  expect(await frame(demo), `demo ${name}: the same frame again`).toBe(
+    frames[0]
+  );
+  await checks.after?.(demo, page);
+  await expect(demo.locator('.log li.err'), `demo ${name}`).toHaveCount(0);
+  await expect(demo.locator('.demo-error'), `demo ${name}`).toHaveCount(0);
+}
+
+/**
+ * Motion in a scrubbed demo: a computed style at two times inside a move
+ * lies between its rest and end values, differs between them, and seeking
+ * back to the first time gives the first value again.
+ */
+export function motion(
+  selector: string,
+  property: string,
+  [t1, t2]: [number, number],
+  [rest, end]: [number, number]
+): GraphicChecks['after'] {
+  return async (demo) => {
+    const at = async (t: number) => {
+      await seek(demo, t);
+      return parseFloat(await styleIn(demo, selector, property));
+    };
+    const a = await at(t1);
+    const b = await at(t2);
+    const [lo, hi] = rest < end ? [rest, end] : [end, rest];
+    for (const v of [a, b]) {
+      expect(v, `${property} inside the move`).toBeGreaterThan(lo);
+      expect(v, `${property} inside the move`).toBeLessThan(hi);
+    }
+    expect(a, `${property} moves`).not.toBe(b);
+    expect(await at(t1), `${property} again at ${t1}`).toBe(a);
+  };
+}
+
+/** The starter's text box, live on First graphic: what each press shows. */
+export const starterLive: GraphicChecks = {
+  async sequence(demo) {
+    const box = (property: string) => styleIn(demo, '.box', property);
+    // Play, and read the box's opacity every frame until the take is done.
+    const seen = await graphicOf(demo).evaluate(async (g) => {
+      const box = g.shadowRoot!.querySelector('.box')!;
+      const play = [
+        ...g
+          .closest('.demo')!
+          .querySelectorAll<HTMLButtonElement>('.bar button'),
+      ].find((b) => b.textContent === 'Play')!;
+      play.click();
+      const seen: number[] = [];
+      const start = performance.now();
+      while (performance.now() - start < 3000) {
+        await new Promise(requestAnimationFrame);
+        seen.push(Number(getComputedStyle(box).opacity));
+        if (seen.at(-1) === 1) break;
+      }
+      return seen;
+    });
+    expect(
+      seen.some((o) => o > 0 && o < 1),
+      'the box fades in'
+    ).toBe(true);
+    expect(seen.at(-1)).toBe(1);
+    await settled(demo);
+    await press(demo, 'Update');
+    await expect
+      .poll(() =>
+        graphicOf(demo).evaluate(
+          (g) => g.shadowRoot!.querySelector('.box span')!.textContent
+        )
+      )
+      .toBe('Updated from this page');
+    await press(demo, 'Stop');
+    await expect.poll(() => box('opacity')).toBe('0');
+    await expect(demo.locator('.log li')).toHaveText([
+      'load: 200',
+      'playAction: 200, currentStep 0',
+      'updateAction: 200',
+      'stopAction: 200',
+    ]);
+  },
+};

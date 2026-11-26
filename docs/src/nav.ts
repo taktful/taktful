@@ -33,7 +33,23 @@ export const NAV: NavPart[] = [
     groups: [
       {
         group: 'Getting started',
-        pages: [{ slug: 'overview', title: 'Overview', imports: null }],
+        pages: [
+          { slug: 'overview', title: 'Overview', imports: null },
+          {
+            slug: 'first-graphic',
+            title: 'Your first graphic',
+            imports: [
+              '@playwright/test',
+              'taktful',
+              'taktful/conformance',
+              'taktful/schema',
+              'taktful/testing',
+              'taktful/vite',
+              'vite',
+            ],
+          },
+          { slug: 'examples', title: 'Examples', imports: null },
+        ],
       },
       {
         group: 'Reference',
