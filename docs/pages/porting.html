@@ -30,6 +30,20 @@
       </tr>
       <tr>
         <td>
+          GSAP <code>expo.in</code>, <code>expo.out</code>,
+          <code>expo.inOut</code>
+        </td>
+        <td>
+          not tempo's <code>inExpo</code>, <code>outExpo</code>,
+          <code>inOutExpo</code>: since 3.12 GSAP blends its Expo so it lands on
+          1. At 0.8, <code>expo.out</code> is 0.99917 and
+          <code>outExpo</code> 0.99609, so a wipe still shows a sliver where
+          GSAP's is nearly closed. Use GSAP's formula as a function ease.
+          <a href="#/porting/expo">GSAP's Expo</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
           GSAP <code>back.out(2)</code>, <code>back.in(s)</code>,
           <code>back.inOut(s)</code>; anime.js <code>'outBack(1.7)'</code>
         </td>
@@ -55,6 +69,18 @@
         <td>
           <code>customEase('M0,0 C…')</code> from <code>taktful/ease</code>.
           <a href="#/easing/custom-ease">customEase</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          GSAP <code>CustomEase.create('id', '0.3, 0, 0, 1')</code>: four
+          numbers
+        </td>
+        <td>
+          <code>cubicBezier(0.3, 0, 0, 1)</code>: the four numbers are
+          <code>x1, y1, x2, y2</code>. <code>customEase()</code> takes path data
+          only, and refuses them.
+          <a href="#/easing/cubic-bezier">cubicBezier</a>
         </td>
       </tr>
       <tr>
@@ -152,6 +178,19 @@
         </td>
       </tr>
       <tr>
+        <td>
+          GSAP's whole pixels (<code>autoRound</code>) on <code>left</code>,
+          <code>top</code>, <code>width</code> and other px properties
+        </td>
+        <td>
+          tempo writes fractions, so text can land between pixels. A value map
+          rounds:
+          <code>left: { from: 150, to: 0, map: Math.round, unit: 'px' }</code>.
+          GSAP doesn't round <code>x</code> and <code>y</code> to whole pixels.
+          <a href="#/value-maps/unit">Value maps: unit</a>
+        </td>
+      </tr>
+      <tr>
         <td>a per-tween <code>transformOrigin</code></td>
         <td><code>transform-origin</code> in the stylesheet</td>
       </tr>
@@ -161,6 +200,18 @@
           the same: a call adds to <code>tl</code> and returns it, until
           <code>tl</code> is first used; after that a call is a build error.
           <a href="#/timeline/freeze">Builder, then frozen</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          the position <code>'&lt;'</code> after a tween with a
+          <code>delay</code>
+        </td>
+        <td>
+          <code>'&lt;'</code> is where the tween was put, before its delay;
+          GSAP's is after it. Add the delay: <code>'&lt;+=50'</code> for
+          <code>delay: 50</code>.
+          <a href="#/timeline/positions">Positions</a>
         </td>
       </tr>
       <tr>
@@ -177,6 +228,16 @@
         <td>
           build it in the hook, or <code>clone()</code> the base in the hook.
           <a href="#/timeline/clone">clone</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <code>gsap.to(tl, { timeScale: 1 })</code>: a speed ramp over a
+          timeline
+        </td>
+        <td>
+          <code>warp(tl, duration, ease)</code>, with the speed summed up into
+          the ease. <a href="#/porting/time-scale">A speed ramp</a>
         </td>
       </tr>
       <tr>
@@ -202,6 +263,23 @@
           set a start of the same structure in the take (<code
             >clipPath: 'inset(0% 0% 0% 0%)'</code
           >), or the stop goes off air with no animation and answers 500
+        </td>
+      </tr>
+      <tr>
+        <td>
+          a <code>from()</code> wipe over an element with no clip-path:
+          <code>from(el, { clipPath: 'inset(0% 100% 0% 0%)' })</code>
+        </td>
+        <td>
+          a bind error: the end is the captured <code>none</code>, which
+          <code>inset()</code> can't tween to. GSAP reads <code>none</code> as
+          zeros, but they don't draw the same: an inset clips overflow and
+          shadows, <code>none</code> doesn't. Give both ends, and let go of the
+          end:
+          <code
+            >fromTo(el, { clipPath: 'inset(0% 100% 0% 0%)' }, { clipPath:
+            'inset(0% 0% 0% 0%)', fill: 'backwards' })</code
+          >. <a href="#/tween-options/fill">fill</a>
         </td>
       </tr>
       <tr>
@@ -232,4 +310,38 @@
       </tr>
     </tbody>
   </table>
+</section>
+
+<section id="expo">
+  <h2>GSAP's Expo</h2>
+  <p>
+    GSAP 3.12 and later blends <code>expo.in</code> with <i>p</i><sup>6</sup>,
+    so it starts at 0 exactly, and makes <code>expo.out</code> and
+    <code>expo.inOut</code> from it. The same as function eases:
+  </p>
+  <div data-file="docs/snippets/porting/expo.ts"></div>
+</section>
+
+<section id="time-scale">
+  <h2>A speed ramp</h2>
+  <p>
+    A GSAP tween of a timeline's <code>timeScale</code> changes how fast the
+    timeline plays. In tempo, <code>warp(tl, duration, ease)</code> plays
+    <code>tl</code> in <code>duration</code> ms and shows it at
+    <code>ease(t / duration) · tl.duration</code> at time <code>t</code> (<a
+      href="#/combinators/warp"
+      >warp()</a
+    >). So the ease is how far the timeline has played, as a share of its
+    length: the speed summed up from 0 to <code>t</code>. The duration is the
+    time at which that sum reaches the timeline's length.
+  </p>
+  <div data-file="docs/snippets/porting/time-scale.ts"></div>
+  <p>
+    GSAP applies the speed once per frame, so its timeline falls a little behind
+    this one during the ramp, and stays behind by as much: here up to 8 ms at 50
+    frames a second. A <code>timeScale</code> tween with GSAP's default ease,
+    <code>power1.out</code>, changes the speed along that curve, not evenly: sum
+    that speed instead. The ease must be marked <code>warpable: true</code>, and
+    the speed must not go below 0, so the ease never decreases.
+  </p>
 </section>
