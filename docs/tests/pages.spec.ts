@@ -152,6 +152,11 @@ const GRAPHIC_AT: Record<string, GraphicChecks> = {
   'first-graphic/starter-text-box-nrt': {
     after: motion('.box', 'opacity', [350, 550], [0, 1]),
   },
+  // The GSAP take runs from 200 to 700 ms: its frames come from replaying
+  // GSAP timelines, where a stuck timeline would still let the text change.
+  'gsap/gsap-nrt': {
+    after: motion('.box', 'opacity', [350, 550], [0, 1]),
+  },
   // The same take, in a schedule with a refused action.
   'non-real-time/text-box-refused-nrt': {
     async after(demo, page) {

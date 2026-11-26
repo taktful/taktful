@@ -1,0 +1,60 @@
+<h1>No animation library</h1>
+<p class="lede">
+  <code>ografElement()</code> from <code>@taktful/core</code> takes the same
+  setup, with hooks that return an <code>AnimationHandle</code>: a thing the
+  controller can wait for, finish and cancel.
+</p>
+
+<section id="element">
+  <h2>The element</h2>
+  <p>
+    <code>ografElement(descriptor, options)</code>, or
+    <code>createGraphic()</code> and <code>ografSetup()</code>. A graphic with
+    tempo graphics beside it takes these from <code>taktful</code>.
+  </p>
+  <div data-file="docs/snippets/no-library/vite.config.ts"></div>
+  <div data-demo="engine-none"></div>
+  <p>
+    The stylesheet says how each state looks, and the hooks change the class.
+    With no <code>reset()</code>, the rest state is the stylesheet.
+  </p>
+</section>
+
+<section id="handles">
+  <h2>Animation handles</h2>
+  <ul>
+    <li>
+      <code>webAnimation(element.animate(…))</code>: a Web Animation. A
+      cancelled one counts as finished, so an action never waits on it.
+    </li>
+    <li>
+      <code>cssTransition(element, () =&gt; change)</code>: applies a change
+      that starts CSS transitions (a class, a data attribute, a style), and
+      wraps the transitions it started.
+    </li>
+    <li>
+      <code>runningAnimations(element)</code>: every animation running in the
+      element and below it that ends. Endless ones are left out, so an action
+      doesn't wait for them.
+    </li>
+    <li>
+      <code>timedAnimation(ms)</code>: only a length of time, with a
+      <code>progress()</code> from 0 to 1, for a graphic that draws each frame
+      itself, such as on a canvas.
+    </li>
+  </ul>
+</section>
+
+<section id="nrt">
+  <h2>Non-real time</h2>
+  <p>
+    Without a library, the controller can't draw a frame for you: a graphic that
+    declares <code>supportsNonRealTime</code> gives a
+    <code>seek(ms)</code> hook, and fails to load without one. It reads what the
+    schedule shows with <code>graphic.stateAt()</code> and draws it (<a
+      href="#/non-real-time/by-hand"
+      >Frames by hand</a
+    >). The demo above derives a descriptor without non-real time for that
+    reason.
+  </p>
+</section>

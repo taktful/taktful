@@ -1,0 +1,13 @@
+/* How the box looks. Where it is off air is each engine's rest state. */
+.box {
+  position: absolute;
+  left: 96px;
+  bottom: 108px;
+  padding: 20px 32px;
+  border-left: 10px solid #ffb000;
+  background: #000;
+  color: #fff;
+  font:
+    600 40px/1.2 system-ui,
+    sans-serif;
+}

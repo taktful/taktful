@@ -87,6 +87,43 @@ export const NAV: NavPart[] = [
         ],
       },
       {
+        group: 'Animation engines',
+        pages: [
+          {
+            slug: 'gsap',
+            title: 'GSAP graphics',
+            imports: [
+              '@taktful/core',
+              '@taktful/gsap-adapter',
+              '@taktful/schema',
+              '@taktful/vite',
+              'gsap',
+              'vite',
+            ],
+          },
+          {
+            slug: 'waapi',
+            title: 'Web Animations graphics',
+            imports: [
+              '@taktful/core',
+              '@taktful/vite',
+              '@taktful/waapi-adapter',
+              'vite',
+            ],
+          },
+          {
+            slug: 'no-library',
+            title: 'No animation library',
+            imports: [
+              '@taktful/core',
+              '@taktful/schema',
+              '@taktful/vite',
+              'vite',
+            ],
+          },
+        ],
+      },
+      {
         group: 'Reference',
         pages: [
           { slug: 'packages', title: 'Packages and entries', imports: null },

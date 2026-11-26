@@ -1,0 +1,146 @@
+<h1>Web Animations graphics</h1>
+<p class="lede">
+  <code>waapiElement()</code> from <code>@taktful/waapi-adapter</code> takes the
+  same setup, with hooks that return what <code>element.animate()</code>
+  returns. No animation library is loaded.
+</p>
+
+<section id="element">
+  <h2>The element</h2>
+  <p>
+    <code>waapiElement(descriptor, options)</code>, or
+    <code>createWaapiGraphic()</code> and <code>waapiSetup()</code>. A hook
+    returns an <code>Animation</code>, or an array of them played together: the
+    action ends when the last one does, and a skip finishes them all.
+    <code>rest()</code> is the rest state as inline styles: elements and styles,
+    applied at every reset after the hooks' animations are cancelled.
+  </p>
+  <div data-file="docs/snippets/waapi/vite.config.ts"></div>
+  <div data-demo="engine-waapi"></div>
+  <p>
+    The demo shares its manifest and stylesheet with the other engines' (<a
+      href="#/gsap/element"
+      >GSAP graphics</a
+    >).
+  </p>
+  <ul>
+    <li>
+      Property names in <code>rest()</code> are written as in keyframes
+      (<code>backgroundColor</code>), as in CSS (<code>background-color</code>),
+      or custom (<code>--x</code>). A value CSS refuses is not set, and is
+      reported on the console once.
+    </li>
+    <li>
+      A <code>reset()</code> of your own replaces <code>rest()</code>; the
+      animations are still cancelled first. A rest state in the CSS works too.
+    </li>
+    <li>
+      <code>rest()</code> writes inline styles. If <code>render</code>, or a
+      library such as Lit, writes the same element's <code>style</code>, keep
+      the rest state in the CSS instead.
+    </li>
+  </ul>
+</section>
+
+<section id="eases">
+  <h2>Eases</h2>
+  <ul>
+    <li>
+      <code>cssEase</code> names GSAP's eases as
+      <code>cubic-bezier()</code> strings, for <code>easing</code> here and in
+      CSS: <code>power1</code> to <code>power4</code> and <code>sine</code> in,
+      out and inOut, and <code>expo</code> and <code>circ</code> in and out.
+      Each is fitted to GSAP's curve, within 2 % of its travel at most.
+    </li>
+    <li>
+      <code>cssLinearEase</code> names the eases a cubic Bézier can't follow
+      closely as CSS <code>linear()</code> strings: <code>elastic</code>,
+      <code>bounce</code> and <code>back</code> in, out and inOut, and the inOut
+      eases <code>cssEase</code> fits loosely.
+    </li>
+    <li>
+      <code>cssLinear(ease, { error })</code> makes a <code>linear()</code> of
+      any ease function, such as a tempo spring.
+    </li>
+    <li>
+      <code>linear()</code> needs Chromium 113. The build target, Chromium 115,
+      has it. On an older Chromium, <code>element.animate()</code> throws at a
+      <code>linear()</code> easing: there, use <code>cssEase</code>, or tempo or
+      GSAP.
+    </li>
+  </ul>
+</section>
+
+<section id="sequence">
+  <h2>One after another</h2>
+  <p>
+    <code>stagger(animations, step)</code> starts each animation
+    <code>step</code> ms after the one before, and
+    <code>chain(animations, gap = 0)</code> starts each when the one before
+    ends. Both add to each animation's <code>delay</code> and return the same
+    array, so non-real time draws them right too.
+  </p>
+  <div data-demo="waapi-chain"></div>
+  <ul>
+    <li>
+      During its delay an animation shows the state underneath, the rest state
+      in a take. Give it <code>fill: 'both'</code> to show its first keyframe
+      instead.
+    </li>
+    <li>
+      <code>chain()</code> throws on an endless animation before the last.
+    </li>
+  </ul>
+</section>
+
+<section id="fills">
+  <h2>Fills and kept animations</h2>
+  <ul>
+    <li>
+      An animation without a <code>fill</code> fills forwards and holds its end.
+      Give one <code>fill: 'none'</code> to let the state underneath show again
+      when it ends, for a pulse.
+    </li>
+    <li>
+      For an instant change, return an animation with <code>duration: 0</code>.
+    </li>
+    <li>
+      An endless animation returned from <code>take</code> or an action keeps
+      that action pending: loop in <code>whileOnAir</code>.
+    </li>
+    <li>
+      An animation that isn't running (paused, idle, finished) is played, so a
+      hook may keep one and return it every time. A finished one that still
+      shows its end is left as it is: call <code>play()</code> on it before
+      returning it to run it again.
+    </li>
+    <li>
+      A hook that reverses a kept animation leaves it reversed: set its
+      <code>playbackRate</code> before returning it again.
+    </li>
+    <li>
+      Animations started elsewhere (in <code>render</code>, or not returned)
+      belong to whoever started them, and are not cancelled.
+    </li>
+  </ul>
+</section>
+
+<section id="nrt">
+  <h2>Non-real time</h2>
+  <p>
+    The hooks are replayed as for GSAP, and each animation a hook returns is
+    paused and placed at the frame's time (<code>currentTime</code>). Build an
+    animation in the hook, or keep it paused: one left running since
+    <code>setup()</code> has run on the clock.
+  </p>
+  <ul>
+    <li>
+      <code>finished</code> and <code>onfinish</code> never come in non-real
+      time: change the DOM in <code>render</code>, not when an animation ends.
+    </li>
+    <li>
+      Only animations a hook returns are drawn. CSS animations and transitions,
+      and animations started in <code>render</code>, run on the clock.
+    </li>
+  </ul>
+</section>

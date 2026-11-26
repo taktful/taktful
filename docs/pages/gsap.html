@@ -1,0 +1,174 @@
+<h1>GSAP graphics</h1>
+<p class="lede">
+  <code>gsapElement()</code> from <code>@taktful/gsap-adapter</code> takes the
+  same setup as a tempo graphic, with hooks that return GSAP timelines. The
+  controller does the protocol, and draws non-real-time frames by replaying the
+  hooks.
+</p>
+
+<section id="element">
+  <h2>The element</h2>
+  <p>
+    <code>gsapElement(descriptor, options)</code>, or
+    <code>createGsapGraphic()</code> for a class of your own and
+    <code>gsapSetup()</code> for a setup on its own. The hooks are
+    <code>GsapHooks</code>: the usual ones returning timelines, and
+    <code>rest()</code>, the rest state as a list of targets and GSAP vars, set
+    at every reset. A project without tempo graphics takes the manifest helpers
+    from <code>@taktful/schema</code> and the plugin from
+    <code>@taktful/vite</code>:
+  </p>
+  <div data-file="docs/snippets/gsap/vite.config.ts"></div>
+  <div data-file="docs/snippets/engines/manifest.ts"></div>
+  <div data-file="docs/snippets/engines/style.css"></div>
+  <div data-demo="engine-gsap"></div>
+  <p>
+    In <code>rest()</code>, a target that is <code>null</code>, or a list with
+    nothing in it, is skipped. <code>rest()</code> first runs right after
+    <code>setup()</code>, before any render: name the elements
+    <code>setup()</code> made.
+  </p>
+</section>
+
+<section id="page-gsap">
+  <h2>What the adapter does to the page's GSAP</h2>
+  <ul>
+    <li>
+      Importing <code>@taktful/gsap-adapter</code> sets
+      <code>gsap.ticker.lagSmoothing(0)</code>: after a stalled frame,
+      animations jump to where the clock says, so what follows keeps its timing
+      on air. That applies to any other code using the same copy of GSAP.
+    </li>
+    <li>
+      It wraps <code>kill()</code> on that copy's timelines and tweens, to see
+      what a hook kills. A wrapper already there is kept.
+    </li>
+    <li>
+      A timeline a hook returns starts when it was made, plus its own delay.
+      Build the timeline in the hook, or return it paused: one made earlier and
+      left running gets a stall before the call added to its start.
+    </li>
+  </ul>
+</section>
+
+<section id="kept">
+  <h2>Timelines kept between hooks</h2>
+  <p>
+    Building each timeline in the hook that returns it is the simple rule. A
+    timeline made once in <code>setup()</code> and returned by a hook every time
+    works too, with these rules.
+  </p>
+  <h3>Direction</h3>
+  <ul>
+    <li>
+      Paused, it is played. Returned completed, it ends at once. After a hook
+      reversed it, it is still reversed: return
+      <code>timeline.restart()</code> or <code>timeline.play()</code> to play it
+      forwards again.
+    </li>
+    <li>
+      Set its direction outright (<code>play()</code>, <code>reverse()</code>,
+      <code>restart()</code>), not by flipping it: in non-real time a flip
+      depends on what the planning passes did to it before.
+    </li>
+    <li>
+      A hook returning a kept timeline that another hook changes (direction,
+      speed, delay, position) sets what it needs itself: non-real time starts
+      each schedule from the timeline as the first hook to return it left it.
+    </li>
+    <li>
+      Its <code>to()</code> tweens start from what was on screen when they first
+      played. To start from what is on screen now, build it in the hook.
+    </li>
+  </ul>
+  <h3>Delays and positions</h3>
+  <ul>
+    <li>
+      One with a delay, after a hook reversed it: return
+      <code>restart(true)</code> (with the delay) or
+      <code>restart()</code> (without), not <code>play()</code>, whose wait
+      depends on frame timing.
+    </li>
+    <li>
+      One positioned part way or at its end in <code>setup()</code> may be
+      returned as it is, or with <code>play()</code>, <code>pause()</code>,
+      <code>reverse()</code>, <code>restart()</code> or <code>seek(0)</code>. At
+      its end, return it as it is. With a delay and returned with
+      <code>restart(true)</code> by the first hook, draw its start in
+      <code>rest()</code>, or set it at 0 in <code>setup()</code>.
+    </li>
+    <li>
+      Don't read its time in a hook: after a non-real-time pass it reads 0 until
+      it is moved or returned. A timeline of only <code>set()</code>s draws only
+      the first time it is returned: build it in the hook.
+    </li>
+  </ul>
+  <h3>Kills</h3>
+  <ul>
+    <li>
+      A hook may kill tweens in a kept timeline another hook returned, or kill
+      the timeline. Non-real time undoes those kills after each pass.
+    </li>
+    <li>
+      <code>gsap.killTweensOf(target)</code> finds only the timelines on GSAP's
+      root. To kill the tweens of a kept timeline before it plays, reach them
+      through it (<code>timeline.getChildren()</code>).
+    </li>
+    <li>
+      Kill a tween whole, not some of its properties or targets: GSAP drops what
+      the tween recorded for those, and a kept timeline loses them for good.
+      Split such a tween into one per property or target.
+    </li>
+  </ul>
+  <h3>Overwrites</h3>
+  <ul>
+    <li>
+      Non-real time draws with GSAP's overwrites off, and turns them back on
+      after each frame: don't call <code>gsap.core.suppressOverwrites()</code>
+      yourself.
+    </li>
+    <li>
+      Two tweens of one property that overlap in one timeline differ between
+      real and non-real time: don't overlap them.
+    </li>
+  </ul>
+</section>
+
+<section id="nrt">
+  <h2>Non-real time</h2>
+  <p>
+    For a frame, the hooks are replayed as real time would have played them:
+    each is called after its own data is rendered, from the state the animations
+    before it leave, and each timeline is paused and placed at the frame's time.
+    One action plays at a time.
+  </p>
+  <div data-demo="gsap-nrt"></div>
+  <ul>
+    <li>
+      A hook may read the screen: measure layout, animate from where it is, use
+      <code>from()</code>. It must not depend on the clock or on state outside
+      the graphic.
+    </li>
+    <li>
+      Callbacks in a timeline (<code>.call()</code>, <code>onComplete</code>)
+      don't run when a frame is drawn: change the DOM with tweens, or in
+      <code>render</code>.
+    </li>
+    <li>
+      Everything a hook animates goes in the timeline it returns. A tween
+      outside it, such as <code>gsap.to(take, { timeScale: 0.7 })</code> for a
+      speed ramp, runs on the clock in non-real time. Ramp the speed inside
+      instead, by tweening the <code>time</code> of a paused inner timeline
+      built in the hook.
+    </li>
+    <li>
+      <code>from()</code> takes animate to what is on screen, so with them the
+      rest state leaves the animated properties at their natural values and
+      hides the element another way: <code>rest()</code> gives
+      <code>autoAlpha: 0</code>, and the take starts with
+      <code>.set(box, { autoAlpha: 1 })</code>. A rest state that hides the
+      animated properties themselves gives a take from hidden to hidden.
+      <code>fromTo()</code> has neither concern.
+    </li>
+  </ul>
+</section>
