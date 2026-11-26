@@ -48,11 +48,11 @@
   "dependencies": {
     "@taktful/html": "workspace:*",
     "@taktful/schema": "workspace:*",
-    "ograf": "1.2.1"
+    "ograf": "1.2.1",
+    "typebox": "1.4.5"
   },
   "devDependencies": {
     "happy-dom": "21.0.4",
-    "typebox": "1.4.5",
     "typescript": "7.0.2",
     "vite": "8.3.6",
     "vitest": "5.1.0"

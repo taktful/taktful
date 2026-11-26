@@ -332,13 +332,13 @@ importers:
       ograf:
         specifier: 1.2.1
         version: 1.2.1
+      typebox:
+        specifier: 1.4.5
+        version: 1.4.5
     devDependencies:
       happy-dom:
         specifier: 21.0.4
         version: 21.0.4
-      typebox:
-        specifier: 1.4.5
-        version: 1.4.5
       typescript:
         specifier: 7.0.2
         version: 7.0.2
