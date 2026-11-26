@@ -12,6 +12,7 @@
   },
   "scripts": {
     "check": "tsc -p tsconfig.json",
+    "build": "node ../../scripts/build-package.mjs",
     "test": "vitest run",
     "test:e2e": "vite build e2e/fixture && playwright test"
   },
