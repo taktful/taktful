@@ -1,7 +1,7 @@
 import { playwrightConfig } from 'taktful/testing';
 import { defineConfig } from '@playwright/test';
 
-// The soak harness (SOAK.md at the repository root): opt-in, `pnpm soak`,
+// The soak harness (the docs' Soak tests page): opt-in, `pnpm soak`,
 // one test at a time so frame times are not shared with another browser.
 const config = playwrightConfig({ port: 4425 });
 export default defineConfig({

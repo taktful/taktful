@@ -1,7 +1,7 @@
 import { chunkName, mount } from 'taktful/testing';
 import { expect, test } from '@playwright/test';
 
-// The tempo adapter's split (packages/tempo-adapter/TEMPO.md, "What loads
+// The tempo adapter's split (the docs' tempo graphics page, "What loads
 // when"): real time loads runtime (core's controller) and tempo (the
 // player, the adapter); a non-real-time load also imports tempo-export
 // (tempo's export walk), runtime-export (core's schedule and planner) and

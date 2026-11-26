@@ -75,7 +75,8 @@ export default tempoElement(descriptor, {
         refs.root.style.setProperty('--accent', data.accent);
         const logo = graphic.assetUrl(data.logo);
         // A logo that failed to load is left out. No logo removes `src`:
-        // the page after a render depends only on its data (TEMPO.md).
+        // the page after a render depends only on its data (the docs' tempo
+        // graphics page, "The render contract").
         refs.logo.hidden = !logo || logoReady === false;
         if (!logo) refs.logo.removeAttribute('src');
         else if (refs.logo.getAttribute('src') !== logo) {
