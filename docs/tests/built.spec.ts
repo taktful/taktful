@@ -1,5 +1,10 @@
 import { expect, test as base } from '@playwright/test';
-import { checkLiveGraphic, checkScrubbedGraphic, motion } from './graphic.ts';
+import {
+  checkLiveGraphic,
+  checkScrubbedGraphic,
+  motion,
+  settled,
+} from './graphic.ts';
 
 // The built site, served by `vite preview`: what the dev server can't show,
 // such as assets and lazy chunks the build emits, and production builds of
@@ -43,4 +48,23 @@ test("first graphic: the starter's files from the bundle, and its frames", async
   await checkScrubbedGraphic(demo, page, 'starter-text-box-nrt', {
     after: motion('.box', 'opacity', [350, 550], [0, 1]),
   });
+});
+
+test('hooks: the scoreboard loads its font from the built assets', async ({
+  page,
+}) => {
+  await page.goto('/#/hooks/steps');
+  const demo = page.locator('[data-demo="scoreboard-steps"]');
+  await expect(demo).toHaveAttribute('data-state', 'live');
+  await settled(demo);
+  await expect(demo.locator('.log li')).toHaveText(['load: 200']);
+  // loadFont() registers Inter under the family the example names, from
+  // the ?url asset the build emitted.
+  expect(
+    await page.evaluate(() =>
+      [...document.fonts].some(
+        (f) => f.family.includes('taktful Inter') && f.status === 'loaded'
+      )
+    )
+  ).toBe(true);
 });

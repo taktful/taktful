@@ -1,0 +1,193 @@
+<h1>The manifest</h1>
+<p class="lede">
+  A graphic's <code>manifest.ts</code> describes it once: for the code, which
+  gets its data typed from it, and for the <code>.ograf.json</code> the build
+  writes, which a renderer reads.
+</p>
+
+<section id="define">
+  <h2><code>defineGraphic()</code></h2>
+  <p>
+    The manifest's default export is what <code>defineGraphic()</code> returns:
+    the definition with its defaults filled in, checked. The sports scoreboard's
+    has two steps, a custom action with a payload, and a duration for each
+    action:
+  </p>
+  <div data-file="examples/sports/src/scoreboard/manifest.ts"></div>
+  <ul>
+    <li>
+      <code>id</code>: any characters but <code>/</code>. The output's file
+      names are made from it, and two graphics in one project can't share one.
+    </li>
+    <li>
+      <code>name</code>, <code>description</code>, <code>version</code> and
+      <code>author</code> go into the <code>.ograf.json</code> as they are.
+    </li>
+    <li>
+      <code>stepCount</code>: 1 by default, in on play and out on stop. 0 plays
+      once and takes itself out; more than 1 has steps; -1 has an unknown number
+      of steps (<a href="#/hooks/steps">Steps</a>).
+    </li>
+    <li>
+      <code>supportsRealTime</code> is <code>true</code> by default,
+      <code>supportsNonRealTime</code> <code>false</code>. A graphic that
+      supports neither throws.
+    </li>
+    <li>
+      <code>resolution</code>: the size the graphic is laid out at, 1920×1080 by
+      default. The graphic is scaled to the renderer's. It is also the ideal
+      resolution in <code>renderRequirements</code>, unless you give those.
+    </li>
+    <li>
+      <code>vendor</code>: fields copied into the manifest. Their keys start
+      with <code>v_</code>.
+    </li>
+  </ul>
+  <p>
+    <code>Data</code>, exported beside the descriptor, is the type of the
+    graphic's data. The hooks get it typed without it, from the descriptor.
+  </p>
+</section>
+
+<section id="fields">
+  <h2>Data fields</h2>
+  <p>
+    <code>schema</code> is a <code>gdd.object()</code> of fields, built with the
+    <code>gdd</code> helpers for the GDD types of the OGraf spec:
+    <code>singleLine</code>, <code>multiLine</code>, <code>filePath</code>,
+    <code>imagePath</code>, <code>select</code>, <code>selectMultiple</code>,
+    <code>colorRRGGBB</code>, <code>colorRRGGBBAA</code>,
+    <code>percentage</code>, <code>durationMs</code>, and plain
+    <code>string</code>, <code>integer</code>, <code>number</code>,
+    <code>boolean</code>, <code>list</code> and <code>object</code>. Each
+    returns a TypeBox schema, so the data's type is inferred from it.
+  </p>
+  <ul>
+    <li>
+      Every field is required: give each a <code>default</code>. Defaults are
+      filled in for top-level fields only, so an object inside a
+      <code>gdd.list</code> gives its required fields, even those with a
+      default.
+    </li>
+    <li>
+      <code>label</code> is also written as <code>title</code>, which is what
+      OGraf DevTool's form shows. <code>order</code> sorts the fields in a form,
+      and <code>hidden</code> leaves a value out of names built from the data.
+    </li>
+    <li>
+      A field that doesn't match its schema, after what can be converted is
+      (<code>"5"</code> to 5), keeps its previous value, and the call answers
+      200 with the problem in <code>statusMessage</code>. On air, the last good
+      value is better than nothing. Fields the schema doesn't know are ignored
+      and reported the same way.
+    </li>
+    <li>A field set to <code>null</code> goes back to its default.</li>
+  </ul>
+</section>
+
+<section id="durations">
+  <h2><code>actionDurations</code></h2>
+  <p>
+    How long each action takes, in ms, written by hand: a renderer reads them to
+    plan. Give <code>playAction</code>, <code>stopAction</code>, and
+    <code>updateAction</code> when the graphic updates; a custom action's has
+    its <code>customActionId</code>. A play may give one per step in
+    <code>steps</code>, and -1 for a duration that isn't known. At most one
+    duration per action, and only for declared custom actions:
+    <code>defineGraphic()</code> throws otherwise.
+  </p>
+  <p>
+    The conformance suite checks the durations against the graphic as it plays
+    (<a href="#/first-graphic/tests">Its tests</a>).
+  </p>
+</section>
+
+<section id="actions">
+  <h2>Custom actions</h2>
+  <p>
+    Each entry of <code>customActions</code> has an <code>id</code>, a
+    <code>name</code>, and a <code>schema</code> for its payload, or
+    <code>null</code> for none. The ids and payload schemas type the handlers
+    the graphic gives in <code>actions</code> (<a href="#/hooks/actions"
+      >Custom actions and results</a
+    >), and a graphic without a handler for a declared action fails to load.
+  </p>
+  <ul>
+    <li>
+      A payload is converted as data is (<code>"5"</code> to 5), and checked
+      against its schema, with defaults filled in, before the handler runs.
+    </li>
+    <li>
+      An invalid payload, or one that isn't an object, is refused with 400
+      before it is queued, so it doesn't cut short what is running.
+    </li>
+    <li>
+      In a non-real-time schedule, such an action is left out, and
+      <code>setActionsSchedule()</code> says why in its <code>v_problems</code>.
+    </li>
+  </ul>
+</section>
+
+<section id="build">
+  <h2>What the build does with it</h2>
+  <p>
+    For each graphic, the build writes <code>&lt;id&gt;.ograf.json</code> next
+    to the graphic's module, and checks it against the official OGraf schema.
+    The dev server makes the same checks when it starts and after each edit.
+  </p>
+  <ul>
+    <li>
+      It refuses defaults that their own schema refuses, in data and payloads.
+    </li>
+    <li>
+      It refuses a <code>pattern</code> that doesn't compile with the
+      <code>u</code> flag, as Ajv compiles it: it would refuse every value.
+    </li>
+    <li>
+      It warns about keywords the graphic's checker doesn't apply, such as
+      <code>contains</code>, <code>not</code> or <code>$ref</code>: data they
+      refuse is accepted on air.
+    </li>
+    <li>
+      A <code>manifest.ts</code> whose only runtime export is the descriptor is
+      replaced by it as JSON, so neither TypeBox nor the schema helpers ship.
+      Another runtime export keeps them in, and the build warns.
+    </li>
+  </ul>
+  <p>
+    The build and the dev server import manifests in Node. Keep a manifest free
+    of DOM code, and import the helpers from <code>taktful/schema</code>.
+  </p>
+</section>
+
+<section id="derive">
+  <h2>One graphic from another</h2>
+  <p>
+    A descriptor is a plain object: <code>defineGraphic()</code> adds no hidden
+    fields and doesn't freeze it. To derive one graphic from another, spread the
+    base into <code>defineGraphic()</code> with the fields that differ. The
+    own-element examples' three manifests derive from one shared descriptor:
+  </p>
+  <div data-file="examples/own-element/src/shared/text-box.ts"></div>
+  <div data-file="examples/own-element/src/text-box-lit/manifest.ts"></div>
+  <ul>
+    <li>Give it an id of its own.</li>
+    <li>
+      Spread into <code>defineGraphic()</code>, not into a bare object: it
+      checks the result again, so a duration left for a custom action you took
+      out fails here. The derived descriptor keeps the types: the data, the
+      custom actions and <code>supportsNonRealTime</code>.
+    </li>
+    <li>
+      The schema, <code>actionDurations</code> and other objects you don't
+      replace are shared with the base, not copied. Nothing in taktful changes a
+      descriptor, so sharing is safe. To change one, write a new value (<code
+        >[...base.actionDurations, …]</code
+      >) rather than editing the base's.
+    </li>
+    <li>
+      <code>renderRequirements</code> is not made again from a new
+      <code>resolution</code>. If the base sets it, set both.
+    </li>
+  </ul>
+</section>

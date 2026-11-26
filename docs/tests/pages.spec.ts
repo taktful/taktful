@@ -1,12 +1,15 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { hookCalls } from '../checks/hook-calls.ts';
 import { LANDING, NEEDS, PAGES, TEST_ENTRIES } from '../src/nav.ts';
 import {
   checkLiveGraphic,
   checkScrubbedGraphic,
   isGraphicDemo,
   motion,
+  press,
   starterLive,
+  styleIn,
   type GraphicChecks,
 } from './graphic.ts';
 import {
@@ -120,6 +123,31 @@ const LIVE: Record<string, (demo: Locator, page: Page) => Promise<void>> = {
 // be on more than one page.
 const GRAPHIC_AT: Record<string, GraphicChecks> = {
   'first-graphic/starter-text-box': starterLive,
+  // Two steps: the period row is clipped away at rest and at step 0, and
+  // fully shown once the second play has answered. Then the custom action's
+  // result, an update and a stop. Rebuild follows, as for every live demo.
+  'hooks/scoreboard-steps': {
+    async sequence(demo) {
+      const period = () => styleIn(demo, '.period', 'clip-path');
+      const last = demo.locator('.log li').last();
+      expect(await period()).toBe('inset(0% 0% 100%)');
+      await press(demo, 'Play');
+      await expect(last).toHaveText('playAction: 200, currentStep 0');
+      expect(await period()).toBe('inset(0% 0% 100%)');
+      await press(demo, 'Play');
+      await expect(last).toHaveText('playAction: 200, currentStep 1');
+      expect(await period()).toBe('inset(0%)');
+      await press(demo, 'celebrate home');
+      await expect(last).toHaveText(
+        'customAction celebrate: 200, result {"team":"home","celebrations":1}'
+      );
+      await press(demo, 'Update');
+      await expect(last).toHaveText('updateAction: 200');
+      await press(demo, 'Stop');
+      await expect(last).toHaveText('stopAction: 200');
+      await expect(demo.locator('.log li')).toHaveCount(6);
+    },
+  },
   // The take runs from 200 to 700 ms: opacity 0 to 1.
   'first-graphic/starter-text-box-nrt': {
     after: motion('.box', 'opacity', [350, 550], [0, 1]),
@@ -847,5 +875,32 @@ test('every GitHub link into the repository names a path that exists', () => {
       if (!ok) bad.push(`${slug}: ${m[0]}`);
     }
   }
+  expect(bad).toEqual([]);
+});
+
+test('Setup and hooks: every hook is in the rows of the calls that run it', () => {
+  const html = pageSource('hooks');
+  const body = html.match(/<section id="calls">([\s\S]*?)<\/section>/)![1]!;
+  const rows = new Map(
+    [...body.matchAll(/<tr data-call="([^"]+)">([\s\S]*?)<\/tr>/g)].map((m) => [
+      m[1]!,
+      new Set(
+        [
+          ...(
+            m[2]!.match(/<td class="hooks">([\s\S]*?)<\/td>/)?.[1] ?? ''
+          ).matchAll(/<code>([^<]+)<\/code>/g),
+        ].map((c) => c[1]!)
+      ),
+    ])
+  );
+  const bad: string[] = [];
+  for (const [hook, calls] of Object.entries(hookCalls))
+    for (const call of calls)
+      if (!rows.get(call)?.has(hook))
+        bad.push(`${hook} is not in the ${call} row`);
+  const hooks = new Set(Object.keys(hookCalls));
+  for (const [call, listed] of rows)
+    for (const hook of listed)
+      if (!hooks.has(hook)) bad.push(`${call} lists ${hook}, which is no hook`);
   expect(bad).toEqual([]);
 });

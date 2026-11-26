@@ -1,0 +1,514 @@
+<h1>Setup and hooks</h1>
+<p class="lede">
+  A graphic is a <code>setup()</code> that builds its DOM and returns hooks. The
+  controller behind the element does the OGraf protocol and calls the hooks:
+  this page says when, and what each call answers.
+</p>
+
+<section id="calls">
+  <h2>From a host's call to your hooks</h2>
+  <p>
+    A host drives the element with the OGraf calls below. The actions (play,
+    stop, update, custom) run one at a time, in a queue: a new action cuts short
+    the animation of the one before it, and skipAnimation draws each animation
+    at its end.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Call</th>
+        <th>What the controller does</th>
+        <th>Hooks</th>
+        <th>Answers</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr data-call="load">
+        <td><code>load</code></td>
+        <td>
+          Checks the render type, merges the data with the defaults, runs
+          <code>setup()</code>, puts the rest state, waits for
+          <code>build</code> and <code>prepare</code>, renders the data, puts
+          the rest state again.
+        </td>
+        <td class="hooks">
+          <code>reset</code>, <code>build</code>, <code>prepare</code>,
+          <code>render</code>
+        </td>
+        <td>
+          200, with any problems with the data in <code>statusMessage</code>;
+          400 for a render type the graphic doesn't support; 409 when loaded
+          already, or disposed during the load; 500 when a hook throws, and the
+          graphic refuses everything after
+        </td>
+      </tr>
+      <tr data-call="playAction">
+        <td><code>playAction</code></td>
+        <td>
+          Off air: prepares the data if it waits to be, takes the graphic in,
+          then starts its loop. On air: moves to the next step, or takes it out
+          past the last one. A <code>stepCount: 0</code> graphic takes itself
+          out after <code>hold</code>; a <code>stepCount: -1</code> one asks
+          <code>stepCount</code> at each play.
+        </td>
+        <td class="hooks">
+          <code>prepare</code>, <code>take</code>, <code>whileOnAir</code>,
+          <code>step</code>, <code>takeout</code>, <code>hold</code>,
+          <code>stepCount</code>
+        </td>
+        <td>
+          200 with <code>currentStep</code>, the step it left the graphic at
+          (<code>undefined</code> at the end); 400 when a hook refuses; 409 when
+          not loaded, or loaded for non-real time; 500 when a hook throws
+        </td>
+      </tr>
+      <tr data-call="stopAction">
+        <td><code>stopAction</code></td>
+        <td>Takes the graphic out, then puts the rest state.</td>
+        <td class="hooks"><code>takeout</code>, <code>reset</code></td>
+        <td>200; 400; 409; 500, as for a play</td>
+      </tr>
+      <tr data-call="updateAction">
+        <td><code>updateAction</code></td>
+        <td>
+          Merges the data, prepares it, and asks <code>update</code> how to show
+          it: in place (<code>out</code>, render, <code>in</code>), or out and
+          in again. Off air it only renders.
+        </td>
+        <td class="hooks">
+          <code>prepare</code>, <code>update</code>, <code>render</code>
+        </td>
+        <td>
+          200, with any problems with the data in <code>statusMessage</code>;
+          400; 409; 500
+        </td>
+      </tr>
+      <tr data-call="customAction">
+        <td><code>customAction</code></td>
+        <td>
+          Checks the payload against its schema before queueing, prepares the
+          data if it waits to be, and runs the handler.
+        </td>
+        <td class="hooks"><code>actions</code></td>
+        <td>
+          200, with the <code>result</code> the handler set; 400 for a payload
+          its schema refuses, or when the handler refuses; 409; 500; 501 for an
+          action with no handler
+        </td>
+      </tr>
+      <tr data-call="setActionsSchedule">
+        <td><code>setActionsSchedule</code></td>
+        <td>
+          Non-real time: prepares each data value the schedule's updates give,
+          and plans the schedule, asking the hooks that decide.
+        </td>
+        <td class="hooks">
+          <code>prepare</code>, <code>update</code>, <code>stepCount</code>,
+          <code>hold</code>
+        </td>
+        <td>
+          Resolves to <code>undefined</code>, or to
+          <code>{ v_problems }</code> when actions were left out. Rejects with
+          an <code>UnsupportedError</code> (409) when not loaded or loaded for
+          real time, and when a <code>prepare</code> or the redraw fails
+        </td>
+      </tr>
+      <tr data-call="goToTime">
+        <td><code>goToTime</code></td>
+        <td>
+          Non-real time: draws the frame at the time given, from the schedule.
+        </td>
+        <td class="hooks"><code>seek</code></td>
+        <td>
+          200; 400 without a time; 409 when not loaded or loaded for real time;
+          500 when drawing fails
+        </td>
+      </tr>
+      <tr data-call="dispose">
+        <td><code>dispose</code></td>
+        <td>
+          Aborts <code>build</code>'s signal, waits for the load and the queue,
+          then tears down. A second call answers with the first.
+        </td>
+        <td class="hooks"><code>teardown</code></td>
+        <td>200; 500 when a cleanup throws</td>
+      </tr>
+      <tr data-call="a failed action">
+        <td>an action that fails</td>
+        <td>Puts the rest state back, then calls <code>recover</code>.</td>
+        <td class="hooks"><code>recover</code></td>
+        <td>the action answers 500</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    The answers are <code>ReturnPayload</code>s. The element may also resolve an
+    action to <code>undefined</code>, which a renderer reads as 200.
+  </p>
+</section>
+
+<section id="setup">
+  <h2><code>setup(graphic)</code></h2>
+  <p>
+    <code>setup</code> runs once, at the start of <code>load()</code>. State
+    lives in its closure. Its argument is the graphic's state and helpers:
+  </p>
+  <ul>
+    <li>
+      <code>graphic.data</code>, <code>graphic.onAir</code>,
+      <code>graphic.currentStep</code>: read-only; the protocol changes them.
+    </li>
+    <li>
+      <code>graphic.renderType</code> (<code>'realtime'</code> or
+      <code>'non-realtime'</code>) and
+      <code>graphic.renderCharacteristics</code>, as the load gave them.
+    </li>
+    <li><code>graphic.stage</code>, where the DOM goes.</li>
+    <li>
+      <code>graphic.setResult()</code>, <code>graphic.assetUrl()</code>,
+      <code>graphic.loadBudget</code> (<a href="#/hooks/actions">results</a>,
+      paths in the data, the time the load's loads may take).
+    </li>
+    <li>
+      For a <code>seek()</code> of your own in non-real time:
+      <code>graphic.scheduled</code>, <code>graphic.planned()</code> and
+      <code>graphic.stateAt()</code>.
+    </li>
+  </ul>
+  <p>
+    Call the helpers as methods on <code>graphic</code>, rather than
+    destructuring them. Times are in milliseconds throughout.
+  </p>
+</section>
+
+<section id="dom">
+  <h2>Building the DOM</h2>
+  <p>
+    <code>graphic.stage</code> is where the graphic's DOM goes. It is laid out
+    at the manifest's resolution, and scaled to the size the renderer gives the
+    element. It sits in the element's shadow root, so the page's styles don't
+    reach it, and other graphics' queries don't find its elements.
+  </p>
+  <ul>
+    <li>
+      <code>styles</code>, next to <code>setup</code>: the CSS for the shadow
+      root, often <code>import styles from './style.css?inline'</code>.
+    </li>
+    <li>
+      <code>url: import.meta.url</code>: the graphic's own module, which
+      <code>graphic.assetUrl(path)</code> resolves relative paths against.
+    </li>
+    <li>
+      <code>html`…`</code> builds a fresh element on each call, from a template
+      with one root element. Interpolated strings are text, never markup.
+    </li>
+    <li>
+      <code>collectRefs(root, types)</code> finds the elements marked with
+      <code>data-ref</code>, the root included, and checks that each name marks
+      exactly one element of the given type. A misspelt ref fails when the DOM
+      is built, not when it is first animated.
+    </li>
+    <li>
+      <code>within(root)</code> gives <code>all(selector)</code> and
+      <code>one(selector)</code>, queried when called. tempo takes elements, not
+      selectors, so a take that animates elements <code>render</code> made finds
+      them with these. <code>html</code> and <code>collectRefs</code> come with
+      <code>taktful</code>; <code>within</code> comes from
+      <code>@taktful/html</code>.
+    </li>
+  </ul>
+  <p>
+    The starter's <code>graphic.ts</code> (<a href="#/first-graphic/graphic"
+      >Your first graphic</a
+    >) uses <code>html</code> and <code>collectRefs</code>. A list whose rows
+    come from the data uses <code>within</code> too:
+  </p>
+  <div data-file="docs/snippets/hooks/list/manifest.ts"></div>
+  <div data-file="docs/snippets/hooks/list/graphic.ts"></div>
+</section>
+
+<section id="hooks">
+  <h2>The hooks</h2>
+  <p>
+    All are optional. The engine pages add their own: <code>rest()</code> for
+    GSAP and Web Animations, <code>marker()</code> for tempo.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Hook</th>
+        <th>Does</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>build(signal)</code></td>
+        <td>
+          Async work once, before the first render, such as loading fonts.
+          <code>signal</code> aborts when the graphic is disposed or fails to
+          load: pass it to listeners, fetches and timers.
+        </td>
+      </tr>
+      <tr>
+        <td><code>prepare(data, signal)</code></td>
+        <td>
+          Async work before data is shown, such as preloading images. Its result
+          goes to <code>render</code>, typed. Once <code>signal</code> aborts,
+          it is not waited for or used.
+        </td>
+      </tr>
+      <tr>
+        <td><code>render(data, prepared)</code></td>
+        <td>Puts the data into the DOM, without animating.</td>
+      </tr>
+      <tr>
+        <td><code>reset()</code></td>
+        <td>
+          The rest state, nothing on screen, for what the stylesheet can't say.
+          Called after <code>setup()</code>, after the load's render and after
+          every takeout.
+        </td>
+      </tr>
+      <tr>
+        <td><code>take(step, data)</code></td>
+        <td>Animates in, to <code>step</code>.</td>
+      </tr>
+      <tr>
+        <td><code>takeout(data)</code></td>
+        <td>Animates out.</td>
+      </tr>
+      <tr>
+        <td><code>step(to, from, data)</code></td>
+        <td>Moves between steps.</td>
+      </tr>
+      <tr>
+        <td><code>update(prev, next)</code></td>
+        <td>
+          Shows new data in place: <code>{ out, in }</code>, with
+          <code>render</code> between them. <code>undefined</code> takes the
+          graphic out and in again.
+        </td>
+      </tr>
+      <tr>
+        <td><code>hold(data)</code></td>
+        <td>
+          Ms on screen for a <code>stepCount: 0</code> graphic, which takes
+          itself out. <code>Infinity</code>: no auto-out; negative: at once.
+        </td>
+      </tr>
+      <tr>
+        <td><code>stepCount(data)</code></td>
+        <td>
+          How many steps <code>data</code> has, for a
+          <code>stepCount: -1</code> graphic.
+        </td>
+      </tr>
+      <tr>
+        <td><code>whileOnAir(data)</code></td>
+        <td>
+          An animation from the take to the end of the takeout, such as a crawl.
+        </td>
+      </tr>
+      <tr>
+        <td><code>actions</code></td>
+        <td>
+          Custom action handlers, <code>{ id: (payload, data) =&gt; … }</code>,
+          typed from the manifest.
+        </td>
+      </tr>
+      <tr>
+        <td><code>seek(ms)</code></td>
+        <td>
+          A non-real-time frame. The adapters give it; write it only for a
+          graphic without an animation library.
+        </td>
+      </tr>
+      <tr>
+        <td><code>teardown()</code></td>
+        <td>
+          Frees resources on <code>dispose()</code>, after <code>build</code>'s
+          signal aborted.
+        </td>
+      </tr>
+      <tr>
+        <td><code>recover()</code></td>
+        <td>
+          After an action failed and the rest state is back: anything more to
+          undo.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    <code>take</code>, <code>takeout</code>, <code>step</code>, the
+    <code>update</code> parts, <code>whileOnAir</code> and the handlers return
+    an animation of the graphic's engine, or nothing.
+  </p>
+</section>
+
+<section id="rules">
+  <h2>Rules</h2>
+  <ul>
+    <li>
+      Never call <code>customElements.define</code>. The renderer does, under a
+      tag of its own.
+    </li>
+    <li>
+      Hooks are synchronous, except <code>build</code>, <code>prepare</code>,
+      <code>seek</code> and <code>teardown</code>, which the controller awaits.
+      A hook that returns a Promise (an <code>async render()</code>) fails
+      clearly instead of running late.
+    </li>
+    <li>
+      A misspelt hook fails to compile, and fails <code>load()</code> with the
+      key's name, for a setup written in plain JavaScript.
+    </li>
+    <li>
+      The data, <code>graphic.onAir</code> and
+      <code>graphic.currentStep</code> are read-only.
+    </li>
+    <li>
+      <code>reset()</code> first runs right after <code>setup()</code>, before
+      any render, and <code>load()</code> calls it twice: make it safe to call
+      more than once, and skip what <code>render</code> hasn't made yet.
+    </li>
+    <li>
+      Give an element that moves for a long time, such as a crawl in
+      <code>whileOnAir</code>, <code>will-change</code> for the property it
+      moves (<code>translate</code> for tempo's <code>x</code> and
+      <code>y</code>). Without its own layer, Chromium repaints it every frame.
+    </li>
+  </ul>
+</section>
+
+<section id="steps">
+  <h2>Steps</h2>
+  <p>
+    <code>stepCount</code> in the manifest says how a play moves the graphic:
+  </p>
+  <ul>
+    <li>
+      <code>1</code>, the default: a play takes it in, a stop takes it out.
+    </li>
+    <li>
+      More than 1: the first play takes it in to step 0, each play after it
+      moves one step with <code>step(to, from)</code>, and a play past the last
+      step takes it out. A play's <code>delta</code> or <code>goto</code> moves
+      by more, or back.
+    </li>
+    <li>
+      <code>0</code>: a play takes it in, and it takes itself out after
+      <code>hold(data)</code> ms.
+    </li>
+    <li>
+      <code>-1</code>: an unknown number. Every play goes on to the next step,
+      unless <code>stepCount(data)</code> says how many the data has. It decides
+      only, from the data and the state, without reading the page: non-real time
+      asks it again for each play in a schedule.
+    </li>
+  </ul>
+  <p>
+    The sports scoreboard has two steps: the score, then the period under it.
+    Play twice, then celebrate a goal: the log shows each play's
+    <code>currentStep</code>, and the result the action returns.
+  </p>
+  <div data-demo="scoreboard-steps" data-code="none"></div>
+  <div data-file="examples/sports/src/scoreboard/graphic.ts"></div>
+</section>
+
+<section id="updates">
+  <h2>Updates</h2>
+  <p>
+    <code>update(prev, next)</code> decides how new data is shown on air. It
+    returns <code>{ out, in }</code>: <code>out</code> animates the old data
+    away, the new data is rendered, and <code>in</code> animates it in. Either
+    may be left out; <code>{}</code> renders without animating. It returns
+    <code>undefined</code> for a retake: out, render, and in again.
+  </p>
+  <p>
+    It only decides. Build the animations inside <code>out</code> and
+    <code>in</code>: non-real time asks <code>update</code> more than once. The
+    scoreboard's rolls a new score in place and fades other changes.
+  </p>
+</section>
+
+<section id="on-air">
+  <h2><code>whileOnAir</code></h2>
+  <p>
+    A take ends, and the play answers when it does. Something that keeps moving,
+    such as a crawl or a clock, goes in <code>whileOnAir(data)</code>: an
+    animation that runs from the take to the end of the takeout. A take that
+    never ends leaves the play pending until the next action cuts it short.
+    <a href="#/examples/features">Examples</a> lists the graphics that run on
+    after the play.
+  </p>
+</section>
+
+<section id="actions">
+  <h2>Custom actions and results</h2>
+  <p>
+    <code>actions</code> has one handler per custom action in the manifest,
+    <code>{ id: (payload, data) =&gt; animation }</code>, the payload typed from
+    its schema and already checked. A handler runs with <code>this</code> bound
+    to the <code>actions</code> object.
+  </p>
+  <p>
+    An action can answer with a <code>result</code>: call
+    <code>graphic.setResult(value)</code> from a hook while the action runs, a
+    handler or the take, takeout, step or update hooks it runs. From async work
+    in <code>prepare</code>, pass its signal:
+    <code>graphic.setResult(value, signal)</code>. The scoreboard's
+    <code>celebrate</code> returns how many times it has celebrated each team. A
+    hand-written element adds one with <code>withResult(payload, value)</code>.
+  </p>
+</section>
+
+<section id="refusals">
+  <h2>Refusing</h2>
+  <p>
+    A hook refuses by throwing an <code>UnsupportedError</code>: the caller gets
+    400, or the code given, and nothing changes. A refusal can carry a result:
+    <code>new UnsupportedError(message, 400, result)</code>. A take, step,
+    takeout or custom action that refuses is also left out of a non-real-time
+    schedule. The news lower third refuses to take without a name.
+  </p>
+  <p>Two exceptions, where the screen has changed already:</p>
+  <ul>
+    <li>
+      An update on air refused after it started (from <code>prepare</code>,
+      <code>render</code>, <code>in</code> or the take) leaves the graphic off
+      air, with the old data rendered.
+    </li>
+    <li>
+      A <code>stepCount: 0</code> graphic played again, whose take refuses after
+      its takeout ran, is left off air.
+    </li>
+  </ul>
+</section>
+
+<section id="failures">
+  <h2>Failures and recovery</h2>
+  <ul>
+    <li>
+      A hook that throws anything else fails the action: it answers 500, the
+      rest state is put back, and <code>recover()</code> undoes anything more.
+    </li>
+    <li>
+      A failed <code>load()</code> is final: the graphic refuses everything
+      after it, a second <code>load()</code> too, unless it was refused before
+      <code>setup()</code> ran (a render type the graphic doesn't support).
+    </li>
+    <li>
+      A graphic is loaded once and disposed once. The dev server and DevTool
+      dispose it and load a new element to show it again. A second
+      <code>dispose()</code> answers with the first.
+    </li>
+    <li>
+      <code>build</code>'s <code>signal</code> lives as long as the graphic: it
+      aborts when <code>dispose()</code> starts, before <code>teardown()</code>,
+      or when <code>load()</code> fails after <code>setup()</code> ran. Pass it
+      to what should end with the graphic, and <code>teardown()</code> needs
+      nothing for those.
+    </li>
+  </ul>
+</section>

@@ -52,6 +52,21 @@ export const NAV: NavPart[] = [
         ],
       },
       {
+        group: 'Graphics',
+        pages: [
+          {
+            slug: 'manifest',
+            title: 'The manifest',
+            imports: ['taktful/schema'],
+          },
+          {
+            slug: 'hooks',
+            title: 'Setup and hooks',
+            imports: ['@taktful/html', 'taktful', 'taktful/schema'],
+          },
+        ],
+      },
+      {
         group: 'Reference',
         pages: [
           { slug: 'packages', title: 'Packages and entries', imports: null },
