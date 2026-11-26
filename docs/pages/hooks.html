@@ -110,8 +110,8 @@
           Non-real time: checks the entries and prepares the data each update
           gives. Nothing is rendered or planned yet: the first
           <code>goToTime</code> does that. A schedule set after a
-          <code>goToTime</code> draws that frame again, and so runs what
-          <code>goToTime</code> runs.
+          <code>goToTime</code> draws that frame again before it answers, and so
+          runs what <code>goToTime</code> runs.
         </td>
         <td class="hooks">
           <code>prepare</code>; after a frame was drawn also <code>seek</code>,
@@ -132,14 +132,17 @@
       <tr data-call="goToTime">
         <td><code>goToTime</code></td>
         <td>
-          Non-real time: draws the frame at the time given. The first frame
-          after a schedule plans it: asks <code>update</code>,
+          Non-real time: draws the frame at the time given. A graphic with its
+          own <code>seek</code> gets only that call; a plan it reads with
+          <code>graphic.stateAt()</code> or <code>graphic.planned()</code> asks
+          <code>update</code>, <code>stepCount</code> and <code>hold</code>, but
+          renders nothing to check and prepares nothing. Otherwise the engine
+          draws it. The first frame after a schedule plans the schedule: it runs
+          the hooks of every action in it, asks <code>update</code>,
           <code>stepCount</code> and <code>hold</code>, renders each data value
-          to check it, and prepares data only the plan reaches. Then the
-          graphic's own <code>seek</code> draws the frame, if it has one;
-          otherwise the engine does: tempo walks its program (with
-          <code>whileOnAir</code>), GSAP and Web Animations replay the hooks of
-          the actions before that time. See
+          to check it, and prepares data only the plan reaches. Then tempo walks
+          its program (with <code>whileOnAir</code>), and GSAP and Web
+          Animations replay the hooks of the actions before that time. See
           <a href="#/non-real-time/how">How each engine draws a frame</a>.
         </td>
         <td class="hooks">

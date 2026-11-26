@@ -21,10 +21,16 @@
       without a time. Problems with an update's data that
       <code>updateAction()</code> would report go there too. A take, step or
       takeout that a hook refuses is left out as well, without a line in
-      <code>v_problems</code>, as real time would refuse it, and so is an update
-      whose <code>render</code> refuses: that is found when the first frame is
-      drawn, after the schedule has answered. It rejects when the schedule can't
-      be set.
+      <code>v_problems</code>, as real time would refuse it. An update whose
+      <code>render</code> refuses gets no line either, on a graphic the engine
+      draws: off air it is left out, and on air the graphic goes off air at that
+      update, with the old data rendered, as in real time (see
+      <a href="#/hooks/refusals">Refusals</a>). That is found when a frame is
+      drawn: at the first <code>goToTime</code>, or, for a schedule set after
+      one, before the schedule answers. A graphic with its own
+      <code>seek</code> gets no such check (see
+      <a href="#/non-real-time/by-hand">Frames by hand</a>). It rejects when the
+      schedule can't be set.
     </li>
     <li>
       <code>goToTime({ timestamp })</code>: draw the frame at that time. A frame
@@ -111,6 +117,8 @@
   <p>
     Such a graphic gets data prepared only as the schedule's entries give it:
     data that appears only after a refused update is shown without what
-    <code>prepare</code> makes.
+    <code>prepare</code> makes. Nor is its data rendered to check it: an update
+    whose <code>render</code> would refuse is in the plan
+    <code>stateAt()</code> reads, where real time would refuse it.
   </p>
 </section>
