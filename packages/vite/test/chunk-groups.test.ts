@@ -8,9 +8,34 @@ import {
   findOwnModules,
   frontExportModules,
   frontTempoModules,
+  sourcePath,
   tempoAdapterExportModules,
   type OwnModules,
 } from '../src/index.ts';
+
+/**
+ * A module of one of taktful's packages in both shapes the plugin meets:
+ * the workspace's source, `src/x.ts`, and the published package's
+ * JavaScript, `dist/x.js`.
+ */
+const bothShapes = (path: string) => [
+  path,
+  path.replace(/^src\/(.+)\.ts$/, 'dist/$1.js'),
+];
+
+describe('sourcePath', () => {
+  it.each([
+    ['dist/plan-entry.js', 'src/plan-entry.ts'],
+    ['dist/harness/main.js', 'src/harness/main.ts'],
+    ['src/plan.ts', 'src/plan.ts'],
+    ['dist/index.d.ts', 'dist/index.d.ts'],
+    ['dist/harness/harness.css', 'dist/harness/harness.css'],
+    ['lib/plan.js', 'lib/plan.js'],
+    ['x/dist/plan.js', 'x/dist/plan.js'],
+  ])('%s comes from %s', (path, expected) => {
+    expect(sourcePath(path)).toBe(expected);
+  });
+});
 
 /** The group chunkGroupTests() puts `id` in, as the build's priorities do. */
 const groupOf = (own: OwnModules, id: string) => {
@@ -84,31 +109,36 @@ describe('chunkGroupTests', () => {
         [none, store],
         [linked, '/links/tempo-adapter/'],
       ] as const) {
-        const groups = chunkGroupTests(own);
-        const id = `${dir}src/export.ts`;
-        expect(groups.tempoExport(id), id).toBe(true);
-        for (const other of [
-          'runtime',
-          'gsap',
-          'tempo',
-          'runtimeExport',
-        ] as const) {
-          expect(groups[other](id), `${id} in ${other}`).toBe(false);
+        for (const path of bothShapes('src/export.ts')) {
+          const groups = chunkGroupTests(own);
+          const id = `${dir}${path}`;
+          expect(groups.tempoExport(id), id).toBe(true);
+          for (const other of [
+            'runtime',
+            'gsap',
+            'tempo',
+            'runtimeExport',
+          ] as const) {
+            expect(groups[other](id), `${id} in ${other}`).toBe(false);
+          }
+          expect(groups.packages(id), `${id} in packages`).toBe(false);
         }
-        expect(groups.packages(id), `${id} in packages`).toBe(false);
       }
     });
 
-    it.each(['src/index.ts', 'src/tempo.ts', 'src/common.ts'])(
-      'its %s is in tempo',
-      (path) => {
-        expect(groupOf(none, `${modules}tempo-adapter/${path}`)).toBe('tempo');
-        expect(groupOf(linked, `/links/tempo-adapter/${path}`)).toBe('tempo');
-      }
-    );
+    it.each(
+      ['src/index.ts', 'src/tempo.ts', 'src/common.ts'].flatMap(bothShapes)
+    )('its %s is in tempo', (path) => {
+      expect(groupOf(none, `${modules}tempo-adapter/${path}`)).toBe('tempo');
+      expect(groupOf(linked, `/links/tempo-adapter/${path}`)).toBe('tempo');
+    });
 
     it('a module named like its export walk elsewhere is not in tempo-export', () => {
       expect(groupOf(none, `${modules}tempo/src/export.ts`)).toBe('tempo');
+      expect(groupOf(none, `${modules}tempo/dist/export.js`)).toBe('tempo');
+      expect(groupOf(none, `${modules}tempo-adapter/lib/export.js`)).toBe(
+        'tempo'
+      );
       expect(groupOf(none, `${modules}core/src/export.ts`)).toBe('runtime');
       expect(groupOf(linked, '/links/tempo/src/export.ts')).toBe('tempo');
       expect(
@@ -137,7 +167,7 @@ describe('chunkGroupTests', () => {
         [none, store],
         [linked, '/links/core/'],
       ] as const) {
-        for (const path of coreExportModules) {
+        for (const path of coreExportModules.flatMap(bothShapes)) {
           const groups = chunkGroupTests(own);
           const id = `${dir}${path}`;
           expect(groups.runtimeExport(id), id).toBe(true);
@@ -154,11 +184,22 @@ describe('chunkGroupTests', () => {
       }
       // The rest of core stays in the runtime.
       expect(groupOf(none, `${modules}core/src/controller.ts`)).toBe('runtime');
+      expect(groupOf(none, `${modules}core/dist/controller.js`)).toBe(
+        'runtime'
+      );
       expect(groupOf(linked, '/links/core/src/steps.ts')).toBe('runtime');
+      expect(groupOf(linked, '/links/core/dist/steps.js')).toBe('runtime');
+      // The declarations beside the published JavaScript are not modules
+      // of the planner.
+      expect(groupOf(none, `${modules}core/dist/plan.d.ts`)).toBe('runtime');
     });
 
     it('a module named like them outside core stays where it was', () => {
       expect(groupOf(none, `${modules}tempo/src/plan.ts`)).toBe('tempo');
+      expect(groupOf(none, `${modules}tempo/dist/plan.js`)).toBe('tempo');
+      expect(groupOf(none, `${modules}schema/dist/schedule.js`)).toBe(
+        'runtime'
+      );
       expect(groupOf(none, `${modules}schema/src/schedule.ts`)).toBe('runtime');
       expect(groupOf(none, `${modules}gsap-adapter/src/plan-entry.ts`)).toBe(
         'gsap'
@@ -167,6 +208,7 @@ describe('chunkGroupTests', () => {
         'packages'
       );
       expect(groupOf(none, '/p/packages/core/src/plan.ts')).toBe('packages');
+      expect(groupOf(none, '/p/packages/core/dist/plan.js')).toBe('packages');
       expect(groupOf(linked, '/links/other/src/schedule.ts')).toBe('packages');
     });
   });
@@ -198,8 +240,10 @@ describe('chunkGroupTests', () => {
     it('its plan.ts is in runtime-export and no other group, by name, by the pnpm store and by a linked folder', () => {
       expect(frontExportModules).toEqual(['src/plan.ts']);
       for (const [own, dir] of places) {
-        const id = `${dir}src/plan.ts`;
-        expect(groupsOf(own, id), id).toEqual(['runtimeExport']);
+        for (const path of bothShapes('src/plan.ts')) {
+          const id = `${dir}${path}`;
+          expect(groupsOf(own, id), id).toEqual(['runtimeExport']);
+        }
       }
     });
 
@@ -213,7 +257,7 @@ describe('chunkGroupTests', () => {
         'src/ease.ts',
       ]);
       for (const [own, dir] of places) {
-        for (const path of frontTempoModules) {
+        for (const path of frontTempoModules.flatMap(bothShapes)) {
           const id = `${dir}${path}`;
           expect(groupsOf(own, id), id).toEqual(['tempo']);
         }
@@ -229,7 +273,7 @@ describe('chunkGroupTests', () => {
           'src/testing.ts',
           'src/conformance.ts',
           'src/soak.ts',
-        ]) {
+        ].flatMap(bothShapes)) {
           const id = `${dir}${path}`;
           expect(groupsOf(own, id), id).toEqual([]);
         }
@@ -245,8 +289,9 @@ describe('chunkGroupTests', () => {
       expect(groupOf(linked, `${linkedDir}node_modules/x/src/plan.ts`)).toBe(
         'packages'
       );
-      // A project's own src/plan.ts is the project's.
+      // A project's own src/plan.ts or dist/plan.js is the project's.
       expect(groupOf(linked, '/p/src/plan.ts')).toBe('packages');
+      expect(groupOf(linked, '/p/dist/plan.js')).toBe('packages');
     });
   });
 

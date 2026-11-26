@@ -201,7 +201,9 @@ function inPackage(id: string, dir: string | undefined): boolean {
 /**
  * Core's modules that only a non-real-time load imports (the schedule, the
  * planner and the planner's entry, `@taktful/core/plan`), by path in core:
- * the `runtime-export` group, for every engine. Exported for tests.
+ * the `runtime-export` group, for every engine. The lists of modules here
+ * name the sources; the published packages' dist/*.js match them too (see
+ * sourcePath()). Exported for tests.
  */
 export const coreExportModules = [
   'src/schedule.ts',
@@ -241,8 +243,19 @@ export const frontTempoModules = [
 ];
 
 /**
+ * The source a path in one of taktful's packages comes from: the
+ * workspace's packages run from `src/*.ts`, the published ones hold what
+ * tsc emits from them, `dist/*.js`, module by module. Exported for tests.
+ */
+export function sourcePath(path: string): string {
+  const emitted = /^dist\/(.+)\.js$/.exec(path);
+  return emitted ? `src/${emitted[1]}.ts` : path;
+}
+
+/**
  * The path of `id` in the package `name`, by the folder `dir` gives or
- * after the last `node_modules/<name>/`; undefined outside the package.
+ * after the last `node_modules/<name>/`, as the source it comes from
+ * (sourcePath()); undefined outside the package.
  */
 function pathInPackage(
   id: string,
@@ -251,13 +264,15 @@ function pathInPackage(
 ): string | undefined {
   const path = normalizePath(id).split('?')[0]!;
   if (dir !== undefined && inPackage(path, dir)) {
-    return path.slice(dir.length);
+    return sourcePath(path.slice(dir.length));
   }
   const marker = `node_modules/${name}/`;
   const at = path.lastIndexOf(marker);
   if (at < 0) return undefined;
   const rest = path.slice(at + marker.length);
-  return rest.split('/').includes('node_modules') ? undefined : rest;
+  return rest.split('/').includes('node_modules')
+    ? undefined
+    : sourcePath(rest);
 }
 
 /**
