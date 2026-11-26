@@ -74,6 +74,16 @@ export const NAV: NavPart[] = [
             title: 'Non-real time',
             imports: ['taktful'],
           },
+          {
+            slug: 'sharing',
+            title: 'Sharing between graphics',
+            imports: ['taktful'],
+          },
+          {
+            slug: 'build',
+            title: 'Build and dev server',
+            imports: ['taktful/vite', 'vite'],
+          },
         ],
       },
       {

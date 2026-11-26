@@ -1,0 +1,119 @@
+<h1>Build and dev server</h1>
+<p class="lede">
+  The Vite plugin, <code>taktful()</code> from <code>taktful/vite</code>, builds
+  a project's graphics into one folder that OGraf DevTool or any OGraf renderer
+  can open, and serves a harness for developing them.
+</p>
+
+<section id="plugin">
+  <h2>The plugin</h2>
+  <p>
+    With no options it finds the graphics itself: every folder in
+    <code>src/</code> with a <code>manifest.ts</code>, whose default export is
+    the result of <code>defineGraphic()</code>, and a <code>graphic.ts</code>,
+    whose default export is the element class. The options
+    (<code>TaktfulOptions</code>):
+  </p>
+  <div data-file="docs/snippets/build/vite.config.ts"></div>
+  <ul>
+    <li>
+      <code>graphics</code>: the graphics' folders, relative to the Vite root.
+    </li>
+    <li>
+      <code>chunks.merge</code> (<code>ChunkOptions</code>): lists of npm
+      packages, each built into one chunk named after its first package, rather
+      than a chunk per package. A graphic that uses any of them loads them all.
+      List packages that don't import each other. taktful's packages and GSAP
+      keep chunks of their own, and are refused here.
+    </li>
+  </ul>
+  <p>
+    Two graphics with one id, or ids that would give one file name, fail the
+    build.
+  </p>
+</section>
+
+<section id="harness">
+  <h2>The dev server</h2>
+  <p>
+    <code>vite dev</code> shows a harness for the project's graphics at its
+    root. It mounts a graphic the way OGraf DevTool does, with controls for
+    every OGraf call, a form for its data, and a choice of resolution and
+    backdrop. It reloads on every edit, and comes back with the same data, and
+    on air if the graphic was.
+  </p>
+  <p>
+    It makes the checks the build makes, when it starts and after each edit to a
+    manifest, a file a manifest imports, or a thumbnail: the manifest against
+    the official schema, defaults their schema refuses, patterns that don't
+    compile, and the thumbnails. It reports problems in the terminal and above
+    the harness's controls, and keeps running; the build stops on them.
+  </p>
+</section>
+
+<section id="output">
+  <h2>The output folder</h2>
+  <p>
+    <code>vite build</code> writes one folder per project, which a renderer
+    opens:
+  </p>
+  <ul>
+    <li>
+      <code>&lt;name&gt;.ograf.json</code>, one manifest per graphic, validated,
+      and <code>&lt;name&gt;.mjs</code>, the graphic's module, whose default
+      export is the element class. <code>&lt;name&gt;</code> is the id made safe
+      as a file name; the manifest keeps the id.
+    </li>
+    <li>
+      <code>chunks/</code>: code the graphics share, as
+      <code>&lt;name&gt;.&lt;hash&gt;.mjs</code>. <code>runtime</code> is core's
+      controller, <code>tempo</code> is tempo with its adapter,
+      <code>gsap</code> GSAP with its adapter, and each other npm package gets
+      its own. A renderer imports a graphic's module again for each instance; a
+      shared chunk is imported once, so the instances share one tempo or GSAP.
+    </li>
+    <li>
+      <code>runtime-export</code> (core's schedule and planner) and
+      <code>tempo-export</code> (tempo's export walk) are only imported by a
+      non-real-time load.
+    </li>
+    <li>
+      <code>assets/</code>: fonts and images the code imports, loaded relative
+      to the modules, and the thumbnails the manifests list.
+    </li>
+    <li>
+      What is in <code>public/</code> is copied next to the modules, for paths
+      in the data (<a href="#/loading/images">Images</a>).
+    </li>
+  </ul>
+</section>
+
+<section id="target">
+  <h2>Build target</h2>
+  <p>
+    The build targets Chromium 115: vMix 27 to 29 render through CEF 115, the
+    oldest Chromium among common broadcast renderers. What that means for a
+    graphic:
+  </p>
+  <ul>
+    <li>CSS <code>linear()</code> eases need Chromium 113, so they run.</li>
+    <li>
+      tempo's shader text textures need Chromium 136 (<a href="#/shader"
+        >Shader targets</a
+      >); its images, SVG and paths run on 115.
+    </li>
+    <li>
+      WGSL shaders need WebGPU, in a secure context. Check that your renderer
+      gives it before you use one.
+    </li>
+  </ul>
+</section>
+
+<section id="devtool">
+  <h2>Opening it in DevTool</h2>
+  <p>
+    Build, then open the output folder from your disk in
+    <a href="https://ograf-devtool.superfly.tv">OGraf DevTool</a>. It lists the
+    folder's graphics, and runs its checks on each.
+  </p>
+</section>

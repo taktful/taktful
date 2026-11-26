@@ -1,0 +1,50 @@
+<h1>Sharing between graphics</h1>
+<p class="lede">
+  A show's graphics share a design, and often code. A setup is a function and
+  hooks are plain values, so both can live in a module of their own.
+</p>
+
+<section id="setups">
+  <h2>A setup on its own</h2>
+  <p>
+    <code>tempoSetup(descriptor, fn)</code> types a setup for a descriptor
+    without making an element, so the same function can go to
+    <code>tempoElement()</code>, to a class of your own, or to a test.
+    <code>gsapSetup()</code>, <code>waapiSetup()</code> and
+    <code>ografSetup()</code> do the same for the other engines.
+  </p>
+  <div data-file="examples/own-element/src/text-box-class/setup.ts"></div>
+  <p>
+    The own-element example gives this setup to a class of its own (<a
+      href="#/manifest/derive"
+      >its manifests</a
+    >
+    derive from one shared descriptor too).
+  </p>
+</section>
+
+<section id="hooks">
+  <h2>Shared hooks</h2>
+  <p>
+    Graphics share hooks through plain functions. The audience set's two poll
+    graphics are one tag: <code>pollTag()</code> builds it in the stage and
+    returns its hooks, a <code>render</code> and helpers. Each graphic spreads
+    the hooks into what its setup returns, and adds its own:
+  </p>
+  <div data-file="examples/audience/src/poll-tag/graphic.ts"></div>
+  <div data-file="examples/audience/src/shared/poll.ts"></div>
+  <p>
+    <code>textSwap()</code> is what an <code>update</code> hook returns to swap
+    text in place: the old text fades out, and the new in once rendered. The
+    news lower third uses it.
+  </p>
+  <div data-file="examples/news/src/shared/text-swap.ts"></div>
+</section>
+
+<section id="descriptors">
+  <h2>Shared descriptors</h2>
+  <p>
+    A descriptor is a plain object, and one graphic's can be derived from
+    another's: <a href="#/manifest/derive">One graphic from another</a>.
+  </p>
+</section>
