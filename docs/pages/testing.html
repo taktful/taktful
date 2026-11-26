@@ -1,0 +1,192 @@
+<h1>Testing graphics</h1>
+<p class="lede">
+  taktful's tests run in Playwright against the built folder, loaded the way
+  OGraf DevTool loads it. <code>taktful/testing</code> mounts a graphic and
+  calls it; <code>taktful/conformance</code> checks it against the spec.
+</p>
+
+<section id="config">
+  <h2>The Playwright config</h2>
+  <p>
+    <code>playwrightConfig({ port })</code> is the config: Chromium at
+    1920×1080, a project named <code>chromium</code>, and one server, started
+    for the run and never reused. The server is <code>vite preview</code> of the
+    built folder, so <code>test:e2e</code> builds first.
+  </p>
+  <div data-file="examples/starter/playwright.config.ts"></div>
+  <ul>
+    <li>
+      <code>TAKTFUL_PORT_OFFSET=100</code> in the environment moves every port
+      by 100, so a second checkout can run its tests at the same time.
+    </li>
+    <li>
+      <code>harness: true</code> serves the dev harness with
+      <code>vite</code> instead. That server optimizes dependencies afresh at
+      every start.
+    </li>
+    <li><code>root</code> names a project in another folder.</li>
+    <li>
+      In a project without <code>taktful</code>, the entries are
+      <code>@taktful/vite/testing</code> and
+      <code>@taktful/vite/conformance</code>. Both need
+      <code>@playwright/test</code>, a peer dependency.
+    </li>
+  </ul>
+</section>
+
+<section id="mount">
+  <h2>Mounting a graphic</h2>
+  <p>
+    <code>mount(page, id, options)</code> imports the graphic from the built
+    folder, mounts it as DevTool does and loads it. Options: <code>data</code>,
+    <code>renderType</code>, <code>shadowMode</code>, <code>resolution</code>,
+    <code>append</code> (next to the graphics already on the page), and
+    <code>clock: 'manual'</code> for a clock the test moves. It gives a
+    <code>MountedGraphic</code>:
+  </p>
+  <ul>
+    <li>
+      the OGraf calls: <code>play()</code>, <code>stop()</code>,
+      <code>update()</code>, <code>custom()</code>, <code>schedule()</code>,
+      <code>goToTime()</code>, <code>dispose()</code>, and
+      <code>call()</code> for any method by name;
+    </li>
+    <li>
+      reads: <code>text()</code>, <code>opacity()</code>, <code>eval()</code> on
+      an element in the shadow root, <code>host()</code> on the element itself;
+    </li>
+    <li>
+      <code>frame()</code>: what the graphic shows, as a string: every
+      attribute, inline style, animated computed value, text and canvas pixels.
+      Screenshots aren't exact enough to compare frames;
+    </li>
+    <li>
+      <code>timed()</code>: a call's result, how long it took, and the longest
+      gap between frames while it ran;
+    </li>
+    <li>
+      on a manual clock, <code>begin()</code> to start a call without waiting,
+      <code>advance(to)</code> to move the clock and get the frames painted on
+      the way, and <code>settled()</code>.
+    </li>
+  </ul>
+  <div data-file="docs/snippets/testing/mount.spec.ts"></div>
+</section>
+
+<section id="conformance">
+  <h2>The conformance suite</h2>
+  <p>
+    <code>ografConformance(test, expect, id, options)</code> declares the
+    suite's tests for one graphic. Each check belongs to one profile, by where
+    its expectation comes from, and is tagged with it:
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Profile</th>
+        <th>Checks</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>spec</code></td>
+        <td>
+          The OGraf spec: the manifest against the official schema; load, play,
+          stop and dispose on a plain page; a play past the last step;
+          <code>skipAnimation</code>; the keys and types in payloads;
+          overlapping calls; non-real-time frames that depend only on the time
+        </td>
+      </tr>
+      <tr>
+        <td><code>devtool</code></td>
+        <td>
+          What OGraf DevTool needs beyond the spec: load, play and stop in its
+          open and closed shadow layers; no self-defined element; an open shadow
+          root; a new schedule redrawing the frame last sought
+        </td>
+      </tr>
+      <tr>
+        <td><code>library</code></td>
+        <td>
+          taktful's own rules and measurements: the declared
+          <code>actionDurations</code>, measured; <code>dispose()</code> during
+          <code>load()</code>; an unknown custom action refused with a 4xx;
+          actions refused with 409 while rendering non-real time
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <ul>
+    <li>
+      All three run by default; <code>profiles</code> picks some. The tags are
+      <code>@spec</code>, <code>@devtool</code> and <code>@library</code>, so
+      <code>--grep @spec</code> selects a profile across files.
+    </li>
+    <li>
+      <code>updateData</code> gives an update that changes the screen, so its
+      declared duration is measured. <code>customPayloads</code> and
+      <code>updateDurations</code> are for actions the manifest's defaults can't
+      measure. <code>durationTolerance</code> is 250 ms by default.
+    </li>
+    <li>
+      The tests are grouped under the spec revision their expectations follow,
+      such as <code>text-box: conformance to OGraf v1 at ebu/ograf@…</code>.
+    </li>
+  </ul>
+  <div data-file="docs/snippets/testing/conformance.spec.ts"></div>
+</section>
+
+<section id="live-export">
+  <h2>Live equals export</h2>
+  <p>
+    <code>ografLiveEqualsExport(test, expect, id, options)</code> plays
+    <code>actions</code> live on a manual clock, recording every frame to
+    <code>until</code>, then sets the same actions as a schedule in non-real
+    time and draws each recorded time: in order, shuffled, and as first seeks of
+    fresh graphics. Every frame must be the same.
+  </p>
+  <div data-file="examples/starter/tests/live-equals-export.spec.ts"></div>
+  <ul>
+    <li>
+      Every action must have ended by <code>until</code>: the clock stops there,
+      and the test fails naming each action still running.
+    </li>
+    <li>
+      <code>statuses</code> gives each action's expected status, to compare a
+      refusal live with export.
+    </li>
+    <li>
+      For tempo graphics, the test is annotated with the export checkpoints the
+      plan has; <code>minCandidates</code> fails it when there are fewer, and
+      <code>fromLoad</code> also builds every frame from the load (<a
+        href="#/tempo-graphics/stage-watch"
+        >Finding a break</a
+      >).
+    </li>
+  </ul>
+</section>
+
+<section id="screenshots">
+  <h2>Screenshots</h2>
+  <p>
+    Mount, bring the graphic to the frame to compare with
+    <code>skipAnimation</code>, and use Playwright's
+    <code>toHaveScreenshot()</code>, as the starter's
+    <code>text-box.spec.ts</code> does (<a href="#/first-graphic/tests"
+      >Its tests</a
+    >). Playwright keeps a picture per platform; write them with
+    <code>--update-snapshots</code>. A font that differs between machines, such
+    as <code>system-ui</code>, differs in the picture too: load the graphic's
+    fonts with <code>loadFont()</code>.
+  </p>
+</section>
+
+<section id="chunks">
+  <h2>What a load fetches</h2>
+  <p>
+    <code>chunkName(url)</code> gives the chunk a request is for, such as
+    <code>tempo</code> or <code>runtime-export</code>, so a test can check what
+    each render type loads:
+  </p>
+  <div data-file="examples/starter/tests/bundle.spec.ts"></div>
+</section>

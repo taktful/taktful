@@ -1,0 +1,84 @@
+<h1>Soak tests</h1>
+<p class="lede">
+  A soak test runs a graphic on air for hours of simulated time, on a clock the
+  test moves, and records what it keeps and how long its frames take. Then it
+  exports the same schedule and times that. It is opt-in, not part of
+  <code>test:e2e</code>.
+</p>
+
+<section id="run">
+  <h2>Running one</h2>
+  <p>
+    <code>soakTest(test, scenario)</code> from <code>taktful/soak</code>
+    declares the test. The examples keep their scenarios in
+    <code>soak/</code>, with a Playwright config of their own: one worker, so
+    frame times aren't shared with another browser.
+  </p>
+  <div data-file="examples/news/playwright.soak.config.ts"></div>
+  <pre><code data-lang="sh">pnpm --filter example-news soak                    # 3 simulated hours a scenario
+SOAK_MINUTES=1440 pnpm --filter example-news soak  # 24 hours</code></pre>
+  <p>
+    <code>SOAK_MINUTES</code> sets every scenario's length, through
+    <code>soakUntil()</code>.
+  </p>
+</section>
+
+<section id="scenario">
+  <h2>A scenario</h2>
+  <p>
+    A scenario names its graphic and lists its actions by simulated time, the
+    same <code>TimedAction</code>s as live-equals-export. <code>seeded()</code>
+    gives a random generator that makes the same actions every run;
+    <code>minutes()</code> and <code>seconds()</code> give ms. The news lower
+    third's: a guest every one to two minutes, for three hours.
+  </p>
+  <div data-file="examples/news/soak/lower-third.spec.ts"></div>
+  <ul>
+    <li>
+      <code>onAir: true</code>, for a graphic that stays on air and updates in
+      place: its export must rewind to an on-air checkpoint at least once, and
+      never miss.
+    </li>
+    <li>
+      <code>every</code> (15 min), <code>dense</code>, <code>sparse</code>,
+      <code>window</code> and <code>settle</code> tune the checkpoints and the
+      frames.
+    </li>
+  </ul>
+</section>
+
+<section id="measures">
+  <h2>What it measures</h2>
+  <ul>
+    <li>
+      The graphic runs live in Chromium, built and served by
+      <code>vite preview</code>, on a manual clock: frames every 20 ms for 3 s
+      after each action and in each measuring window, one a second otherwise.
+    </li>
+    <li>
+      At a checkpoint every 15 simulated minutes: the JS heap after garbage
+      collection, the DOM nodes alive, tempo's placements and what it keeps, and
+      the time of the player's frame callback over a second of frames.
+    </li>
+    <li>
+      Export: the same actions on a fresh non-real-time graphic, timing
+      <code>setActionsSchedule()</code>, the first frame, the last, and seeks
+      back. The test fails on a drop.
+    </li>
+    <li>
+      First seeks at times through the run, each compared with the same frame
+      planned as a whole: the test fails when they differ.
+    </li>
+  </ul>
+</section>
+
+<section id="results">
+  <h2>The results</h2>
+  <p>
+    Each run writes <code>soak-results/&lt;name&gt;.json</code> and
+    <code>.md</code> in its example, and prints the tables.
+    <code>soakTables(result)</code> makes the tables from a result. Read them
+    for growth: a count or a heap that climbs from checkpoint to checkpoint is
+    kept by something that should have let go.
+  </p>
+</section>

@@ -1,0 +1,59 @@
+<h1>Thumbnails</h1>
+<p class="lede">
+  A thumbnail is the picture an operator sees for a graphic. The build lists it
+  in the manifest; a test renders it from the built graphic.
+</p>
+
+<section id="files">
+  <h2>Files</h2>
+  <ul>
+    <li>
+      An image named <code>thumbnail.png</code> next to
+      <code>manifest.ts</code>, or <code>thumbnail-&lt;label&gt;.png</code> for
+      more than one. <code>.jpg</code>, <code>.gif</code> and
+      <code>.webp</code> work too.
+    </li>
+    <li>
+      The build copies it into <code>assets/</code> and lists it in the
+      manifest's <code>thumbnails</code>, with its size read from the file.
+    </li>
+    <li>
+      It refuses other formats, and a file whose content isn't the format its
+      name says. The dev server checks thumbnails too, after each edit.
+    </li>
+  </ul>
+</section>
+
+<section id="render">
+  <h2>Rendering them</h2>
+  <p>
+    <code>ografThumbnail(test, id, options)</code> from
+    <code>taktful/testing</code> declares a test that renders the built graphic
+    and writes <code>src/&lt;id&gt;/thumbnail.png</code>, 480 px wide, when it
+    is missing. <code>playwright test -u</code> renders it again. Commit the
+    file: the build after the test lists it.
+  </p>
+  <div data-file="examples/starter/tests/thumbnails.spec.ts"></div>
+  <ul>
+    <li><code>data</code>: the load's data.</li>
+    <li><code>background</code>: a colour under the graphic, for the feed.</li>
+    <li>
+      <code>show</code>: brings the graphic to the frame to show, for one whose
+      best frame isn't the first play, or one that takes itself out.
+    </li>
+    <li>
+      <code>renderType: 'non-realtime'</code>: for a graphic whose frame moves
+      with the time (a clock), so <code>-u</code> renders the same image each
+      time.
+    </li>
+    <li>
+      <code>file</code>: when the graphic's folder isn't named after its id.
+      <code>width</code>: another width.
+    </li>
+  </ul>
+  <p>
+    The test fails when <code>load()</code>, the default play or the default
+    <code>goToTime(0)</code> answers other than 200, or when a canvas in the
+    graphic doesn't show its current frame.
+  </p>
+</section>

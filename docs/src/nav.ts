@@ -135,6 +135,30 @@ export const NAV: NavPart[] = [
         ],
       },
       {
+        group: 'Testing',
+        pages: [
+          {
+            slug: 'testing',
+            title: 'Testing graphics',
+            imports: [
+              '@playwright/test',
+              'taktful/conformance',
+              'taktful/testing',
+            ],
+          },
+          {
+            slug: 'thumbnails',
+            title: 'Thumbnails',
+            imports: ['@playwright/test', 'taktful/testing'],
+          },
+          {
+            slug: 'soak',
+            title: 'Soak tests',
+            imports: ['@playwright/test', 'taktful/soak', 'taktful/testing'],
+          },
+        ],
+      },
+      {
         group: 'Reference',
         pages: [
           { slug: 'packages', title: 'Packages and entries', imports: null },
