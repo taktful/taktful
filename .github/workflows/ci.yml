@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Format, typecheck, docs build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm check
+      - run: pnpm --filter @taktful/docs build
+
+  unit:
+    name: Unit (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # tempo-adapter's suite takes as long as all the others together.
+          - name: tempo-adapter
+            filter: ./packages/tempo-adapter
+          - name: others
+            filter: '!./packages/tempo-adapter'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r --filter '${{ matrix.filter }}' test
+
+  e2e:
+    name: E2E (${{ matrix.dir }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        dir:
+          - packages/tempo
+          - packages/vite
+          - docs
+          - examples/starter
+          - examples/news
+          - examples/own-element
+          - examples/audience
+          - examples/song-contest
+          - examples/sports
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter ./${{ matrix.dir }} exec playwright install --with-deps chromium
+      # vMix's Chromium, the build target: tempo's Chrome 115 tests skip
+      # without it.
+      - if: matrix.dir == 'packages/tempo'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/cft
+          key: cft-chrome-115.0.5790.170
+      - if: matrix.dir == 'packages/tempo'
+        run: npx --yes @puppeteer/browsers@3.3.0 install chrome@115.0.5790.170 --path ~/.cache/cft
+      - run: pnpm --filter ./${{ matrix.dir }} run test:e2e
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ strategy.job-index }}
+          path: ${{ matrix.dir }}/test-results/
+          retention-days: 7
