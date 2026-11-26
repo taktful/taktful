@@ -467,7 +467,11 @@ describe('channels (§5.3.1)', () => {
       { at: 0 }
     );
     p.write(50);
-    expect(a.style.clipPath).toBe('path(/**/ "M0 0L15 15")');
+    // As the page shows it: Chromium (§6.18) drops the comment and spaces
+    // the path.
+    expect(a.style.clipPath).toBe(
+      shown('clip-path', 'path(/**/ "M0 0L15 15")')
+    );
   });
 
   describe('var() values as main resolves them (Astra, Sol, moot round 7; the e2e test has width, which this DOM refuses)', () => {
@@ -513,7 +517,10 @@ describe('channels (§5.3.1)', () => {
       // 6b7cc31 closed it at the value's end, and gave 10px/*); main and
       // now take the ) in the comment for the var()'s.
       expect(resolveCssValue(el(), 'var(--missing,10px/*)')).toBe('10px/*');
-      expect(half('', 'var(--missing,10px/*)', '20px/*')).toBe('15px/*');
+      // As the page shows it: Chromium (§6.18) drops the comment.
+      expect(half('', 'var(--missing,10px/*)', '20px/*')).toBe(
+        shown('--x', '15px/*')
+      );
     });
   });
 
@@ -1554,11 +1561,11 @@ describe('channels (§5.3.1)', () => {
           a,
           {
             fontVariationSettings: '"wght" 400',
-            fontFeatureSettings: '"ss01" 0',
+            '--features': '"ss01" 0',
           },
           {
             fontVariationSettings: '"wght" 800',
-            fontFeatureSettings: '"ss01" 1',
+            '--features': '"ss01" 1',
             duration: 100,
             ...lin,
           }
@@ -1569,8 +1576,10 @@ describe('channels (§5.3.1)', () => {
       expect(a.style.fontVariationSettings).toBe(
         shown('font-variation-settings', '"wght" 600')
       );
-      // The tag keeps its 0: not "ss1".
-      expect(sampled(p, 50, a, 'font-feature-settings')).toBe('"ss01" 0.5');
+      // The tag keeps its 0: not "ss1". On a custom property: Chromium
+      // (§6.18) takes no "ss01" 0.5 for font-feature-settings, which CSS
+      // animates discretely, so tempo asks for switch there.
+      expect(sampled(p, 50, a, '--features')).toBe('"ss01" 0.5');
       // A tag is no number: "ss01" and "ss02" do not match.
       expect(binds('"ss01" 0', '"ss02" 1')).toThrow(
         /endpoints do not match \("\\"ss01\\" 0" and "\\"ss02\\" 1"\)/
@@ -2230,18 +2239,34 @@ describe('property names Object.prototype holds (#1)', () => {
         expect(thrown).toBeInstanceOf(TempoError);
         expect((thrown as Error).message).toContain(`<div> ${name}:`);
       });
-  test('constructor with a from value binds in the test DOM, not a plain TypeError', () => {
+  test('constructor with a from value binds where the page keeps it, and is otherwise a TempoError naming it, never a plain TypeError', () => {
     const box = el();
-    const p = createProgram();
-    p.place(
-      fromTo(
-        box,
-        own('constructor', '0px') as never,
-        own('constructor', '10px', { duration: 1 }) as never
-      ),
-      { at: 0 }
-    );
-    expect(() => p.write(1)).not.toThrow();
+    const bind = () => {
+      const p = createProgram();
+      p.place(
+        fromTo(
+          box,
+          own('constructor', '0px') as never,
+          own('constructor', '10px', { duration: 1 }) as never
+        ),
+        { at: 0 }
+      );
+      p.write(1);
+    };
+    // The test DOM keeps `constructor` in a declaration; Chromium (§6.18)
+    // drops it, an unknown property.
+    if (shown('constructor', '0px') !== '') {
+      expect(bind).not.toThrow();
+      return;
+    }
+    let thrown: unknown;
+    try {
+      bind();
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(TempoError);
+    expect((thrown as Error).message).toContain('<div> constructor:');
   });
 });
 
