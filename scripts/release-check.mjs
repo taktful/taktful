@@ -11,8 +11,9 @@
 // - type-checks the starter and every entry of every package against the
 //   published .d.ts files;
 // - serves the dev harness;
-// - runs the starter's Playwright suite in Chromium (its screenshots
-//   want the fonts of CI's e2e job).
+// - runs the starter's Playwright suite in Chromium. Its screenshots are
+//   compared only in CI: the baselines are Linux's, drawn with the fonts
+//   of CI's e2e job, so elsewhere the suite runs with --ignore-snapshots.
 //
 // Third-party packages come from the pnpm store if they can (--offline),
 // else from the registry. TAKTFUL_PORT_OFFSET moves the ports, as in the
@@ -70,6 +71,11 @@ function run(command, args, options = {}) {
 const problems = [];
 const expect = (ok, message) => {
   if (!ok) problems.push(message);
+};
+/** Stops the check after a step that found problems, before the next. */
+class Stopped extends Error {}
+const stopOnProblems = () => {
+  if (problems.length > 0) throw new Stopped();
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -183,6 +189,10 @@ try {
       expect(files.includes(asset), `${label}: no ${asset}`);
     }
   }
+
+  // The tarballs are wrong: installing them would only fail later, less
+  // clearly.
+  stopOnProblems();
 
   // 3. A project that installs only the tarballs.
   console.log('\n## A project on the tarballs');
@@ -457,7 +467,19 @@ try {
   // 8. The starter's specs in Chromium, on the tarballs.
   console.log("\n## The starter's Playwright suite");
   run('pnpm', ['exec', 'vite', 'build'], { cwd: project });
-  run('pnpm', ['exec', 'playwright', 'test'], { cwd: project });
+  const snapshots = process.env.CI ? [] : ['--ignore-snapshots'];
+  if (snapshots.length > 0) {
+    console.log(
+      "Not in CI: screenshots not compared (the baselines are Linux's, with CI's fonts)."
+    );
+  }
+  run('pnpm', ['exec', 'playwright', 'test', ...snapshots], { cwd: project });
+} catch (error) {
+  // A step that threw: say so, then what the steps before it found.
+  if (!(error instanceof Stopped)) {
+    console.error(error);
+    problems.push(`stopped by an error: ${error.message ?? error}`);
+  }
 } finally {
   if (keep) console.log(`\nKept ${root}`);
   else rmSync(root, { recursive: true, force: true });
