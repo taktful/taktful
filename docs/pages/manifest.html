@@ -63,9 +63,20 @@
     returns a TypeBox schema, so the data's type is inferred from it.
   </p>
   <ul>
+    <li>Every field is required: give each a <code>default</code>.</li>
     <li>
-      Every field is required: give each a <code>default</code>. Defaults are
-      filled in for top-level fields only, so an object inside a
+      The data is merged by top-level field: a field an update leaves out keeps
+      its value, and one the load leaves out takes its default. A field that is
+      an object replaces the one before, whole, and what it leaves out takes its
+      defaults, at every depth: its value in the object's <code>default</code>,
+      else its own <code>default</code>, as when the field is left out. With a
+      <code>clock</code> of <code>start</code> and <code>stop</code>, both
+      defaulting to 0, <code>{ clock: { stop: 5 } }</code> gives
+      <code>{ start: 0, stop: 5 }</code>, whatever <code>start</code> was. A
+      required field with no default is still refused.
+    </li>
+    <li>
+      Defaults are not filled in inside a list, so an object in a
       <code>gdd.list</code> gives its required fields, even those with a
       default.
     </li>
@@ -115,7 +126,8 @@
   <ul>
     <li>
       A payload is converted as data is (<code>"5"</code> to 5), and checked
-      against its schema, with defaults filled in, before the handler runs.
+      against its schema, with defaults filled in as for data, before the
+      handler runs.
     </li>
     <li>
       An invalid payload, or one that isn't an object, is refused with 400

@@ -12,8 +12,17 @@ import type {
   ReturnPayload,
 } from './protocol.ts';
 
-/** The data a call may carry: any, or part of `D` when it is known. */
-type Patch<D> = unknown extends D ? unknown : Partial<D>;
+/**
+ * The data a call may carry: any, or part of `D` when it is known. Objects
+ * may be given in part at every depth, as the defaults fill in what they
+ * leave out; a list is given whole.
+ */
+type Patch<D> = unknown extends D ? unknown : { [K in keyof D]?: Part<D[K]> };
+type Part<T> = T extends readonly unknown[]
+  ? T
+  : T extends object
+    ? { [K in keyof T]?: Part<T[K]> }
+    : T;
 
 /**
  * The web component an OGraf renderer loads: what the default export of a

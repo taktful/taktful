@@ -214,6 +214,208 @@ describe('GraphicData', () => {
   });
 });
 
+describe('GraphicData: defaults inside a nested object', () => {
+  const store = new GraphicData(
+    gdd.object({
+      clock: gdd.object({
+        start: gdd.number({ default: 0 }),
+        stop: gdd.number({ default: 0 }),
+      }),
+      team: gdd.object({
+        name: gdd.singleLine({ default: 'Home' }),
+        colors: gdd.object({
+          main: gdd.colorRRGGBB({ default: '#ffffff' }),
+          accent: gdd.colorRRGGBB({ default: '#000000' }),
+        }),
+        // Required, with no default.
+        code: gdd.singleLine(),
+      }),
+      rows: gdd.list(
+        gdd.object({
+          label: gdd.singleLine({ default: '' }),
+          value: gdd.number({ default: 0 }),
+        }),
+        { default: [{ label: 'A', value: 1 }] }
+      ),
+    })
+  );
+  const before = {
+    clock: { start: 3, stop: 4 },
+    team: {
+      name: 'Away',
+      colors: { main: '#ff0000', accent: '#00ff00' },
+      code: 'AWY',
+    },
+    rows: [{ label: 'A', value: 1 }],
+  };
+
+  test('a nested object takes the defaults for what it leaves out', () => {
+    const { data, problems } = store.merge(before, { clock: { stop: 5 } });
+    expect(problems).toEqual([]);
+    // Not merged with the clock before: the given object replaces it.
+    expect(data.clock).toEqual({ start: 0, stop: 5 });
+  });
+
+  test('two levels deep, and never over a given value', () => {
+    const { data, problems } = store.merge(before, {
+      team: { colors: { accent: '#123456' }, code: 'HOM' },
+    });
+    expect(problems).toEqual([]);
+    expect(data.team).toEqual({
+      name: 'Home',
+      colors: { main: '#ffffff', accent: '#123456' },
+      code: 'HOM',
+    });
+    // A required nested object left out is made of its defaults.
+    const left = store.merge(before, { team: { code: 'HOM' } });
+    expect(left.problems).toEqual([]);
+    expect(left.data.team).toEqual({
+      name: 'Home',
+      colors: { main: '#ffffff', accent: '#000000' },
+      code: 'HOM',
+    });
+  });
+
+  test("what a nested object leaves out comes from the object's default first", () => {
+    const whole = new GraphicData(
+      gdd.object({
+        clock: gdd.object(
+          {
+            start: gdd.number(),
+            label: gdd.singleLine({ default: 'own' }),
+            note: Type.Optional(gdd.singleLine({ default: 'n' })),
+            span: gdd.object(
+              { from: gdd.number(), to: gdd.number() },
+              { default: { from: 10, to: 20 } }
+            ),
+          },
+          { default: { start: 1, label: 'whole', span: { from: 3, to: 4 } } }
+        ),
+      })
+    );
+    // Left out: the object's default, with what it leaves out filled in.
+    expect(whole.defaults.clock).toEqual({
+      start: 1,
+      label: 'whole',
+      note: 'n',
+      span: { from: 3, to: 4 },
+    });
+    // Given in part: the same values for what it leaves out.
+    const { data, problems } = whole.merge(whole.defaults, {
+      clock: { start: 2, span: { to: 9 } },
+    });
+    expect(problems).toEqual([]);
+    expect(data.clock).toEqual({
+      start: 2,
+      label: 'whole',
+      note: 'n',
+      span: { from: 3, to: 9 },
+    });
+  });
+
+  test('every enclosing default is a fallback, value by value', () => {
+    const deep = new GraphicData(
+      gdd.object({
+        a: gdd.object(
+          {
+            b: gdd.object(
+              {
+                c: gdd.number({ default: 1 }),
+                d: gdd.number({ default: 2 }),
+              },
+              { default: { c: 5, d: 6 } }
+            ),
+          },
+          { default: { b: { c: 7 } } }
+        ),
+      })
+    );
+    // Left out, given empty, given with an empty b: the same.
+    expect(deep.defaults.a).toEqual({ b: { c: 7, d: 6 } });
+    for (const given of [{ a: {} }, { a: { b: {} } }]) {
+      const { data, problems } = deep.merge(deep.defaults, given);
+      expect(problems).toEqual([]);
+      expect(data.a).toEqual({ b: { c: 7, d: 6 } });
+    }
+    // A root default for a field, and the field's own default under it.
+    const rooted = new GraphicData(
+      gdd.object(
+        {
+          clock: gdd.object(
+            { start: gdd.number(), stop: gdd.number() },
+            { default: { start: 7, stop: 8 } }
+          ),
+        },
+        { default: { clock: { start: 1 } } }
+      )
+    );
+    expect(rooted.defaults.clock).toEqual({ start: 1, stop: 8 });
+    const { data, problems } = rooted.merge(rooted.defaults, { clock: {} });
+    expect(problems).toEqual([]);
+    expect(data.clock).toEqual({ start: 1, stop: 8 });
+  });
+
+  test("the root object's default fills in a field given in part", () => {
+    const rooted = new GraphicData(
+      gdd.object(
+        { clock: gdd.object({ start: gdd.number(), stop: gdd.number() }) },
+        { default: { clock: { start: 1, stop: 2 } } }
+      )
+    );
+    const { data, problems } = rooted.merge(rooted.defaults, {
+      clock: { stop: 5 },
+    });
+    expect(problems).toEqual([]);
+    expect(data.clock).toEqual({ start: 1, stop: 5 });
+  });
+
+  test('an optional nested object left out stays out', () => {
+    const optional = new GraphicData(
+      gdd.object({
+        logo: Type.Optional(gdd.object({ size: gdd.number({ default: 1 }) })),
+        clock: gdd.object({ stop: gdd.number({ default: 0 }) }),
+      })
+    );
+    const { data, problems } = optional.merge(optional.defaults, {
+      clock: {},
+    });
+    expect(problems).toEqual([]);
+    expect(data).toEqual({ clock: { stop: 0 } });
+  });
+
+  test('a required nested property with no default is still refused', () => {
+    const { data, problems } = store.merge(before, { team: { name: 'X' } });
+    expect(problems).toEqual([
+      `team.code is required, kept ${JSON.stringify(before.team)}`,
+    ]);
+    expect(data.team).toEqual(before.team);
+  });
+
+  test('null inside a nested object is a given value, not a reset', () => {
+    const { data, problems } = store.merge(before, {
+      clock: { start: null, stop: 1 },
+    });
+    expect(problems).toEqual([
+      `clock.start must be number, kept ${JSON.stringify(before.clock)}`,
+    ]);
+    expect(data.clock).toEqual(before.clock);
+  });
+
+  test('arrays are left as they are: items are not filled in nor merged', () => {
+    const { data, problems } = store.merge(before, {
+      rows: [{ label: 'B', value: 2 }],
+    });
+    expect(problems).toEqual([]);
+    expect(data.rows).toEqual([{ label: 'B', value: 2 }]);
+    // An item that leaves a field out is refused, as before.
+    const partial = store.merge(before, { rows: [{ label: 'C' }] });
+    expect(partial.problems).toEqual([
+      `rows[0].value is required, kept ${JSON.stringify(before.rows)}`,
+    ]);
+    expect(partial.data.rows).toEqual(before.rows);
+  });
+});
+
 describe('PayloadChecker', () => {
   const payloads = new PayloadChecker([
     { id: 'flash', name: 'Flash', schema: null },
@@ -276,6 +478,24 @@ describe('PayloadChecker', () => {
     expect(payloads.check('celebrate', { times: undefined })).toEqual({
       team: 'home',
       times: 1,
+    });
+  });
+
+  test('a nested object in a payload is filled in from its defaults', () => {
+    const nested = new PayloadChecker([
+      {
+        id: 'goal',
+        name: 'Goal',
+        schema: gdd.object({
+          clock: gdd.object({
+            start: gdd.number({ default: 0 }),
+            stop: gdd.number({ default: 0 }),
+          }),
+        }),
+      },
+    ]);
+    expect(nested.check('goal', { clock: { stop: 5 } })).toEqual({
+      clock: { start: 0, stop: 5 },
     });
   });
 

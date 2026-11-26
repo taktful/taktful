@@ -4,6 +4,7 @@ import {
   check,
   convert,
   createDefault,
+  fillDefaults,
   setOwn,
   type JsonSchema,
 } from './check.ts';
@@ -26,6 +27,9 @@ export interface MergeResult<T> {
  * The graphic's state: the schema defaults, then the `load()` data, then
  * each `updateAction()` data merged on top, field by field.
  *
+ * - A field that is an object replaces the one before, whole: it is not
+ *   merged with it. What it leaves out takes the schema's defaults, at
+ *   every depth (see fillDefaults()).
  * - A field set to `null` goes back to its default (an optional field
  *   without one is cleared), unless its schema allows `null` (`type:
  *   ["string", "null"]`, which the GDD text describes for optional fields;
@@ -103,6 +107,18 @@ export class GraphicData<S extends TObject> {
         problems.push(`${key} is not JSON, kept ${kept()}`);
         continue;
       }
+      // A given object replaces the one before, with the defaults filled in
+      // for what it leaves out, at every depth, the root object's default
+      // first, as for a field left out. Declared defaults only: a value
+      // createDefault() makes up for a required field is not one.
+      const root = this.schema.default;
+      fillDefaults(
+        schema,
+        value,
+        typeof root === 'object' && root !== null && Object.hasOwn(root, key)
+          ? [(root as Record<string, unknown>)[key]]
+          : []
+      );
       const problem = check(schema, value, key);
       if (problem) problems.push(`${problem}, kept ${kept()}`);
       else setOwn(data, key, value);
@@ -120,7 +136,7 @@ export class GraphicData<S extends TObject> {
 
 /**
  * The custom actions' payloads, checked against each action's schema with
- * its defaults filled in, so the handler gets a complete, valid one.
+ * its defaults filled in, at every depth, so the handler gets a complete, valid one.
  */
 export class PayloadChecker {
   readonly #actions: readonly CustomActionDefinition[];
@@ -170,6 +186,8 @@ export class PayloadChecker {
     } catch {
       throw new UnsupportedError('payload is not JSON');
     }
+    // And inside its fields, as for data.
+    fillDefaults(schema, copy);
     const problem = check(schema, copy, 'payload');
     if (problem) throw new UnsupportedError(problem);
     return copy;

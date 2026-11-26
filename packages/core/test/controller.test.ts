@@ -2,7 +2,11 @@ import { defineGraphic, gdd, type GraphicDescriptor } from '@taktful/schema';
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type { Graphic, GraphicHooks } from '../src/controller.ts';
 import { createGraphic, ografElement, ografSetup } from '../src/create.ts';
-import type { OgrafElementConstructor, OgrafGraphic } from '../src/element.ts';
+import type {
+  OgrafElementConstructor,
+  OgrafElementOf,
+  OgrafGraphic,
+} from '../src/element.ts';
 import { UnsupportedError, type ReturnPayload } from '../src/protocol.ts';
 import type { AnimationHandle } from '../src/queue.ts';
 
@@ -1090,5 +1094,68 @@ describe('the rest state at load', () => {
       'render',
       'reset',
     ]);
+  });
+});
+
+describe('defaults inside a nested object', () => {
+  const descriptor = defineGraphic({
+    id: 'clock',
+    name: 'Clock',
+    schema: gdd.object({
+      clock: gdd.object({
+        start: gdd.number({ default: 0 }),
+        stop: gdd.number({ default: 0 }),
+      }),
+    }),
+  });
+  const mountClock = () => {
+    let graphic!: Graphic<typeof descriptor>;
+    const element = create(
+      ografElement(descriptor, {
+        url: 'https://renderer.example/graphics/clock.mjs',
+        setup(g) {
+          graphic = g;
+          return { render() {} };
+        },
+      })
+    );
+    return { element, data: () => graphic.data };
+  };
+
+  test('the data a call carries is partial at every depth, a list whole', () => {
+    type Data = NonNullable<
+      Parameters<
+        OgrafElementOf<{
+          a: { b: { c: number; d: number } };
+          l: { e: number }[];
+        }>['load']
+      >[0]['data']
+    >;
+    expectTypeOf<{ a: { b: { c: 1 } } }>().toExtend<Data>();
+    expectTypeOf<{ l: { e: 1 }[] }>().toExtend<Data>();
+    expectTypeOf<{ l: {}[] }>().not.toExtend<Data>();
+  });
+
+  test('load() fills in what a nested object leaves out', async () => {
+    const { element, data } = mountClock();
+    const loaded = await element.load({
+      ...load,
+      data: { clock: { stop: 5 } },
+    });
+    expect(loaded).toEqual({ statusCode: 200 });
+    expect(data()).toEqual({ clock: { start: 0, stop: 5 } });
+  });
+
+  test('an update gives the whole object, with the defaults for what it leaves out', async () => {
+    const { element, data } = mountClock();
+    await element.load({ ...load, data: { clock: { start: 2, stop: 5 } } });
+    const updated = await element.updateAction({
+      data: { clock: { stop: 9 } },
+      skipAnimation: true,
+    });
+    expect(updated).toMatchObject({ statusCode: 200 });
+    expect(updated?.statusMessage).toBeUndefined();
+    // Not merged with the clock before: start is its default again.
+    expect(data()).toEqual({ clock: { start: 0, stop: 9 } });
   });
 });

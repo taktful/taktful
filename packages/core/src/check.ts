@@ -364,7 +364,11 @@ export const ignoredKeywords = (schema: unknown, at = 'schema'): string[] =>
  * empty value of their type.
  */
 export function createDefault(schema: JsonSchema): unknown {
-  if (schema.default !== undefined) return structuredClone(schema.default);
+  // An object's default, with the defaults of what it leaves out, as a
+  // given object gets them (fillDefaults()).
+  if (schema.default !== undefined) {
+    return fillDefaults(schema, structuredClone(schema.default));
+  }
   if (schema.const !== undefined) return schema.const;
   if (schema.enum?.length) return schema.enum[0];
   switch (firstType(schema)) {
@@ -393,6 +397,62 @@ export function createDefault(schema: JsonSchema): unknown {
     default:
       return undefined;
   }
+}
+
+/**
+ * Fill in the defaults inside a given object. `outers` are the defaults this
+ * object is part of, outermost first (the root object's default for a
+ * field, then each enclosing object's); the object's own `default` comes
+ * after them. A property the object lacks takes its value in the first of
+ * those that has it, filled in by the rest; else the property's own
+ * `default`; a required object property with none of them is made of its
+ * own properties' defaults. A property the object has that is an object is
+ * filled in the same way, by every one of those that has it, at every depth.
+ * So a field given in part gets what a field left out gets (createDefault()).
+ * A given value is never replaced, null included; any other property without
+ * a default stays missing, so a required one is still refused. Arrays are
+ * left as they are, their items too, as are the branches of anyOf and oneOf.
+ * Changes `value`, which must be the caller's own copy, and returns it.
+ */
+export function fillDefaults(
+  schema: JsonSchema,
+  value: unknown,
+  outers: readonly unknown[] = []
+): unknown {
+  if (
+    !schema.properties ||
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value)
+  ) {
+    return value;
+  }
+  const object = value as Record<string, unknown>;
+  const required = new Set(schema.required ?? []);
+  const chain = [...outers, schema.default].flatMap((d) => {
+    const o = plainObject(d);
+    return o ? [o] : [];
+  });
+  for (const [key, sub] of Object.entries(schema.properties)) {
+    const links = chain.flatMap((o) => (Object.hasOwn(o, key) ? [o[key]] : []));
+    if (Object.hasOwn(object, key)) fillDefaults(sub, object[key], links);
+    else if (links.length > 0) {
+      const [first, ...rest] = links;
+      setOwn(object, key, fillDefaults(sub, structuredClone(first), rest));
+    } else if (sub.default !== undefined) {
+      setOwn(object, key, fillDefaults(sub, structuredClone(sub.default)));
+    } else if (required.has(key) && sub.properties) {
+      setOwn(object, key, fillDefaults(sub, {}));
+    }
+  }
+  return value;
+}
+
+/** `value` if it is a plain object (not null, not an array). */
+function plainObject(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
 /**
