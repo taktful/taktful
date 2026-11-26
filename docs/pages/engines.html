@@ -1,0 +1,111 @@
+<h1>Choosing an engine</h1>
+<p class="lede">
+  A graphic's hooks return animations of one engine: tempo, GSAP, Web
+  Animations, or none, with CSS transitions or frames you draw. The controller
+  and the protocol are the same for all four; what differs is how the rest state
+  is said and how a non-real-time frame is drawn.
+</p>
+
+<section id="compare">
+  <h2>The four</h2>
+  <table>
+    <thead>
+      <tr>
+        <th></th>
+        <th>tempo</th>
+        <th>GSAP</th>
+        <th>Web Animations</th>
+        <th>No library</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>A project needs</td>
+        <td><code>taktful</code>, <code>vite</code></td>
+        <td>
+          <code>@taktful/core</code>, <code>@taktful/schema</code>,
+          <code>@taktful/vite</code>, <code>@taktful/gsap-adapter</code>,
+          <code>gsap</code>, <code>vite</code>
+        </td>
+        <td>
+          <code>@taktful/core</code>, <code>@taktful/schema</code>,
+          <code>@taktful/vite</code>, <code>@taktful/waapi-adapter</code>,
+          <code>vite</code>
+        </td>
+        <td>
+          <code>@taktful/core</code>, <code>@taktful/schema</code>,
+          <code>@taktful/vite</code>, <code>vite</code>
+        </td>
+      </tr>
+      <tr>
+        <td>The element</td>
+        <td><code>tempoElement</code></td>
+        <td><code>gsapElement</code></td>
+        <td><code>waapiElement</code></td>
+        <td><code>ografElement</code></td>
+      </tr>
+      <tr>
+        <td>The rest state</td>
+        <td>the stylesheet; <code>rest()</code> for what it can't give</td>
+        <td><code>rest()</code>: targets and GSAP vars</td>
+        <td><code>rest()</code>: inline styles, or the stylesheet</td>
+        <td>the stylesheet, or <code>reset()</code></td>
+      </tr>
+      <tr>
+        <td>A non-real-time frame</td>
+        <td>built from the latest export checkpoint</td>
+        <td>the hooks replayed</td>
+        <td>the hooks replayed</td>
+        <td>a <code>seek()</code> of your own</td>
+      </tr>
+      <tr>
+        <td><code>whileOnAir</code> in non-real time</td>
+        <td>drawn</td>
+        <td colspan="3">needs a <code>seek()</code> of your own</td>
+      </tr>
+      <tr>
+        <td>Chromium</td>
+        <td>115; shader text 136</td>
+        <td>115</td>
+        <td>115; <code>linear()</code> eases 113</td>
+        <td>115</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    The examples use tempo, but for the news logo and the Lit text box, which
+    use Web Animations. Each engine has its page:
+    <a href="#/tempo-graphics">tempo graphics</a>,
+    <a href="#/gsap">GSAP graphics</a>,
+    <a href="#/waapi">Web Animations graphics</a>,
+    <a href="#/no-library">No animation library</a>.
+  </p>
+</section>
+
+<section id="same">
+  <h2>One text box, four ways</h2>
+  <p>
+    The same graphic in each engine: one manifest and one look, shared, and a
+    file per engine. Compare the files to see what differs.
+  </p>
+  <div data-file="docs/snippets/engines/manifest.ts"></div>
+  <div data-file="docs/snippets/engines/style.css"></div>
+  <div data-demo="engine-tempo"></div>
+  <div data-demo="engine-gsap"></div>
+  <div data-demo="engine-waapi"></div>
+  <div data-demo="engine-none"></div>
+</section>
+
+<section id="mixing">
+  <h2>More than one engine in a project</h2>
+  <p>
+    A project with tempo graphics has <code>taktful</code>. For a GSAP or Web
+    Animations graphic beside them, add the adapter at the same version as
+    <code>taktful</code>, and take core's names from <code>taktful</code>. With
+    strict peers, list <code>@taktful/core</code> and
+    <code>@taktful/schema</code> as well, at the same version (<a
+      href="#/packages/install"
+      >Packages and entries</a
+    >).
+  </p>
+</section>

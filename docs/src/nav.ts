@@ -89,6 +89,17 @@ export const NAV: NavPart[] = [
       {
         group: 'Animation engines',
         pages: [
+          { slug: 'engines', title: 'Choosing an engine', imports: null },
+          {
+            slug: 'tempo-graphics',
+            title: 'tempo graphics',
+            imports: ['taktful', 'taktful/schema'],
+          },
+          {
+            slug: 'porting',
+            title: 'Porting from GSAP and anime.js',
+            imports: null,
+          },
           {
             slug: 'gsap',
             title: 'GSAP graphics',

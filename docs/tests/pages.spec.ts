@@ -654,6 +654,8 @@ test('leaving a page disconnects its demos’ resize observers', async ({
     'tweens',
     'first-graphic',
     'tweens',
+    'tempo-graphics',
+    'tweens',
     'easing',
     'tweens',
   ]) {

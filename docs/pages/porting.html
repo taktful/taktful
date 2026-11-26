@@ -1,0 +1,235 @@
+<h1>Porting from GSAP and anime.js</h1>
+<p class="lede">
+  What changes in each call when a graphic moves from GSAP or anime.js to tempo.
+  The links go to the tempo pages that explain each.
+</p>
+
+<section id="table">
+  <h2>Call by call</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>GSAP or anime.js</th>
+        <th>tempo</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>
+          GSAP <code>power1</code>, <code>power2</code>, <code>power3</code>,
+          <code>power4</code> (<code>.in</code>, <code>.out</code>,
+          <code>.inOut</code>)
+        </td>
+        <td>
+          <code>Quad</code>, <code>Cubic</code>, <code>Quart</code>,
+          <code>Quint</code> (<code>inQuad</code>, <code>outCubic</code>,
+          <code>inOutQuart</code>): the name counts the power. anime.js names
+          are tempo's (<code>outExpo</code>, <code>inQuad</code>,
+          <code>linear</code>). <a href="#/easing/named">Named eases</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          GSAP <code>back.out(2)</code>, <code>back.in(s)</code>,
+          <code>back.inOut(s)</code>; anime.js <code>'outBack(1.7)'</code>
+        </td>
+        <td>
+          <code>back(2)</code>, <code>back(s, 'in')</code>,
+          <code>back(s, 'inOut')</code>, <code>back(1.7)</code>: GSAP's formula.
+          <a href="#/easing/back">back</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          GSAP <code>elastic.out(a, p)</code>, <code>elastic.in</code>,
+          <code>elastic.inOut</code>
+        </td>
+        <td>
+          <code>elastic(a, p)</code>, <code>elastic(a, p, 'in')</code>,
+          <code>elastic(a, p, 'inOut')</code>: GSAP's formula and defaults.
+          <a href="#/easing/elastic">elastic</a>
+        </td>
+      </tr>
+      <tr>
+        <td>GSAP <code>CustomEase.create('id', 'M0,0 C…')</code></td>
+        <td>
+          <code>customEase('M0,0 C…')</code> from <code>taktful/ease</code>.
+          <a href="#/easing/custom-ease">customEase</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          CSS <code>linear(…)</code>, <code>cubic-bezier(…)</code>,
+          <code>steps(…)</code>, or a keyword
+        </td>
+        <td>
+          <code>easeFromCss(text)</code> from <code>taktful/ease</code>; no
+          <code>calc()</code> inside.
+          <a href="#/easing/ease-from-css">easeFromCss</a>
+        </td>
+      </tr>
+      <tr>
+        <td>an ease that ends elsewhere than 1</td>
+        <td>
+          a build error: a track's ease ends at 1. Use keyframes or a value map
+          for a curve that ends elsewhere. <a href="#/value-maps">Value maps</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          GSAP <code>duration: 0.5</code>, <code>delay: 0.2</code> (seconds)
+        </td>
+        <td>
+          <code>duration: 500</code>, <code>delay: 200</code> (ms); anime.js is
+          in ms already
+        </td>
+      </tr>
+      <tr>
+        <td>GSAP <code>repeat: 5</code>, <code>repeat: -1</code></td>
+        <td>
+          <code>iterations: 6</code> (total plays),
+          <code>iterations: Infinity</code>.
+          <a href="#/tween-options/iterations">iterations</a>
+        </td>
+      </tr>
+      <tr>
+        <td>GSAP <code>yoyo: true</code></td>
+        <td><code>yoyo: true</code></td>
+      </tr>
+      <tr>
+        <td><code>autoAlpha: 1</code> / <code>autoAlpha: 0</code></td>
+        <td>
+          <code>opacity</code>, and <code>visibility: 'visible'</code> set at
+          the start of the in, <code>'hidden'</code> at the end of the out
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <code>.set(el, { clearProps: 'backgroundColor' })</code> at the end
+        </td>
+        <td>
+          <code>fill: 'none'</code> on the tween: the end value shows at its end
+          time and is let go of after it.
+          <a href="#/tween-options/fill">fill</a>
+        </td>
+      </tr>
+      <tr>
+        <td>colours, which GSAP mixes in sRGB</td>
+        <td>
+          <code>{ to: '#ffffff', space: 'srgb' }</code> per property; tempo
+          mixes in OKLab by default. <a href="#/properties/colours">Colours</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          GSAP <code>stagger: 0.1</code>, anime.js
+          <code>delay: stagger(100)</code>
+        </td>
+        <td>
+          <code>stagger: 100</code> (ms between targets); a fixed total spread
+          is <code>stagger: { amount: 400 }</code>.
+          <a href="#/stagger">Stagger</a>
+        </td>
+      </tr>
+      <tr>
+        <td>function values <code>(index, target) =&gt; …</code></td>
+        <td>
+          <code>(target, i, n) =&gt; …</code>: the target first.
+          <a href="#/properties/function-values">Function values</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <code>x</code>, <code>y</code>, <code>scale</code>,
+          <code>rotation</code>, anime.js <code>translateY</code>
+        </td>
+        <td>
+          <code>x</code>, <code>y</code>, <code>scale</code>,
+          <code>rotate</code>; tempo writes <code>translate</code>,
+          <code>scale</code> and <code>rotate</code>, not
+          <code>transform</code>.
+          <a href="#/properties/transforms">Transforms</a>
+        </td>
+      </tr>
+      <tr>
+        <td>a per-tween <code>transformOrigin</code></td>
+        <td><code>transform-origin</code> in the stylesheet</td>
+      </tr>
+      <tr>
+        <td><code>tl.to(…)</code>, <code>if (x) tl.to(…)</code></td>
+        <td>
+          the same: a call adds to <code>tl</code> and returns it, until
+          <code>tl</code> is first used; after that a call is a build error.
+          <a href="#/timeline/freeze">Builder, then frozen</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <code>parent.add(child)</code>, then more calls on <code>child</code>
+        </td>
+        <td>
+          fill <code>child</code> before adding it: <code>add()</code> freezes
+          it
+        </td>
+      </tr>
+      <tr>
+        <td>a timeline built once and added to in each call</td>
+        <td>
+          build it in the hook, or <code>clone()</code> the base in the hook.
+          <a href="#/timeline/clone">clone</a>
+        </td>
+      </tr>
+      <tr>
+        <td>a <code>rest</code> list, <code>gsap.set()</code> in a render</td>
+        <td>
+          the stylesheet is the rest state; <code>rest()</code> for what it
+          can't give. <a href="#/tempo-graphics/rest">The rest state</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>onComplete</code>, <code>call()</code></td>
+        <td>
+          <code>.marker(name)</code> and the <code>marker()</code> hook, real
+          time only. <a href="#/markers">Markers</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          a takeout <code>to()</code> from a value the rest state doesn't set
+          (<code>clip-path: none</code>)
+        </td>
+        <td>
+          set a start of the same structure in the take (<code
+            >clipPath: 'inset(0% 0% 0% 0%)'</code
+          >), or the stop goes off air with no animation and answers 500
+        </td>
+      </tr>
+      <tr>
+        <td>GSAP <code>SplitText</code> with <code>mask</code></td>
+        <td>
+          <code>split(el, { by, mask: true })</code> from
+          <code>taktful/split</code>. Split characters lose kerning and
+          ligatures between them, as SplitText's do.
+          <a href="#/text/mask">Masks</a>
+        </td>
+      </tr>
+      <tr>
+        <td>GSAP TextPlugin <code>text: 'Hello'</code> (typing)</td>
+        <td>
+          <code>typewriter(split(el), { each: 45 })</code> from
+          <code>taktful/text</code>.
+          <a href="#/text/typewriter">typewriter</a>
+        </td>
+      </tr>
+      <tr>
+        <td>GSAP <code>scrambleText</code></td>
+        <td>
+          <code>text: scramble('Final', { seed: 7 })</code> from
+          <code>taktful/text</code>: seeded, so a seek shows the same letters in
+          real time and in export.
+          <a href="#/text/scramble">scramble</a>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</section>

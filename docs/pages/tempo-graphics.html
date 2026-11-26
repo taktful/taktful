@@ -1,0 +1,256 @@
+<h1>tempo graphics</h1>
+<p class="lede">
+  A tempo graphic's hooks return tempo animations. Real time plays them on a
+  player; non-real time builds each frame from the schedule, and matches what
+  real time showed, when the graphic keeps the render contract on this page.
+</p>
+
+<section id="element">
+  <h2>The element</h2>
+  <p>
+    <code>tempoElement(descriptor, options)</code>, or
+    <code>createTempoGraphic()</code> for a class of your own and
+    <code>tempoSetup()</code> for a setup on its own, all from
+    <code>taktful</code>. The hooks are <code>TempoHooks</code>: the usual ones
+    returning tempo animations (<a href="#/hooks/hooks">The hooks</a>), and
+    <code>rest()</code>, <code>marker()</code> and <code>checkpoints</code>,
+    below. The starter is one (<a href="#/first-graphic/graphic"
+      >Your first graphic</a
+    >), and so is the news ticker:
+  </p>
+  <div data-demo="ticker" data-code="none"></div>
+  <div data-file="examples/news/src/ticker/graphic.ts"></div>
+</section>
+
+<section id="rest">
+  <h2>The stylesheet is the rest state</h2>
+  <ul>
+    <li>
+      A reset puts back every value tempo wrote, so off air is what the
+      stylesheet says. A take animates from there, and needs no start values.
+    </li>
+    <li>
+      <code>rest()</code> returns an animation placed after every reset, for a
+      rest state the stylesheet can't give (a <code>set()</code> of what is off
+      screen). Leave the key out when there is none: a graphic with a
+      <code>rest()</code> or <code>reset()</code> key has no export checkpoint
+      after the load.
+    </li>
+    <li>
+      An update off air is not followed by the rest state, unlike with GSAP and
+      Web Animations. An element <code>render</code> makes anew off air that
+      only <code>rest()</code> sets has no rest state until the next reset.
+    </li>
+  </ul>
+</section>
+
+<section id="build-in-hook">
+  <h2>Build each timeline in its hook</h2>
+  <p>
+    Hooks run more than once, and a timeline can't change once it is placed.
+    Build each timeline in the hook that returns it. To share a base built in
+    <code>setup()</code>, return <code>base.clone().to(…)</code>.
+  </p>
+</section>
+
+<section id="markers">
+  <h2>Markers</h2>
+  <p>
+    <code>marker(report)</code> is called in real time when an animation passes
+    a <code>.marker(name)</code>. It is never called in non-real time, so it
+    must not change what is on screen: use it to tell something outside the
+    graphic.
+  </p>
+</section>
+
+<section id="loops">
+  <h2>Loops in non-real time</h2>
+  <p>
+    <code>whileOnAir()</code> works in non-real time too: its loop is a function
+    of the time like everything else, so a tempo graphic with a loop needs no
+    <code>seek()</code> of its own. The ticker's crawl is one. Give an element
+    that moves for long <code>will-change: translate</code>.
+  </p>
+</section>
+
+<section id="contract">
+  <h2>The render contract</h2>
+  <p>
+    Non-real time doesn't replay real time. It plans the schedule once, then
+    builds the frame asked for from the latest
+    <strong>export checkpoint</strong> at or before that time: a render with
+    nothing placed since the last reset, such as the load, or new data off air
+    after a takeout. A seek back builds only the events since then. A build from
+    a checkpoint skips everything before it, so the frame is real time's only
+    when the graphic keeps these rules.
+  </p>
+  <h3>Every export needs</h3>
+  <ul>
+    <li>
+      The page after <code>render(data)</code> depends only on the data, what
+      <code>prepare</code> made for it, <code>onAir</code> and
+      <code>currentStep</code>, and what the animations show, whatever page it
+      starts from. Write everything the data controls, and remove what it
+      doesn't have: the lower third removes its logo's <code>src</code> when
+      there is no logo.
+    </li>
+    <li>
+      Hooks write the page only through the animations they return. Split text
+      into spans in <code>render</code>, and measure there too.
+    </li>
+    <li>
+      A <code>reset()</code> hook is the exception: what it writes depends only
+      on the data shown, the state, and the page the renders and animations
+      left, and it is safe in any order.
+    </li>
+  </ul>
+  <h3>Checkpoints need</h3>
+  <ul>
+    <li>
+      What a hook returns or reads depends only on its data, the prepared data,
+      the state, what is fixed for the schedule, values fixed in
+      <code>setup()</code>, and the page at its time.
+    </li>
+    <li>
+      State a render or a hook keeps for later ones (a counter in a closure, a
+      cache) is rebuilt by the render from its data, or changes nothing later. A
+      take that counts takes in a closure draws another count after a checkpoint
+      than real time did.
+    </li>
+    <li>
+      Whether <code>render(data)</code> refuses depends on the data and the
+      prepared data alone.
+    </li>
+  </ul>
+  <h3>taktful asks besides</h3>
+  <ul>
+    <li>
+      A render's refusal doesn't depend on <code>onAir</code> or
+      <code>currentStep</code>: the planner checks it once per data value.
+    </li>
+    <li>
+      Whether the hooks have a <code>rest()</code> or <code>reset()</code> key,
+      or <code>checkpoints: false</code>, depends only on the data. Only
+      <code>setup()</code> or a render sets one.
+    </li>
+    <li>
+      <code>hold()</code>, <code>update()</code> and <code>prepare()</code> are
+      called to plan: they write nothing, and keep nothing later calls read.
+    </li>
+  </ul>
+</section>
+
+<section id="checkpoints">
+  <h2>Checkpoints, and opting out</h2>
+  <p>
+    A graphic that keeps the first part and taktful's rules, but not the second
+    part, returns <code>checkpoints: false</code> from <code>setup()</code>.
+    Export then builds it from the load for every seek back, at that cost. The
+    flag is <code>false</code> or left out; any other value is an error. No
+    example needs it.
+  </p>
+  <p>
+    A graphic that stays on air and updates in place, such as a scoreboard or
+    the ticker, gets on-air checkpoints: export rewinds to the update before the
+    time sought, renders its data again and calls its <code>in()</code> again.
+    So <code>in()</code> reads only the page, the animations, and what its own
+    <code>update()</code> returned; an <code>update()</code> result holds
+    elements only as targets <code>in()</code> animates, or as elements no
+    render replaces. A FLIP animation keeps that by holding each row's position
+    by its key, not the row:
+  </p>
+  <div data-file="docs/snippets/tempo-graphics/standings.ts"></div>
+  <p>A graphic loses on-air checkpoints, and builds as before:</p>
+  <ul>
+    <li>
+      while an animated element is out of the page: a keyed row dropped when its
+      key goes, text split into spans an earlier <code>in()</code>
+      animated, a logo a render removes;
+    </li>
+    <li>
+      when it animates plain objects (a canvas), or an element outside the stage
+      that isn't one of its ancestors;
+    </li>
+    <li>
+      with a <code>rest()</code> or <code>reset()</code> hook, or
+      <code>checkpoints: false</code>.
+    </li>
+  </ul>
+  <p>
+    Hidden elements are page: rows parked in a <code>&lt;div hidden&gt;</code>
+    in the stage break the first part. Keep a cache out of the page.
+  </p>
+</section>
+
+<section id="stage-watch">
+  <h2>Finding a break</h2>
+  <p>
+    <code>ografLiveEqualsExport()</code> compares every export frame with real
+    time. Its seeks back start over from checkpoints, so it finds a graphic that
+    breaks the second part when its actions reach one: a stop and new data
+    before the next play, or a retake with new data. The test is annotated with
+    the number of checkpoints after the load in the plan, and
+    <code>minCandidates</code> fails it when there are fewer.
+  </p>
+  <ul>
+    <li>
+      <strong>Drops.</strong> When something throws, or a segment the plan
+      placed is refused, in a build that started from a checkpoint, the seek
+      builds from the load and the schedule's checkpoints stay off. A drop
+      proves the graphic breaks the contract. Outside tests it warns on the
+      console once per schedule; <code>ografLiveEqualsExport()</code> fails on
+      it, and says whether <code>checkpoints: false</code> would help.
+    </li>
+    <li>
+      <strong>The stage watch.</strong> In the test, a hook that writes the
+      stage fails the seek with an error that names the graphic and the hook. It
+      finds synchronous writes inside the stage only: passing it doesn't prove a
+      graphic keeps the contract.
+    </li>
+  </ul>
+</section>
+
+<section id="loads">
+  <h2>What loads when</h2>
+  <p>
+    A real-time load doesn't fetch the code that draws non-real-time frames. It
+    loads the <code>runtime</code> and <code>tempo</code> chunks. A
+    non-real-time load adds <code>runtime-export</code>, core's schedule and
+    planner, and <code>tempo-export</code>, tempo's export walk, fetched
+    together before <code>setup()</code> runs. The starter's
+    <code>bundle.spec.ts</code> checks it (<a href="#/first-graphic/tests"
+      >Its tests</a
+    >).
+  </p>
+  <p>
+    Either import failing fails the load (500) before <code>setup()</code>, so a
+    real-time load of the same element still works. Chromium 115 keeps a failed
+    module import: a chunk that failed to load fails every non-real-time load in
+    that page until it is reloaded.
+  </p>
+</section>
+
+<section id="shaders">
+  <h2>Shaders in a graphic</h2>
+  <p>
+    A graphic can draw with tempo's shader targets, from
+    <code>taktful/shader</code> (<a href="#/shader">Shader targets</a>). This is
+    experimental. The news lower third's GLSL version is the example.
+  </p>
+  <ul>
+    <li>
+      A value <code>shader.set()</code> refuses in a render is a refusal, in
+      real time and in export.
+    </li>
+    <li>
+      After each non-real-time frame, every canvas in the graphic is checked,
+      and a draw that failed fails <code>goToTime()</code> with 500.
+    </li>
+    <li>
+      Load fonts in <code>build</code> under the graphic's own family, and what
+      one data value needs in its <code>prepare</code>. Let hooks animate
+      uniforms only, and <code>render</code> set every value it owns with
+      <code>shader.set()</code>.
+    </li>
+  </ul>
+</section>
