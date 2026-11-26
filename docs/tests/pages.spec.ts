@@ -2,6 +2,11 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { LANDING, NEEDS, PAGES, TEST_ENTRIES } from '../src/nav.ts';
 import {
+  checkLiveGraphic,
+  isGraphicDemo,
+  type GraphicChecks,
+} from './graphic.ts';
+import {
   codeBlocks,
   DISPLAY_ONLY,
   entries,
@@ -106,6 +111,9 @@ const LIVE: Record<string, (demo: Locator, page: Page) => Promise<void>> = {
     for (const line of lines) expect(line).toMatch(/^(build|bind): /);
   },
 };
+// Graphic-mode demos' concrete checks, by `<slug>/<name>`: the same demo can
+// be on more than one page.
+const GRAPHIC_AT: Record<string, GraphicChecks> = {};
 // Checked on the first frame of a scrubbed demo.
 const AT_START: Record<string, (stage: Locator) => Promise<void>> = {};
 // A masked word is hidden when it lies wholly below its mask's clip edge,
@@ -224,7 +232,14 @@ for (const { slug } of pages) {
       );
       await expect(demo.locator('.demo-error'), `demo ${name}`).toHaveCount(0);
       const scrub = demo.locator('input.scrub');
-      if (await scrub.count()) {
+      if (await isGraphicDemo(demo)) {
+        await checkLiveGraphic(
+          demo,
+          page,
+          name!,
+          GRAPHIC_AT[`${slug}/${name}`]
+        );
+      } else if (await scrub.count()) {
         const stage = demo.locator('.stage');
         await expect(scrub).toHaveAttribute('aria-label', /^Animation time/);
         const max = Number(await scrub.getAttribute('max'));

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "check": "tsc -p tsconfig.json",
-    "test:e2e": "playwright test"
+    "test:e2e": "vite build && playwright test"
   },
   "dependencies": {
     "@taktful/core": "workspace:*",

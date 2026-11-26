@@ -4,6 +4,7 @@ import {
   duration,
   type Program,
 } from '@taktful/tempo';
+import { isGraphicModule, mountGraphicDemo } from './graphic-demo.ts';
 import { highlight } from './highlight.ts';
 
 /**
@@ -27,7 +28,8 @@ export interface Live {
 export type DemoFn = (stage: HTMLElement, ctx: DemoContext) => Animation | Live;
 
 export interface DemoModule {
-  default: DemoFn;
+  /** A demo function, or an OGraf element class (graphic-demo.ts). */
+  default: DemoFn | CustomElementConstructor;
   /** The stage's markup, set before the demo runs. */
   html?: string;
   /** How much of an endless animation the scrubber shows, in ms. */
@@ -137,7 +139,6 @@ export async function mountDemo(
   if (!host.isConnected) return { dispose() {} };
 
   host.classList.add('demo');
-  host.dataset.state = 'idle';
   const stage = el('div', 'stage');
   const bar = el('div', 'bar');
   const logBox = el('ol', 'log');
@@ -146,14 +147,21 @@ export async function mountDemo(
   code.innerHTML = highlight(trimSource(src));
   pre.append(code);
   // data-code="collapsed" folds the code behind a toggle, for a demo whose
-  // source is long next to what the page says about it.
-  let source: HTMLElement = pre;
+  // source is long next to what the page says about it. data-code="none"
+  // shows none: the demo re-exports an example's graphic, and the page shows
+  // the example's files.
+  let source: HTMLElement | null = pre;
   if (host.dataset.code === 'collapsed') {
     const fold = el('details', 'fold');
     fold.append(el('summary', undefined, 'Show the code'), pre);
     source = fold;
-  }
-  host.append(stage, bar, logBox, source);
+  } else if (host.dataset.code === 'none') source = null;
+  host.append(stage, bar, logBox, ...(source ? [source] : []));
+  // A graphic sizes itself to its screen; it gets no zoom.
+  if (isGraphicModule(mod))
+    return mountGraphicDemo(mod, { host, stage, bar, logBox });
+  const demo = mod.default as DemoFn;
+  host.dataset.state = 'idle';
   const unfit = fitStage(host, stage);
 
   const log = (text: string) => {
@@ -180,7 +188,7 @@ export async function mountDemo(
       if (mine === builds) log(text);
     };
     try {
-      const made = mod.default(stage, { log: scoped });
+      const made = demo(stage, { log: scoped });
       alignLabels(stage);
       return made;
     } catch (e) {

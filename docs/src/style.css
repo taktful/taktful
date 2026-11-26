@@ -555,3 +555,16 @@ pre.code code {
 .demo .fold > summary:hover {
   color: var(--accent);
 }
+
+/* Graphic mode: an OGraf graphic on a 16:9 screen, grey for the feed. */
+.stage.graphic {
+  min-height: 0;
+  padding: 0;
+  box-shadow: none;
+}
+.stage .screen {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: #4a5568;
+}
