@@ -80,11 +80,15 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
-      # The runner has Chromium's libraries. Without --with-deps, which adds
-      # only fonts, and without the image's colour emoji font, an emoji falls
-      # back to DejaVu Sans, as on the machine the screenshots were taken on.
+      # The fonts of the machine the screenshots were taken on. The runner has
+      # Chromium's libraries, so no --with-deps, which adds only fonts. With
+      # no colour emoji font an emoji falls back to DejaVu Sans; Droid Sans
+      # Fallback draws CJK text.
       - run: pnpm --filter ./${{ matrix.dir }} exec playwright install chromium
-      - run: sudo apt-get remove -y fonts-noto-color-emoji
+      - run: |
+          sudo apt-get remove -y fonts-noto-color-emoji
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-droid-fallback
       # vMix's Chromium, the build target: tempo's Chrome 115 tests skip
       # without it.
       - if: matrix.dir == 'packages/tempo'
