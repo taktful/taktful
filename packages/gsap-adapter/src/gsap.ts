@@ -1,3 +1,6 @@
+// The published .d.ts names GSAP's global namespace (gsap.core.Timeline),
+// which only gsap's types declare: kept in it, as tsc drops the import.
+/// <reference types="gsap" preserve="true" />
 import type { DataOf, GraphicDescriptor } from '@taktful/schema';
 import { gsap } from 'gsap';
 import {
