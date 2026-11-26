@@ -10,6 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import {
   build,
   createLogger,
@@ -715,7 +716,9 @@ export default defineGraphic({
     const capture = () => {
       const warnings: string[] = [];
       const logger = createLogger('warn');
-      logger.warn = (message) => void warnings.push(message);
+      // Vite colors its warnings where CI or FORCE_COLOR is set.
+      logger.warn = (message) =>
+        void warnings.push(stripVTControlCharacters(message));
       return { logger, warnings };
     };
     const expected = expect.stringMatching(
@@ -753,7 +756,9 @@ export default defineGraphic({
     const built = async () => {
       const warnings: string[] = [];
       const logger = createLogger('warn');
-      logger.warn = (message) => void warnings.push(message);
+      // Vite colors its warnings where CI or FORCE_COLOR is set.
+      logger.warn = (message) =>
+        void warnings.push(stripVTControlCharacters(message));
       const output = (await build({
         root,
         configFile: false,
@@ -813,7 +818,9 @@ ${extra}`
     const warned = async () => {
       const warnings: string[] = [];
       const logger = createLogger('warn');
-      logger.warn = (message) => void warnings.push(message);
+      // Vite colors its warnings where CI or FORCE_COLOR is set.
+      logger.warn = (message) =>
+        void warnings.push(stripVTControlCharacters(message));
       await build({
         root,
         configFile: false,
@@ -922,7 +929,9 @@ export default class extends HTMLElement { a = gdd.singleLine({}); }
     const warned = async () => {
       const warnings: string[] = [];
       const logger = createLogger('warn');
-      logger.warn = (message) => void warnings.push(message);
+      // Vite colors its warnings where CI or FORCE_COLOR is set.
+      logger.warn = (message) =>
+        void warnings.push(stripVTControlCharacters(message));
       await build({
         root,
         configFile: false,
