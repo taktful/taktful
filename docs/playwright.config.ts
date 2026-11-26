@@ -1,5 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { WEBGPU_FLAGS } from '../playwright.config.ts';
+import { WEBGPU_FLAGS } from '../packages/tempo/playwright.config.ts';
 
 // Loads every docs page in Chromium and runs every demo on it.
 // TAKTFUL_PORT_OFFSET moves the port, as in the other packages.
