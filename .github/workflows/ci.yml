@@ -80,9 +80,10 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter ./${{ matrix.dir }} exec playwright install --with-deps chromium
-      # The screenshots were taken without a colour emoji font; Playwright's
-      # dependencies bring one, which draws an emoji wider and in colour.
+      # The runner has Chromium's libraries. Without --with-deps, which adds
+      # only fonts, and without the image's colour emoji font, an emoji falls
+      # back to DejaVu Sans, as on the machine the screenshots were taken on.
+      - run: pnpm --filter ./${{ matrix.dir }} exec playwright install chromium
       - run: sudo apt-get remove -y fonts-noto-color-emoji
       # vMix's Chromium, the build target: tempo's Chrome 115 tests skip
       # without it.
