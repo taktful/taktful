@@ -6,6 +6,8 @@
     "build": "pnpm -r --filter './examples/*' build",
     "build:packages": "pnpm -r --filter './packages/*' build",
     "release:check": "node scripts/release-check.mjs",
+    "release:publish-dry-run": "pnpm build:packages && pnpm -r --filter './packages/*' publish --access public --dry-run",
+    "release:publish": "pnpm build:packages && pnpm -r --filter './packages/*' publish --access public",
     "check": "pnpm -r check",
     "test": "pnpm -r test",
     "test:e2e": "pnpm -r --workspace-concurrency=1 test:e2e",
