@@ -193,6 +193,37 @@ export default { id: 'a/b', name: 'Card', schema: gdd.object({}), customActions:
     );
   });
 
+  describe('the build target', () => {
+    /** The build.target Vite resolves, with `target` in the project's config. */
+    const resolvedTarget = async (target?: string) => {
+      let resolved: unknown;
+      await build({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [
+          taktful(),
+          {
+            name: 'read-target',
+            configResolved(config) {
+              resolved = config.build.target;
+            },
+          },
+        ],
+        build: { write: false, ...(target !== undefined && { target }) },
+      });
+      return resolved;
+    };
+
+    it('is Chromium 115 when the project sets none', async () => {
+      expect(await resolvedTarget()).toBe('chrome115');
+    });
+
+    it("is the project's own when it sets one", async () => {
+      expect(await resolvedTarget('chrome107')).toBe('chrome107');
+    });
+  });
+
   it('puts an npm package in a chunk of its own, loaded only where it is used', async () => {
     // A package only the card imports; both graphics import taktful.
     mkdirSync(join(root, 'node_modules/fake-lib'), { recursive: true });

@@ -695,8 +695,9 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         base: './',
         build: {
           // The oldest Chromium among common broadcast renderers: vMix 27-29
-          // render through CEF 115. Raise it when that is retired.
-          target: 'chrome115',
+          // render through CEF 115. Raise it when that is retired. Only a
+          // default: a project's own build.target wins.
+          ...(config.build?.target === undefined && { target: 'chrome115' }),
           modulePreload: false,
           // Fonts and images stay files next to the modules.
           assetsInlineLimit: 0,
