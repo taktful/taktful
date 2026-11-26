@@ -1,7 +1,9 @@
 // The calls that run each hook, as the table "From a host's call to your
 // hooks" on Setup and hooks (pages/hooks.html, #calls) has them. One key per
-// hook: a hook added to or renamed in GraphicHooks fails pnpm check here,
-// and the page test checks that each hook is in the rows of these calls.
+// hook, listing every call that may run it (setActionsSchedule after a
+// frame was drawn runs what goToTime runs). A hook added to or renamed in
+// GraphicHooks fails pnpm check here, and the page test checks the rows
+// against these lists both ways.
 import type { GraphicHooks } from '@taktful/core';
 import type { GraphicDescriptor } from '@taktful/schema';
 
@@ -24,6 +26,7 @@ export const hookCalls = {
     'updateAction',
     'customAction',
     'setActionsSchedule',
+    'goToTime',
   ],
   render: [
     'load',
@@ -39,17 +42,25 @@ export const hookCalls = {
     'playAction',
     'stopAction',
     'updateAction',
+    'setActionsSchedule',
+    'goToTime',
     'a failed action',
   ],
-  take: ['playAction', 'updateAction', 'goToTime'],
-  takeout: ['playAction', 'stopAction', 'updateAction', 'goToTime'],
-  step: ['playAction', 'goToTime'],
-  update: ['updateAction', 'setActionsSchedule'],
-  hold: ['playAction', 'setActionsSchedule'],
-  stepCount: ['playAction', 'setActionsSchedule'],
-  whileOnAir: ['playAction', 'updateAction'],
-  actions: ['customAction', 'goToTime'],
-  seek: ['goToTime', 'setActionsSchedule'],
+  take: ['playAction', 'updateAction', 'setActionsSchedule', 'goToTime'],
+  takeout: [
+    'playAction',
+    'stopAction',
+    'updateAction',
+    'setActionsSchedule',
+    'goToTime',
+  ],
+  step: ['playAction', 'setActionsSchedule', 'goToTime'],
+  update: ['updateAction', 'setActionsSchedule', 'goToTime'],
+  hold: ['playAction', 'setActionsSchedule', 'goToTime'],
+  stepCount: ['playAction', 'setActionsSchedule', 'goToTime'],
+  whileOnAir: ['playAction', 'updateAction', 'setActionsSchedule', 'goToTime'],
+  actions: ['customAction', 'setActionsSchedule', 'goToTime'],
+  seek: ['setActionsSchedule', 'goToTime'],
   teardown: ['dispose'],
   recover: ['a failed action'],
 } satisfies Record<

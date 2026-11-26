@@ -107,16 +107,18 @@
       <tr data-call="setActionsSchedule">
         <td><code>setActionsSchedule</code></td>
         <td>
-          Non-real time: prepares and renders each data value the schedule's
-          updates give, to check it, and plans the schedule, asking the hooks
-          that decide. A schedule that replaces one after a
-          <code>goToTime</code> draws that frame again, as
-          <code>goToTime</code> does. Planning runs more hooks on some engines:
-          see <a href="#/non-real-time/how">How each engine draws a frame</a>.
+          Non-real time: checks the entries and prepares the data each update
+          gives. Nothing is rendered or planned yet: the first
+          <code>goToTime</code> does that. A schedule set after a
+          <code>goToTime</code> draws that frame again, and so runs what
+          <code>goToTime</code> runs.
         </td>
         <td class="hooks">
-          <code>prepare</code>, <code>render</code>, <code>update</code>,
-          <code>stepCount</code>, <code>hold</code>, <code>seek</code>
+          <code>prepare</code>; after a frame was drawn also <code>seek</code>,
+          <code>render</code>, <code>reset</code>, <code>take</code>,
+          <code>step</code>, <code>takeout</code>, <code>update</code>,
+          <code>actions</code>, <code>stepCount</code>, <code>hold</code>,
+          <code>whileOnAir</code>
         </td>
         <td>
           Resolves to <code>undefined</code>, or to
@@ -130,15 +132,21 @@
       <tr data-call="goToTime">
         <td><code>goToTime</code></td>
         <td>
-          Non-real time: draws the frame at the time given, from the schedule,
-          with the graphic's own <code>seek</code> if it has one. Otherwise the
-          engine draws it; GSAP and Web Animations replay the hooks of the
-          actions before that time and render their data: see
+          Non-real time: draws the frame at the time given. The first frame
+          after a schedule plans it: asks <code>update</code>,
+          <code>stepCount</code> and <code>hold</code>, renders each data value
+          to check it, and prepares data only the plan reaches. Then the
+          graphic's own <code>seek</code> draws the frame, if it has one;
+          otherwise the engine does: tempo walks its program (with
+          <code>whileOnAir</code>), GSAP and Web Animations replay the hooks of
+          the actions before that time. See
           <a href="#/non-real-time/how">How each engine draws a frame</a>.
         </td>
         <td class="hooks">
-          <code>seek</code>, <code>render</code>, <code>take</code>,
-          <code>step</code>, <code>takeout</code>, <code>actions</code>
+          <code>seek</code>, <code>prepare</code>, <code>render</code>,
+          <code>reset</code>, <code>take</code>, <code>step</code>,
+          <code>takeout</code>, <code>update</code>, <code>actions</code>,
+          <code>stepCount</code>, <code>hold</code>, <code>whileOnAir</code>
         </td>
         <td>
           200; 400 without a time; 409 when not loaded or loaded for real time;
