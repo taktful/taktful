@@ -29,8 +29,9 @@
   <p>
     <code>ografThumbnail(test, id, options)</code> from
     <code>taktful/testing</code> declares a test that renders the built graphic
-    and writes <code>src/&lt;id&gt;/thumbnail.png</code>, 480 px wide, when it
-    is missing. <code>playwright test -u</code> renders it again. Commit the
+    and writes <code>thumbnail.png</code>, 480 px wide, when it is missing, into
+    the graphic's folder: the folder under <code>src/</code> named after the id,
+    at any depth. <code>playwright test -u</code> renders it again. Commit the
     file: the build after the test lists it.
   </p>
   <div data-file="examples/starter/tests/thumbnails.spec.ts"></div>
@@ -47,8 +48,8 @@
       time.
     </li>
     <li>
-      <code>file</code>: when the graphic's folder isn't named after its id.
-      <code>width</code>: another width.
+      <code>file</code>: when the graphic's folder isn't named after its id, or
+      two graphic folders have its name. <code>width</code>: another width.
     </li>
   </ul>
   <p>

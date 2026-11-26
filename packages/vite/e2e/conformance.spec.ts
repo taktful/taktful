@@ -9,6 +9,7 @@ ografConformance(test, expect, 'board', {
   updateData: { score: 3 },
   customPayloads: { flash: { team: 'away' } },
 });
+// The banner is built from a nested folder, src/promo/banner.
 ografConformance(test, expect, 'banner', { outDir });
 ografConformance(test, expect, 'slate', { outDir });
 

@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { Page, TestType } from '@playwright/test';
 import type { GraphicsManifest } from 'ograf';
+import { graphicDirOf } from './graphic-dirs.ts';
 import { outputName } from './output-name.ts';
 import type { RenderType, Resolution, ShadowMode } from './renderer.ts';
 
@@ -664,8 +665,10 @@ export interface ThumbnailOptions {
   data?: unknown;
   /**
    * The file to write, which the build lists in the manifest. Default
-   * `src/<id>/thumbnail.png`; set it when the graphic's directory has
-   * another name.
+   * `thumbnail.png` in the graphic directory under `src/` named after the
+   * id, at any depth (`src/news/<id>/`), else `src/<id>/thumbnail.png`;
+   * set it when the graphic's directory has another name, or when two
+   * directories have the id's name.
    */
   file?: string;
   /** Width in pixels. The height keeps the renderer's aspect. Default 480. */
@@ -952,9 +955,19 @@ type Test = TestType<any, any>;
 export function ografThumbnail(
   test: Test,
   id: string,
-  { file = `src/${id}/thumbnail.png`, ...options }: ThumbnailOptions = {}
+  { file: given, ...options }: ThumbnailOptions = {}
 ): void {
   test(`thumbnail: ${id}`, async ({ page }, testInfo) => {
+    let file = given;
+    if (file === undefined) {
+      try {
+        file = `${graphicDirOf(id, process.cwd())}/thumbnail.png`;
+      } catch (error) {
+        throw new Error(
+          `ografThumbnail: ${(error as Error).message}; pass the file of "${id}"`
+        );
+      }
+    }
     const path = resolve(file);
     if (!existsSync(dirname(path))) {
       throw new Error(

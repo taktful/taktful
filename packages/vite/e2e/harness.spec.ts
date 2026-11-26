@@ -29,12 +29,13 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
 }) => {
   await open(page);
   const picker = page.locator('.panel').getByLabel('Graphic');
+  // In the order of their folders: the banner's is src/promo/banner.
   await expect(picker.locator('option')).toHaveText([
-    'banner',
     'board',
     'fills',
     'liar',
     'pane',
+    'banner',
     'slate',
     'ticket',
   ]);
@@ -43,6 +44,16 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
   await expect(page).toHaveURL(/graphic=board/);
   await page.reload();
   await expect(page.locator('.panel h1')).toHaveText('Board');
+});
+
+test('mounts a graphic from a nested folder', async ({ page }) => {
+  // The banner is in src/promo/banner.
+  const loaded = page.waitForResponse(/\/src\/promo\/banner\/graphic\.ts/);
+  await open(page, '?graphic=banner');
+  expect((await loaded).ok()).toBe(true);
+  await expect(page.locator('.panel h1')).toHaveText('Banner');
+  await button(page, 'Play').click();
+  await expectCall(page, 'playAction');
 });
 
 test('the buttons that call the graphic are disabled until it is mounted', async ({

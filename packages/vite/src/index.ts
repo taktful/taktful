@@ -1,10 +1,4 @@
-import {
-  createReadStream,
-  existsSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-} from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -29,6 +23,7 @@ import {
 import { chunkFileName } from './chunk-name.ts';
 import { outputName } from './output-name.ts';
 import { graphicProblems, graphicWarnings } from './problems.ts';
+import { findGraphicDirs } from './graphic-dirs.ts';
 import { findThumbnails } from './thumbnails.ts';
 
 export interface TaktfulOptions {
@@ -38,8 +33,10 @@ export interface TaktfulOptions {
    * and `graphic.ts`, whose default export is the graphic's element class.
    * Thumbnails are image files next to them: `thumbnail.png`, or
    * `thumbnail-<label>.png` for more than one (or .jpg, .gif, .webp).
-   * Default:
-   * every directory in `src/` with a `manifest.ts`.
+   * Default: every directory under `src/` with a `manifest.ts`, at any
+   * depth (`src/news/lower-third`); the search does not go inside a
+   * graphic's directory, nor into `node_modules` or a directory whose name
+   * starts with a dot.
    */
   graphics?: string[];
   /** How the build splits npm packages into chunks. */
@@ -100,20 +97,6 @@ function mergedChunks(merge: string[][]): Map<string, string> {
     }
   }
   return chunks;
-}
-
-/** The directories in `src/` that hold a `manifest.ts`. */
-function findGraphics(root: string): string[] {
-  const src = resolve(root, 'src');
-  if (!existsSync(src)) return [];
-  return readdirSync(src, { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.isDirectory() &&
-        existsSync(resolve(src, entry.name, 'manifest.ts'))
-    )
-    .map((entry) => `src/${entry.name}`)
-    .sort();
 }
 
 interface GraphicEntry {
@@ -663,7 +646,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       const root = resolve(config.root ?? process.cwd());
       graphics = await loadGraphics(
         root,
-        options.graphics ?? findGraphics(root)
+        options.graphics ?? findGraphicDirs(root)
       );
       building = command === 'build';
       if (building) {
@@ -948,7 +931,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
 
       // The build puts public/ next to the graphics' modules, so a relative
       // path in the data (a GDD image-path) resolves against the module to a
-      // file from public/. In dev the module is src/<graphic>/graphic.ts:
+      // file from public/. In dev the module is in the graphic's directory:
       // serve public/ under each graphic's directory too.
       const prefixes = graphics.map(
         (g) => '/' + normalizePath(relative(root, g.dir)) + '/'

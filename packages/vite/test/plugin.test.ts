@@ -72,6 +72,38 @@ describe('taktful', () => {
     server = undefined;
     rmSync(root, { recursive: true, force: true });
   });
+  /**
+   * A graphic two folders down, `src/news/lower-third`, with a thumbnail,
+   * beside a folder of shared code that is not a graphic.
+   */
+  const nested = () => {
+    const dir = join(root, 'src/news/lower-third');
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(root, 'src/news/shared'));
+    writeFileSync(
+      join(root, 'src/news/shared/text.ts'),
+      "export const title = 'News';\n"
+    );
+    writeFileSync(
+      join(dir, 'manifest.ts'),
+      `import { defineGraphic, gdd } from '@taktful/schema';
+import { title } from '../shared/text.ts';
+export default defineGraphic({
+  id: 'lower-third',
+  name: 'Lower third',
+  schema: gdd.object({ title: gdd.singleLine({ default: title }) }),
+});
+`
+    );
+    writeFileSync(
+      join(dir, 'graphic.ts'),
+      'export default class extends HTMLElement {}\n'
+    );
+    copyFileSync(
+      new URL('./fixtures/size.png', import.meta.url),
+      join(dir, 'thumbnail.png')
+    );
+  };
 
   describe('in dev', () => {
     const start = async () => {
@@ -111,6 +143,29 @@ describe('taktful', () => {
       for (const path of ['/src/card/%E0', '/elsewhere/%E0']) {
         expect((await get(path)).status, path).not.toBe(500);
       }
+    });
+
+    it('finds, checks and lists a graphic in a nested folder, and serves public/ under it', async () => {
+      nested();
+      mkdirSync(join(root, 'public/images'), { recursive: true });
+      writeFileSync(join(root, 'public/images/logo.svg'), '<svg/>');
+      await start();
+      const get = (path: string) =>
+        fetch(new URL(path, server!.resolvedUrls!.local[0]!));
+      const problems = (await (await get(PROBLEMS_PATH)).json()) as Record<
+        string,
+        string[]
+      >;
+      expect(problems).toEqual({ card: [], 'lower-third': [] });
+      // The harness's list of graphics.
+      const list = await (
+        await get('/@id/__x00__virtual:taktful/graphics')
+      ).text();
+      expect(list).toContain('"lower-third"');
+      expect(list).toContain('/src/news/lower-third/graphic.ts');
+      const logo = await get('/src/news/lower-third/images/logo.svg');
+      expect(logo.status).toBe(200);
+      expect(await logo.text()).toBe('<svg/>');
     });
 
     it('starts with a graphic the build would refuse, and says why', async () => {
@@ -191,6 +246,44 @@ export default { id: 'a/b', name: 'Card', schema: gdd.object({}), customActions:
     ).rejects.toThrow(
       /manifest\.ts: id "a\/b" contains "\/"; the OGraf spec says .*except "\/" \(forward slash\)".*\/graphics\/\{graphicId\}$/
     );
+  });
+
+  it('builds a graphic in a nested folder, with its thumbnail', async () => {
+    nested();
+    const { output } = (await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [taktful()],
+      build: { write: false },
+    })) as { output: { fileName: string; source?: unknown }[] };
+    const names = output.map((file) => file.fileName);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'card.mjs',
+        'card.ograf.json',
+        'lower-third.mjs',
+        'lower-third.ograf.json',
+      ])
+    );
+    const manifest = JSON.parse(
+      String(
+        output.find((f) => f.fileName === 'lower-third.ograf.json')?.source
+      )
+    );
+    expect(manifest).toMatchObject({
+      id: 'lower-third',
+      main: 'lower-third.mjs',
+      thumbnails: [
+        {
+          file: expect.stringMatching(
+            /^assets\/lower-third-thumbnail-.+\.png$/
+          ),
+          resolution: { width: 37, height: 21 },
+        },
+      ],
+    });
+    expect(names).toContain(manifest.thumbnails[0].file);
   });
 
   describe('the build target', () => {

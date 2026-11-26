@@ -8,11 +8,14 @@
 <section id="plugin">
   <h2>The plugin</h2>
   <p>
-    With no options it finds the graphics itself: every folder in
+    With no options it finds the graphics itself: every folder under
     <code>src/</code> with a <code>manifest.ts</code>, whose default export is
     the result of <code>defineGraphic()</code>, and a <code>graphic.ts</code>,
-    whose default export is the element class. The options
-    (<code>TaktfulOptions</code>):
+    whose default export is the element class. It looks at any depth, so a set
+    can group its graphics in folders (<code>src/news/lower-third/</code>). It
+    doesn't look inside a graphic's folder for more, nor in
+    <code>node_modules</code> or folders whose name starts with a dot. The
+    options (<code>TaktfulOptions</code>):
   </p>
   <div data-file="docs/snippets/build/vite.config.ts"></div>
   <ul>
@@ -28,8 +31,8 @@
     </li>
   </ul>
   <p>
-    Two graphics with one id, or ids that would give one file name, fail the
-    build.
+    The output is named after each graphic's id, not its folder. Two graphics
+    with one id, or ids that would give one file name, fail the build.
   </p>
 </section>
 
