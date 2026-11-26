@@ -73,11 +73,11 @@
         <td><code>updateAction</code></td>
         <td>
           Merges the data, prepares it, and asks <code>update</code> how to show
-          it: in place (<code>out</code>, render, <code>in</code>, and the loop
-          again), or, when <code>update</code> returns nothing or the graphic
-          has no <code>update</code>, a retake: <code>takeout</code>, the rest
-          state, render, <code>take</code> and the loop. Off air it only
-          renders.
+          it: in place (<code>out</code>, render, the loop again, then
+          <code>in</code>), or, when <code>update</code> returns nothing or the
+          graphic has no <code>update</code>, a retake: <code>takeout</code>,
+          the rest state, render, <code>take</code> and the loop. Off air it
+          only renders.
         </td>
         <td class="hooks">
           <code>prepare</code>, <code>update</code>, <code>render</code>,
@@ -107,12 +107,16 @@
       <tr data-call="setActionsSchedule">
         <td><code>setActionsSchedule</code></td>
         <td>
-          Non-real time: prepares each data value the schedule's updates give,
-          and plans the schedule, asking the hooks that decide.
+          Non-real time: prepares and renders each data value the schedule's
+          updates give, to check it, and plans the schedule, asking the hooks
+          that decide. A schedule that replaces one after a
+          <code>goToTime</code> draws that frame again, as
+          <code>goToTime</code> does. Planning runs more hooks on some engines:
+          see <a href="#/non-real-time/how">How each engine draws a frame</a>.
         </td>
         <td class="hooks">
-          <code>prepare</code>, <code>update</code>, <code>stepCount</code>,
-          <code>hold</code>
+          <code>prepare</code>, <code>render</code>, <code>update</code>,
+          <code>stepCount</code>, <code>hold</code>, <code>seek</code>
         </td>
         <td>
           Resolves to <code>undefined</code>, or to
@@ -126,9 +130,16 @@
       <tr data-call="goToTime">
         <td><code>goToTime</code></td>
         <td>
-          Non-real time: draws the frame at the time given, from the schedule.
+          Non-real time: draws the frame at the time given, from the schedule,
+          with the graphic's own <code>seek</code> if it has one. Otherwise the
+          engine draws it; GSAP and Web Animations replay the hooks of the
+          actions before that time and render their data: see
+          <a href="#/non-real-time/how">How each engine draws a frame</a>.
         </td>
-        <td class="hooks"><code>seek</code></td>
+        <td class="hooks">
+          <code>seek</code>, <code>render</code>, <code>take</code>,
+          <code>step</code>, <code>takeout</code>, <code>actions</code>
+        </td>
         <td>
           200; 400 without a time; 409 when not loaded or loaded for real time;
           500 when drawing fails
@@ -145,8 +156,14 @@
       </tr>
       <tr data-call="a failed action">
         <td>an action that fails</td>
-        <td>Puts the rest state back, then calls <code>recover</code>.</td>
-        <td class="hooks"><code>recover</code></td>
+        <td>
+          Stops everything, renders the data (without what
+          <code>prepare</code> made), puts the rest state back, then calls
+          <code>recover</code>.
+        </td>
+        <td class="hooks">
+          <code>render</code>, <code>reset</code>, <code>recover</code>
+        </td>
         <td>the action answers 500</td>
       </tr>
     </tbody>

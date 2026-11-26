@@ -1005,7 +1005,7 @@ test('every GitHub link into the repository names a path that exists', () => {
   expect(bad).toEqual([]);
 });
 
-test('Setup and hooks: every hook is in the rows of the calls that run it', () => {
+test('Setup and hooks: every hook is in the rows of the calls that run it, and only there', () => {
   const html = pageSource('hooks');
   const body = html.match(/<section id="calls">([\s\S]*?)<\/section>/)![1]!;
   const rows = new Map(
@@ -1025,9 +1025,14 @@ test('Setup and hooks: every hook is in the rows of the calls that run it', () =
     for (const call of calls)
       if (!rows.get(call)?.has(hook))
         bad.push(`${hook} is not in the ${call} row`);
-  const hooks = new Set(Object.keys(hookCalls));
+  const calls = new Map<string, readonly string[]>(Object.entries(hookCalls));
   for (const [call, listed] of rows)
-    for (const hook of listed)
-      if (!hooks.has(hook)) bad.push(`${call} lists ${hook}, which is no hook`);
+    for (const hook of listed) {
+      if (!calls.has(hook)) bad.push(`${call} lists ${hook}, which is no hook`);
+      else if (!calls.get(hook)!.includes(call))
+        bad.push(
+          `${call} lists ${hook}, which hook-calls.ts doesn't run there`
+        );
+    }
   expect(bad).toEqual([]);
 });

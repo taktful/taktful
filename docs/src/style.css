@@ -556,15 +556,19 @@ pre.code code {
   color: var(--accent);
 }
 
-/* Graphic mode: an OGraf graphic on a 16:9 screen, grey for the feed. At
-   most 560 px wide, centred, so a laptop's first screen shows the Overview's
-   graphic whole (the text box sits near its bottom). */
+/* Graphic mode: an OGraf graphic on a 16:9 screen, grey for the feed. */
 .stage.graphic {
-  max-width: 560px;
-  margin: 0 auto;
   min-height: 0;
   padding: 0;
   box-shadow: none;
+}
+/* The Overview's autoplayed demo: at most 560 px wide, centred, so a
+   laptop's first screen shows the graphic whole (the text box sits near its
+   bottom). Other demos keep the column's width, so their text stays
+   readable. */
+[data-autoplay] .stage.graphic {
+  max-width: 560px;
+  margin: 0 auto;
 }
 .stage .screen {
   position: relative;
