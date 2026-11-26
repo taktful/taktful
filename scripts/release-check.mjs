@@ -426,6 +426,9 @@ try {
     root: project,
     logLevel: 'silent',
     server: { port: 0, strictPort: false, hmr: false },
+    // No dependency optimizing: it goes on writing node_modules/.vite
+    // after the server closes, into a folder the check then removes.
+    optimizeDeps: { noDiscovery: true },
   });
   try {
     await server.listen();
