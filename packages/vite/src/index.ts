@@ -485,11 +485,17 @@ const contentTypes: Record<string, string> = {
 };
 const RESOLVED_VIRTUAL_GRAPHICS = '\0' + VIRTUAL_GRAPHICS;
 
+// The plugin's own modules beside this one: the TypeScript sources in the
+// workspace, the JavaScript tsc emits in the published package.
+const ownExtension = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
+
 const harnessEntry = fileURLToPath(
-  new URL('./harness/main.ts', import.meta.url)
+  new URL(`./harness/main${ownExtension}`, import.meta.url)
 );
 
-const rendererSource = fileURLToPath(new URL('./renderer.ts', import.meta.url));
+const rendererSource = fileURLToPath(
+  new URL(`./renderer${ownExtension}`, import.meta.url)
+);
 /** Where `vite preview` serves renderer.ts, for tests of built graphics. */
 export const PREVIEW_RENDERER_PATH = '/__taktful/renderer.mjs';
 
