@@ -1,0 +1,24 @@
+:host {
+  /*
+   * Safe region on the 1920x1080 stage:
+   *
+   *   top       54px    5%   EBU graphics safe
+   *   sides     96px    5%   EBU graphics safe
+   *   bottom   230px   21%   the band below is left free for subtitles
+   *
+   * The message sits 220px from the sides, inset from the EBU line as name
+   * supers often are; the poll tags sit on the EBU lines in the top-left
+   * corner. The top-right corner is left free for a channel logo.
+   */
+  --overlay-safe-top: 54px;
+  --overlay-safe-horizontal: 220px;
+  --overlay-safe-bottom: 230px;
+  --overlay-ebu-horizontal: 96px;
+
+  --overlay-slab: #000;
+  --overlay-text: #fff;
+  --overlay-accent: #2dd17d;
+
+  font-family: 'taktful Open Sans', sans-serif;
+  font-size: 16px;
+}

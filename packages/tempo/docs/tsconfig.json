@@ -1,0 +1,19 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["vite/client"],
+    // The published names the docs import by, mapped to the workspace's
+    // packages; vite.config.ts aliases the same names.
+    "paths": {
+      "@taktful/tempo": ["../src/index.ts"],
+      "@taktful/tempo/split": ["../src/split.ts"],
+      "@taktful/tempo/shader": ["../src/shader.ts"],
+      "@taktful/tempo/ease": ["../src/ease-factories.ts"],
+      "@taktful/tempo/path": ["../src/path.ts"],
+      "@taktful/tempo/text": ["../src/text.ts"],
+      "@taktful/tempo/motion": ["../src/motion.ts"],
+      "@taktful/html": ["../../html/src/index.ts"]
+    }
+  },
+  "include": ["src", "demos", "tests", "vite.config.ts", "playwright.config.ts"]
+}

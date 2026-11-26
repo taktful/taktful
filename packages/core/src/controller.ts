@@ -1,0 +1,2388 @@
+import type {
+  ActionHandlers,
+  DataOf,
+  GraphicDescriptor,
+} from '@taktful/schema';
+import type { EmptyPayload, RenderCharacteristics } from 'ograf';
+import { GraphicData, PayloadChecker } from './data.ts';
+import { loadBudget, type LoadBudget, type LoadBudgetControl } from './dom.ts';
+import type {
+  Plan,
+  ScheduleState,
+  SegmentLengths,
+  UpdateMode,
+} from './plan.ts';
+import {
+  assertNotPromise,
+  handlerOf,
+  failure,
+  ok,
+  played,
+  UnsupportedError,
+  withResult,
+  type CustomParams,
+  type GoToTimeParams,
+  type InPlaceUpdate,
+  type LoadParams,
+  type PlayActionResult,
+  type PlayParams,
+  type RenderType,
+  type ReturnPayload,
+  type ScheduledAction,
+  type ScheduleParams,
+  type StopParams,
+  type UpdateParams,
+} from './protocol.ts';
+import {
+  ActionQueue,
+  type ActionContext,
+  type AnimationHandle,
+} from './queue.ts';
+import type {
+  FrameState,
+  PlanningPass,
+  Schedule,
+  StretchPlanning,
+} from './schedule.ts';
+import { attachStage, type Stage } from './stage.ts';
+import { maxTimeout, resolveTargetStep } from './steps.ts';
+
+/**
+ * What a graphic looks like, as functions the controller calls; what a
+ * graphic's `setup()` returns. All optional. `R` is the type of animation
+ * they return: an AnimationHandle by default, a GSAP timeline with GSAP.
+ * `P` is what `prepare` hands to `render`.
+ *
+ * A hook refuses an action by throwing an UnsupportedError: the caller gets
+ * its status code and nothing changes. A take, step, takeout or custom action
+ * that refuses is also left out of a non-real-time schedule. Two exceptions,
+ * where the screen has changed already: an update on air refused after it
+ * started leaves the graphic off air with the old data rendered, and a
+ * `stepCount: 0` graphic played again whose take (or `hold()`) refuses
+ * after its takeout ran is left off air.
+ */
+export interface GraphicHooks<D extends GraphicDescriptor, R, P = unknown> {
+  /**
+   * Async work once, before the first render, such as loading fonts.
+   * `signal` lives as long as the graphic: it aborts when `dispose()`
+   * starts, before `teardown()`, or when `load()` fails. Pass it to
+   * listeners (`addEventListener(…, { signal })`), fetches and timers that
+   * should end with the graphic. Give its fonts `graphic.loadBudget`.
+   */
+  build?(signal: AbortSignal): void | Promise<void>;
+  /**
+   * Async work before data is shown; the result goes to `render`. Give its
+   * images `graphic.loadBudget`: the one `load()` runs shares the budget
+   * with `build()`, later ones wait their own timeouts.
+   */
+  prepare?(data: DataOf<D>, signal: AbortSignal): P | Promise<P>;
+  /** Put the data into the DOM, without animating. */
+  render?(data: DataOf<D>, prepared: P | undefined): void;
+  /** The rest state, nothing on screen. */
+  reset?(): void;
+  take?(step: number, data: DataOf<D>): R | undefined;
+  takeout?(data: DataOf<D>): R | undefined;
+  step?(to: number, from: number, data: DataOf<D>): R | undefined;
+  /**
+   * New data in place, or undefined to take out and in again. It only
+   * decides: animations are built in `out` and `in`, when they run. Non-real
+   * time asks it again to plan and to replay, so it has no side effects.
+   */
+  update?(prev: DataOf<D>, next: DataOf<D>): InPlaceUpdate<R> | undefined;
+  /** Ms on screen for a `stepCount: 0` graphic. */
+  hold?(data: DataOf<D>): number;
+  /**
+   * For a `stepCount: -1` graphic: how many steps `data` has, asked at each
+   * play, so a play to or past the last one is the end, as with a fixed
+   * `stepCount`. `Infinity`: no end. Without it, such a graphic has no end.
+   * It only decides, from the data and the state (`graphic.onAir`,
+   * `graphic.currentStep`): non-real time asks it again to plan.
+   */
+  stepCount?(data: DataOf<D>): number;
+  /** An animation from the start of the take to the end of the takeout. */
+  whileOnAir?(data: DataOf<D>): R | undefined;
+  /** One handler per custom action, typed from the descriptor. */
+  actions?: ActionHandlers<D, R>;
+  /** Non-real time: draw the frame at `ms`. */
+  seek?(ms: number): void | Promise<void>;
+  /** Free resources, on `dispose()`. */
+  teardown?(): void | Promise<void>;
+  /**
+   * After an action threw, once the controller has stopped the animations,
+   * rendered the data and put the rest state back: anything more to undo.
+   */
+  recover?(): void;
+}
+
+/** How the controller plays animations of type `R`. */
+export interface Animator<R> {
+  /**
+   * A handle for an animation a hook built. `role` is `'loop'` for
+   * `whileOnAir()`'s, which the controller cancels when it places the loop
+   * again or leaves the air; `'takeout'` for a takeout's (chained only),
+   * where an error that is not a refusal (tempo: a bind error, the
+   * author's bug) takes the graphic off air at once, as a takeout with no
+   * animation, and fails the action (500).
+   */
+  toHandle(animation: R, role?: 'loop' | 'takeout'): AnimationHandle;
+  /** Hooks this animator adds, such as GSAP's `rest`. */
+  hookKeys?: readonly string[];
+  /**
+   * In `load()`, once the render type is known and accepted (the host's
+   * `renderType`), before `setup()`: a promise to wait for, or undefined
+   * not to wait for it. Called once per load attempt, so again on a load
+   * after one that failed. Tempo imports its non-real-time code here, so a
+   * real-time graphic never loads it. In non-real time the load waits
+   * anyway, for its own import of the schedule and the planner, started
+   * right after this is called; the two settle together, and the load
+   * goes on once both have. So `host.planning` and `measuredPlan()` exist
+   * from `setup()` on, not inside this promise's `.then`: make what needs
+   * them at its first use. The load budget runs meanwhile. A rejection
+   * (of this or of the import) fails the load before `setup()`, so the
+   * element stays new and may be loaded again. `dispose()` meanwhile
+   * waits for both, then ends the load (409) before `setup()`; a module
+   * `import()` cannot be aborted, so a stalled request delays both
+   * `load()` and `dispose()` until the browser gives up on it.
+   */
+  beforeSetup?(): Promise<void> | undefined;
+  /**
+   * Before every reset, the hooks' own `reset()` included: what the animator
+   * holds that would hide the rest state (Web Animations filling forwards).
+   * Not before the rest state `load()` applies right after `setup()`, when
+   * it holds nothing yet: its first call is the load's reset.
+   */
+  clear?(): void;
+  /** The rest state, when the hooks have no `reset()`. */
+  reset?(): void;
+  /**
+   * The rest state (the hooks' `reset()`, or `reset` above) applied again
+   * after a render off air that no reset follows: an update off air, and
+   * the data rendered again with what `prepare` made, in real time; data
+   * a non-real-time frame shows off air. Without `clear()` first, so what
+   * the animator holds stays: Web Animations' fills (an animation a custom
+   * action left filling), which sit above the inline rest styles. GSAP's
+   * `rest()`, and a `reset()` hook, write over what an off-air custom
+   * action left on the elements they name: off air is at rest. Elements
+   * `render` makes anew get the rest state so. GSAP and
+   * Web Animations; not tempo, whose rest animation is placed only at a
+   * reset (§7).
+   */
+  restAfterOffAirRender?: boolean;
+  /** Non-real-time frames, when the hooks have no `seek()`. */
+  seek?(ms: number): void | Promise<void>;
+  teardown?(): void;
+  /**
+   * Every render goes through this, for an animator that must see it
+   * (tempo's `update()`): it calls `render` once, synchronously. `data` is
+   * the data rendered.
+   */
+  render?(render: () => void, data: unknown): void;
+  /**
+   * Non-real time: a hook, a render, a bind or other code called
+   * `graphic.planned()` or `graphic.stateAt()` while the animator's `seek()`
+   * ran (the redraw after `setActionsSchedule()` included). `note()`
+   * notes the read in the schedule and returns whether it is the first;
+   * the animator calls it only while its own seek runs, so a read after
+   * that seek returned, before the controller's await resumes, is a call
+   * outside the seek and is not noted. Tempo makes its plan whole (§7,
+   * planning in stretches).
+   */
+  readPlan?(note: () => boolean): void;
+  /**
+   * Non-real time: runs a hook the controller calls itself while the
+   * animator builds (`reset()`) as user code, inside the animator's read
+   * window (§7, a read of the plan).
+   */
+  userHook?<T>(run: () => T): T;
+  /**
+   * Real time, for an animator that chains exactly (tempo): run `next`
+   * synchronously at the effective end of `first`, with the time pinned
+   * there, where the planner puts what follows; at once (at the command
+   * time) when `first` has ended or is undefined; at a time when given a
+   * number. Resolves with what `next` returns. With it, the controller
+   * builds what follows an animation (an update's second half, a
+   * takeout's rest state, a retake's take) inside `next`, and runs every
+   * render through it too.
+   */
+  after?<T>(
+    first: AnimationHandle | number | undefined,
+    next: (time: number) => T
+  ): Promise<T | undefined>;
+  /**
+   * Non-real time: plan as the live queue plays (a newer action cuts the
+   * running animation short), not one animation at a time.
+   */
+  supersedes?: boolean;
+  /** Non-real time draws `whileOnAir()` loops too: no `seek()` needed for them. */
+  exportsLoops?: boolean;
+  /**
+   * The hooks as the controller calls them from then on: applied once in
+   * `load()`, after the load's render and its reset, so a hook the
+   * controller calls itself (`hold()`, the planner's `update()`) goes
+   * through what this returns, as one the animator calls does. Tempo's
+   * stage watch wraps them (packages/tempo-adapter/TEMPO.md); it returns
+   * `hooks` otherwise.
+   */
+  wrapHooks?<H extends object>(hooks: H): H;
+}
+
+/**
+ * What an animator gets from the controller: the graphic's parts it plays
+ * and, for non-real time, the frame state and a measured plan. Not the
+ * controller: its protocol methods are the element's.
+ */
+export interface AnimatorHost<D extends GraphicDescriptor, R> {
+  readonly descriptor: D;
+  readonly stage: HTMLDivElement;
+  /** What `setup()` returned; read when needed, once `load()` has run it. */
+  readonly hooks: GraphicHooks<D, R, any>;
+  /** Set by `load()`. */
+  readonly renderType: RenderType;
+  /** What the renderer gave `load()`, its vendor keys included. */
+  readonly renderCharacteristics: RenderCharacteristics;
+  /**
+   * Non-real time: one more at each `setActionsSchedule()`, whether it
+   * succeeds or fails. Tempo keys its plan in stretches on it.
+   */
+  readonly scheduleVersion: number;
+  /** The rest state: the hooks' `reset()`, or the animator's. */
+  reset(): void;
+  /**
+   * Non-real time: what `onAir` and `currentStep` say while a frame is
+   * drawn, as the schedule has them, for hooks that read them.
+   */
+  setFrameState(onAir: boolean, step: number | undefined): void;
+  /**
+   * Non-real time: `data` rendered, with what `prepare` made for it, and
+   * off air the rest state after it (Animator.restAfterOffAirRender),
+   * unless `resetFollows` (a cut, which resets right after its render).
+   */
+  showFrame(data: DataOf<D>, resetFollows?: boolean): void;
+  /**
+   * Run `run` with `graphic.data` set to `data`, without rendering it (an
+   * update's first half is built with the new data, as in real time).
+   */
+  withData<T>(data: DataOf<D>, run: () => T): T;
+  /**
+   * Non-real time: the plan with each segment's length from `measure`.
+   * `pass(initial, plan)` is one planning pass: it starts from `initial`
+   * (the load data) at rest and calls `plan(measure)`, measuring segments
+   * in order as replay would play them. The controller prepares and checks
+   * the data each segment shows before measuring it, and passes again
+   * until a pass shows no data that is new. Cached until the schedule is
+   * set again: the same plan object until then, and a new one after.
+   */
+  measuredPlan(pass: PlanningPass<DataOf<D>>): Promise<Plan<DataOf<D>>>;
+  /**
+   * Non-real time, for an animator that plans in stretches (tempo): the
+   * schedule's resumable planner and knowledge (§7 of tempo's spec).
+   */
+  readonly planning: StretchPlanning<DataOf<D>>;
+}
+
+/**
+ * The graphic as `setup()` and its hooks see it: what is shown, where, and
+ * how it is rendered. The controller behind it also drives the protocol
+ * for the element and serves animators; those parts are not here, so a
+ * hook cannot start an action from inside one or change what the
+ * controller tracks. At run time it is a frozen object reading from the
+ * controller, not the controller.
+ */
+export interface Graphic<D extends GraphicDescriptor> {
+  readonly descriptor: D;
+  /** Where the content goes, laid out at the descriptor's resolution. */
+  readonly stage: HTMLDivElement;
+  /**
+   * The data shown, or about to be. Changed only through the protocol.
+   * While a schedule's prepares run (non-real time), it is the data of the
+   * prepare called last, right only during a hook call: read after an
+   * `await` in `prepare`, it may be another prepare's data. Such a read
+   * warns, once per graphic, when the data may be another's: two or more
+   * prepares run, or one runs and the prepare called last has settled.
+   * Use prepare's `data` argument there.
+   */
+  readonly data: DataOf<D>;
+  /** Something is on screen. True for a `stepCount: 0` graphic while it plays. */
+  readonly onAir: boolean;
+  /** The step shown, undefined in the start and end states. */
+  readonly currentStep: number | undefined;
+  readonly renderType: RenderType;
+  readonly renderCharacteristics: RenderCharacteristics;
+  /** Non-real time: the schedule last set, sorted by time. */
+  readonly scheduled: readonly ScheduledAction[];
+  /** See GraphicController.setResult(). */
+  setResult(value: unknown, signal?: AbortSignal): void;
+  /** See GraphicController.assetUrl(). */
+  assetUrl(path: string): string;
+  /**
+   * One deadline for the loads of `load()`, for `loadFont()` and
+   * `preloadImage()` as their `budget`: made when `load()` starts, with
+   * the graphic's `loadBudgetMs`, and ended when it resolves, however it
+   * ends. A font in `build()` and the images of the first `prepare()` then
+   * wait that long in all, not the sum of their timeouts; the loads of a
+   * later `prepare()` wait their own.
+   */
+  readonly loadBudget: LoadBudget;
+  /**
+   * Non-real time, for a `seek()` of your own: the schedule planned with
+   * these animation lengths per kind of segment.
+   */
+  planned(lengths: SegmentLengths): Plan<DataOf<D>>;
+  /** Non-real time, for a `seek()` of your own: what shows at `ms`. */
+  stateAt(ms: number, lengths: SegmentLengths): ScheduleState<DataOf<D>>;
+}
+
+export interface ControllerOptions<D extends GraphicDescriptor, R> {
+  /** CSS for the shadow root. */
+  styles?: string;
+  /** `import.meta.url` of the graphic's own module, for `assetUrl()`. */
+  url: string;
+  /**
+   * Render into this root instead of a shadow root of the controller's own,
+   * for an element that owns its root already (attached in its constructor
+   * or by its base class).
+   */
+  root?: ShadowRoot | HTMLElement;
+  /**
+   * Builds the graphic's DOM in `graphic.stage` and returns its hooks. Runs
+   * once in `load()`, after the render-type checks, the data merge and, in
+   * non-real time, the import of the schedule and the planner and the
+   * animator's `beforeSetup()`; async work goes in the `build` hook.
+   */
+  setup(graphic: Graphic<D>): GraphicHooks<D, R, any>;
+  /**
+   * Ms that the loads of `load()` given `graphic.loadBudget` wait in all,
+   * counted from the start of `load()`; a number of 0 or more. Default
+   * 2500, under DevTool's 3 s for `load()`. `Infinity`: each load waits
+   * its own timeout.
+   */
+  loadBudgetMs?: number;
+  /**
+   * How animations are played, made from what the controller gives an
+   * animator (GSAP's replays the schedule for non-real time). Default:
+   * they are AnimationHandles.
+   */
+  animator?: (host: AnimatorHost<D, R>) => Animator<R>;
+}
+
+/** Stop an animation for good: cancel it if it can be, else finish it. */
+const cancel = (handle: AnimationHandle | undefined) => {
+  if (!handle) return;
+  if (handle.cancel) handle.cancel();
+  else handle.finish();
+};
+
+const handles: Animator<AnimationHandle> = { toHandle: (a) => a };
+
+/** `scheduled` without a schedule: one array, as a schedule keeps one. */
+const noEntries: readonly ScheduledAction[] = Object.freeze([]);
+
+/** Why a graphic that is not loaded refuses a call. */
+const notLoaded = {
+  new: 'load() has not been called',
+  loading: 'load() has not finished',
+  failed: 'load() failed',
+  disposed: 'Disposed',
+  loaded: '',
+} as const;
+
+/** A takeout started, and its end chained (see #startExit). */
+interface Exit<T> {
+  takeout: AnimationHandle | undefined;
+  done: Promise<T | undefined>;
+}
+
+/** What #prepare's race resolves to when the action is superseded. */
+const SUPERSEDED = Symbol('superseded');
+
+/** Every GraphicHooks key: tsc refuses one missing or misspelt here. */
+const hookKeys: readonly string[] = Object.keys({
+  build: true,
+  prepare: true,
+  render: true,
+  reset: true,
+  take: true,
+  takeout: true,
+  step: true,
+  update: true,
+  hold: true,
+  stepCount: true,
+  whileOnAir: true,
+  actions: true,
+  seek: true,
+  teardown: true,
+  recover: true,
+} satisfies Record<keyof GraphicHooks<GraphicDescriptor, unknown>, true>);
+
+/**
+ * The OGraf protocol for a graphic's element, as an object the element owns:
+ * the shadow root and stage, the action queue (one action at a time, a newer
+ * one skipping the older ahead), steps, data merging and checking, payload
+ * checks, return payloads, the take-out of a `stepCount: 0` graphic,
+ * non-real-time schedules, and the graphic's lifecycle through the hooks
+ * `setup()` returns.
+ *
+ * Its methods `load`, `dispose`, `playAction`, `stopAction`, `updateAction`,
+ * `customAction`, `goToTime` and `setActionsSchedule` are the element's. Get
+ * one with `createGraphic()`, or `createTempoGraphic()`,
+ * `createWaapiGraphic()` or `createGsapGraphic()` from an adapter package
+ * (`@taktful/tempo-adapter`, `/waapi-adapter`, `/gsap-adapter`), or let
+ * `ografElement()` or an adapter's `tempoElement()`, `waapiElement()` or
+ * `gsapElement()` write the element around it.
+ */
+export class GraphicController<
+  D extends GraphicDescriptor = GraphicDescriptor,
+  R = AnimationHandle,
+> {
+  readonly descriptor: D;
+  /** Where the content goes, laid out at the descriptor's resolution. */
+  readonly stage: HTMLDivElement;
+
+  readonly #url: string;
+  readonly #setup: ControllerOptions<D, R>['setup'];
+  #hooks: GraphicHooks<D, R, any> = {};
+  readonly #stageControl: Stage;
+  readonly #animator: Animator<R>;
+  #data: DataOf<D>;
+  #step: number | undefined;
+  #onAir = false;
+  #type: RenderType = 'realtime';
+  #characteristics: RenderCharacteristics = {};
+  readonly #store: GraphicData<D['schema']>;
+  /** Checks the custom actions' payloads. */
+  readonly #payloads: PayloadChecker;
+  readonly #queue = new ActionQueue();
+  /** Each animation an action is playing, with that action. */
+  readonly #running = new Map<AnimationHandle, ActionContext>();
+  #loop: AnimationHandle | undefined;
+  #autoOut:
+    | { timer: ReturnType<typeof setTimeout>; id: number; at: number }
+    | undefined;
+  #autoOutId = 0;
+  /**
+   * Chained: the auto-out deadline, in the animator's time, once the take
+   * has ended; `id` is the `#autoOutId` it belongs to.
+   */
+  #deadline: { id: number; at: number } | undefined;
+  /**
+   * Chained: an action whose last animation ended before the deadline, so
+   * it has nothing left to animate, though its promise (delivered after
+   * the paint) has not settled yet.
+   */
+  #animated: ActionContext | undefined;
+  /**
+   * Refusals, and takeouts that failed, already recovered from where they
+   * happened (chained).
+   */
+  readonly #recovered = new WeakSet<object>();
+  #loading: Promise<unknown> = Promise.resolve();
+  /**
+   * Where `setResult()` puts the result of the action running now. `signal`
+   * is the one the action's prepares get (see #act).
+   */
+  #slot: { value: unknown; signal: AbortSignal } | undefined;
+  /**
+   * Per action, the signal its prepares get: aborted when a newer action
+   * comes, as the action's own, and when the action fails.
+   */
+  readonly #prepareSignals = new WeakMap<ActionContext, AbortSignal>();
+  /** The plans `planned()` gives a graphic, without the `again` changes. */
+  readonly #plansRead = new WeakMap<Plan<DataOf<D>>, Plan<DataOf<D>>>();
+  /** The data on screen was rendered without what `prepare` makes. */
+  #unprepared = false;
+  /**
+   * Aborted by dispose(), or by a load() that failed after setup() ran:
+   * build() gets it, and prepares outside an action race against it.
+   */
+  readonly #lifetime = new AbortController();
+  readonly #loadBudgetMs: number;
+  /** The budget of the load() running or last run; ended once it resolves. */
+  #budget: LoadBudgetControl = loadBudget(Infinity);
+  /** What hooks see of it: no end(), which is the controller's. */
+  readonly #budgetView: LoadBudget = ((controller) =>
+    Object.freeze({
+      get ms() {
+        return controller.#budget.ms;
+      },
+      remaining: () => controller.#budget.remaining(),
+    }))(this);
+  #disposing: Promise<ReturnPayload> | undefined;
+  #nonRealTime: Promise<unknown> = Promise.resolve();
+  /** `failed`: load() failed; the graphic does nothing more. */
+  #state: 'new' | 'loading' | 'loaded' | 'failed' | 'disposed' = 'new';
+
+  // Non-real time.
+  #initialData: DataOf<D> | undefined;
+  #lastSeek: number | undefined;
+  /**
+   * The schedule: made by a non-real-time load(), once its import of
+   * schedule.ts resolves; undefined in real time, before a load and after
+   * a failed import, when `planned()` answers with #noSchedule().
+   */
+  #schedule: Schedule<DataOf<D>> | undefined;
+  /** #noSchedule()'s plan and the initial data it was made with. */
+  #emptyPlan: { initial: DataOf<D>; plan: Plan<DataOf<D>> } | undefined;
+  /**
+   * The schedule's prepares running (#schedulePrepare), and the frame
+   * state from before the first, put back after the last. `last` is the
+   * token of the prepare called last, whose data `graphic.data` holds;
+   * undefined once that prepare has settled.
+   */
+  #preparing:
+    | {
+        count: number;
+        before: FrameState<DataOf<D>>;
+        last: object | undefined;
+      }
+    | undefined;
+  /**
+   * Hook calls on the stack: the synchronous part of a prepare call, or of
+   * a run with the frame state set (#inFrameState). Read by `data`.
+   */
+  #hookCalls = 0;
+  /** `data` was read where it could be another prepare's: warned once. */
+  #warnedPreparing = false;
+  /** The animator's seek runs (reads of the plan are noted, §7). */
+  #seeking = false;
+
+  constructor(
+    host: HTMLElement,
+    descriptor: D,
+    options: ControllerOptions<D, R>
+  ) {
+    this.descriptor = descriptor;
+    this.#setup = options.setup;
+    this.#url = options.url;
+    this.#loadBudgetMs = options.loadBudgetMs ?? 2500;
+    this.#store = new GraphicData(descriptor.schema);
+    this.#payloads = new PayloadChecker(descriptor.customActions);
+    this.#data = this.#store.defaults;
+    this.#stageControl = attachStage(
+      host,
+      descriptor.resolution,
+      options.styles,
+      options.root
+    );
+    this.stage = this.#stageControl.element;
+    this.#animator = options.animator
+      ? options.animator(this.#host())
+      : (handles as unknown as Animator<R>);
+  }
+
+  /**
+   * The schedule, with the class from schedule.ts (load() imports it in
+   * non-real time).
+   */
+  #makeSchedule(ScheduleClass: typeof Schedule): Schedule<DataOf<D>> {
+    return new ScheduleClass({
+      stepCount: this.descriptor.stepCount,
+      initial: () => this.#initialData ?? this.#data,
+      merge: (data, patch) => this.#store.merge(data, patch),
+      // Off air, with `graphic.data` the data played, as in real time,
+      // where a play clears onAir before it asks.
+      hold: (data) =>
+        this.#inFrameState({ data, onAir: false, step: undefined }, () =>
+          this.#hold(data)
+        ),
+      // In the state the plan has at the play, as in real time.
+      stepCountFor: (data, state) =>
+        this.#inFrameState({ data, ...state }, () => this.#stepCountFor(data)),
+      updateMode: (prev, next, state) => this.#updateMode(prev, next, state),
+      prepare: (data, signal) => this.#schedulePrepare(data, signal),
+      // With `graphic.data` the data checked, and the state the plan shows
+      // it in, as in real time, for a render() that reads them.
+      render: (data, prepared, state) =>
+        this.#inFrameState(state, () => this.#render(data, prepared)),
+      checkedPayload: (id, payload) => this.#payloads.check(id, payload),
+      redraw: async () => {
+        if (this.#state === 'disposed' || this.#lastSeek === undefined) return;
+        await this.#seek(this.#lastSeek);
+      },
+      supersedes: () => Boolean(this.#animator.supersedes),
+      prepares: () => Boolean(this.#hooks?.prepare),
+    });
+  }
+
+  /** The schedule: non-real time, from load()'s import on. */
+  get #scheduleSet(): Schedule<DataOf<D>> {
+    if (!this.#schedule) {
+      throw new Error(`"${this.descriptor.id}": no schedule (real time)`);
+    }
+    return this.#schedule;
+  }
+
+  // ------------------------------------------------------------ the state
+
+  /**
+   * The data shown, or about to be. Changed only through the protocol.
+   * While a schedule's prepares run (non-real time), it is the data of the
+   * prepare called last, right only during a hook call: read after an
+   * `await` in `prepare`, it may be another prepare's data. Such a read
+   * warns, once per graphic, when the data may be another's: two or more
+   * prepares run, or one runs and the prepare called last has settled.
+   * Use prepare's `data` argument there.
+   */
+  get data(): DataOf<D> {
+    const preparing = this.#preparing;
+    if (
+      preparing &&
+      (preparing.count >= 2 ||
+        (preparing.count === 1 && preparing.last === undefined)) &&
+      this.#hookCalls === 0 &&
+      !this.#warnedPreparing
+    ) {
+      this.#warnedPreparing = true;
+      console.warn(
+        `"${this.descriptor.id}": graphic.data was read outside a hook call while a schedule's prepares ran together (after an await in prepare(), say); it is the data of the prepare called last, which may be another's. Use prepare's data argument`
+      );
+    }
+    return this.#data;
+  }
+
+  /** Something is on screen. True for a `stepCount: 0` graphic while it plays. */
+  get onAir(): boolean {
+    return this.#onAir;
+  }
+
+  /** The step shown, undefined in the start and end states. */
+  get currentStep(): number | undefined {
+    return this.#step;
+  }
+
+  get renderType(): RenderType {
+    return this.#type;
+  }
+
+  get renderCharacteristics(): RenderCharacteristics {
+    return this.#characteristics;
+  }
+
+  /** The schedule last set, sorted by time. */
+  get scheduled(): readonly ScheduledAction[] {
+    return this.#schedule?.entries ?? noEntries;
+  }
+
+  // -------------------------------------------------------------- helpers
+
+  /** An animation a hook returned, as a handle; undefined for none. */
+  #handle(
+    animation: R | undefined,
+    hook = 'A hook',
+    role?: 'loop' | 'takeout'
+  ): AnimationHandle | undefined {
+    if (animation === undefined || animation === null) return undefined;
+    assertNotPromise(animation, `${hook} of "${this.descriptor.id}"`);
+    return this.#animator.toHandle(animation, role);
+  }
+
+  /** Play an animation as part of the action `ctx`. */
+  async #play(ctx: ActionContext, animation: R | undefined): Promise<void> {
+    await this.#playHandle(ctx, this.#handle(animation));
+  }
+
+  /** Play a handle made already as part of the action `ctx`. */
+  async #playHandle(
+    ctx: ActionContext,
+    handle: AnimationHandle | undefined
+  ): Promise<void> {
+    if (!handle) return;
+    this.#running.set(handle, ctx);
+    try {
+      await ctx.animate(handle);
+    } catch (error) {
+      // Failed (a finish that threw): stopped here, since recovery and
+      // dispose no longer see it. The first error is the one reported.
+      try {
+        cancel(handle);
+      } catch {
+        // Already reported.
+      }
+      throw error;
+    } finally {
+      this.#running.delete(handle);
+    }
+  }
+
+  /**
+   * The result of the action running now: `result` in its return payload
+   * (the spec's "Graphics-specific response object"). Call it from a hook
+   * while the action runs, synchronously; from async work in `prepare`,
+   * pass its signal, so the result goes only to that action. The last value
+   * wins, and `undefined` clears it. A custom action handler always runs;
+   * the lifecycle hooks run for whichever action needs them (a takeout for
+   * a stop, a play past the last step, a retake), and not at all when the
+   * action has nothing to animate. Not part of a failure: a refusal says
+   * more with `new UnsupportedError(message, status, result)`. Outside an
+   * action (load, non-real time) it does nothing.
+   */
+  setResult(value: unknown, signal?: AbortSignal): void {
+    const slot = this.#slot;
+    // From async work, with the signal it was given (prepare's): only into
+    // its own action's result, and not once that action was superseded or
+    // failed.
+    if (signal && (signal.aborted || slot?.signal !== signal)) return;
+    if (!slot) {
+      // In real time, a call after the action ended: it would otherwise go
+      // to whichever action runs next.
+      if (this.#state === 'loaded' && this.#type === 'realtime') {
+        console.warn(
+          `"${this.descriptor.id}": setResult() outside an action is ignored; call it while the action runs`
+        );
+      }
+      return;
+    }
+    slot.value = value;
+  }
+
+  /** The rest state: the hooks' `reset()`, or the animator's. */
+  #reset(): void {
+    this.#animator.clear?.();
+    this.#rest();
+  }
+
+  /**
+   * The rest state without `Animator.clear()` first: right after
+   * `setup()`, when the animator holds nothing yet. (Web Animations reads
+   * what the graphic keeps paused at its first clear, the load's reset.)
+   */
+  #rest(): void {
+    const reset = this.#hooks.reset;
+    if (reset) {
+      const call = () =>
+        assertNotPromise(
+          reset.call(this.#hooks),
+          `reset() of "${this.descriptor.id}"`
+        );
+      if (this.#animator.userHook) this.#animator.userHook(call);
+      else call();
+    } else this.#animator.reset?.();
+  }
+
+  /**
+   * After a render off air that no reset follows: the rest state again,
+   * for an animator that asks (see Animator.restAfterOffAirRender).
+   */
+  #restAfterOffAirRender(): void {
+    if (!this.#onAir && this.#animator.restAfterOffAirRender) this.#rest();
+  }
+
+  /**
+   * The URL of an asset named in the data, such as a GDD `image-path`.
+   * Absolute URLs, `data:` URLs and paths from the root are used as they
+   * are; a relative path is resolved against the graphic's folder. Empty
+   * stays empty.
+   */
+  assetUrl(path: string): string {
+    if (!path) return '';
+    if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('/')) return path;
+    return new URL(path, this.#url).href;
+  }
+
+  /**
+   * Take the graphic out by itself `ms` from now. Done after the take of a
+   * `stepCount: 0` graphic, with `hold()`. Only a play or a stop moves or
+   * cancels it: an update or a custom action leaves the deadline.
+   */
+  #autoOutAfter(ms: number): void {
+    this.#cancelAutoOut();
+    if (this.#state === 'disposed') return;
+    // Infinity, NaN, or longer than a timer can wait (24.8 days): no
+    // auto-out. Negative: at once, as 0.
+    if (!(ms <= maxTimeout)) return;
+    ms = Math.max(0, ms);
+    const id = this.#autoOutId;
+    const timer = setTimeout(() => {
+      if (this.#autoOut?.id !== id) return;
+      this.#autoOut = undefined;
+      // Queued like any action. A play or stop queued before it runs moves
+      // the deadline, and this take-out then does nothing.
+      void this.#act(
+        false,
+        async (ctx) => {
+          if (this.#autoOutId !== id || !this.#onAir) return ok();
+          await this.#exit(ctx);
+          this.#onAir = false;
+          this.#step = undefined;
+          return ok();
+        },
+        // Behind what is queued, without cutting it short: nobody asked.
+        { supersede: false }
+      );
+    }, ms);
+    this.#autoOut = { timer, id, at: Date.now() + ms };
+  }
+
+  /**
+   * Run a play or a stop, which moves the auto-out deadline: cancelled
+   * first, and put back if the action refuses while the graphic stays on.
+   */
+  async #movingDeadline<T>(action: () => Promise<T>): Promise<T> {
+    const at = this.#autoOut?.at;
+    const deadline = this.#deadline;
+    this.#cancelAutoOut();
+    try {
+      return await action();
+    } catch (error) {
+      if (error instanceof UnsupportedError && this.#onAir) {
+        if (deadline) this.#deadlineAt(deadline.at);
+        else if (at !== undefined) {
+          this.#autoOutAfter(Math.max(0, at - Date.now()));
+        }
+      }
+      throw error;
+    }
+  }
+
+  // --------------------------------------- chained (tempo, real time)
+
+  /**
+   * Real time with an animator that chains exactly (`after`, tempo): what
+   * follows an animation is built at its end, inside `after`, and every
+   * render runs outside the player's frame window.
+   */
+  get #chained(): boolean {
+    return Boolean(this.#animator.after) && this.#type === 'realtime';
+  }
+
+  /**
+   * Chained: run `fn` now, at the command time, outside the frame window,
+   * with the frame at that time written first, so a hook in it reads the
+   * page as export does. Every hook that builds an animation, and the play
+   * of what it built, runs in one such call (or in an `after`). Resolves
+   * with what `fn` returns; undefined when the player is disposed first.
+   */
+  #now<T>(fn: (time: number) => T): Promise<T | undefined> {
+    return this.#animator.after!(undefined, fn);
+  }
+
+  /**
+   * Chained: play `first` while preparing; once prepared, build what
+   * follows with `second` at `first`'s effective end, or at once if it has
+   * ended by then (a late `prepare`), so it starts where the planner puts
+   * it. Resolves with what `second` returns.
+   */
+  async #halves<P, T>(
+    ctx: ActionContext,
+    first: AnimationHandle | undefined,
+    preparing: Promise<P>,
+    second: (prepared: P) => T
+  ): Promise<T | undefined> {
+    const playing = this.#playHandle(ctx, first);
+    // Awaited below; a failure meanwhile is the action's either way.
+    playing.catch(() => undefined);
+    const prepared = await Promise.race([
+      preparing,
+      playing.then(() => preparing),
+    ]);
+    const result = await this.#animator.after!(first, () => second(prepared));
+    await playing;
+    return result;
+  }
+
+  /**
+   * Chained: the takeout started, and at its end the loop let go of, the
+   * rest state, and `then` (a stepCount 0 graphic's take played again).
+   */
+  #startExit<T>(then?: () => T): Exit<T> {
+    const takeout = this.#takeout(this.#data);
+    const done = this.#animator.after!(takeout, () => {
+      this.#stopLoop();
+      this.#reset();
+      return then?.();
+    });
+    // Awaited by #finishExit.
+    done.catch(() => undefined);
+    return { takeout, done };
+  }
+
+  /**
+   * Chained: the takeout of `data` (the data shown) as a handle. One whose
+   * handle fails to build with an error that is not a refusal (a tempo
+   * bind error) is a takeout with no animation: off air at once, at the
+   * time pinned now, showing `data`, and the error thrown on as a failure
+   * (logged, 500) that needs no recovery. The planner has a `cut` there. A
+   * refusal (an UnsupportedError from the hook) leaves the graphic on air.
+   */
+  #takeout(data: DataOf<D>): AnimationHandle | undefined {
+    const animation = this.#hooks.takeout?.(data);
+    try {
+      return this.#handle(animation, 'The takeout hook', 'takeout');
+    } catch (error) {
+      if (error instanceof UnsupportedError || !(error instanceof Error)) {
+        throw error;
+      }
+      this.#offAir(data);
+      this.#recovered.add(error);
+      throw error;
+    }
+  }
+
+  /** Chained: wait for an exit #startExit started, as part of `ctx`. */
+  async #finishExit<T>(
+    ctx: ActionContext,
+    exit: Exit<T>
+  ): Promise<T | undefined> {
+    const playing = this.#playHandle(ctx, exit.takeout);
+    playing.catch(() => undefined);
+    try {
+      return await exit.done;
+    } finally {
+      await playing;
+    }
+  }
+
+  /**
+   * Chained: the take built with its loop, and for a stepCount 0 graphic
+   * the auto-out deadline set from the take's end, synchronously.
+   */
+  #buildTake(step: number, ctx: ActionContext): AnimationHandle | undefined {
+    // Asked before the take, so a hold() that refuses does so while
+    // nothing has changed.
+    const hold =
+      this.descriptor.stepCount === 0 ? this.#hold(this.#data) : undefined;
+    const take = this.#handle(this.#hooks.take?.(step, this.#data));
+    this.#startLoopAfter(take);
+    if (hold === undefined) return take;
+    this.#cancelAutoOut();
+    // Infinity, NaN, or longer than a timer can wait: no auto-out, as
+    // unchained. Negative: at once, as 0.
+    if (this.#state === 'disposed' || !(hold <= maxTimeout)) return take;
+    const id = this.#autoOutId;
+    this.#animator.after!(take, (end) => {
+      if (this.#autoOutId === id) this.#deadlineAt(end + Math.max(0, hold));
+    }).catch(console.error);
+    this.#autoOutAfterAction(ctx, take);
+    return take;
+  }
+
+  /**
+   * Chained: the auto-out deadline at `at`. Then the graphic goes out if
+   * no action runs; otherwise at the end of the action running past it
+   * (#autoOutAfterAction, #autoOutCatchUp).
+   */
+  #deadlineAt(at: number): void {
+    const id = this.#autoOutId;
+    this.#deadline = { id, at };
+    this.#animator.after!(at, () => {
+      // Nothing runs, or only an action whose last animation ended before
+      // this (in the same drain, when one frame reaches both).
+      if (
+        this.#autoOutId === id &&
+        (this.#queue.size === 0 || this.#queue.isOnly(this.#animated))
+      ) {
+        this.#autoOutNow();
+      }
+    }).catch(console.error);
+  }
+
+  /**
+   * Chained, stepCount 0: when `handle`, the last animation of the action
+   * `ctx`, ends at or after the auto-out deadline, the graphic goes out
+   * right then, unless a newer action came meanwhile.
+   */
+  #autoOutAfterAction(
+    ctx: ActionContext,
+    handle: AnimationHandle | undefined
+  ): void {
+    if (this.descriptor.stepCount !== 0 || !handle) return;
+    this.#animator.after!(handle, (end) => {
+      const deadline = this.#deadline;
+      if (deadline?.id !== this.#autoOutId || ctx.signal.aborted) return;
+      if (end >= deadline.at) this.#autoOutNow();
+      else this.#animated = ctx;
+    }).catch(console.error);
+  }
+
+  /**
+   * Chained: after an action, the auto-out if its deadline passed while
+   * the action ran and nothing took the graphic out at its last
+   * animation's end (an action with no animation, or a refused one).
+   */
+  #autoOutCatchUp(): void {
+    const deadline = this.#deadline;
+    if (!deadline) return;
+    this.#animator.after!(undefined, (time) => {
+      if (
+        this.#deadline === deadline &&
+        deadline.id === this.#autoOutId &&
+        time >= deadline.at &&
+        this.#queue.size <= 1
+      ) {
+        this.#autoOutNow();
+      }
+    }).catch(console.error);
+  }
+
+  /**
+   * Chained: the take-out after the hold, its takeout started now (at the
+   * pinned time), and queued like any action behind what runs, without
+   * cutting it short. A play or a stop that comes meanwhile finishes it.
+   */
+  #autoOutNow(): void {
+    this.#deadline = undefined;
+    this.#autoOutId++;
+    let exit: Exit<unknown>;
+    try {
+      exit = this.#startExit();
+    } catch (error) {
+      // As an action that did: refused, the graphic stays on air (400);
+      // failed, it is off air already (a takeout that did not bind went
+      // off air in #takeout) or the failure takes it off air (500).
+      void this.#act(false, () => Promise.reject(error), { supersede: false });
+      return;
+    }
+    void this.#act(
+      false,
+      async (ctx) => {
+        await this.#finishExit(ctx, exit);
+        this.#onAir = false;
+        this.#step = undefined;
+        return ok();
+      },
+      { supersede: false }
+    );
+  }
+
+  /**
+   * Render `data`, through the animator's `render` if it has one; a
+   * render() that returns a Promise fails clearly.
+   */
+  #render(data: DataOf<D>, prepared: unknown): void {
+    const render = () =>
+      assertNotPromise(
+        this.#hooks.render?.(data, prepared),
+        `render() of "${this.descriptor.id}"`
+      );
+    if (this.#animator.render) this.#animator.render(render, data);
+    else render();
+  }
+
+  /**
+   * `prepare` for an action. Once the action is superseded, or has failed
+   * while the prepare runs (the first half of an update on air failed), it
+   * prepared nothing, whatever the hook does: it is not waited for (a
+   * prepare that ignores the signal would hold up every action behind it,
+   * and dispose), and what it resolves to is not used (a preload cut short
+   * resolves as if the image failed). A rejection after that is not a
+   * failure.
+   */
+  async #prepare(data: DataOf<D>, ctx: ActionContext): Promise<unknown> {
+    const signal = this.#prepareSignals.get(ctx) ?? ctx.signal;
+    const { prepared, aborted } = await this.#prepareWith(data, signal);
+    // Rendered without what prepare makes: the next action prepares it. Only
+    // while this action runs: one that already failed has set the flag in
+    // its recovery, which a late prepare must not clear.
+    if (this.#slot?.signal === signal) this.#unprepared = aborted;
+    return prepared;
+  }
+
+  /**
+   * `prepare(data, signal)`, raced against `signal`: once it aborts, nothing
+   * waits for the hook, and what it resolves or rejects with is not used.
+   * With `settledFirst`, what it settled with before the abort is used,
+   * though the signal aborted before the race was read: a value returned
+   * at once, or a promise whose settling ran before the abort. Not one
+   * settled in the abort itself (the hook's own abort listener runs before
+   * the race's, so what it resolves or rejects there would win the race).
+   */
+  async #prepareWith(
+    data: DataOf<D>,
+    signal: AbortSignal,
+    settledFirst = false
+  ): Promise<{ prepared: unknown; aborted: boolean }> {
+    const prepare = this.#hooks.prepare;
+    if (!prepare) return { prepared: undefined, aborted: false };
+    if (signal.aborted) return { prepared: undefined, aborted: true };
+    let returned: unknown;
+    this.#hookCalls++;
+    try {
+      returned = prepare(data, signal);
+    } finally {
+      this.#hookCalls--;
+    }
+    const work = Promise.resolve(returned);
+    let before =
+      typeof (returned as PromiseLike<unknown> | null)?.then !== 'function';
+    // Ahead of the race's own: run by the time the race is read.
+    const note = () => void (before = !signal.aborted);
+    if (!before) work.then(note, note);
+    // Settles later than the race when aborted; nothing waits for it.
+    work.catch(() => undefined);
+    let onAbort!: () => void;
+    const aborted = new Promise<typeof SUPERSEDED>((resolve) => {
+      onAbort = () => resolve(SUPERSEDED);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    const unused = () => signal.aborted && !(settledFirst && before);
+    try {
+      const result = await Promise.race([work, aborted]);
+      return result === SUPERSEDED || unused()
+        ? { prepared: undefined, aborted: true }
+        : { prepared: result, aborted: false };
+    } catch (error) {
+      if (unused()) return { prepared: undefined, aborted: true };
+      throw error;
+    } finally {
+      // The lifetime signal serves every prepare of a long session.
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  #cancelAutoOut(): void {
+    this.#autoOutId++;
+    if (this.#autoOut) clearTimeout(this.#autoOut.timer);
+    this.#autoOut = undefined;
+    this.#deadline = undefined;
+  }
+
+  #startLoop() {
+    this.#stopLoop();
+    const loop = this.#handle(
+      this.#hooks.whileOnAir?.(this.#data),
+      'whileOnAir()',
+      'loop'
+    );
+    if (loop) {
+      this.#loop = loop;
+      loop.finished.catch((error: unknown) => {
+        // Stopped or replaced by the controller (its cancel may reject with
+        // an AbortError): no failure.
+        if (this.#loop !== loop) return;
+        // Disposing: reported; dispose() stops it.
+        if (this.#state !== 'loaded') {
+          console.error(error);
+          return;
+        }
+        // A failure, as an action's (off air, recovered, reported): queued
+        // behind what runs, without cutting it short, so it does not race
+        // it. It stays the loop until then; an action that stops or
+        // replaces it meanwhile (a stop, a retake, an in-place update, a
+        // failure) has dealt with it, and its own outcome stands: the error
+        // is only reported.
+        // A loop that refuses once on air (an UnsupportedError) fails as
+        // well: thrown as is, #settle would read it as a refusal, which
+        // neither recovers nor reports.
+        const failure =
+          error instanceof UnsupportedError
+            ? new Error(`whileOnAir() refused: ${error.message}`, {
+                cause: error,
+              })
+            : error;
+        void this.#act(
+          false,
+          async () => {
+            if (this.#loop === loop) throw failure;
+            console.error(error);
+            return ok();
+          },
+          { supersede: false }
+        );
+      });
+    }
+  }
+
+  /**
+   * Start the loop after the take's handle is made; if it fails, cancel the
+   * take. The take's handle comes first, so its animations are the take's
+   * before the loop's handle is made (a whileOnAir() that returns
+   * getAnimations() would list them). A refusal here is a failure: building
+   * the take may have changed the screen already (a CSS transition applies
+   * its change when built), so "nothing changed" would not hold; the
+   * controller recovers instead.
+   */
+  #startLoopAfter(take: AnimationHandle | undefined) {
+    try {
+      this.#startLoop();
+    } catch (error) {
+      cancel(take);
+      if (error instanceof UnsupportedError) {
+        throw new Error(`whileOnAir() refused: ${error.message}`, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  }
+
+  #stopLoop() {
+    // Cleared first, so a handle that throws is not cancelled again.
+    const loop = this.#loop;
+    this.#loop = undefined;
+    cancel(loop);
+  }
+
+  /**
+   * Data a superseded action rendered without what `prepare` makes is
+   * prepared and rendered again by the next action that shows it (a play,
+   * a custom action, an update that keeps the data), so what goes or stays
+   * on air is prepared. A stop does not wait for it.
+   */
+  async #reprepare(ctx: ActionContext): Promise<void> {
+    if (!this.#unprepared) return;
+    // A signal of its own that follows the action's, and a result slot of
+    // its own while it runs: the data is an earlier action's, so a result
+    // set from this prepare, with its signal or without, goes nowhere.
+    const own = new AbortController();
+    const action = this.#prepareSignals.get(ctx) ?? ctx.signal;
+    if (action.aborted) own.abort();
+    action.addEventListener('abort', () => own.abort(), { once: true });
+    const slot = this.#slot;
+    this.#slot = { value: undefined, signal: own.signal };
+    try {
+      const { prepared, aborted } = await this.#prepareWith(
+        this.#data,
+        own.signal
+      );
+      this.#unprepared = aborted;
+      if (!aborted) {
+        const render = () => {
+          this.#render(this.#data, prepared);
+          this.#restAfterOffAirRender();
+        };
+        if (this.#chained) await this.#now(render);
+        else render();
+      }
+    } catch (error) {
+      // Data the graphic now refuses stays as it was shown: it is not this
+      // action's to refuse.
+      if (!(error instanceof UnsupportedError)) throw error;
+      this.#unprepared = false;
+    } finally {
+      this.#slot = slot;
+    }
+  }
+
+  /** `hold(data)`, 5000 ms without the hook. */
+  #hold(data: DataOf<D>): number {
+    const hold = this.#hooks.hold?.(data);
+    assertNotPromise(hold, `hold() of "${this.descriptor.id}"`);
+    return hold ?? 5000;
+  }
+
+  /**
+   * The step count a play goes by: the descriptor's, or for `stepCount: -1`
+   * the `stepCount(data)` hook's (-1, no end, without it). A count that is
+   * not a whole number of 0 or more, or Infinity, fails (500).
+   */
+  #stepCountFor(data: DataOf<D>): number {
+    const { stepCount } = this.descriptor;
+    if (stepCount !== -1 || !this.#hooks.stepCount) return stepCount;
+    const count: unknown = this.#hooks.stepCount(data);
+    const where = `stepCount() of "${this.descriptor.id}"`;
+    assertNotPromise(count, where);
+    if (count === Infinity) return -1;
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+      throw new TypeError(
+        `${where} returned ${String(count)}: a whole number of 0 or more, or Infinity`
+      );
+    }
+    return count;
+  }
+
+  /** `update(prev, next)`; one that returns a Promise fails clearly. */
+  #update(prev: DataOf<D>, next: DataOf<D>): InPlaceUpdate<R> | undefined {
+    const update = this.#hooks.update?.(prev, next);
+    assertNotPromise(update, `update() of "${this.descriptor.id}"`);
+    return update;
+  }
+
+  #handlerFor(id: string) {
+    return handlerOf<(payload: unknown, data: DataOf<D>) => R | undefined>(
+      this.#hooks.actions,
+      id
+    );
+  }
+
+  // ------------------------------------------------------ the action steps
+
+  /** Animate to `step`, from the start state when `from` is undefined. */
+  async #enter(step: number, from: number | undefined, ctx: ActionContext) {
+    if (this.#chained) {
+      const handle = await this.#now(() => {
+        if (from === undefined) return this.#buildTake(step, ctx);
+        const handle = this.#handle(this.#hooks.step?.(step, from, this.#data));
+        this.#autoOutAfterAction(ctx, handle);
+        return handle;
+      });
+      await this.#playHandle(ctx, handle);
+      return;
+    }
+    if (from !== undefined) {
+      await this.#play(ctx, this.#hooks.step?.(step, from, this.#data));
+      return;
+    }
+    // Asked before the take, so a hold() that refuses (throws) does so
+    // while nothing has changed.
+    const hold =
+      this.descriptor.stepCount === 0 ? this.#hold(this.#data) : undefined;
+    // Built first: a take that refuses (throws) starts nothing.
+    const take = this.#handle(this.#hooks.take?.(step, this.#data));
+    this.#startLoopAfter(take);
+    await this.#playHandle(ctx, take);
+    // Even when a newer action cut the take short: that action runs after
+    // this one and moves the deadline if it is a play or a stop.
+    if (hold !== undefined) this.#autoOutAfter(hold);
+  }
+
+  /** Animate out, then the rest state. */
+  async #exit(ctx: ActionContext) {
+    if (this.#chained) {
+      const exit = await this.#now(() => this.#startExit());
+      if (exit) await this.#finishExit(ctx, exit);
+      return;
+    }
+    await this.#play(ctx, this.#hooks.takeout?.(this.#data));
+    this.#stopLoop();
+    this.#reset();
+  }
+
+  /**
+   * An update off air: `next` rendered, or `prev` again when render()
+   * refuses, and the rest state after it (see #restAfterOffAirRender).
+   */
+  #renderOffAir(prev: DataOf<D>, next: DataOf<D>, prepared: unknown): void {
+    try {
+      this.#render(next, prepared);
+    } catch (error) {
+      // Refused: the old data shown again, as on air.
+      if (error instanceof UnsupportedError) {
+        this.#data = prev;
+        this.#render(prev, undefined);
+        this.#unprepared = Boolean(this.#hooks.prepare);
+        this.#restAfterOffAirRender();
+      }
+      throw error;
+    }
+    this.#restAfterOffAirRender();
+  }
+
+  /** Show new data: rendered off air, in place or by a retake on air. */
+  async #change(prev: DataOf<D>, next: DataOf<D>, ctx: ActionContext) {
+    if (this.#chained) return this.#changeChained(prev, next, ctx);
+    const hooks = this.#hooks;
+    if (!this.#onAir) {
+      // Prepared even without a render hook, as on air and at load.
+      const prepared = await this.#prepare(next, ctx);
+      this.#renderOffAir(prev, next, prepared);
+      return;
+    }
+    // Once something on screen has changed, a refusal (from prepare,
+    // render, in or take) cannot leave things as they were: the graphic
+    // then goes off air, with the old data rendered.
+    let changed = false;
+    try {
+      const inPlace = this.#update(prev, next);
+      if (inPlace) {
+        const out = inPlace.out?.();
+        changed = out !== undefined && out !== null;
+        const [, prepared] = await Promise.all([
+          this.#play(ctx, out),
+          this.#prepare(next, ctx),
+        ]);
+        changed = true;
+        this.#render(next, prepared);
+        // A loop over the old data starts again over the new, and one the
+        // new data asks for starts; refused, a failure, as after a take.
+        this.#startLoopAfter(undefined);
+        await this.#play(ctx, inPlace.in?.());
+        return;
+      }
+      const takeout = hooks.takeout?.(prev);
+      changed = takeout !== undefined && takeout !== null;
+      const [, prepared] = await Promise.all([
+        this.#play(ctx, takeout),
+        this.#prepare(next, ctx),
+      ]);
+      changed = true;
+      this.#stopLoop();
+      this.#reset();
+      this.#render(next, prepared);
+      // Built before the loop starts: a take that refuses starts nothing.
+      const take = this.#handle(hooks.take?.(this.#step ?? 0, next));
+      this.#startLoopAfter(take);
+      await this.#playHandle(ctx, take);
+    } catch (error) {
+      if (error instanceof UnsupportedError && changed) this.#offAir(prev);
+      throw error;
+    }
+  }
+
+  /**
+   * #change, chained: the second half (the render, the loop, `in` or the
+   * retake's take) built at the first half's end, inside `after`. A
+   * refusal there, or by `prepare` once the first half has animated, takes
+   * the graphic off air at that time, as the planner's cut has it.
+   */
+  async #changeChained(prev: DataOf<D>, next: DataOf<D>, ctx: ActionContext) {
+    if (!this.#onAir) {
+      // Prepared even without a render hook, as on air and at load.
+      const prepared = await this.#prepare(next, ctx);
+      await this.#now(() => this.#renderOffAir(prev, next, prepared));
+      return;
+    }
+    let changed = false;
+    try {
+      const built = await this.#now(() => {
+        const inPlace = this.#update(prev, next);
+        const first = inPlace
+          ? this.#handle(inPlace.out?.())
+          : this.#takeout(prev);
+        return { inPlace, first };
+      });
+      // Disposed meanwhile.
+      if (!built) return;
+      const { inPlace, first } = built;
+      changed = first !== undefined;
+      const second = await this.#halves(
+        ctx,
+        first,
+        // A refusal once the first half animates goes to the second half,
+        // to go off air at the first half's end; otherwise it rejects now.
+        this.#prepare(next, ctx).then(
+          (prepared) => ({ prepared }),
+          (error: unknown) => {
+            if (error instanceof UnsupportedError && changed) {
+              return { refused: error };
+            }
+            throw error;
+          }
+        ),
+        (outcome) => {
+          changed = true;
+          let second: AnimationHandle | undefined;
+          try {
+            // Refused by prepare after the first half animated: off air
+            // here, at its end, as the planner's cut.
+            if ('refused' in outcome) throw outcome.refused;
+            if (inPlace) {
+              this.#render(next, outcome.prepared);
+              this.#startLoopAfter(undefined);
+              second = this.#handle(inPlace.in?.());
+            } else {
+              this.#stopLoop();
+              this.#reset();
+              this.#render(next, outcome.prepared);
+              second = this.#handle(this.#hooks.take?.(this.#step ?? 0, next));
+              this.#startLoopAfter(second);
+            }
+          } catch (error) {
+            if (error instanceof UnsupportedError) {
+              this.#offAir(prev);
+              this.#recovered.add(error);
+            }
+            throw error;
+          }
+          // Registered here, at the first half's end: registered after
+          // awaiting, a second half that ended in the same drain (none, or
+          // a short one) would have it run at the command time.
+          this.#autoOutAfterAction(ctx, second ?? first);
+          return second;
+        }
+      );
+      await this.#playHandle(ctx, second);
+    } catch (error) {
+      if (
+        error instanceof UnsupportedError &&
+        changed &&
+        !this.#recovered.has(error)
+      ) {
+        await this.#now(() => this.#offAir(prev));
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Every animation stopped for good, the loop first. One whose `cancel()`
+   * throws is reported and passed over: the others are still stopped, and
+   * what follows (render, reset, recover) still runs. Each leaves its
+   * action, whose wait for it ends, so a newer action that supersedes that
+   * one does not finish it after the cancel (`webAnimation()` would play
+   * it to its end).
+   */
+  #stopAll(): unknown[] {
+    const handles = [this.#loop, ...this.#running.keys()];
+    for (const [handle, ctx] of this.#running) ctx.release(handle);
+    this.#loop = undefined;
+    this.#running.clear();
+    const errors: unknown[] = [];
+    for (const handle of handles) {
+      try {
+        cancel(handle);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    return errors;
+  }
+
+  /** Off air at once, showing `data`: after a refusal partway through. */
+  #offAir(data: DataOf<D>) {
+    this.#cancelAutoOut();
+    for (const error of this.#stopAll()) console.error(error);
+    this.#onAir = false;
+    this.#step = undefined;
+    // The old data, in `graphic.data` too, for a view that reads it.
+    this.#data = data;
+    // Rendered without what prepare makes: the next play prepares it.
+    this.#unprepared = Boolean(this.#hooks.prepare);
+    try {
+      this.#render(data, undefined);
+    } finally {
+      // At rest, as the state says, even when render() throws.
+      this.#reset();
+    }
+  }
+
+  /** Run the handler for a custom action. */
+  async #custom(id: string, payload: unknown, ctx: ActionContext) {
+    const handler = this.#handlerFor(id);
+    if (!handler) throw new UnsupportedError(`No handler for "${id}"`, 501);
+    if (this.#chained) {
+      const handle = await this.#now(() => {
+        const handle = this.#handle(handler(payload, this.#data));
+        this.#autoOutAfterAction(ctx, handle);
+        return handle;
+      });
+      await this.#playHandle(ctx, handle);
+      return;
+    }
+    await this.#play(ctx, handler(payload, this.#data));
+  }
+
+  /** After a failure: stop everything, render the data, rest state. */
+  #recover() {
+    for (const error of this.#stopAll()) console.error(error);
+    try {
+      this.#render(this.#data, undefined);
+      this.#unprepared = Boolean(this.#hooks.prepare);
+    } finally {
+      try {
+        this.#reset();
+      } finally {
+        assertNotPromise(
+          this.#hooks.recover?.(),
+          `recover() of "${this.descriptor.id}"`
+        );
+      }
+    }
+  }
+
+  // ------------------------------------------------- non-real-time helpers
+
+  /**
+   * How an update on air shows, as real time's #change would decide it:
+   * asked of `update()` for each update, in the state the plan has then
+   * (it may depend on `graphic.currentStep`).
+   */
+  #updateMode(
+    prev: DataOf<D>,
+    next: DataOf<D>,
+    state: { onAir: boolean; step: number | undefined }
+  ): UpdateMode {
+    // As in real time, where `graphic.data` is the new data by then.
+    return this.#inFrameState({ ...state, data: next }, () => {
+      try {
+        return this.#update(prev, next) ? 'in-place' : 'retake';
+      } catch (error) {
+        if (error instanceof UnsupportedError) return null;
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * Non-real time: `prepare` for a schedule, off air, with `graphic.data`
+   * the data prepared when the hook is called, as in real time. Several
+   * run at once (Schedule.set()): they share the frame state, off air
+   * while any runs, `graphic.data` set by each as it is called, and put
+   * back once the last one settles. Non-real-time work runs one task at a
+   * time, so nothing else reads the frame state meanwhile. A read of
+   * `graphic.data` outside a hook call meanwhile (after an await in a
+   * prepare) gets the data of the prepare called last, which may be
+   * another prepare's whenever a prepare other than that one still runs:
+   * with two or more running, or one once the prepare called last has
+   * settled, it warns once per graphic (see `data`). Raced against the
+   * lifetime signal and `signal` (another prepare of the schedule failed):
+   * once either aborts, it throws, not waited for. Such an abandoned
+   * prepare has left the count, so a read from it later is silent; its
+   * result is not used.
+   */
+  async #schedulePrepare(
+    data: DataOf<D>,
+    signal: AbortSignal | undefined
+  ): Promise<unknown> {
+    const shared = (this.#preparing ??= {
+      count: 0,
+      before: { data: this.#data, onAir: this.#onAir, step: this.#step },
+      last: undefined,
+    });
+    const token = {};
+    shared.count++;
+    shared.last = token;
+    this.#data = data;
+    this.#onAir = false;
+    this.#step = undefined;
+    const either = new AbortController();
+    const abort = () => either.abort();
+    const signals = [this.#lifetime.signal, ...(signal ? [signal] : [])];
+    for (const s of signals) {
+      if (s.aborted) either.abort();
+      else s.addEventListener('abort', abort, { once: true });
+    }
+    try {
+      // The hook is called before #prepareWith's first await, while
+      // `graphic.data` is `data`. What it settled with before the abort
+      // counts: the schedule keeps what a prepare it no longer waited for
+      // made by then (Schedule.#prepareAll).
+      const { prepared, aborted } = await this.#prepareWith(
+        data,
+        either.signal,
+        true
+      ).catch((error: unknown) => {
+        if (this.#lifetime.signal.aborted) throw new Error('Disposed');
+        throw error;
+      });
+      // Disposed meanwhile: the schedule is not set, the frame not drawn.
+      if (aborted || this.#lifetime.signal.aborted) {
+        throw new Error(
+          this.#lifetime.signal.aborted ? 'Disposed' : 'Another prepare failed'
+        );
+      }
+      return prepared;
+    } finally {
+      for (const s of signals) s.removeEventListener('abort', abort);
+      if (shared.last === token) shared.last = undefined;
+      if (--shared.count === 0) {
+        this.#preparing = undefined;
+        this.#data = shared.before.data;
+        this.#onAir = shared.before.onAir;
+        this.#step = shared.before.step;
+      }
+    }
+  }
+
+  /**
+   * Run `run` with the frame state (`graphic.data`, `onAir`, `currentStep`)
+   * set to `state`, and put back after, when its promise settles if it
+   * returns one. For non-real-time work that calls hooks reading them.
+   */
+  #inFrameState<T>(state: FrameState<DataOf<D>>, run: () => T): T {
+    const before = { data: this.#data, onAir: this.#onAir, step: this.#step };
+    const restore = () => {
+      this.#data = before.data;
+      this.#onAir = before.onAir;
+      this.#step = before.step;
+    };
+    this.#data = state.data;
+    this.#onAir = state.onAir;
+    this.#step = state.step;
+    let result: T;
+    this.#hookCalls++;
+    try {
+      result = run();
+    } catch (error) {
+      restore();
+      throw error;
+    } finally {
+      this.#hookCalls--;
+    }
+    if (result instanceof Promise) return result.finally(restore) as T;
+    restore();
+    return result;
+  }
+
+  /** See AnimatorHost.setFrameState(); real time ignores it. */
+  #setFrameState(onAir: boolean, step: number | undefined): void {
+    if (this.#type !== 'non-realtime') return;
+    this.#onAir = onAir;
+    this.#step = step;
+  }
+
+  /**
+   * The schedule planned with animation lengths per kind of segment,
+   * cached while the schedule and the lengths stay the same.
+   */
+  planned(lengths: SegmentLengths): Plan<DataOf<D>> {
+    const schedule = this.#schedule;
+    if (!schedule) return this.#readable(this.#noSchedule());
+    // A read during the animator's seek, wherever it comes from (a hook, a
+    // render, a bind, code resuming during its awaits): noted (§7).
+    if (this.#seeking) {
+      this.#animator.readPlan?.(() => schedule.planning.noteRead());
+    }
+    return this.#readable(schedule.planned(lengths));
+  }
+
+  /**
+   * The plan without a schedule (real time, before a load, after a failed
+   * import): no segments and no data changes, the initial data, off air.
+   * The planner plans the same for no entries, whatever the lengths, so
+   * this is one plan for any lengths; the controller does not import the
+   * planner for it. Like a schedule's plans, it keeps the initial data it
+   * was made with: a plan saved before a load still answers the defaults
+   * after it, and planned() gives a new plan once the load sets the data.
+   */
+  #noSchedule(): Plan<DataOf<D>> {
+    const initial = this.#initialData ?? this.#data;
+    if (this.#emptyPlan?.initial === initial) return this.#emptyPlan.plan;
+    const plan: Plan<DataOf<D>> = {
+      segments: [],
+      dataChanges: [],
+      dataAt: () => initial,
+      stateAt: () => ({
+        data: initial,
+        step: undefined,
+        onAir: false,
+        phase: 'off',
+        progress: 1,
+        phaseStart: 0,
+        onAirSince: undefined,
+        custom: undefined,
+        update: undefined,
+      }),
+    };
+    this.#emptyPlan = { initial, plan };
+    return plan;
+  }
+
+  /**
+   * The plan as a graphic reads it: its data changes without the ones that
+   * change nothing (`again`, the data shown rendered again), which only
+   * export draws by; its segments, dataAt() and stateAt() are the plan's
+   * own (not the planner's step() or progress). Kept per plan, and
+   * filtered again when planning in stretches adds or drops changes.
+   */
+  #readable(plan: Plan<DataOf<D>>): Plan<DataOf<D>> {
+    let view = this.#plansRead.get(plan);
+    if (!view) {
+      let length = -1;
+      let last: unknown;
+      let list: Plan<DataOf<D>>['dataChanges'] = [];
+      // A plain object, its parts enumerable (keys, a spread, JSON), read
+      // from the plan when asked, since planning in stretches extends it.
+      view = {
+        get segments() {
+          return plan.segments;
+        },
+        get dataChanges() {
+          const all = plan.dataChanges;
+          if (all.length !== length || all.at(-1) !== last) {
+            length = all.length;
+            last = all.at(-1);
+            list = all.filter((change) => !change.again);
+          }
+          return list;
+        },
+        dataAt: (ms) => plan.dataAt(ms),
+        stateAt: (ms) => plan.stateAt(ms),
+      };
+      this.#plansRead.set(plan, view);
+    }
+    return view;
+  }
+
+  /** What the schedule shows at `ms`, for a graphic that draws its own frames. */
+  stateAt(ms: number, lengths: SegmentLengths): ScheduleState<DataOf<D>> {
+    return this.planned(lengths).stateAt(ms);
+  }
+
+  /** What the animator gets: see AnimatorHost. */
+  #host(): AnimatorHost<D, R> {
+    const controller = this;
+    return Object.freeze({
+      descriptor: this.descriptor,
+      stage: this.stage,
+      get hooks() {
+        return controller.#hooks;
+      },
+      get renderType() {
+        return controller.#type;
+      },
+      get renderCharacteristics() {
+        return controller.#characteristics;
+      },
+      get scheduleVersion() {
+        return controller.#schedule?.version ?? 0;
+      },
+      reset: () => this.#reset(),
+      setFrameState: (onAir: boolean, step: number | undefined) =>
+        this.#setFrameState(onAir, step),
+      showFrame: (data: DataOf<D>, resetFollows?: boolean) =>
+        this.#showFrame(data, resetFollows),
+      withData: <T>(data: DataOf<D>, run: () => T): T =>
+        this.#type === 'non-realtime'
+          ? this.#inFrameState(
+              { data, onAir: this.#onAir, step: this.#step },
+              run
+            )
+          : run(),
+      measuredPlan: (pass: PlanningPass<DataOf<D>>) =>
+        this.#scheduleSet.measuredPlan(pass),
+      get planning() {
+        return controller.#scheduleSet.planning;
+      },
+    });
+  }
+
+  /** What `setup()` gets: the Graphic, reading from this controller. */
+  #graphic(): Graphic<D> {
+    const controller = this;
+    return Object.freeze({
+      descriptor: this.descriptor,
+      stage: this.stage,
+      get data() {
+        return controller.data;
+      },
+      get onAir() {
+        return controller.onAir;
+      },
+      get currentStep() {
+        return controller.currentStep;
+      },
+      get renderType() {
+        return controller.renderType;
+      },
+      get renderCharacteristics() {
+        return controller.renderCharacteristics;
+      },
+      get scheduled() {
+        return controller.scheduled;
+      },
+      setResult: (value: unknown, signal?: AbortSignal) =>
+        controller.setResult(value, signal),
+      assetUrl: (path: string) => controller.assetUrl(path),
+      loadBudget: this.#budgetView,
+      planned: (lengths: SegmentLengths) => controller.planned(lengths),
+      stateAt: (ms: number, lengths: SegmentLengths) =>
+        controller.stateAt(ms, lengths),
+    });
+  }
+
+  /**
+   * Show `data` for a non-real-time frame: it becomes `data` and is rendered,
+   * with what `prepare` made for it when the schedule was set.
+   */
+  #showFrame(data: DataOf<D>, resetFollows = false): void {
+    if (this.#type !== 'non-realtime') return;
+    this.#data = data;
+    this.#render(data, this.#scheduleSet.prepared(data));
+    // Off air in the frame state, as real time rests after an update off
+    // air. (Where a reset follows, as after the load data, it draws the
+    // same; a cut's, as #offAir, has none.)
+    if (!resetFollows) this.#restAfterOffAirRender();
+  }
+
+  async #seek(ms: number) {
+    // load() made sure there is one: #check() for the graphic, and no
+    // non-real-time load of a graphic that does not support it.
+    if (this.#hooks.seek) return this.#hooks.seek(ms);
+    this.#seeking = true;
+    try {
+      return await this.#animator.seek?.(ms);
+    } finally {
+      this.#seeking = false;
+    }
+  }
+
+  // -------------------------------------------------------------- protocol
+
+  /**
+   * Why a call for `type` rendering is refused now, if it is: not loaded,
+   * or loaded for the other render type.
+   */
+  #notReadyFor(type: RenderType): ReturnPayload | undefined {
+    if (this.#state !== 'loaded') {
+      return { statusCode: 409, statusMessage: notLoaded[this.#state] };
+    }
+    if (this.#type !== type) {
+      return {
+        statusCode: 409,
+        statusMessage:
+          type === 'realtime'
+            ? 'Rendering non-real-time: use setActionsSchedule()'
+            : 'Rendering real-time: use the actions',
+      };
+    }
+    return undefined;
+  }
+
+  /**
+   * Queue an action, mapping its outcome to a return payload with the
+   * result set while it ran. It supersedes the actions ahead of it unless
+   * `supersede` is false.
+   */
+  #act<T extends ReturnPayload>(
+    skipAnimation: boolean | undefined,
+    action: (ctx: ActionContext) => Promise<T>,
+    { supersede = true } = {}
+  ): Promise<T | ReturnPayload> {
+    const notReady = this.#notReadyFor('realtime');
+    if (notReady) return Promise.resolve(notReady);
+    const run = () =>
+      this.#queue.run(
+        Boolean(skipAnimation),
+        async (ctx) => {
+          // Aborted by a newer action, as ctx.signal, or by a failure.
+          const preparing = new AbortController();
+          if (ctx.signal.aborted) preparing.abort();
+          ctx.signal.addEventListener('abort', () => preparing.abort(), {
+            once: true,
+          });
+          this.#prepareSignals.set(ctx, preparing.signal);
+          const slot = {
+            value: undefined as unknown,
+            signal: preparing.signal,
+          };
+          this.#slot = slot;
+          try {
+            return await this.#settle(action, ctx, slot, preparing);
+          } finally {
+            this.#slot = undefined;
+            if (this.#chained) this.#autoOutCatchUp();
+          }
+        },
+        supersede
+      );
+    // Chained, an action that supersedes enters the player first: the frame
+    // at its time is written, so what was due by then (the deadline, the
+    // end of the running action's last animation) happens before the
+    // action cuts anything short, as the planner has it. The auto-out
+    // supersedes nothing, and is queued from inside an `after` already.
+    if (!this.#chained || !supersede) return run();
+    return this.#now(run).then(
+      (result) => result ?? { statusCode: 409, statusMessage: 'Disposed' }
+    );
+  }
+
+  /** Run an action and map its outcome to a return payload. */
+  async #settle<T extends ReturnPayload>(
+    action: (ctx: ActionContext) => Promise<T>,
+    ctx: ActionContext,
+    slot: { value: unknown; signal: AbortSignal },
+    preparing: AbortController
+  ): Promise<T | ReturnPayload> {
+    try {
+      const payload = await action(ctx);
+      return withResult(payload, slot.value);
+    } catch (error) {
+      // A prepare still running for it (beside an update's first half) has
+      // prepared nothing: aborted now, before the recovery, and not waited
+      // for. What a prepare that finished made is not on screen after a
+      // failure either: the recovery and #offAir render without it.
+      preparing.abort();
+      // A failure has no result from setResult(): a refusal has its own,
+      // and anything set before an error describes what did not happen.
+      // A refused request changed nothing (or went off air, see #change).
+      if (error instanceof UnsupportedError) {
+        return withResult(failure(error), error.result);
+      }
+      // Whatever the action left on screen, the graphic goes off air
+      // (unless it went off air already: a takeout that failed).
+      this.#cancelAutoOut();
+      this.#onAir = false;
+      this.#step = undefined;
+      if (!this.#recovered.has(error as object)) {
+        try {
+          if (this.#chained) await this.#now(() => this.#recover());
+          else this.#recover();
+        } catch (recoverError) {
+          console.error(recoverError);
+        }
+      }
+      return failure(error);
+    }
+  }
+
+  /** Mistakes in the graphic itself, found when setup() has run. */
+  #check(): void {
+    const { descriptor } = this;
+    const hooks = this.#hooks;
+    const known = new Set([...hookKeys, ...(this.#animator.hookKeys ?? [])]);
+    const unknown = Object.keys(hooks).filter((key) => !known.has(key));
+    if (unknown.length > 0) {
+      throw new Error(
+        `"${descriptor.id}": setup() returned unknown hooks ${unknown.map((k) => `"${k}"`).join(', ')}`
+      );
+    }
+    if (descriptor.supportsNonRealTime && !hooks.seek && !this.#animator.seek) {
+      throw new Error(
+        `"${descriptor.id}" declares supportsNonRealTime but has no seek()`
+      );
+    }
+    if (
+      descriptor.supportsNonRealTime &&
+      hooks.whileOnAir &&
+      !hooks.seek &&
+      !this.#animator.exportsLoops
+    ) {
+      throw new Error(
+        `"${descriptor.id}": whileOnAir() is real time only; a non-real-time graphic with it needs its own seek()`
+      );
+    }
+    const missing = descriptor.customActions
+      .map((a) => a.id)
+      .filter((id) => !this.#handlerFor(id));
+    if (missing.length > 0) {
+      throw new Error(
+        `"${descriptor.id}" has no handler for custom action ${missing.map((id) => `"${id}"`).join(', ')}`
+      );
+    }
+  }
+
+  load(params: LoadParams): Promise<ReturnPayload> {
+    if (this.#state !== 'new') {
+      return Promise.resolve({
+        statusCode: 409,
+        statusMessage:
+          this.#state === 'loaded'
+            ? 'Already loaded'
+            : this.#state === 'loading'
+              ? 'Already loading'
+              : notLoaded[this.#state],
+      });
+    }
+    this.#state = 'loading';
+    const result = this.#loadOnce(params);
+    this.#loading = result;
+    return result;
+  }
+
+  async #loadOnce(params: LoadParams): Promise<ReturnPayload> {
+    let setupRan = false;
+    try {
+      const ms = this.#loadBudgetMs;
+      if (typeof ms !== 'number' || !(ms >= 0)) {
+        throw new Error(
+          `"${this.descriptor.id}": loadBudgetMs must be a number of 0 or more, not ${String(ms)}`
+        );
+      }
+      // From now until load() resolves, whatever the graphic does.
+      this.#budget = loadBudget(ms);
+      this.#type = params?.renderType;
+      this.#characteristics = params?.renderCharacteristics ?? {};
+      if (this.#type !== 'realtime' && this.#type !== 'non-realtime') {
+        throw new UnsupportedError(
+          `Unknown renderType ${JSON.stringify(this.#type)}`
+        );
+      }
+      const { supportsRealTime, supportsNonRealTime } = this.descriptor;
+      if (this.#type === 'realtime' && !supportsRealTime) {
+        throw new UnsupportedError('Real-time rendering not supported');
+      }
+      if (this.#type === 'non-realtime' && !supportsNonRealTime) {
+        throw new UnsupportedError('Non-real-time rendering not supported');
+      }
+      const { data, problems } = this.#store.merge(
+        this.#store.defaults,
+        params?.data
+      );
+      this.#data = data;
+      this.#stageControl.observe(this.#characteristics.resolution);
+      // What the animator needs for this render type (tempo's export walk,
+      // in non-real time), and in non-real time the schedule and the
+      // planner, fetched together. beforeSetup() first, so a synchronous
+      // throw from it leaves no import running that nothing waits for.
+      // A real-time load whose animator has nothing to fetch runs on
+      // without an await. The import is not kept when it fails, so another
+      // load() imports it again.
+      const before = this.#animator.beforeSetup?.();
+      const planner =
+        this.#type === 'non-realtime' ? import('./schedule.ts') : undefined;
+      if (before || planner) {
+        // Both settle before the load goes on or fails, so dispose() still
+        // waits for beforeSetup()'s promise, as its doc says.
+        const [b, p] = await Promise.allSettled([before, planner]);
+        if (this.#state === 'disposed') {
+          return { statusCode: 409, statusMessage: 'Disposed during load()' };
+        }
+        if (b.status === 'rejected') throw b.reason;
+        if (p.status === 'rejected') throw p.reason;
+        if (p.value) this.#schedule = this.#makeSchedule(p.value.Schedule);
+      }
+      setupRan = true;
+      this.#hooks = this.#setup(this.#graphic());
+      this.#check();
+      // At rest from here on, so build() and prepare() see the elements as
+      // they stand off air (GSAP's and Web Animations' rest(),
+      // a reset() hook, tempo's rest animation). The load's render is
+      // followed by a reset again, which draws the same.
+      if (this.#chained) await this.#now(() => this.#rest());
+      else this.#rest();
+      await this.#hooks.build?.(this.#lifetime.signal);
+      const { prepared } = await this.#prepareWith(data, this.#lifetime.signal);
+      // Disposed meanwhile (in build() or prepare()): nothing more is drawn.
+      if (this.#lifetime.signal.aborted) {
+        return { statusCode: 409, statusMessage: 'Disposed during load()' };
+      }
+      if (this.#chained) {
+        await this.#now(() => {
+          this.#render(data, prepared);
+          this.#reset();
+        });
+      } else {
+        this.#render(data, prepared);
+        this.#reset();
+      }
+      if (this.#animator.wrapHooks) {
+        this.#hooks = this.#animator.wrapHooks(this.#hooks);
+      }
+      this.#initialData = data;
+      this.#schedule?.loaded(data, prepared);
+      // dispose() may have been called meanwhile. It waits for this load and
+      // then tears down what was built.
+      if (this.#state === 'disposed') {
+        return { statusCode: 409, statusMessage: 'Disposed during load()' };
+      }
+      this.#state = 'loaded';
+      return ok(problems);
+    } catch (error) {
+      // Failed before setup() ran (a render type the graphic does not
+      // support, a failed beforeSetup() or import of the planner): nothing
+      // was built, so it may be loaded again. The data goes back to the
+      // defaults, which planned() reads until the next load.
+      if (this.#state === 'loading' && !setupRan) {
+        this.#state = 'new';
+        this.#data = this.#store.defaults;
+        this.#stageControl.disconnect();
+        return failure(error);
+      }
+      // Not to be loaded again: setup() would build a second graphic. What
+      // build() tied to the lifetime signal ends with it.
+      if (this.#state === 'loading') {
+        this.#state = 'failed';
+        this.#lifetime.abort();
+        this.#stageControl.disconnect();
+        this.stage.replaceChildren();
+        return failure(error);
+      }
+      // Disposed meanwhile, as when it succeeds: what threw may be a fetch
+      // the abort cut short.
+      return { statusCode: 409, statusMessage: 'Disposed during load()' };
+    } finally {
+      // load() is over, however it ended: a load given the budget from now
+      // on, such as an update's prepare(), waits its own timeout.
+      this.#budget.end();
+    }
+  }
+
+  /** Resolves once everything is torn down; a second call shares the first. */
+  dispose(): Promise<ReturnPayload> {
+    this.#disposing ??= this.#disposeOnce();
+    return this.#disposing;
+  }
+
+  async #disposeOnce(): Promise<ReturnPayload> {
+    this.#state = 'disposed';
+    // A prepare still running in load() or for a schedule is not waited for.
+    this.#lifetime.abort();
+    this.#cancelAutoOut();
+    this.#queue.supersedeAll();
+    // Every step is tried, whatever an earlier one threw, so one cleanup
+    // that fails does not leave the others' resources alive; the first
+    // error is reported.
+    const errors: unknown[] = [];
+    const attempt = async (step: () => unknown) => {
+      try {
+        await step();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
+    try {
+      await attempt(() => this.#loading);
+      await attempt(() => this.#queue.idle());
+      await attempt(() => this.#nonRealTime);
+      // Nothing keeps what a schedule's prepares made alive.
+      this.#schedule?.clear();
+      errors.push(...this.#stopAll());
+      await attempt(() => this.#animator.teardown?.());
+      await attempt(() => this.#hooks.teardown?.());
+    } finally {
+      this.#stageControl.disconnect();
+      this.stage.replaceChildren();
+    }
+    return errors.length > 0 ? failure(errors[0]) : ok();
+  }
+
+  playAction(params: PlayParams = {}): Promise<PlayActionResult> {
+    params ??= {};
+    // Refused or failed too, a play says where it left the graphic.
+    return this.#act(params.skipAnimation, (ctx) =>
+      // A play moves the deadline of a graphic that takes itself out.
+      this.#movingDeadline(async () => {
+        const { stepCount } = this.descriptor;
+        if (stepCount === 0 && this.#chained) {
+          // As below, with the take at the takeout's end (inside its
+          // `after`), unless the data waits to be prepared again.
+          let built = false;
+          let take: AnimationHandle | undefined;
+          if (this.#onAir) {
+            const exit = await this.#now(() =>
+              this.#startExit(() => {
+                this.#onAir = false;
+                if (this.#unprepared) return undefined;
+                built = true;
+                return this.#buildTake(0, ctx);
+              })
+            );
+            take = exit && (await this.#finishExit(ctx, exit));
+          }
+          this.#onAir = false;
+          if (!built) {
+            await this.#reprepare(ctx);
+            take = await this.#now(() => this.#buildTake(0, ctx));
+          }
+          await this.#playHandle(ctx, take);
+          this.#onAir = true;
+          return played(undefined);
+        }
+        if (stepCount === 0) {
+          // Plays once: in, and out by itself. Played again, it starts over
+          // (a take that refuses then leaves it off air; see GraphicHooks).
+          if (this.#onAir) await this.#exit(ctx);
+          this.#onAir = false;
+          await this.#reprepare(ctx);
+          await this.#enter(0, undefined, ctx);
+          this.#onAir = true;
+          return played(undefined);
+        }
+        const target = resolveTargetStep(
+          this.#step,
+          this.#stepCountFor(this.#data),
+          params
+        );
+        if (target === undefined) {
+          if (this.#onAir) await this.#exit(ctx);
+          this.#onAir = false;
+          this.#step = undefined;
+          return played(undefined);
+        }
+        // Going or staying on air: the data shown is prepared first. (A play
+        // that takes the graphic out does not wait for that.)
+        await this.#reprepare(ctx);
+        if (this.#onAir && target === this.#step) return played(target);
+        await this.#enter(target, this.#onAir ? this.#step : undefined, ctx);
+        this.#onAir = true;
+        this.#step = target;
+        return played(target);
+      })
+    ).then((payload) => this.#withStep(payload));
+  }
+
+  /** A play's payload with `currentStep`: the step it left the graphic at. */
+  #withStep(payload: ReturnPayload): PlayActionResult {
+    return 'currentStep' in payload
+      ? (payload as PlayActionResult)
+      : { ...payload, currentStep: this.#step };
+  }
+
+  stopAction(params: StopParams = {}): Promise<ReturnPayload> {
+    params ??= {};
+    return this.#act(params.skipAnimation, (ctx) =>
+      this.#movingDeadline(async () => {
+        if (this.#onAir) await this.#exit(ctx);
+        this.#onAir = false;
+        this.#step = undefined;
+        return ok();
+      })
+    );
+  }
+
+  updateAction(params: UpdateParams = { data: {} }): Promise<ReturnPayload> {
+    params ??= { data: {} };
+    return this.#act(params.skipAnimation, async (ctx) => {
+      const prev = this.#data;
+      const { data: next, problems } = this.#store.merge(prev, params.data);
+      if (JSON.stringify(prev) !== JSON.stringify(next)) {
+        this.#data = next;
+        try {
+          await this.#change(prev, next, ctx);
+        } catch (error) {
+          // The data the graphic last showed without failing.
+          this.#data = prev;
+          throw error;
+        }
+      } else if (this.#onAir) {
+        // The same data again, as controllers often send it: prepared now if
+        // a superseded update left it unprepared on air.
+        await this.#reprepare(ctx);
+      }
+      return ok(problems);
+    });
+  }
+
+  customAction(
+    params: CustomParams = { id: '', payload: undefined }
+  ): Promise<ReturnPayload> {
+    params ??= { id: '', payload: undefined };
+    // Refused before it is queued, so it does not cut short what is running.
+    const notReady = this.#notReadyFor('realtime');
+    if (notReady) return Promise.resolve(notReady);
+    let payload: unknown;
+    try {
+      payload = this.#payloads.check(params.id, params.payload);
+    } catch (error) {
+      return Promise.resolve(failure(error));
+    }
+    return this.#act(params.skipAnimation, async (ctx) => {
+      await this.#reprepare(ctx);
+      await this.#custom(params.id, payload, ctx);
+      return ok();
+    });
+  }
+
+  goToTime(
+    params: GoToTimeParams = { timestamp: NaN }
+  ): Promise<ReturnPayload> {
+    params ??= { timestamp: NaN };
+    const notReady = this.#notReadyFor('non-realtime');
+    if (notReady) return Promise.resolve(notReady);
+    return this.#nonRealTimeTask(async () => {
+      if (!Number.isFinite(params.timestamp)) {
+        throw new UnsupportedError('goToTime() needs a timestamp in ms');
+      }
+      this.#lastSeek = params.timestamp;
+      await this.#seek(params.timestamp);
+    }).then(
+      () => ok(),
+      (error: unknown) => failure(error)
+    );
+  }
+
+  /**
+   * Resolves to `undefined`, as the spec's empty payload; when custom
+   * actions or updates were left out, to `{ v_problems }` saying why (a
+   * vendor key, which the empty payload allows). Rejects when the schedule
+   * cannot be set: not loaded, rendering real-time, or a `prepare` or the
+   * redraw failing (the schedule before then stays).
+   */
+  setActionsSchedule(
+    params: ScheduleParams = { schedule: [] }
+  ): Promise<EmptyPayload | undefined> {
+    const schedule = Array.isArray(params?.schedule) ? params.schedule : [];
+    const notReady = this.#notReadyFor('non-realtime');
+    if (notReady) {
+      return Promise.reject(
+        new UnsupportedError(notReady.statusMessage ?? '', notReady.statusCode)
+      );
+    }
+    return this.#nonRealTimeTask(() => this.#scheduleSet.set(schedule)).then(
+      (problems) => (problems.length > 0 ? { v_problems: problems } : undefined)
+    );
+  }
+
+  /** Non-real-time calls run one after another, outside the action queue. */
+  #nonRealTimeTask<T>(task: () => Promise<T>): Promise<T> {
+    // One queued before dispose() runs after it: refused, as one made after.
+    const result = this.#nonRealTime.then(() => {
+      if (this.#state === 'disposed') {
+        throw new UnsupportedError(notLoaded.disposed, 409);
+      }
+      return task();
+    });
+    // The next call runs after this one, whether it failed or not.
+    this.#nonRealTime = result.catch(() => undefined);
+    return result;
+  }
+}

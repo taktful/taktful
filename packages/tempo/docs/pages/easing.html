@@ -1,0 +1,335 @@
+<h1>Easing</h1>
+<p class="lede">
+  An ease maps a track's progress, from 0 at its start to 1 at its end, to eased
+  progress. tempo has the usual named eases, CSS's cubic Béziers and steps, back
+  and elastic eases with parameters, closed-form springs, eases read from CSS
+  text or path data, and any pure function you write.
+</p>
+
+<section id="ease-option">
+  <h2>Giving an ease</h2>
+  <p>
+    The <code>ease</code> option takes a name such as <code>'outCubic'</code> or
+    a function. It goes on a tween, on one property, on a keyframe, or in a
+    timeline's <code>defaults</code>; a property's own ease beats the tween's.
+    The default is <code>'outQuad'</code>. Options are listed on
+    <a href="#/tween-options">Tween options</a>; a stagger's ease, which spreads
+    the delays rather than the motion, is on <a href="#/stagger">Stagger</a>.
+  </p>
+  <pre><code>timeline()
+  .to(box, { x: 400, ease: 'inOutCubic' })
+  // x moves evenly while y bounces.
+  .to(ball, { x: 300, y: { to: 200, ease: 'outBounce' }, ease: 'linear' });</code></pre>
+  <p>
+    An unknown name is an error when the animation is built:
+    <code>to: unknown ease "outFoo"</code>.
+  </p>
+</section>
+
+<section id="named">
+  <h2>Named eases</h2>
+  <p>
+    <code>linear</code>, and <code>in</code>, <code>out</code> and
+    <code>inOut</code> of ten families: <code>Quad</code>, <code>Cubic</code>,
+    <code>Quart</code>, <code>Quint</code>, <code>Sine</code>,
+    <code>Expo</code>, <code>Circ</code>, <code>Back</code>,
+    <code>Elastic</code> and <code>Bounce</code>, written as
+    <code>'inQuad'</code>, <code>'outQuad'</code>, <code>'inOutQuad'</code> and
+    so on. <code>in</code> starts slowly, <code>out</code> ends slowly, and
+    <code>inOut</code> does both. Each plot below is drawn from the ease itself,
+    and its dot runs along it: time across, eased progress up. The dashed
+    diagonal is <code>linear</code>.
+  </p>
+  <div data-demo="easing-gallery"></div>
+  <p>
+    Every named ease gives exactly 0 at 0 and exactly 1 at 1. The
+    <code>Back</code> eases are easings.net's, with an overshoot of 1.70158 (and
+    1.70158 × 1.525 for <code>inOutBack</code>); <code>outBounce</code> is
+    Robert Penner's bounce.
+  </p>
+</section>
+
+<section id="overshoot">
+  <h2>Overshoot</h2>
+  <p>
+    Back, elastic and spring eases leave the range 0 to 1. For numbers, lengths,
+    angles and transforms the value goes past its ends, so a box overshoots its
+    target. Colours and discrete values cannot overshoot: their eased progress
+    is clamped to 0 to 1, so the colour below stops at red while the box goes
+    past 300 px.
+  </p>
+  <div data-demo="easing-overshoot"></div>
+  <p>
+    A value that a CSS property refuses, such as a negative
+    <code>width</code> from an overshoot, is written in the first form the page
+    accepts: as is, inside <code>calc()</code>, with negative numbers made 0,
+    and at last as the nearer end of the track. A frame never leaves the
+    previous frame's value in place.
+  </p>
+</section>
+
+<section id="eases-record">
+  <h2>The eases record</h2>
+  <p>
+    <code>eases</code> is a frozen record of every named ease as a function, by
+    name. Use it to plot an ease, as the gallery above does, to read an eased
+    value in your own code, or to build an ease from others.
+  </p>
+  <pre><code>import { eases } from '@taktful/tempo';
+
+eases.outCubic(0.5); // 0.875
+eases.linear(0.25); // 0.25
+
+// A mirrored ease: outCubic played backwards.
+const reversed = (p: number) => 1 - eases.outCubic(1 - p);</code></pre>
+</section>
+
+<section id="cubic-bezier">
+  <h2>cubicBezier()</h2>
+  <p>
+    <code>cubicBezier(x1, y1, x2, y2)</code> is CSS's
+    <code>cubic-bezier()</code>: a curve from (0, 0) to (1, 1) with two control
+    points. <code>x1</code> and <code>x2</code> must be from 0 to 1;
+    <code>y1</code> and <code>y2</code> may lie outside, for an anticipation or
+    an overshoot. Curves from a design tool or a CSS file port as they are.
+  </p>
+  <div data-demo="easing-cubic-bezier"></div>
+  <p>
+    Parameters out of range are an error at the call:
+    <code>cubicBezier: x1 and x2 must be in [0, 1]</code>.
+  </p>
+</section>
+
+<section id="steps">
+  <h2>steps()</h2>
+  <p>
+    <code>steps(n, position = 'end')</code> is CSS's <code>steps()</code>: the
+    value jumps in <code>n</code> steps instead of moving. The position says
+    where the jumps go, as CSS's <code>jump-*</code> keywords do.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Position</th>
+        <th>CSS</th>
+        <th>Jumps</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>'end'</code></td>
+        <td><code>jump-end</code></td>
+        <td>At the end of each step; 0 for the first step.</td>
+      </tr>
+      <tr>
+        <td><code>'start'</code></td>
+        <td><code>jump-start</code></td>
+        <td>At the start of each step; 1 for the last step.</td>
+      </tr>
+      <tr>
+        <td><code>'both'</code></td>
+        <td><code>jump-both</code></td>
+        <td><code>n + 1</code> jumps, so neither 0 nor 1 lasts a step.</td>
+      </tr>
+      <tr>
+        <td><code>'none'</code></td>
+        <td><code>jump-none</code></td>
+        <td>
+          <code>n - 1</code> jumps, with 0 and 1 each lasting a step. Needs at
+          least 2 steps.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <div data-demo="easing-steps"></div>
+  <div class="note">
+    A track shows its <code>from</code> value at its start, whatever the ease
+    gives at 0. So <code>steps(4, 'start')</code>, which is 0.25 at 0, shows the
+    start value at the first frame, where CSS shows the first step. To get CSS's
+    frames for a sprite sheet, set <code>from</code> to the first step's value
+    and use <code>steps(n, 'none')</code> over the same duration.
+  </div>
+</section>
+
+<section id="back">
+  <h2>back()</h2>
+  <p>
+    <code>back(overshoot = 1.70158, kind = 'out')</code> makes a
+    <code>back</code> ease with your own overshoot; <code>kind</code> is
+    <code>'in'</code>, <code>'out'</code> or <code>'inOut'</code>. The overshoot
+    must be 0 or more.
+  </p>
+  <div data-demo="easing-back"></div>
+  <p>
+    <code>back()</code> and <code>back(1.70158, 'in')</code> are the named
+    <code>outBack</code> and <code>inBack</code>.
+    <code>back(s, 'inOut')</code> uses <code>s</code> as given; the named
+    <code>inOutBack</code> scales it, and equals
+    <code>back(1.70158 * 1.525, 'inOut')</code>.
+  </p>
+</section>
+
+<section id="elastic">
+  <h2>elastic()</h2>
+  <p>
+    <code>elastic(amplitude = 1, period, kind = 'out')</code> makes an elastic
+    ease. The period defaults to 0.3, or to 0.45 for <code>'inOut'</code>. A
+    larger amplitude swings further; a larger period swings fewer times. An
+    amplitude below 1 lengthens the period instead:
+    <code>elastic(0.5, 0.3)</code> is <code>elastic(1, 0.6)</code>.
+  </p>
+  <div data-demo="easing-elastic"></div>
+  <p>
+    <code>elastic()</code> and <code>elastic(1, 0.3, 'in')</code> are the named
+    <code>outElastic</code> and <code>inElastic</code>, and
+    <code>elastic(1, 0.45, 'inOut')</code> is <code>inOutElastic</code>.
+    <code>back</code> and <code>elastic</code> pin their ends to exactly 0 and
+    1. The amplitude and the period must be above 0, and every parameter a
+    finite number: <code>elastic: amplitude must be > 0, got 0</code>.
+  </p>
+</section>
+
+<section id="spring">
+  <h2>spring()</h2>
+  <p>
+    <code
+      >spring({ stiffness = 100, damping = 10, mass = 1, velocity = 0 })</code
+    >
+    is a damped spring in closed form, from 0 to 1. <code>velocity</code> is the
+    starting speed, in steps per second. A spring decides how long it takes: its
+    duration is when it has settled, within 0.001 of 1 and moving less than 0.01
+    per second, and from then on it gives exactly 1. A tween with a spring ease
+    takes that duration, so you give none.
+  </p>
+  <div data-demo="easing-spring"></div>
+  <p>
+    A <code>duration</code> on the tween or the property is an error, since it
+    would contradict the spring; one from the timeline's
+    <code>defaults</code> is ignored. A spring from the
+    <code>defaults</code> gives way to a tween's, property's or keyframe's own
+    duration: that track takes <code>'outQuad'</code>. <code>stiffness</code>,
+    <code>damping</code> and <code>mass</code> must be above 0, and an unknown
+    option is named:
+  </p>
+  <pre><code>to(box, { x: 300, ease: spring(), duration: 300 });
+// to x: a spring ease sets the duration; remove the duration from the tween or property
+
+spring({ stifness: 100 });
+// spring: unknown option "stifness"; it takes stiffness, damping, mass, velocity</code></pre>
+  <p>
+    Because it is a closed form, a spring can be sampled at any time, like every
+    other ease. A spring has no state, so it does not carry the velocity of one
+    animation into the next.
+  </p>
+</section>
+
+<section id="functions">
+  <h2>Your own ease function</h2>
+  <p>
+    An ease may be any function of progress that returns a number. It must be
+    pure: the same progress always gives the same value, and it reads and
+    changes nothing else, because tempo calls it whenever a frame is drawn, in
+    any order. It may leave 0 to 1, and on a track it must end at 1.
+  </p>
+  <div data-demo="easing-function"></div>
+  <p>
+    When the animation is built, each function ease is called at 0, 0.25, 0.5,
+    0.75 and 1. A value there that is not a finite number, or a throw, is an
+    error naming the value and the progress. A track's ease that does not give 1
+    at 1 (within 1e-9) is an error too, since the track shows its end value from
+    its end on and would jump there:
+  </p>
+  <pre><code>to(box, { x: 100, ease: () => NaN });
+// to: the ease returns NaN at 0; an ease must return a finite number
+
+to(box, { x: 100, ease: (p) => p * 0.5 });
+// to x: the ease gives 0.5 at 1; a track's ease must end at 1, since the track
+// shows its end value from its end on. For a curve that ends elsewhere use
+// keyframes or a value map (map); for an oscillation, wiggle() from
+// tempo/motion or a value map around the end</code></pre>
+  <p>
+    A stagger's ease is exempt from the end rule. If an ease gives something
+    other than a finite number between the probes while playing, the track is
+    left out at that time, so what is below it shows, and a warning is reported
+    once; NaN is never written. For a curve that ends somewhere other than its
+    <code>to</code> value, use <a href="#/keyframes">keyframes</a> or a
+    <a href="#/value-maps">value map</a>; for a shake, use
+    <a href="#/motion">wiggle()</a>.
+  </p>
+</section>
+
+<section id="ease-from-css">
+  <h2>easeFromCss()</h2>
+  <p>
+    <code>easeFromCss(text)</code> from <code>@taktful/tempo/ease</code> reads a
+    CSS <code>&lt;easing-function&gt;</code>: <code>linear(…)</code>,
+    <code>cubic-bezier(…)</code>, <code>steps(…)</code>, or a keyword such as
+    <code>ease-in-out</code> or <code>step-end</code>. It is for curves handed
+    over as CSS, such as a <code>linear()</code> from a spring or bounce
+    generator. <code>linear()</code> follows CSS Easing 2: missing stop
+    positions are filled in, and progress outside the first and last stops
+    extends the outer segments.
+  </p>
+  <div data-demo="easing-css"></div>
+  <p>
+    The ease gives what the curve gives at every progress, the ends included, as
+    CSS does: <code>easeFromCss('steps(4, start)')</code> is 0.25 at 0. So a
+    <code>linear()</code> that does not end at 1, such as
+    <code>linear(0, 1, 0)</code>, is refused on a track by the end rule above.
+    Text that is not an easing function, or that uses a math function, is an
+    error at the call:
+  </p>
+  <pre><code>easeFromCss('ease-in-wobble');
+// easeFromCss: "ease-in-wobble" is not a CSS easing function
+
+easeFromCss('linear(0, calc(0.5), 1)');
+// easeFromCss: "linear(0, calc(0.5), 1)" is not a CSS easing function: math functions such as calc() are not read</code></pre>
+</section>
+
+<section id="custom-ease">
+  <h2>customEase()</h2>
+  <p>
+    <code>customEase(path)</code> from <code>@taktful/tempo/ease</code>
+    makes an ease from SVG path data: x is progress, y is eased progress, from
+    (0, 0) to (1, 1). A curve drawn in an ease editor or exported from After
+    Effects can be pasted in, as long as it is written that way. Each plot below
+    draws the same path data the ease is made from.
+  </p>
+  <div data-demo="easing-custom"></div>
+  <p>
+    The path is one subpath of lines (<code>L</code>, <code>H</code>,
+    <code>V</code>), cubics (<code>C</code>, <code>S</code>) and quadratics
+    (<code>Q</code>, <code>T</code>), absolute or relative; a second
+    <code>M</code>, a <code>Z</code> or an arc is refused. It must start at (0,
+    0) and end at (1, 1), each within 1e-9, and x must never go back along the
+    curve. A vertical piece, as in the second plot, is a jump: the ease takes
+    the value at its top. Progress outside 0 to 1 gives the value at the nearer
+    end.
+  </p>
+  <pre><code>customEase('M0,0 L0.5,0.6');
+// customEase: "M0,0 L0.5,0.6" must end at (1, 1)
+
+customEase('M0,0 L0.6,0.5 L0.4,0.8 L1,1');
+// customEase: "M0,0 L0.6,0.5 L0.4,0.8 L1,1": x decreases in segment 2; x(t) must never decrease</code></pre>
+</section>
+
+<section id="warpable">
+  <h2>Eases for warp()</h2>
+  <p>
+    <a href="#/combinators">warp()</a> retimes a whole animation with an ease,
+    so it needs an ease that never goes back and runs from exactly 0 to exactly
+    1. It accepts an ease whose <code>warpable</code> property is true. The
+    library sets it: true on the named eases from <code>linear</code> to
+    <code>Circ</code>, false on <code>Back</code>, <code>Elastic</code>,
+    <code>Bounce</code>, <code>steps()</code>, springs, <code>back()</code> and
+    <code>elastic()</code>; on <code>cubicBezier()</code> when
+    <code>0 &lt;= y1 &lt;= y2 &lt;= 1</code>; on <code>easeFromCss()</code> and
+    <code>customEase()</code> when their curve qualifies. On a function of your
+    own, set it yourself; <code>warp()</code> trusts it.
+  </p>
+  <pre><code>const smootherstep = Object.assign(
+  (p: number) => p * p * p * (p * (6 * p - 15) + 10),
+  { warpable: true }
+);
+warp(take, 2000, smootherstep);</code></pre>
+</section>

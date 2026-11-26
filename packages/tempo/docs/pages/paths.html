@@ -1,0 +1,300 @@
+<h1>Motion paths and drawing</h1>
+<p class="lede">
+  <code>@taktful/tempo/path</code> moves a target along a path, draws a stroke,
+  and measures a path. The geometry is computed in JavaScript when the helper is
+  called, so the page is never asked for a length or a point and live and export
+  give the same values.
+</p>
+
+<section id="import">
+  <h2>Importing</h2>
+  <pre><code>import { measurePath, motionPath, drawPath } from '@taktful/tempo/path';</code></pre>
+  <p>
+    The helpers return tween vars to spread into <code>to()</code>, so they add
+    no new kind of track: <code>motionPath</code> gives
+    <a href="#/value-maps">value maps</a> and <code>drawPath</code> gives
+    ordinary CSS properties. The same entry point has
+    <a href="#/morph">morph</a>. An unknown option of any helper is a build
+    error that lists the options it takes:
+    <code
+      >motionPath: unknown option "spin"; it takes start, end, rotate, props,
+      offset, align, curviness</code
+    >.
+  </p>
+</section>
+
+<section id="sources">
+  <h2>Path sources</h2>
+  <p>A path is one of two things:</p>
+  <ul>
+    <li>
+      <strong>SVG path data</strong>, a string such as
+      <code>'M0 0 C100 0 100 100 200 100'</code>, checked against the SVG 2 path
+      grammar. Every command is accepted, arcs and relative commands included.
+    </li>
+    <li>
+      <strong>A list of points</strong>, <code>[[x, y], …]</code>, at least two,
+      joined by a smooth curve through every point.
+    </li>
+  </ul>
+  <p>
+    Elements are not accepted. The helper runs when the animation is built, and
+    building reads nothing from the page. To follow a path that is in the
+    document, read its <code>d</code> attribute and pass the string.
+  </p>
+  <p>
+    An empty path, one the grammar refuses, and one of zero length are build
+    errors. <code>motionPath</code> and <code>measurePath</code> take one
+    subpath, since the move between two subpaths is not on the path:
+    <code
+      >motionPath: "M0 0 L10 0 M20 0 L30 0" has 2 subpaths; it takes one, since
+      the move between subpaths is not on the path</code
+    >.
+  </p>
+  <h3>Through points</h3>
+  <p>
+    A list of points is joined by cubic curves whose tangent at each point is
+    parallel to the line between its neighbours. <code>curviness</code> sets how
+    far the curve swings: 0 gives straight lines, the default 1 a smooth curve,
+    larger values a looser one. It must be a finite number of at least 0, and is
+    an error on path data. Points equal to the one before are dropped. A list
+    whose last point equals its first is closed: the curve goes smoothly through
+    the seam, and it needs at least three distinct points.
+  </p>
+  <div data-demo="paths-points"></div>
+</section>
+
+<section id="motion-path">
+  <h2>motionPath()</h2>
+  <p>
+    <code>motionPath(path, options)</code> returns <code>x</code> and
+    <code>y</code> as value maps whose parameter runs over the path from 0 to 1,
+    a fraction of its length. Spread them into <code>to()</code> with a duration
+    and an ease: the ease is the tween's, so the target moves along the path at
+    the speed the ease gives, measured in length, not in the path's own
+    parameter.
+  </p>
+  <div data-demo="paths-motion"></div>
+  <p>
+    The path's point <code>(0, 0)</code> is the target's own resting place: the
+    point where <code>x: 0, y: 0</code> puts it. In the demo the arrow sits at
+    the top left corner of the box, centred on it with a negative margin, so the
+    path's coordinates are the box's.
+  </p>
+  <p>
+    Use it in place of CSS <code>offset-path</code> when live and export must
+    agree: <code>offset-distance</code> is placed by the browser, and two
+    Chromium versions can place it differently.
+  </p>
+</section>
+
+<section id="rotate">
+  <h2>Rotation along the path</h2>
+  <p>
+    <code>rotate: true</code> adds a <code>rotate</code> key with the direction
+    of the path at each point, in degrees. A number instead of
+    <code>true</code> is added to that angle, for a target drawn pointing
+    another way: <code>rotate: 90</code> for an arrow that points up. The
+    default is no rotation.
+  </p>
+  <p>
+    The angle is unwrapped: it keeps counting past 360° instead of jumping back
+    to 0, so the target never spins round the wrong way. It jumps only at a
+    corner or a cusp in the path.
+  </p>
+</section>
+
+<section id="start-end">
+  <h2>start and end</h2>
+  <p>
+    <code>start</code> (default 0) and <code>end</code> (default 1) are where
+    the parameter starts and ends, as fractions of the length. Any finite
+    numbers are allowed: <code>start: 1, end: 0</code> runs the path backwards.
+  </p>
+  <p>
+    On a closed path (one that ends in <code>Z</code>, or whose last point is
+    its first) the parameter wraps, so <code>end: 2</code> goes round twice, and
+    the angle keeps accumulating one turn per lap. On an open path a value past
+    either end carries on in a straight line along the end's tangent, which is
+    what an overshooting ease such as <code>outBack</code> gives.
+  </p>
+  <div data-demo="paths-laps"></div>
+</section>
+
+<section id="props">
+  <h2>props</h2>
+  <p>
+    <code>props</code> names other keys for the point:
+    <code>['px', 'py']</code>, or <code>['px', 'py', 'angle']</code> to write
+    the angle too. Use it for a plain object, a shader uniform or an SVG
+    attribute. Two or three distinct names, none of them a tween option such as
+    <code>duration</code>. With two names, <code>rotate</code> still writes the
+    angle to <code>rotate</code>, so neither name may be
+    <code>rotate</code> then. With three, the third key gets the angle without
+    the <code>rotate</code> option; a number there still adds to it, and
+    <code>rotate: false</code> is a build error.
+  </p>
+  <div data-demo="paths-props"></div>
+</section>
+
+<section id="offset-align">
+  <h2>offset and align</h2>
+  <p>
+    <code>offset: [x, y]</code> (default <code>[0, 0]</code>) is added to every
+    point, in the target's coordinates. <code>align</code> is a matrix
+    <code>[a, b, c, d, e, f]</code>, as in SVG's <code>matrix()</code>, from the
+    path's coordinates to the target's. It is applied to every point and to the
+    tangent, so <code>rotate</code> follows a scaled or flipped path, and then
+    <code>offset</code> is added. It must be invertible: a matrix with a
+    determinant of 0 is a build error.
+  </p>
+  <div data-demo="paths-offset"></div>
+  <p>
+    The parameter stays a fraction of the path's own length, so a path scaled
+    unevenly is not travelled at an even speed on screen. To fit a path to where
+    an SVG draws it, read the element's
+    <code>getCTM()</code> in a hook and pass it as <code>align</code>; that
+    reads the page, so the result depends on the renderer.
+  </p>
+</section>
+
+<section id="measure-path">
+  <h2>measurePath()</h2>
+  <p>
+    <code>measurePath(path, options)</code> returns
+    <code>{ length, closed, at(u) }</code>. <code>at(u)</code> gives
+    <code>{ x, y, angle }</code> at the fraction <code>u</code> of the length,
+    as <code>motionPath</code> computes them with no offset or align: past the
+    ends of an open path in a straight line, round again on a closed one, the
+    angle unwrapped. It takes one subpath, and the <code>curviness</code> option
+    for a list of points.
+  </p>
+  <p>
+    Use it where a value map is not enough: a self-drawing canvas target, a
+    shader's own code, or ticks laid out along a path. The demo tweens a number
+    <code>u</code> on a plain object that draws itself, and the draw asks
+    <code>at(u)</code> for the point and the tangent.
+  </p>
+  <div data-demo="paths-measure"></div>
+  <p>
+    <code>at()</code> of anything but a finite number throws a
+    <code>RangeError</code>.
+  </p>
+</section>
+
+<section id="draw-path">
+  <h2>drawPath()</h2>
+  <p>
+    <code>drawPath(from, to, options)</code> draws a stroke from one visible
+    segment to another. It returns property options for <code>to()</code>: the
+    stroke's <code>strokeDasharray</code>, <code>strokeDashoffset</code> and a
+    <code>pathLength</code> of 1, each with its own <code>from</code> and
+    <code>to</code>, so nothing is measured. Give the tween a duration and
+    spread the result in.
+  </p>
+  <div data-demo="paths-draw"></div>
+  <p>
+    The stylesheet must set no dash on the path: at the end of a draw that
+    reaches the whole path, the dash is let go (below) and the stylesheet's
+    stroke shows.
+  </p>
+</section>
+
+<section id="segments">
+  <h2>Segments</h2>
+  <p>
+    Each segment is a string <code>'a% b%'</code>, or an array
+    <code>[a, b]</code> of fractions, with <code>0 ≤ a ≤ b ≤ 1</code>.
+    <code>'0% 0%'</code> is nothing drawn, <code>'0% 100%'</code> the whole
+    path, and <code>'100% 100%'</code>
+    nothing again, at the far end. Anything else is a build error, as
+    <code>drawPath: from must have 0 &lt;= a &lt;= b &lt;= 1, got [0.6, 0]</code
+    >. Ends within 1e-6 of 0 or 1 are taken as 0 or 1, so shares that add up to
+    1 by floating-point sums still give a full draw.
+  </p>
+  <div data-demo="paths-draw-segments"></div>
+  <p>
+    The dash restarts at each subpath, so on a path with several subpaths each
+    draws from its own start. Draw one subpath per element for a single line.
+    <code>vector-effect: non-scaling-stroke</code> stops
+    <code>pathLength</code> from working; do not combine the two.
+  </p>
+</section>
+
+<section id="caps">
+  <h2>caps</h2>
+  <p>
+    A dash of length 0 still draws its caps, so a path with round or square caps
+    shows a dot where nothing should be drawn yet. Pass the cap the stylesheet
+    sets as <code>caps</code>: <code>'butt'</code> (the default),
+    <code>'round'</code> or <code>'square'</code>. With round or square,
+    <code>drawPath</code> adds a <code>strokeLinecap</code> that is
+    <code>butt</code> while the dash is 0 and the cap once it has length.
+  </p>
+  <div data-demo="paths-draw-caps"></div>
+  <p>
+    <code>caps</code> must match the stylesheet, since that is the cap that
+    shows after the let-go.
+  </p>
+</section>
+
+<section id="draw-ease">
+  <h2>The draw's ease</h2>
+  <p>
+    <code>ease</code> sets the draw's ease. It goes into each property's own
+    options, so it wins over the tween's <code>ease</code> and the dash and its
+    offset stay in step. Without it the draw takes the tween's
+    <code>ease</code>, or the timeline's default, or <code>'outQuad'</code>, and
+    the result can go to <code>set()</code>, which takes no ease. A draw to the
+    whole path from any other segment, such as
+    <code>drawPath('0% 0%', '0% 100%')</code>, also needs
+    <code>letGo: false</code> there, since its let-go fills backwards (below),
+    which a set cannot do. Any ease a track takes is allowed, overshooting ones
+    too: past 1 the dash is longer than the path, and below 0 it is drawn as
+    nothing. <code>ease: null</code> is a build error.
+  </p>
+  <div data-demo="paths-draw-ease"></div>
+</section>
+
+<section id="let-go">
+  <h2>The let-go and letGo</h2>
+  <p>
+    A full dash is not quite the plain stroke: on a closed path the dash's two
+    ends meet without the line join, and in a scaled SVG an open curve can
+    differ by a few pixels. So when a draw from a partial segment ends on the
+    whole path (<code>'0% 100%'</code>), its tracks fill backwards only, and
+    after its end the stylesheet's stroke shows. A draw from the whole path to a
+    partial segment fills forwards only, and before its start the stylesheet's
+    stroke shows. A draw from and to the whole path,
+    <code>drawPath([0, 1], [0, 1])</code>, fills neither way (<code
+      >fill: 'none'</code
+    >), and the stylesheet's stroke shows before its start and after its end.
+    The frame exactly at the end of a draw still shows the full dash.
+  </p>
+  <p>
+    <code>letGo: false</code> (default <code>true</code>) turns this off: the
+    helper sets no fill, and the tween's own fill applies.
+  </p>
+  <div class="note">
+    <p>
+      Several draws of one path in one timeline can leave a dash showing where
+      you expect the plain stroke, since an earlier stage that fills forwards,
+      or a later one that has not started yet and fills backwards (any draw that
+      does not start from the whole path), shows its own dash where the let-go
+      would show the stylesheet's stroke. Where a path rests fully drawn between
+      such draws, add a <code>set</code> at the start of the rest:
+    </p>
+    <pre><code>seq(
+  drawOn,
+  set(path, { strokeDasharray: 'none', strokeLinecap: 'round' }),
+  hold(1600),
+  redraw
+);</code></pre>
+    <p>
+      Leave out <code>strokeLinecap</code> when <code>caps</code> is
+      <code>'butt'</code>. Keeping each path's draws and that
+      <code>set</code> in one container of their own avoids the ordering traps.
+      <code>packages/tempo/FEATURES.md</code> §3.2 has the full rules.
+    </p>
+  </div>
+</section>

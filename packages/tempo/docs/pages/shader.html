@@ -1,0 +1,1042 @@
+<h1>Shader targets</h1>
+<p class="lede">
+  <code>@taktful/tempo/shader</code> makes a fragment shader a tween target. A
+  shader is GLSL ES 3.00, drawn with WebGL2, or WGSL, drawn with WebGPU (see
+  <a href="#/shader/wgsl">The WGSL backend</a>). Its uniforms are properties of
+  a plain object, so tempo tweens, captures and restores them like any other,
+  and the shader draws its canvas after each write that changed it. A frame
+  drawn for export is the frame drawn live.
+</p>
+
+<div class="note warn">
+  This entry point is experimental. Everything in it runs on Chromium 115 except
+  text textures, which need Chromium 136 (see
+  <a href="#/shader/text-textures">Text textures</a>).
+</div>
+
+<section id="what-it-is">
+  <h2>What a shader is</h2>
+  <p>
+    <code>createGlslShader()</code> takes a fragment shader, a canvas size, the
+    uniforms' starting values and the textures, and returns a plain object. Its
+    own properties are its uniforms and texture sources. Four things make it
+    work as a target, and nothing else in tempo knows about shaders:
+  </p>
+  <ul>
+    <li>
+      <strong>It draws itself.</strong> After each write that changed one of its
+      properties, the writer calls the shader's draw method (the
+      <a href="#/utilities/draw-target"><code>drawTarget</code></a> key), and
+      the shader draws its whole canvas from its properties. The draw is part of
+      the write, so code that reads the canvas after a write sees it drawn.
+    </li>
+    <li>
+      <strong>Texture sources are discrete.</strong> They switch and never
+      interpolate (<a href="#/utilities/discrete-props"
+        ><code>discreteProps</code></a
+      >): the strings between "Top 10" and "Top 20" are sources nobody loaded.
+    </li>
+    <li>
+      <strong>Values are checked at bind.</strong> A value of the wrong type, or
+      a texture source that is not loaded, is a bind error at
+      <code>place()</code>, the same live and in export (<a
+        href="#/utilities/accepts-value"
+        ><code>acceptsValue</code></a
+      >).
+    </li>
+    <li>
+      <strong>Time is a property.</strong> The shader reads no clock. Its
+      <code>time</code> uniform is tweened like the others, with
+      <a href="#/shader/shader-time"><code>shaderTime()</code></a
+      >.
+    </li>
+  </ul>
+</section>
+
+<section id="create-glsl-shader">
+  <h2>createGlslShader()</h2>
+  <p>
+    Each shading language has a factory of its own, and every factory returns
+    the same kind of shader. <code>createGlslShader()</code> takes GLSL ES 3.00
+    and draws with WebGL2. The demo makes a shader with three uniforms and
+    tweens them in a timeline together with an element. Scrub it: the canvas at
+    any time is the draw of the uniforms at that time.
+  </p>
+  <div data-demo="shader-uniforms"></div>
+  <p>
+    <code>shader.canvas</code> is the canvas it draws into; put it in the page
+    and size it with CSS. Creation draws at once, unless a texture source is not
+    loaded yet (see <a href="#/shader/load">Loading</a>).
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th>What it is</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>fragment</code> (GLSL)</td>
+        <td>
+          GLSL ES 3.00 source, without a <code>#version</code> line (the shader
+          adds a <a href="#/shader/header">header</a>; a
+          <code>#version</code> of its own is a build error).
+        </td>
+      </tr>
+      <tr>
+        <td><code>width</code>, <code>height</code></td>
+        <td>
+          The drawing buffer in px, whole numbers above 0, fixed when the shader
+          is made, whatever the device pixel ratio.
+        </td>
+      </tr>
+      <tr>
+        <td><code>uniforms</code></td>
+        <td>
+          A value for every non-texture uniform the fragment declares, and for
+          no other name (<a href="#/shader/uniforms">Uniforms</a>).
+        </td>
+      </tr>
+      <tr>
+        <td><code>textures</code></td>
+        <td>
+          <code>{ name: { texture, source } }</code> for every
+          <code>sampler2D</code> (<a href="#/shader/textures">Textures</a>).
+        </td>
+      </tr>
+      <tr>
+        <td><code>canvas</code></td>
+        <td>
+          A canvas to draw into. Default: a new one. See
+          <a href="#/shader/own-canvas">A canvas of your own</a>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>preserveDrawingBuffer</code> (GLSL)</td>
+        <td>
+          The WebGL2 context attribute, <code>true</code> or <code>false</code>,
+          default <code>true</code>, so a host can read the last frame with
+          <code>toDataURL()</code> or <code>readPixels()</code>. Anything else,
+          <code>null</code> included, is a build error.
+        </td>
+      </tr>
+      <tr>
+        <td><code>onLost</code>, <code>onRestored</code></td>
+        <td>
+          Called at every loss and restore of the context. Without
+          <code>onLost</code> a loss is a console warning.
+        </td>
+      </tr>
+      <tr>
+        <td><code>onError</code></td>
+        <td>
+          Gets the draw errors no caller gets: the draw of
+          <code>set()</code>, of a restore, of creation. Default:
+          <code>reportError</code>.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Every factory takes the options in the table but <code>fragment</code> and
+    <code>preserveDrawingBuffer</code>, which are the GLSL backend's own (<code
+      >ShaderOptions</code
+    >
+    and <code>GlslShaderOptions</code>, in the <a href="#/api">API</a>).
+  </p>
+  <p>
+    The options, <code>uniforms</code>, <code>textures</code> and each texture's
+    <code>{ texture, source }</code> are read once, from their own enumerable
+    keys. <code>uniforms</code> or <code>textures</code> given as anything but
+    an object (<code>null</code> included) is a build error.
+  </p>
+  <p>
+    <code>createGlslShader()</code> throws a <code>TempoError</code> with code
+    <code>'build'</code> when the page has no WebGL2 context to give, when the
+    fragment does not compile or link (the message holds the driver's log), when
+    the size is over the context's limits, and for every invalid uniform, name
+    or value. It gives back the context it took before it throws.
+  </p>
+</section>
+
+<section id="header">
+  <h2>The GLSL header</h2>
+  <p>Every fragment gets this header, so it starts at its own declarations:</p>
+  <pre><code>#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+in vec2 uv;               // 0,0 at the top left, 1,1 at the bottom right
+out vec4 fragColor;       // premultiplied alpha
+uniform vec2 resolution;  // the canvas size in px, set at every draw
+#line 1</code></pre>
+  <p>
+    <code>#line 1</code> makes a compile error's log give the line number in the
+    fragment as you wrote it. <code>resolution</code> is the shader's own and is
+    not given in <code>uniforms</code>.
+  </p>
+</section>
+
+<section id="uniforms">
+  <h2>Uniforms</h2>
+  <p>
+    Each uniform's value is a number or a string, by its GLSL type. Numbers
+    interpolate as numbers; vectors and colours as the
+    <a href="#/properties">structured values and colours</a> of CSS properties.
+  </p>
+  <h3>The GLSL types</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>GLSL type</th>
+        <th>Value</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>float</code></td>
+        <td>A finite number.</td>
+      </tr>
+      <tr>
+        <td><code>int</code></td>
+        <td>
+          A finite number, rounded to the nearest integer at the draw (halves
+          up). Outside int32 after rounding, it is refused.
+        </td>
+      </tr>
+      <tr>
+        <td><code>bool</code></td>
+        <td>
+          A number, rounded as an <code>int</code>; true when that is not 0. A
+          JavaScript boolean is refused.
+        </td>
+      </tr>
+      <tr>
+        <td><code>vec2</code>, <code>vec3</code>, <code>vec4</code></td>
+        <td>
+          A string of exactly 2, 3 or 4 numbers, separated by white space (<code
+            >'0.5 0.5'</code
+          >) or by commas (<code>'0.5, 0.5'</code>), one kind of separator per
+          string.
+        </td>
+      </tr>
+      <tr>
+        <td><code>vec3</code>, <code>vec4</code></td>
+        <td>
+          Or a CSS colour. It reaches GLSL as sRGB components from 0 to 1, with
+          straight (not premultiplied) alpha in a <code>vec4</code>. On a
+          <code>vec3</code> a colour whose alpha is not 1 is an error.
+          <code>currentColor</code> and <code>var()</code> are refused: a shader
+          has no computed style.
+        </td>
+      </tr>
+      <tr>
+        <td><code>sampler2D</code></td>
+        <td>A texture, given under <code>textures</code>, not here.</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    In the demo, <code>cells</code> is an <code>int</code> tweened from 1 to 12:
+    the draw rounds it, and so does the text counter beside it.
+    <code>invert</code> is a <code>bool</code> switched by a <code>set</code>,
+    and <code>ink</code> a <code>vec4</code> colour.
+  </p>
+  <div data-demo="shader-types"></div>
+  <p>
+    Every number, in a uniform or a vector, must be finite, and finite as a
+    32-bit float, which is what GLSL gets: <code>1e39</code> is refused. While a
+    tween interpolates a vector, its numbers are written rounded to 6 decimals;
+    the endpoints are written as given. An interpolated colour is written as
+    <code>oklab()</code> text, far finer than an 8-bit step.
+  </p>
+</section>
+
+<section id="declarations">
+  <h2>Declared uniforms</h2>
+  <p>
+    A GLSL shader reads the fragment's top-level <code>uniform</code>
+    statements from its text (comments removed, preprocessor lines skipped), and
+    checks them against the uniforms given:
+  </p>
+  <ul>
+    <li>
+      Every declared uniform must be given a value, and every value given must
+      be for a declared uniform, of its type.
+    </li>
+    <li>
+      A <code>sampler2D</code> goes under <code>textures</code>, every other
+      type under <code>uniforms</code>; one name under both is an error.
+    </li>
+    <li>
+      The types are <code>float</code>, <code>int</code>, <code>bool</code>,
+      <code>vec2</code>, <code>vec3</code>, <code>vec4</code> and
+      <code>sampler2D</code>. Arrays, structs, matrices, uniform blocks,
+      <code>uint</code>, <code>ivec</code>, <code>bvec</code>, other samplers
+      and statements the scan cannot read (a macro for a type, a
+      <code>layout</code> qualifier) are build errors.
+    </li>
+    <li>
+      The scan does not run the preprocessor, so a declaration inside
+      <code>#if 0</code> counts, and a name declared twice with different types
+      (in two <code>#ifdef</code> branches) is an error.
+    </li>
+    <li>
+      A declared uniform the driver optimises away is still a property like the
+      others. Whether creation throws does not depend on the driver.
+    </li>
+  </ul>
+  <p>Each button below makes a shader that fails, and logs the error.</p>
+  <div data-demo="shader-errors"></div>
+</section>
+
+<section id="names">
+  <h2>Refused names</h2>
+  <p>
+    A uniform or texture may not be named after a tween option, since option
+    names are never properties (<code>duration</code>, <code>delay</code>,
+    <code>ease</code>, <code>iterations</code>, <code>yoyo</code>,
+    <code>gap</code>, <code>stagger</code>, <code>compose</code>,
+    <code>fill</code>, <code>optional</code>, <code>keyframes</code>);
+    <code>then</code>, which would make the shader thenable; a member of
+    <code>Object.prototype</code> (<code>constructor</code>,
+    <code>toString</code>, <code>__proto__</code> and the rest); or the shader's
+    own members: <code>canvas</code>, <code>stats</code>, <code>failure</code>,
+    <code>load</code>, <code>set</code>, <code>dispose</code> and
+    <code>resolution</code>. GLSL itself refuses names starting with
+    <code>gl_</code> or holding <code>__</code>.
+  </p>
+</section>
+
+<section id="checked-at-bind">
+  <h2>Values are checked at bind</h2>
+  <p>
+    A tween's values, and the baselines read from the shader, are checked when
+    the tween is placed. A string on a <code>float</code>, three numbers on a
+    <code>vec4</code>, a translucent colour on a <code>vec3</code> or a texture
+    source that is not loaded is a bind error, so <code>place()</code> refuses
+    the animation, live and in export alike. The last button of the demo above
+    shows one:
+  </p>
+  <pre><code>bind: object tint: "rgb(0 0 0 / 0.5)" is refused: uniform tint (vec3): "rgb(0 0 0 / 0.5)" is translucent; a vec3 takes an opaque colour, use a vec4</code></pre>
+  <p>
+    Creation checks types and syntax only, so a shader can be made with sources
+    that <code>load()</code> then loads.
+  </p>
+</section>
+
+<section id="shader-time">
+  <h2>shaderTime()</h2>
+  <p>
+    A shader has no clock. <code>shaderTime(shader, { duration })</code> is a
+    linear <code>fromTo</code> of its <code>time</code> uniform from 0 to
+    <code>duration / 1000</code> over <code>duration</code> ms, so the shader
+    sees the animation's local time in seconds. Loop it for an endless effect:
+  </p>
+  <div data-demo="shader-time"></div>
+  <p>
+    <code>duration</code> has no default and must be a finite number of ms above
+    0. <code>name</code> (default <code>'time'</code>) tweens another uniform.
+    Make the effect's period divide the loop's duration, as here, and the loop
+    is seamless.
+  </p>
+  <p>
+    The program's own time is never given to the shader: in a host such as
+    taktful that is the clock's time live and the schedule's in export, so a
+    shader that read it would differ on air. <code>time</code> reaches GLSL as a
+    32-bit float, whose step is about 0.24 ms at 3600 s, so keep a loop's
+    <code>duration</code> to an hour or less.
+  </p>
+</section>
+
+<section id="textures">
+  <h2>Textures</h2>
+  <p>
+    A texture uniform (in GLSL, a <code>sampler2D</code>) has a property that
+    holds its <em>source</em>, a string: a text, SVG markup, path data or an
+    image URL. Its <em>texture</em> turns a source into pixels, synchronously,
+    as a function of the source and of options fixed when the texture was made.
+    The shader rasterises and uploads a source only when it differs from the one
+    last uploaded.
+  </p>
+  <p>
+    A source is a <a href="#/utilities/discrete-props">discrete property</a>: it
+    is kept exactly as written and switches at a <code>set</code> or at a
+    tween's half way point, never interpolated. The empty source
+    <code>''</code> is a transparent texture and needs no loading, for every
+    built-in texture.
+  </p>
+  <div data-demo="shader-path"></div>
+  <table>
+    <thead>
+      <tr>
+        <th>Texture</th>
+        <th>Source</th>
+        <th>Options</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>pathTexture</code></td>
+        <td>
+          SVG path data, filled (and stroked) with <code>Path2D</code>. It is
+          checked against the path data grammar at creation, in
+          <code>set()</code> and at bind, and needs no loading.
+        </td>
+        <td>
+          <code>width</code>, <code>height</code>, <code>fill</code> (default
+          white), <code>stroke</code>, <code>lineWidth</code>
+        </td>
+      </tr>
+      <tr>
+        <td><code>textTexture</code></td>
+        <td>A text, drawn with <code>fillText</code>.</td>
+        <td>
+          the <a href="#/shader/text-textures">font options</a>,
+          <code>width</code>, <code>height</code>, <code>x</code> (default 0),
+          <code>y</code> (default the middle), <code>align</code>,
+          <code>baseline</code>, <code>fill</code> (default white),
+          <code>stroke</code> and <code>lineWidth</code> for an outline under
+          the fill
+        </td>
+      </tr>
+      <tr>
+        <td><code>textMaskTexture</code></td>
+        <td>
+          A text as three masks in one texture: red is the fill, green the fill
+          with an outline, blue the fill blurred (a glow), alpha 1.
+        </td>
+        <td>
+          the font options, the layout options of <code>textTexture</code>,
+          <code>outline</code> (px), <code>blur</code> (px)
+        </td>
+      </tr>
+      <tr>
+        <td><code>svgTexture</code></td>
+        <td>
+          SVG markup, static only, drawn once by <code>load()</code> at the
+          texture's size.
+        </td>
+        <td><code>width</code>, <code>height</code></td>
+      </tr>
+      <tr>
+        <td><code>imageTexture</code></td>
+        <td>
+          An image URL, fetched and decoded by <code>load()</code> and drawn
+          once at the texture's size. An animated image gives its first frame;
+          an <code>image/svg+xml</code> response is handled as SVG.
+        </td>
+        <td><code>width</code>, <code>height</code></td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Texels reach the shader premultiplied, and textures, colours and the drawing
+    buffer are sRGB-encoded, so the shader blends in gamma space, as CSS does.
+    Textures are sampled linearly, clamped to the edge, with no mipmaps.
+  </p>
+  <h3>A texture of your own</h3>
+  <p>
+    A texture is any object with <code>rasterize(source)</code>, which returns
+    an <code>HTMLCanvasElement</code>, an <code>OffscreenCanvas</code> or an
+    <code>ImageData</code> synchronously (an <code>ImageBitmap</code> or a
+    <code>VideoFrame</code> is refused, so that one texture serves every
+    backend; WebGL2 ignores the upload settings for them). If it needs to load
+    something first it has <code>load(source)</code>, a promise, and then must
+    also have <code>check(source)</code>, which throws while the source is not
+    loaded; a texture with <code>load()</code> and no <code>check()</code> is a
+    build error. An empty result (width or height 0) is a draw error.
+  </p>
+  <pre><code>const solid: ShaderTexture = {
+  rasterize(source) {
+    const c = new OffscreenCanvas(4, 4);
+    const g = c.getContext('2d')!;
+    g.fillStyle = source || 'transparent';
+    g.fillRect(0, 0, 4, 4);
+    return c;
+  },
+};</code></pre>
+</section>
+
+<section id="text-textures">
+  <h2>Text textures</h2>
+  <p>
+    <code>textTexture</code> and <code>textMaskTexture</code> take the font as
+    separate options, not a CSS <code>font</code> shorthand:
+  </p>
+  <table>
+    <tbody>
+      <tr>
+        <td><code>family</code></td>
+        <td>
+          One family, not a list. A generic family (<code>serif</code>,
+          <code>sans-serif</code>, <code>system-ui</code>, the
+          <code>ui-</code> families and the rest) is a build error: it differs
+          between machines.
+        </td>
+      </tr>
+      <tr>
+        <td><code>weight</code></td>
+        <td>A number from 1 to 1000, default 400.</td>
+      </tr>
+      <tr>
+        <td><code>style</code></td>
+        <td><code>'normal'</code> (default) or <code>'italic'</code>.</td>
+      </tr>
+      <tr>
+        <td><code>size</code></td>
+        <td>px, above 0 and at most 10000.</td>
+      </tr>
+      <tr>
+        <td><code>lang</code></td>
+        <td>The language glyphs are shaped for, default <code>'und'</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    A text is <em>loaded</em> when the faces the browser would draw it from are
+    loaded: every code point, spaces included, lies in the range of a loaded
+    face of the family at that weight and style, and
+    <code>document.fonts.check()</code> holds. So a Latin-only face refuses
+    Cyrillic text, and a 400 face refuses a request for 700 rather than drawing
+    synthetic bold. A text that is not loaded is refused, never drawn in a
+    fallback font.
+  </p>
+  <p>
+    The family should be the graphic's own name, a name no other graphic on the
+    page adds. Add every face of it to <code>document.fonts</code> before the
+    first text is drawn, and change no face after that. A system font is used
+    through a face you add, as the demo does with <code>local()</code>. Faces
+    with an oblique style are refused.
+  </p>
+  <div data-demo="shader-text"></div>
+  <div class="note">
+    Text textures set the 2D context's <code>lang</code>, which Chromium has
+    from version 136. Below that, making one throws a build error. Images, SVG
+    and paths run on 115.
+  </div>
+</section>
+
+<section id="load">
+  <h2>Loading: load()</h2>
+  <p>
+    Anything asynchronous a source needs, a font face or an image decode, is
+    done before the source is written, by
+    <code>await shader.load(sources)</code>. With no argument it loads the
+    current sources. A source that is not loaded is refused when a tween or
+    <code>set()</code> would write it, so export can never draw what live did
+    not.
+  </p>
+  <ul>
+    <li>
+      An image or SVG source is loaded once the texture's
+      <code>load()</code> has resolved for it.
+    </li>
+    <li>
+      A text is loaded when its faces are (above), whether or not
+      <code>load()</code> was called for it. For a text,
+      <code>load()</code> loads the faces it needs, and rejects when the rule
+      still fails.
+    </li>
+    <li>A path is always loaded.</li>
+  </ul>
+  <p>
+    <code>load()</code> also rasterises each source it is given ahead, so the
+    frame that first draws it only uploads. What it loads is kept for the
+    shader's life, since a seek back in export may draw any earlier source
+    again: an image keeps its pixels at the texture's size, 4 bytes a pixel. A
+    graphic that loads a new image on every update grows without limit, so draw
+    changing content as text or paths instead.
+  </p>
+  <p>
+    When creation could not draw because a source was not loaded, or the backend
+    was not ready yet (a GLSL shader is ready at creation), the canvas stays
+    clear and the shader's <code>failure</code> says it is waiting. The
+    <code>load()</code> after which the backend is ready and every current
+    source is loaded draws, and rejects if that draw fails. A
+    <code>load()</code> still pending at <code>dispose()</code> rejects with a
+    <code>'state'</code>
+    error.
+  </p>
+  <div data-demo="shader-load"></div>
+  <h3>What SVG may hold</h3>
+  <p>
+    An SVG source must be one still picture. <code>load()</code> refuses markup
+    with a parse error, an animation element (<code>animate</code>,
+    <code>animateMotion</code>, <code>animateTransform</code>, <code>set</code>,
+    <code>discard</code>), an <code>image</code>, <code>feImage</code> or
+    <code>foreignObject</code>, a stylesheet it would load, and a style that
+    mentions <code>animation</code>, <code>transition</code> or
+    <code>@import</code>. Accepted markup is drawn once at the texture's size
+    and those pixels are kept, so markup the check misses still gives one still
+    frame. An SVG draws its own <code>data:</code> fonts but never the page's.
+  </p>
+</section>
+
+<section id="set">
+  <h2>set()</h2>
+  <p>
+    <code>shader.set(values)</code> sets what no animation writes, such as a
+    text from the data in a host's render. It checks every value as a bind
+    would, a texture source's loading included, before it assigns any; on a
+    refusal it assigns nothing and throws a <code>'bind'</code> error. Then it
+    assigns them all and draws at once, also when nothing changed.
+  </p>
+  <pre><code>shader.set({ name: data.name, glow: data.glow });</code></pre>
+  <p>
+    Its draw error is not thrown: it is recorded as the shader's
+    <code>failure</code> and passed to <code>onError</code>. So a passing GPU
+    fault never refuses the data or stops a render's other writes. Like any host
+    write, <code>set()</code> must not set a property an animation in the
+    program owns (see <a href="#/utilities/check"><code>check()</code></a
+    >).
+  </p>
+  <p>
+    Assigning a property directly (<code>shader.glow = 1</code>) draws nothing,
+    so the canvas stays stale until the next draw. Use <code>set()</code>.
+  </p>
+</section>
+
+<section id="failure">
+  <h2>failure and draw errors</h2>
+  <p>
+    The canvas always shows a draw of the shader's current properties, or is
+    cleared when that draw failed; it never shows a frame of earlier values.
+    When it is not a draw of the current properties,
+    <code>shader.failure</code> says why: a <code>TempoError</code> with code
+    <code>'draw'</code> and the underlying error as <code>cause</code>.
+    Otherwise it is <code>undefined</code>. A failure is outstanding:
+  </p>
+  <ul>
+    <li>
+      after a draw that failed (a compile, upload or GPU error, a texture over
+      the backend's texture limit, <code>MAX_TEXTURE_SIZE</code> in WebGL2),
+      until a draw succeeds;
+    </li>
+    <li>
+      while the context is lost, from when the backend learns of the loss until
+      a draw after the restore succeeds;
+    </li>
+    <li>
+      from creation, when a source was not loaded then or the backend was not
+      ready, until the first draw that succeeds.
+    </li>
+  </ul>
+  <p>
+    The same object is given at every read while it stands. While one is
+    outstanding, every write of a program that binds the shader draws it again,
+    changed or not, so an identical write after a passing fault repairs the
+    canvas. A write whose draw fails throws (or, on a player, reports as an
+    <code>'error'</code> event) a <code>'draw'</code> error; it is never a bind
+    error, so a host does not take it for a refusal. The same failure is on the
+    canvas under the
+    <a href="#/utilities/draw-target"><code>drawFailure</code></a> key, so a
+    host that sees only the page can find it.
+  </p>
+</section>
+
+<section id="context-loss">
+  <h2>Context loss</h2>
+  <p>
+    The browser can take a shader's GPU context back at any time (a GPU reset,
+    too many contexts). The shader handles it:
+  </p>
+  <ul>
+    <li>
+      From when the backend learns of the loss, <code>failure</code> says the
+      context is lost, with no write needed, and a draw on the lost context is a
+      draw error. So an export throws instead of capturing blank frames. The
+      shader reports the loss to <code>onLost</code>.
+    </li>
+    <li>
+      On restore it makes its program and textures again and draws the current
+      values, so the frame after a restore is the one a fresh shader draws; then
+      it calls <code>onRestored</code>.
+    </li>
+  </ul>
+  <h3>The WebGL2 context</h3>
+  <p>
+    A GLSL shader calls <code>preventDefault()</code> on
+    <code>webglcontextlost</code>, without which the browser never restores the
+    context; the restore is <code>webglcontextrestored</code>. The demo loses
+    its context on purpose, through the
+    <code>WEBGL_lose_context</code> extension. A GLSL shader learns of a loss at
+    once: <code>failure</code> reads <code>isContextLost()</code>, so it is set
+    before the event, and a <code>set()</code> on the lost context sends its
+    draw error to <code>onError</code> instead of throwing.
+  </p>
+  <div data-demo="shader-context"></div>
+  <p>
+    A context the browser takes back to make room for a newer one is never
+    restored. Chromium allows about 16 contexts per renderer process, shared
+    with same-origin frames, so dispose of shaders a graphic no longer needs.
+  </p>
+</section>
+
+<section id="own-canvas">
+  <h2>A canvas of your own</h2>
+  <p>
+    <code>canvas</code> may be given, and must have no context yet. Creation
+    throws a build error for a canvas it can tell has one, and for a canvas that
+    belongs to another shader, live or disposed.
+  </p>
+  <h3>WebGL2 settings</h3>
+  <p>
+    A GLSL shader refuses a canvas with another kind of context, a lost context,
+    or a WebGL2 context made with other attributes. A creation that fails after
+    its context was accepted (a compile or link error, a size over the limits,
+    an active uniform the scan did not find) gives the context back through
+    <code>WEBGL_lose_context</code>, where the browser has it, so give a fresh
+    canvas after one.
+  </p>
+  <p>
+    The context is made with fixed attributes, so a draw depends on nothing the
+    page or the GPU picks: <code>alpha</code> and
+    <code>premultipliedAlpha</code> true, <code>antialias</code>,
+    <code>depth</code> and <code>stencil</code> false,
+    <code>powerPreference: 'default'</code>, sRGB colour space. There is no
+    blending, depth test or scissor; every draw clears the buffer and covers the
+    whole canvas.
+  </p>
+</section>
+
+<section id="stats">
+  <h2>stats</h2>
+  <p>
+    <code>shader.stats</code> counts what the shader has done, for tests and
+    measurement:
+  </p>
+  <table>
+    <tbody>
+      <tr>
+        <td><code>draws</code></td>
+        <td>Draws that succeeded.</td>
+      </tr>
+      <tr>
+        <td><code>skipped</code></td>
+        <td>Draws not made because the shader was disposed.</td>
+      </tr>
+      <tr>
+        <td><code>rasterized</code></td>
+        <td>Rasterisations, per texture name.</td>
+      </tr>
+      <tr>
+        <td><code>restored</code></td>
+        <td>Restores after a loss.</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="dispose">
+  <h2>dispose()</h2>
+  <p>
+    <code>shader.dispose()</code> gives back what the shader holds on the GPU,
+    and its context. A GLSL shader deletes its GL objects and loses its context
+    through <code>WEBGL_lose_context</code>, which frees its place under the
+    browser's limit. It reports nothing. After it, a write's draw does nothing,
+    <code>set()</code> and <code>load()</code> throw a
+    <code>'state'</code> error, a pending <code>load()</code> rejects, and
+    <code>failure</code> is <code>undefined</code>.
+  </p>
+</section>
+
+<section id="parse-glsl-uniforms">
+  <h2>parseGlslUniforms()</h2>
+  <p>
+    <code>parseGlslUniforms(source)</code> reads a GLSL fragment's uniform lines
+    and their <code>// @control min..max =default Label</code> annotations, so a
+    graphic can make a data field for each. It returns
+    <code>{ name, type, control? }</code> per declaration, where
+    <code>control</code> is <code>{ min, max, default, label? }</code> and the
+    default is the minimum when not given. It touches no DOM, so it runs in
+    Node, at a manifest build.
+  </p>
+  <div data-demo="shader-controls"></div>
+  <p>
+    It reads lines of the form
+    <code>uniform [precision] &lt;type&gt; &lt;name&gt;; // @control …</code>
+    as text, one declaration to a line: a declaration in a block comment is not
+    counted, one inside <code>#if 0</code> is. A declaration not written that
+    way, such as <code>uniform float a, b;</code>, is left out of the result
+    (the shader itself still declares both). A comment that does not read as
+    <code>@control min..max</code>, such as <code>// @control invalid</code>, is
+    ignored, and the uniform has no control. A <code>@control</code> that does
+    read throws an <code>Error</code> unless both bounds are finite, the minimum
+    is below the maximum, and the default lies between them.
+  </p>
+</section>
+
+<section id="wgsl">
+  <h2>The WGSL backend</h2>
+  <p>
+    <code>createWgslShader()</code> takes a WGSL module and draws with WebGPU.
+    It takes the same options as <code>createGlslShader()</code> but
+    <code>preserveDrawingBuffer</code>, returns the same kind of shader, and
+    keeps every rule above: uniforms are channels, values are checked at bind,
+    time is a property, the canvas is always a draw of the current properties. A
+    graphic picks one backend; tempo has no chooser. What differs:
+  </p>
+  <ul>
+    <li>
+      <strong>It needs <code>load()</code>.</strong> The adapter and the device
+      come only after an <code>await</code>, so the factory takes no device and
+      never draws: the shader's <code>failure</code> says it waits for
+      <code>load()</code>, which gets the device, compiles the module, makes the
+      pipeline and draws the first frame. A compile error rejects
+      <code>load()</code> with a <code>'build'</code> error that gives each
+      message as <code>line:column message</code>, the module's own lines.
+    </li>
+    <li>
+      <strong>It needs a secure context.</strong> <code>navigator.gpu</code> is
+      there on <code>https:</code>, <code>localhost</code> and
+      <code>file:</code> pages only, in a browser with WebGPU; without it the
+      factory throws <code>'build'</code>, and the message says when the page is
+      not a secure context. A page with no adapter fails at <code>load()</code>.
+    </li>
+    <li>
+      <strong>Its GPU errors come after the draw.</strong> A write still draws
+      at once, but WebGPU reports a validation, out-of-memory or internal error
+      a moment later. Each draw has a verdict, under the
+      <a href="#/utilities/draw-target"><code>drawVerdict</code></a> key, which
+      taktful's seek check and <code>frame()</code> await; the failure, when one
+      comes, is recorded and goes to <code>onError</code>, once per distinct
+      error. The first draw's failure goes to the <code>load()</code> calls
+      waiting on that draw instead: they reject with it, and
+      <code>onError</code> does not get it.
+    </li>
+    <li>
+      <strong>Its limits are WebGPU's defaults.</strong> The canvas and each
+      texture are at most 8192 px wide and high, a shader takes at most 16
+      textures, and <code>struct Uniforms</code> is laid out in at most 64 KiB
+      (65,536 bytes). The factory throws <code>'build'</code> for a canvas, a
+      built-in texture, a count or a struct over them; a custom texture's pixels
+      over 8192 px fail their draw.
+    </li>
+    <li>
+      <strong
+        >Readback is <code>toDataURL()</code> and <code>toBlob()</code>.</strong
+      >
+      They give the frame in a later task, also once it is shown.
+      <code>drawImage()</code> and <code>createImageBitmap()</code> of a
+      presented WebGPU canvas give transparent pixels in Chromium.
+    </li>
+    <li>
+      <strong>Loss and restore.</strong> A lost device never comes back: the
+      shader asks for a new adapter and device, configures the same canvas,
+      draws the current values and calls <code>onRestored</code>. Two losses in
+      a row end it: the shader stays lost and reports to <code>onError</code>.
+    </li>
+  </ul>
+  <div data-demo="shader-wgsl"></div>
+  <h3>Uniforms and the header</h3>
+  <p>
+    The uniforms are the fields of the module's <code>struct Uniforms</code>,
+    one <code>name: type</code> per field, a trailing comma allowed, read as
+    <code>u.name</code>. The types are <code>f32</code>, <code>i32</code>,
+    <code>u32</code> (a whole number from 0 to 2³² − 1, rounded half up),
+    <code>vec2f</code>, <code>vec3f</code> and <code>vec4f</code>, also spelled
+    <code>vec2&lt;f32&gt;</code> and so on; a vector takes numbers or, for
+    <code>vec3f</code> and <code>vec4f</code>, a colour, as in GLSL. A
+    <code>bool</code>, <code>f16</code>, an integer vector, a matrix, an array,
+    an attribute such as <code>@align</code>, and a <code>group</code> or
+    <code>binding</code> attribute anywhere are build errors: tempo makes every
+    binding. A module with no struct declares no uniforms. Textures are not in
+    the module: each name under <code>textures</code> declares one. Tempo
+    appends a header after the module and a newline, so a compile message's line
+    and column are the module's own, and its <code>enable</code> and
+    <code>diagnostic</code> directives stay first. For this module, with
+    <code>textures: { title }</code> and a 1400×300 canvas:
+  </p>
+  <pre><code>struct Uniforms {
+  glow: f32, // @control 0..1 =0.6 Glow
+  time: f32,
+}
+
+@fragment
+fn main(@location(0) uv: vec2f) -> @location(0) vec4f {
+  let px = uv * resolution;
+  let text = textureSampleLevel(title, smp, uv, 0.0);
+  let pulse = 0.5 + 0.5 * sin(u.time * 3.0 + px.x / 80.0);
+  return text * (1.0 + u.glow * pulse);
+}
+
+// What tempo appends, for textures: { title }:
+// @group(0) @binding(0) var&lt;uniform&gt; u: Uniforms;
+// @group(0) @binding(1) var smp: sampler;
+// @group(0) @binding(2) var title: texture_2d&lt;f32&gt;;
+// const resolution = vec2f(1400.0, 300.0);
+// struct tempo_Varying { @builtin(position) position: vec4f, @location(0) uv: vec2f }
+// @vertex fn tempo_vertex(@builtin(vertex_index) i: u32) -> tempo_Varying { … }</code></pre>
+  <p>
+    The shader for it, with the module as <code>fragment</code>: made, put in
+    the page, then <code>load()</code>, which draws the first frame.
+  </p>
+  <pre><code>import { createWgslShader, textTexture } from '@taktful/tempo/shader';
+
+const shader = createWgslShader({
+  width: 1400,
+  height: 300,
+  fragment, // the module above, as a string
+  uniforms: { glow: 0.6, time: 0 },
+  textures: {
+    title: {
+      texture: textTexture({
+        family: 'Inter',
+        size: 120,
+        width: 1400,
+        height: 300,
+        x: 40,
+      }),
+      source: 'Ola Nordmann',
+    },
+  },
+});
+stage.append(shader.canvas);
+// The device, the pipeline and the first draw; a compile error rejects.
+await shader.load();
+shader.set({ title: 'Kari Nordmann', glow: 0.8 });</code></pre>
+  <p>
+    The fragment is the module's one <code>@fragment</code> function, under any
+    name; it takes <code>@location(0) uv: vec2f</code> (0,0 top left),
+    <code>@builtin(position)</code> (px, top left, pixel centres at .5), both or
+    neither, and returns <code>@location(0) vec4f</code>, premultiplied. The
+    header's names are <code>u</code>, <code>smp</code>,
+    <code>resolution</code>, <code>Uniforms</code>, each texture's name, every
+    <code>tempo_</code> name, and the predeclared names it uses
+    (<code>f32</code>, <code>i32</code>, <code>u32</code>, <code>vec2f</code>,
+    <code>vec3f</code>, <code>vec4f</code>, <code>vec2</code>,
+    <code>vec3</code>, <code>vec4</code>, <code>sampler</code>,
+    <code>texture_2d</code>, <code>uniform</code>): a texture may not take one,
+    and the module may not declare one at module scope (<code
+      >alias i32 = f32;</code
+    >
+    would make a field <code>k: i32</code> a float). A function's own names may
+    shadow them.
+  </p>
+  <h3>Sampling in a branch</h3>
+  <p>
+    <code>textureSample</code> needs uniform control flow, and GLSL's
+    <code>texture()</code> does not. Use
+    <code>textureSampleLevel(tex, smp, uv, 0.0)</code>, which samples the same,
+    since the textures have no mipmaps.
+    <code>diagnostic(off, derivative_uniformity);</code> compiles but leaves the
+    result undefined.
+  </p>
+  <h3>The spellings</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>GLSL</th>
+        <th>WGSL</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>uniform float glow;</code></td>
+        <td><code>glow: f32</code> in <code>struct Uniforms</code></td>
+      </tr>
+      <tr>
+        <td><code>glow</code></td>
+        <td><code>u.glow</code></td>
+      </tr>
+      <tr>
+        <td><code>texture(tex, uv)</code></td>
+        <td><code>textureSampleLevel(tex, smp, uv, 0.0)</code></td>
+      </tr>
+      <tr>
+        <td><code>fragColor = …;</code></td>
+        <td><code>return …;</code></td>
+      </tr>
+      <tr>
+        <td><code>gl_FragCoord</code></td>
+        <td><code>@builtin(position)</code></td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    <code>@builtin(position)</code> has y downward, 0 at the top like
+    <code>uv</code>, while <code>gl_FragCoord</code> has y upward: GLSL's
+    <code>gl_FragCoord.y</code> is <code>resolution.y - position.y</code>.
+  </p>
+  <h3>Rasterising ahead, and the cost on air</h3>
+  <p>
+    <code>load(sources)</code> rasterises each source ahead and keeps the pixels
+    of a built-in texture and of an <code>ImageData</code>, so the frame that
+    first draws a source only uploads it. A custom texture whose
+    <code>rasterize()</code> returns a canvas is not kept in WGSL: the frame
+    that first draws its source calls <code>rasterize()</code> and uploads the
+    canvas, on air if that frame is. A source first drawn off air (in
+    <code>prepare</code>, or a frame before the graphic shows) reuses its upload
+    when it goes live, unless its slot drew another source in between. A custom
+    texture whose pixels must be ready before air returns an
+    <code>ImageData</code> (its canvas's <code>getImageData()</code>), which is
+    kept. A canvas it returns must have a 2D context: a WebGL, WebGPU or
+    <code>bitmaprenderer</code> canvas is refused, since its drawing buffer is
+    blank in a later task; draw it into a 2D canvas inside
+    <code>rasterize()</code>.
+  </p>
+</section>
+
+<section id="parse-wgsl-uniforms">
+  <h2>parseWgslUniforms()</h2>
+  <p>
+    <code>parseWgslUniforms(source)</code> reads the fields of a WGSL module's
+    <code>struct Uniforms</code> and their <code>// @control</code> annotations,
+    one field to a line, the comment after the field's comma or, on the last
+    field, after its type (<code>glow: f32, // @control 0..1 =0.6 Glow</code>).
+    It returns what <code>parseGlslUniforms()</code> returns, with
+    <code>type</code> as written (<code>'vec4&lt;f32&gt;'</code> stays so), so
+    one graphic's control code serves both. Textures are not in the module, so
+    it gives none. It runs in Node.
+  </p>
+</section>
+
+<section id="exactness">
+  <h2>Pixel reproducibility</h2>
+  <p>
+    Live equals export pixel for pixel when both run on the same machine,
+    browser build and flags, GPU and driver (or the same software renderer), and
+    while the context holds. On another GPU a shader can give visibly different
+    results, not only differences in the low bits:
+  </p>
+  <ul>
+    <li>
+      Hash noise such as <code>fract(sin(x) * 43758.5453)</code> multiplies the
+      GPU's error in <code>sin</code>, so the "random" value differs outright
+      between GPUs.
+    </li>
+    <li>
+      <code>step</code>, <code>floor</code>, <code>mod</code> and comparisons on
+      computed values flip where the value lies near the edge.
+    </li>
+  </ul>
+  <p>
+    For noise, use integer hashes. GLSL ES 3.00 has 32-bit
+    <code>highp</code> integers, and <code>uint</code> arithmetic wraps exactly:
+  </p>
+  <pre><code>uint hash(uint x) {
+  x ^= x >> 16; x *= 0x7feb352du;
+  x ^= x >> 15; x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+// 24 bits, exactly representable, divided by a power of two: exact.
+float rand(uvec2 p) { return float(hash(p.x ^ hash(p.y)) >> 8) / 16777216.0; }</code></pre>
+</section>
+
+<section id="cost">
+  <h2>Cost</h2>
+  <p>
+    A draw costs the canvas's pixels times the work per pixel, at every write
+    that changes the shader, and a new source costs a rasterisation and an
+    upload. Without a GPU, a lower third took 56 ms a frame on a 1920×1080
+    canvas and 11 ms on its own 1400×300 box (a frame at 50 fps is 20 ms).
+    Rasterising a text is CPU work, about 25 ms at 1400×300, which
+    <code>load()</code> can do ahead. So keep the canvas to the area the effect
+    draws, and put work that depends only on a source into its rasterisation:
+    <code>textMaskTexture</code> makes the outline and glow once per text
+    instead of sampling the text dozens of times per pixel.
+  </p>
+</section>

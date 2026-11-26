@@ -1,0 +1,666 @@
+import {
+  cssAccepts,
+  declOnElement,
+  type Channel,
+  type Decl,
+} from './channels.ts';
+import { drawsItself, type DrawTarget } from './keys.ts';
+import { BASELINE, type Sampled } from './model.ts';
+import {
+  clampNegative,
+  fallbackOf,
+  fmt,
+  formatInCalc,
+  formatValue,
+  isBeyond,
+  numberOf,
+  withoutFallback,
+  type Value,
+} from './values.ts';
+
+/**
+ * The writer (§5.5 rule 4): writes a sample to the targets, once per frame or
+ * seek, only the declarations whose values changed since its last write.
+ * Declarations it wrote that the sample does not cover go back to their
+ * baseline.
+ */
+
+/** A value the writer writes: a discrete property's boolean stays one (§5.3.1). */
+export type Scalar = string | number | boolean;
+
+export type Writable = Scalar | typeof BASELINE;
+
+interface Written {
+  readonly decl: Decl;
+  readonly value: Scalar;
+}
+
+export interface Violation {
+  readonly target: object;
+  readonly channel: string;
+  readonly expected: unknown;
+  readonly actual: unknown;
+  /** Why it is reported, when the channel alone does not say. */
+  readonly message?: string;
+}
+
+export interface WriterSnapshot {
+  readonly record: Map<object, Map<string, Written>>;
+  readonly styleAbsent: Map<Element, boolean>;
+  /**
+   * The baselines shown before the snapshot, for the declarations whose
+   * baseline changed since: what `putBack` shows again.
+   */
+  readonly baseUndo: Map<object, Map<string, Decl | undefined>>;
+}
+
+/** A style value with its priority, so a change of either one shows. */
+function withPriority(value: string, priority: string): string | null {
+  if (!value) return null;
+  return priority ? `${value} !${priority}` : value;
+}
+
+export function readDecl(decl: Decl): Scalar | null | undefined {
+  const t = decl.target;
+  switch (decl.restore.kind) {
+    case 'style': {
+      const style = (t as HTMLElement).style;
+      if (!style) return null;
+      return withPriority(
+        style.getPropertyValue(decl.prop),
+        style.getPropertyPriority(decl.prop)
+      );
+    }
+    case 'attr':
+      return (t as Element).getAttribute(decl.prop);
+    case 'text':
+      return (t as Element).textContent;
+    case 'prop':
+      return (t as Record<string, Scalar | undefined>)[decl.prop];
+  }
+}
+
+const scratches = new WeakMap<Document, CSSStyleDeclaration>();
+
+/**
+ * What reading a declaration shows after the writer wrote `value`: the page
+ * normalises style values, so it is read back from a scratch declaration,
+ * when `check()` needs it rather than after every write.
+ */
+function shownAfterWrite(decl: Decl, value: Scalar): Scalar | null {
+  if (decl.restore.kind !== 'style') {
+    return decl.restore.kind === 'prop' ? value : String(value);
+  }
+  const doc = (decl.target as Element).ownerDocument;
+  let s = scratches.get(doc);
+  if (!s) scratches.set(doc, (s = doc.createElement('div').style));
+  s.cssText = '';
+  s.setProperty(decl.prop, String(value), decl.restore.priority);
+  return withPriority(
+    s.getPropertyValue(decl.prop),
+    s.getPropertyPriority(decl.prop)
+  );
+}
+
+function restoreValueOf(decl: Decl): Scalar | null | undefined {
+  const r = decl.restore;
+  switch (r.kind) {
+    case 'style':
+      return r.value === null ? null : withPriority(r.value, r.priority);
+    case 'attr':
+      return r.value;
+    case 'text':
+      return r.value;
+    case 'prop':
+      // What reading shows after the restore: an inherited value included.
+      return r.value as Scalar | undefined;
+  }
+}
+
+/** What reading a declaration shows once `value` is written to it. */
+export function shownValue(
+  decl: Decl,
+  value: Writable
+): Scalar | null | undefined {
+  return value === BASELINE
+    ? restoreValueOf(decl)
+    : shownAfterWrite(decl, value);
+}
+
+export class Writer {
+  /** What the writer has written and still counts as written. */
+  #record = new Map<object, Map<string, Written>>();
+  /**
+   * For a declaration not written: whose baseline the page shows, the
+   * declaration of the period that put it back or read it at a bind. A
+   * baseline from another period is put back even though nothing is
+   * counted as written (§5.5 rule 4).
+   */
+  #base = new WeakMap<object, Map<string, Decl>>();
+  /**
+   * While a snapshot can be put back: the baselines shown at the snapshot,
+   * for those changed since.
+   */
+  #baseUndo: Map<object, Map<string, Decl | undefined>> | null = null;
+  #styleAbsent = new Map<Element, boolean>();
+  #invalid = new Set<object>();
+  /**
+   * Targets that draw themselves whose properties a write assigned or put
+   * back since `takeChanged()` last ran, in the order first changed (§5.7).
+   */
+  #changed = new Set<DrawTarget>();
+  /**
+   * Changes when the record stops matching the last write (a restore, a
+   * put-back, an invalidation), so the same sample must be written again.
+   */
+  generation = 0;
+
+  /** The next write of the same sample writes again. */
+  touch(): void {
+    this.generation++;
+  }
+
+  #apply(decl: Decl, value: Scalar): void {
+    const t = decl.target;
+    switch (decl.restore.kind) {
+      case 'style': {
+        const el = t as HTMLElement;
+        if (!this.#styleAbsent.has(el))
+          this.#styleAbsent.set(el, !el.hasAttribute('style'));
+        el.style.setProperty(decl.prop, String(value), decl.restore.priority);
+        break;
+      }
+      case 'attr':
+        (t as Element).setAttribute(decl.prop, String(value));
+        break;
+      case 'text':
+        (t as Element).textContent = String(value);
+        break;
+      case 'prop':
+        (t as Record<string, unknown>)[decl.prop] = value;
+        if (drawsItself(t)) this.#changed.add(t);
+        break;
+    }
+  }
+
+  /**
+   * The targets that draw themselves changed since the last call, in the
+   * order first changed, and forgets them: the caller draws them (§5.7).
+   */
+  takeChanged(): DrawTarget[] {
+    if (this.#changed.size === 0) return [];
+    const changed = [...this.#changed];
+    this.#changed.clear();
+    return changed;
+  }
+
+  #shownBase(decl: Decl): Decl | undefined {
+    return this.#base.get(decl.target)?.get(decl.key);
+  }
+
+  #setBase(decl: Decl): void {
+    const t = decl.target;
+    let m = this.#base.get(t);
+    if (!m) this.#base.set(t, (m = new Map()));
+    const old = m.get(decl.key);
+    if (old === decl) return;
+    const undo = this.#baseUndo;
+    if (undo) {
+      let u = undo.get(t);
+      if (!u) undo.set(t, (u = new Map()));
+      if (!u.has(decl.key)) u.set(decl.key, old);
+    }
+    m.set(decl.key, decl);
+  }
+
+  /** A bind read this declaration's baseline from the page (§5.5 rule 1). */
+  noteBaseline(decl: Decl): void {
+    if (!this.#record.get(decl.target)?.has(decl.key)) this.#setBase(decl);
+  }
+
+  #restore(decl: Decl): void {
+    this.#setBase(decl);
+    this.#putBase(decl);
+  }
+
+  #putBase(decl: Decl): void {
+    const t = decl.target;
+    const r = decl.restore;
+    switch (r.kind) {
+      case 'style': {
+        const el = t as HTMLElement;
+        if (r.value === null) el.style.removeProperty(decl.prop);
+        else el.style.setProperty(decl.prop, r.value, r.priority);
+        if (el.style.length === 0) {
+          // The style attribute is present again exactly when it was before.
+          const absent = this.#styleAbsent.get(el);
+          if (absent && el.hasAttribute('style')) el.removeAttribute('style');
+          if (absent === false && !el.hasAttribute('style'))
+            el.setAttribute('style', '');
+        }
+        break;
+      }
+      case 'attr':
+        if (r.value === null) (t as Element).removeAttribute(decl.prop);
+        else (t as Element).setAttribute(decl.prop, r.value);
+        break;
+      case 'text':
+        (t as Element).textContent = r.value;
+        break;
+      case 'prop':
+        if (r.has) (t as Record<string, unknown>)[decl.prop] = r.value;
+        else delete (t as Record<string, unknown>)[decl.prop];
+        if (drawsItself(t)) this.#changed.add(t);
+        break;
+    }
+  }
+
+  #forget(target: object, key: string): void {
+    const m = this.#record.get(target);
+    if (!m) return;
+    m.delete(key);
+    if (m.size === 0) {
+      this.#record.delete(target);
+      this.#styleAbsent.delete(target as Element);
+    }
+  }
+
+  /**
+   * Writes the desired declaration values. With `only`, the sample covers
+   * those targets and the others are unchanged.
+   */
+  write(
+    desired: Map<object, Map<string, { decl: Decl; value: Writable }>>,
+    only?: ReadonlySet<object>
+  ): void {
+    // Declarations written before that the sample does not cover.
+    for (const [target, m] of [...this.#record]) {
+      if (only && !only.has(target)) continue;
+      const want = desired.get(target);
+      for (const [key, w] of [...m]) {
+        if (!want?.has(key)) {
+          this.#restore(w.decl);
+          this.#forget(target, key);
+        }
+      }
+    }
+    for (const [target, m] of desired) {
+      const invalid = this.#invalid.has(target);
+      for (const [key, { decl, value }] of m) {
+        const written = this.#record.get(target)?.get(key);
+        if (value === BASELINE) {
+          // The sampled period's baseline, which may not be the one the
+          // page shows: recorded when the value was written, or put back
+          // by a write in another period.
+          if (written) {
+            this.#restore(decl);
+            this.#forget(target, key);
+          } else if (invalid || this.#shownBase(decl) !== decl) {
+            this.#restore(decl);
+          }
+          continue;
+        }
+        // The same value from another period's binding is written again:
+        // its priority, and the baseline it restores to, may differ.
+        if (
+          written &&
+          written.value === value &&
+          written.decl === decl &&
+          !invalid
+        )
+          continue;
+        this.#apply(decl, value);
+        let rec = this.#record.get(target);
+        if (!rec) this.#record.set(target, (rec = new Map()));
+        rec.set(key, { decl, value });
+      }
+    }
+    this.#invalid.clear();
+  }
+
+  /**
+   * A write found the target no longer connected (§5.5 rule 4): what the
+   * writer had written on it goes back to its baseline once and is no
+   * longer counted as written, so a target that comes back later shows its
+   * baseline until a write reaches it.
+   */
+  detach(target: object, sampled: ReadonlyMap<string, Decl>): void {
+    const rec = this.#record.get(target);
+    if (!rec) return;
+    for (const [key, w] of [...rec]) {
+      this.#restore(sampled.get(key) ?? w.decl);
+      this.#forget(target, key);
+    }
+  }
+
+  /** Puts back every written declaration's baseline and forgets them (§5.7 `restore`). */
+  restoreAll(): void {
+    // Connected or not: a target that comes back shows its baseline.
+    for (const [, m] of this.#record) {
+      for (const [, w] of m) this.#restore(w.decl);
+    }
+    this.#record.clear();
+    this.#styleAbsent.clear();
+    this.#invalid.clear();
+    this.generation++;
+  }
+
+  /** The next write rewrites every channel of the target (§5.5 rule 3). */
+  invalidate(target: object): void {
+    this.#invalid.add(target);
+    this.generation++;
+  }
+
+  snapshot(): WriterSnapshot {
+    this.#baseUndo = new Map();
+    return {
+      record: new Map([...this.#record].map(([t, m]) => [t, new Map(m)])),
+      styleAbsent: new Map(this.#styleAbsent),
+      baseUndo: this.#baseUndo,
+    };
+  }
+
+  /** Nothing more is put back: baseline changes are no longer logged. */
+  dropSnapshot(): void {
+    this.#baseUndo = null;
+  }
+
+  /**
+   * Puts the targets and the record back as they were at the snapshot.
+   * A declaration on an element no longer connected is skipped: its page
+   * is not touched and its record and baseline stay as they are now, so
+   * what a write since then put back and forgot stays forgotten. The
+   * target's other declarations, a plain object's that a build gave it
+   * (§4.3), are put back. Returns the targets with a declaration skipped.
+   */
+  putBack(snap: WriterSnapshot): Set<object> {
+    // Each target's skipped declarations, by key.
+    const skipped = new Map<object, Set<string>>();
+    // Whether a declaration's element is out of the page: decided by the
+    // declaration (declOnElement), whose bind kept its build's answer.
+    const gone = (t: object, key: string, decl: Decl) => {
+      if (!declOnElement(decl) || (t as Element).isConnected) return false;
+      let keys = skipped.get(t);
+      if (!keys) skipped.set(t, (keys = new Set()));
+      keys.add(key);
+      return true;
+    };
+    // The baseline each declaration showed at the snapshot, when it changed.
+    const undo = snap.baseUndo;
+    const baseThen = (t: object, key: string): Decl | undefined =>
+      undo.get(t)?.has(key)
+        ? undo.get(t)!.get(key)
+        : this.#base.get(t)?.get(key);
+    for (const [target, m] of this.#record) {
+      const old = snap.record.get(target);
+      for (const [key, w] of m) {
+        const o = old?.get(key);
+        if (o && o.value === w.value && o.decl === w.decl) continue;
+        if (gone(target, key, w.decl)) continue;
+        if (o) this.#apply(o.decl, o.value);
+        else this.#putBase(baseThen(target, key) ?? w.decl);
+      }
+    }
+    for (const [target, m] of snap.record) {
+      const now = this.#record.get(target);
+      for (const [key, o] of m) {
+        if (now?.has(key)) continue;
+        if (gone(target, key, o.decl)) continue;
+        this.#apply(o.decl, o.value);
+      }
+    }
+    // Baselines put back since the snapshot over a baseline it showed.
+    for (const [target, u] of undo) {
+      for (const [key, then] of u) {
+        if (snap.record.get(target)?.has(key)) continue;
+        if (this.#record.get(target)?.has(key)) continue;
+        if (!then || then === this.#base.get(target)?.get(key)) continue;
+        if (gone(target, key, then)) continue;
+        this.#putBase(then);
+      }
+    }
+    // The record and the baselines shown, as at the snapshot, except for
+    // the skipped declarations, which keep what they have now.
+    const record = new Map([...snap.record].map(([t, m]) => [t, new Map(m)]));
+    for (const [t, keys] of skipped) {
+      const now = this.#record.get(t);
+      let m = record.get(t);
+      for (const key of keys) {
+        const w = now?.get(key);
+        if (w) {
+          if (!m) record.set(t, (m = new Map()));
+          m.set(key, w);
+        } else m?.delete(key);
+      }
+      if (m?.size === 0) record.delete(t);
+    }
+    for (const [target, u] of undo) {
+      const keys = skipped.get(target);
+      const m = this.#base.get(target);
+      for (const [key, then] of u) {
+        if (keys?.has(key)) continue;
+        if (then) m?.set(key, then);
+        else m?.delete(key);
+      }
+    }
+    const styleAbsent = new Map(snap.styleAbsent);
+    // Only an element's declaration is skipped (gone); its style
+    // attribute is as now.
+    for (const t of skipped.keys() as Iterable<Element>) {
+      const now = this.#styleAbsent.get(t);
+      if (now === undefined) styleAbsent.delete(t);
+      else styleAbsent.set(t, now);
+    }
+    this.#record = record;
+    this.#styleAbsent = styleAbsent;
+    // The state is the snapshot's again: changes from here on are logged
+    // against it.
+    snap.baseUndo.clear();
+    this.#baseUndo = snap.baseUndo;
+    this.generation++;
+    return new Set(skipped.keys());
+  }
+
+  /**
+   * Owned declarations whose value is not what the writer last wrote, or,
+   * for owned declarations it has not written, not their baseline.
+   */
+  check(owned: Iterable<Decl>): Violation[] {
+    const out: Violation[] = [];
+    const seen = new Set<Decl>();
+    for (const [target, m] of this.#record) {
+      for (const [key, w] of m) {
+        if (declOnElement(w.decl) && !(target as Element).isConnected) {
+          continue;
+        }
+        seen.add(w.decl);
+        const actual = readDecl(w.decl);
+        const expected = shownAfterWrite(w.decl, w.value);
+        if (actual !== expected) {
+          out.push({ target, channel: key, expected, actual });
+        }
+      }
+    }
+    for (const decl of owned) {
+      if (seen.has(decl)) continue;
+      const t = decl.target;
+      if (declOnElement(decl) && !(t as Element).isConnected) continue;
+      if (this.#record.get(t)?.has(decl.key)) continue;
+      const expected = restoreValueOf(decl);
+      const actual = readDecl(decl);
+      if ((actual ?? null) !== (expected ?? null)) {
+        out.push({ target: t, channel: decl.key, expected, actual });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * What reading a declaration should show: the value the writer counts as
+   * written, or else the baseline the page shows.
+   */
+  expected(decl: Decl): Scalar | null | undefined {
+    const w = this.#record.get(decl.target)?.get(decl.key);
+    if (w) return shownAfterWrite(w.decl, w.value);
+    return restoreValueOf(this.#shownBase(decl) ?? decl);
+  }
+
+  /** Current values of declarations, for detecting what a render changed. */
+  read(decls: Iterable<Decl>): Map<Decl, Scalar | null | undefined> {
+    const m = new Map<Decl, Scalar | null | undefined>();
+    for (const d of decls) {
+      if (declOnElement(d) && !(d.target as Element).isConnected) continue;
+      m.set(d, readDecl(d));
+    }
+    return m;
+  }
+}
+
+function fv(v: Value): string {
+  return formatValue(v);
+}
+
+/**
+ * How a CSS property is written (§5.3.4), or null when the page accepts no
+ * form of it. Values between accepted ends are accepted, so only those
+ * marked beyond are checked. One the page refuses (a negative width from a
+ * back ease) goes down a chain, each step only if the page refuses the one
+ * before, so every frame shows the same whatever was written before it:
+ *
+ * 1. the value as is;
+ * 2. inside `calc()`, which the page clamps to the property's range;
+ * 3. with negative numbers made 0 (`fr` refuses them even in `calc()`), as
+ *    is and in `calc()`, and an integer moved to the nearest one accepted
+ *    (`grid-row-start` refuses 0);
+ * 4. the nearer end of its track at that progress, down its own chain.
+ *
+ * Bind checks the values between the ends with the same rule (§5.3.3).
+ */
+export function cssValue(prop: string, v: Value): string | null {
+  const s = formatValue(v);
+  if (!isBeyond(v) || cssAccepts(prop, s)) return s;
+  const wrapped = formatInCalc(v);
+  if (wrapped !== null && cssAccepts(prop, wrapped)) return wrapped;
+  const c = clampNegative(v);
+  if (c !== v) {
+    const plain = formatValue(c);
+    if (cssAccepts(prop, plain)) return plain;
+    const w = formatInCalc(c);
+    if (w !== null && cssAccepts(prop, w)) return w;
+  }
+  if (c.type === 'number' && !c.format && Number.isInteger(c.n)) {
+    for (let k = 1; k <= 3; k++) {
+      for (const n of [c.n + k, c.n - k]) {
+        if (cssAccepts(prop, fmt(n))) return fmt(n);
+      }
+    }
+  }
+  const fallback = fallbackOf(v);
+  return fallback ? cssValue(prop, fallback) : null;
+}
+
+/**
+ * A capture as it is stored (§5.4.3): written as `v` is, with one level of
+ * fallback at most. A value's fallback is its track's nearer end, which can
+ * be a capture with its own, so a chain of interrupts would nest one level
+ * per capture. Off CSS nothing reads the fallback; on CSS it is dropped
+ * when the page accepts a form of the value itself, and else is the first
+ * value down the chain the page accepts a form of.
+ */
+export function flattenFallback(chan: Channel, v: Value): Value {
+  if (!fallbackOf(v)) return v;
+  const own = withoutFallback(v);
+  if (chan.kind !== 'css' || cssValue(chan.name, own) !== null) return own;
+  for (let f = fallbackOf(v); f; f = fallbackOf(f)) {
+    const plain = withoutFallback(f);
+    if (cssValue(chan.name, plain) !== null)
+      return { ...own, fallback: plain } as Value;
+  }
+  return own;
+}
+
+/**
+ * What the writer writes on a plain object's channel (§5.3.1), and so what
+ * its value check sees: a discrete property's value exactly as given; a
+ * number as a number over a number baseline; anything else formatted, so a
+ * number over a string baseline is a string.
+ */
+export function objectWritten(chan: Channel, v: Value): Scalar {
+  if (chan.discrete && v.type === 'discrete') return v.v;
+  const r = chan.decl.restore;
+  const wasNumber = r.kind === 'prop' && typeof r.value === 'number';
+  return wasNumber && v.type === 'number' ? v.n : fv(v);
+}
+
+/** Turns a sample into declaration values, composing transforms (§5.3.2). */
+export function toDesired(
+  sample: Map<Channel, Sampled>
+): Map<object, Map<string, { decl: Decl; value: Writable }>> {
+  const out = new Map<object, Map<string, { decl: Decl; value: Writable }>>();
+  const put = (decl: Decl, value: Writable) => {
+    let m = out.get(decl.target);
+    if (!m) out.set(decl.target, (m = new Map()));
+    m.set(decl.key, { decl, value });
+  };
+  const transforms = new Map<
+    Decl,
+    Map<string, { chan: Channel; v: Sampled }>
+  >();
+  for (const [chan, v] of sample) {
+    if (chan.kind === 'transform') {
+      let g = transforms.get(chan.decl);
+      if (!g) transforms.set(chan.decl, (g = new Map()));
+      g.set(chan.name, { chan, v });
+      continue;
+    }
+    if (v === BASELINE) {
+      put(chan.decl, BASELINE);
+    } else if (chan.kind === 'object') {
+      put(chan.decl, objectWritten(chan, v));
+    } else if (chan.kind === 'css') {
+      // A value with no accepted form shows the baseline rather than the
+      // frame before it.
+      put(chan.decl, cssValue(chan.name, v) ?? BASELINE);
+    } else {
+      put(chan.decl, fv(v));
+    }
+  }
+  for (const [decl, group] of transforms) {
+    if ([...group.values()].every(({ v }) => v === BASELINE)) {
+      put(decl, BASELINE);
+      continue;
+    }
+    const comp = (name: string): Value => {
+      const g = group.get(name);
+      if (g && g.v !== BASELINE) return g.v;
+      if (g && g.chan.base) return g.chan.base;
+      return decl.defaults![name]!;
+    };
+    let s: string;
+    switch (decl.key) {
+      case 'translate': {
+        const z = comp('z');
+        s = `${fv(comp('x'))} ${fv(comp('y'))}`;
+        if (numberOf(z) !== 0) s += ` ${fv(z)}`;
+        break;
+      }
+      case 'rotate':
+        s = fv(comp('rotate'));
+        break;
+      case 'scale': {
+        s = `${fv(comp('scaleX'))} ${fv(comp('scaleY'))}`;
+        const sz = decl.defaults!.scaleZ;
+        if (sz && numberOf(sz) !== 1) s += ` ${fv(sz)}`;
+        break;
+      }
+      default: {
+        const fns = ['rotateX', 'rotateY', 'skewX', 'skewY']
+          .filter((n) => group.has(n))
+          .map((n) => `${n}(${fv(comp(n))})`);
+        s = [decl.prefix, ...fns].filter(Boolean).join(' ');
+      }
+    }
+    put(decl, s);
+  }
+  return out;
+}

@@ -1,0 +1,23 @@
+.logo {
+  position: absolute;
+  width: var(--size, 140px);
+  height: var(--size, 140px);
+  object-fit: contain;
+
+  &.top-left {
+    top: var(--safe-top);
+    left: var(--safe-side);
+  }
+  &.top-right {
+    top: var(--safe-top);
+    right: var(--safe-side);
+  }
+  &.bottom-left {
+    bottom: var(--safe-bottom);
+    left: var(--safe-side);
+  }
+  &.bottom-right {
+    right: var(--safe-side);
+    bottom: var(--safe-bottom);
+  }
+}

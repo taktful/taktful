@@ -1,0 +1,1260 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import type { Page, TestType } from '@playwright/test';
+import type { GraphicsManifest } from 'ograf';
+import { outputName } from './output-name.ts';
+import type { RenderType, Resolution, ShadowMode } from './renderer.ts';
+
+export { chunkName } from './chunk-name.ts';
+export {
+  playwrightConfig,
+  type TaktfulPlaywrightConfig,
+  type PlaywrightConfigOptions,
+} from './playwright-config.ts';
+
+/**
+ * Playwright helpers for built graphics, served by `vite preview` with the
+ * taktful plugin. The page at `/` is a blank 1920x1080 renderer; graphics
+ * are imported from the output folder with `?componentId=N`, as DevTool does,
+ * and mounted by the same code as the harness (renderer.ts).
+ *
+ *   const g = await mount(page, 'lower-third', { data: { name: 'Sam' } });
+ *   await g.play({ skipAnimation: true });
+ *   expect(await g.text('.name')).toBe('Sam');
+ */
+
+export interface MountOptions {
+  /** The output folder of `vite build`. Default `dist`. */
+  outDir?: string;
+  data?: unknown;
+  shadowMode?: ShadowMode;
+  renderType?: RenderType;
+  resolution?: Resolution;
+  /** Mount next to the graphics already on the page instead of a new page. */
+  append?: boolean;
+  /**
+   * `'manual'`: the graphic gets a clock the test moves with `advance()`
+   * (renderer.ts manualClock(), as `renderCharacteristics.v_clock`), for
+   * graphics that run on one, such as tempo's.
+   */
+  clock?: 'manual';
+  /**
+   * Tempo graphics, test only: `checkpoints` as
+   * `renderCharacteristics.v_tempoCheckpoints` (`'watch'` watches the
+   * stage around every hook call; `'check'` also builds every export frame
+   * from the load and checks the candidates), and `probe: true` for a
+   * `v_tempoProbe` that keeps the candidate count and the drops, read with
+   * `tempoProbe()`. See packages/tempo-adapter/TEMPO.md.
+   */
+  tempo?: { checkpoints?: 'check' | 'watch'; probe?: boolean };
+}
+
+/** What a tempo graphic handed its probe: see MountOptions' `tempo`. */
+export interface TempoProbeRecord {
+  /** Candidates after the load in the plan last made; undefined before one. */
+  candidates?: number;
+  /** Each drop: the time sought, the error's message, and whether the build from the load threw too. */
+  drops: { at: number; error: string; loadThrew: boolean }[];
+}
+
+/** A graphic mounted in the page, and the OGraf calls to make on it. */
+export interface MountedGraphic {
+  readonly id: string;
+  /** What `load()` resolved to. */
+  readonly loadResult: unknown;
+  /** Calls to `customElements.define` while the module was imported. */
+  readonly selfDefined: string[];
+  play(params?: object): Promise<unknown>;
+  stop(params?: object): Promise<unknown>;
+  update(data: unknown, params?: object): Promise<unknown>;
+  custom(id: string, payload?: unknown, params?: object): Promise<unknown>;
+  schedule(entries: unknown[]): Promise<unknown>;
+  goToTime(timestamp: number): Promise<unknown>;
+  dispose(): Promise<unknown>;
+  /** Any method by name. */
+  call(method: string, params?: unknown): Promise<unknown>;
+  /**
+   * A call's result with the keys of the object as the page saw it:
+   * Playwright drops keys whose value is undefined.
+   */
+  keys(
+    method: string,
+    params?: unknown
+  ): Promise<{ result: unknown; keys: string[] }>;
+  /**
+   * A call's result, how long it took in ms, and the longest gap between
+   * animation frames while it ran (a stall shows as a gap). Starts from a
+   * fresh frame, so every frame callback (GSAP's tick) has run.
+   */
+  timed(
+    method: string,
+    params?: unknown
+  ): Promise<{ ms: number; result: unknown; frameGap: number }>;
+  /** Several calls without waiting between them; resolves with every result. */
+  together(calls: [method: string, params?: unknown][]): Promise<unknown[]>;
+  /**
+   * What the graphic shows: every attribute (sorted by name), inline styles
+   * (sorted, see frameOf()), the computed values of what animations not
+   * running animate (Web Animations write no attribute; pseudo-elements
+   * included), text and canvas pixels of every element in its shadow root.
+   * Screenshots are not exact enough to compare frames: Chromium rasters a
+   * layer differently the first time it is composited.
+   */
+  frame(): Promise<string>;
+  /**
+   * Start a call without waiting for it, for a graphic on a manual clock,
+   * whose animations end only as the clock moves; `settled()` gives what
+   * each call started this way resolved to, in order.
+   */
+  begin(method: string, params?: unknown): Promise<void>;
+  settled(): Promise<unknown[]>;
+  /**
+   * The calls started with `begin()` that have not resolved after `waitMs`
+   * real ms (default 500), by their index in the order they were started.
+   * On a manual clock a call still animating resolves only when the clock
+   * moves, so `settled()` would wait for ever.
+   */
+  pending(waitMs?: number): Promise<number[]>;
+  /**
+   * Move a manual clock (`clock: 'manual'`) to `to` ms, and return the
+   * frames painted on the way: each frame's time and what the graphic
+   * showed (as `frame()` gives it), read as it was painted.
+   */
+  advance(to: number): Promise<[time: number, frame: string][]>;
+  /** Run `fn` on the element matching `selector` in the shadow root. */
+  eval<T>(selector: string, fn: (el: HTMLElement) => T): Promise<T>;
+  /** Run `fn` on the graphic's element itself. */
+  host<T>(fn: (el: HTMLElement) => T): Promise<T>;
+  opacity(selector: string): Promise<number>;
+  text(selector: string): Promise<string | undefined>;
+  /** What the graphic handed `v_tempoProbe`, when mounted with `tempo.probe`. */
+  tempoProbe(): Promise<TempoProbeRecord | undefined>;
+}
+
+interface TestWindow {
+  __tempoProbes?: Record<number, TempoProbeRecord>;
+  __graphics?: Record<string, (params: unknown) => Promise<unknown>>[];
+  __clocks?: Record<number, import('./renderer.ts').ManualClock>;
+  __begun?: Record<number, Promise<unknown>[]>;
+}
+
+/**
+ * What a graphic shows: see MountedGraphic.frame(). Runs in the page, as
+ * its source (so it holds every helper it uses); exported for its tests.
+ *
+ * Tempo's read (§7, "Export"): a canvas whose `drawFailure` gives an error
+ * throws first, before any pixels; then the keyed canvases' verdicts
+ * (`drawVerdict`, §5.3.1) are taken, every canvas's pixels read and the
+ * verdicts taken again, in one turn. A verdict that changed means a hook
+ * drew during the read: it reads again, at most three times in all. With
+ * no keyed canvas the frame comes back at once, as a string, and no
+ * verdict is taken; otherwise a promise of it, which throws for the first
+ * verdict, in the order of the canvases, that is a failure.
+ */
+export function frameOf(graphic: HTMLElement): string | Promise<string> {
+  const root = graphic.shadowRoot;
+  if (!root) return '';
+  /**
+   * What animations show that write no attribute (Web Animations), per
+   * element and pseudo-element: the computed value of each property they
+   * animate. Not running ones, which move with the clock (CSS animations,
+   * a whileOnAir loop): a frame is what the time alone decides. Collected
+   * for each read, so a read again after a hook drew describes that read.
+   */
+  const animationsOf = () => {
+    const animated = new Map<Element, Map<string, Set<string>>>();
+    for (const animation of root.getAnimations()) {
+      const effect = animation.effect;
+      if (
+        animation.playState === 'running' ||
+        !(effect instanceof KeyframeEffect) ||
+        !effect.target
+      ) {
+        continue;
+      }
+      const pseudos = animated.get(effect.target) ?? new Map();
+      animated.set(effect.target, pseudos);
+      const names = pseudos.get(effect.pseudoElement ?? '') ?? new Set();
+      pseudos.set(effect.pseudoElement ?? '', names);
+      for (const keyframe of effect.getKeyframes()) {
+        for (const name of Object.keys(keyframe)) {
+          if (
+            !['offset', 'computedOffset', 'easing', 'composite'].includes(name)
+          ) {
+            names.add(name);
+          }
+        }
+      }
+    }
+    return animated;
+  };
+  const css = (name: string) =>
+    name.startsWith('--')
+      ? name
+      : name === 'cssFloat'
+        ? 'float'
+        : name === 'cssOffset'
+          ? 'offset'
+          : name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+  const shown = (
+    animated: Map<Element, Map<string, Set<string>>>,
+    el: Element
+  ) =>
+    [...(animated.get(el) ?? new Map<string, Set<string>>())]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([pseudo, names]) => {
+        const style = getComputedStyle(el, pseudo || null);
+        return `${pseudo}{${[...names]
+          .map(css)
+          .sort()
+          .map((name) => `${name}:${style.getPropertyValue(name)}`)
+          .join(';')}}`;
+      })
+      .join('');
+  /**
+   * The inline declarations, sorted: their order follows the history of
+   * writes (a declaration removed and written again goes last), which a
+   * library that writes only what changed (tempo) does not repeat, and it
+   * changes nothing on screen. Whether the attribute is there at all is
+   * kept.
+   */
+  const inline = (el: Element) => {
+    const style = (el as Partial<ElementCSSInlineStyle>).style;
+    if (!el.hasAttribute('style')) return '';
+    if (!style) return el.getAttribute('style') ?? '';
+    return `{${[...style]
+      .map(
+        (name) =>
+          `${name}: ${style.getPropertyValue(name)}${
+            style.getPropertyPriority(name) ? ' !important' : ''
+          }`
+      )
+      .sort()
+      .join('; ')}}`;
+  };
+  /** Every attribute but `style`, sorted by name (an image's URL, `attr:`). */
+  const attributes = (el: Element) =>
+    [...el.attributes]
+      .filter((a) => a.name !== 'style')
+      .map((a) => `${a.name}=${JSON.stringify(a.value)}`)
+      .sort()
+      .join(' ');
+  /** A failure's message, made so that reading it cannot throw (§7). */
+  const safeMessage = (failure: unknown) => {
+    try {
+      return failure instanceof Error
+        ? String(failure.message)
+        : String(failure);
+    } catch {
+      return `a thrown ${typeof failure} whose message cannot be read`;
+    }
+  };
+  const failed = (failure: unknown) =>
+    new Error(
+      `frame(): a canvas does not show its current frame: ${safeMessage(failure)}`,
+      { cause: failure }
+    );
+  const FAILURE = Symbol.for('tempo.drawFailure');
+  const VERDICT = Symbol.for('tempo.drawVerdict');
+  /**
+   * The verdict of each keyed canvas among `canvases`, taken now. The
+   * method is looked up once per canvas in each capture, and called on the
+   * canvas: a hook may install a new one when it draws.
+   */
+  const verdicts = (canvases: Element[]) => {
+    const taken = new Map<Element, unknown>();
+    for (const canvas of canvases) {
+      const method = (canvas as unknown as Record<symbol, unknown>)[VERDICT];
+      if (typeof method === 'function') {
+        taken.set(canvas, Reflect.apply(method, canvas, []));
+      }
+    }
+    return taken;
+  };
+  const text = (animated: Map<Element, Map<string, Set<string>>>) => {
+    return [...root.querySelectorAll('*')]
+      .map((el) =>
+        [
+          attributes(el),
+          inline(el),
+          shown(animated, el),
+          el instanceof HTMLCanvasElement
+            ? el.toDataURL()
+            : el.children.length
+              ? ''
+              : el.textContent,
+        ].join('|')
+      )
+      .join('\n');
+  };
+  for (let read = 1; ; read++) {
+    // The animations are collected first, as on main: reading an effect's
+    // keyframes may record a failure a canvas's drawFailure then gives.
+    const animated = animationsOf();
+    const canvases = [...root.querySelectorAll('canvas')];
+    // A canvas whose drawFailure gives an error is not a draw of its
+    // current properties (§5.3.1, §7): never passed as a frame. Checked
+    // before any pixels, so a failure beside a tainted canvas is thrown,
+    // not the SecurityError.
+    for (const el of canvases) {
+      const failure = (el as unknown as Record<symbol, unknown>)[FAILURE];
+      if (failure) throw failed(failure);
+    }
+    const before = verdicts(canvases);
+    const frame = text(animated);
+    if (before.size === 0) return frame;
+    // Taken again in the same turn: the verdicts belong to these pixels
+    // unless a hook drew during the read.
+    const after = verdicts(canvases);
+    let same = after.size === before.size;
+    for (const [canvas, p] of after) if (before.get(canvas) !== p) same = false;
+    if (same) {
+      return Promise.all(after.values()).then((list) => {
+        const failure = list.find(Boolean);
+        if (failure) throw failed(failure);
+        return frame;
+      });
+    }
+    if (read === 3) {
+      throw new Error('frame(): a canvas kept drawing while it was read');
+    }
+  }
+}
+
+const manifests = new Map<string, GraphicsManifest>();
+
+/** The manifest of a built graphic. */
+export function readManifest(id: string, outDir = 'dist'): GraphicsManifest {
+  const file = resolve(outDir, `${outputName(id)}.ograf.json`);
+  let manifest = manifests.get(file);
+  if (!manifest) {
+    manifest = JSON.parse(readFileSync(file, 'utf8')) as GraphicsManifest;
+    manifests.set(file, manifest);
+  }
+  return manifest;
+}
+
+/** Load a built graphic into the renderer page and return a handle to it. */
+export async function mount(
+  page: Page,
+  id: string,
+  { outDir, append = false, ...options }: MountOptions = {}
+): Promise<MountedGraphic> {
+  const { main } = readManifest(id, outDir);
+  if (!append) await page.goto('/');
+  const { index, loadResult, selfDefined } = await page.evaluate(
+    async ({ main, clock: clockMode, tempo, ...rest }) => {
+      const rendererUrl = '/__taktful/renderer.mjs';
+      const { mountGraphic, manualClock } = (await import(
+        rendererUrl
+      )) as typeof import('./renderer.ts');
+      const clock = clockMode === 'manual' ? manualClock() : undefined;
+      // A graphic must leave defining its element to the renderer.
+      const selfDefined: string[] = [];
+      const define = customElements.define.bind(customElements);
+      customElements.define = (name, ...args) => {
+        selfDefined.push(name);
+        define(name, ...args);
+      };
+      const componentId = Math.random().toString(36).slice(2);
+      const module = (await import(`/${main}?componentId=${componentId}`)) as {
+        default: CustomElementConstructor;
+      };
+      customElements.define = define;
+      // Kept in the page: an Error does not survive page.evaluate(), so a
+      // drop keeps its message.
+      const record = { drops: [] } as TempoProbeRecord;
+      const characteristics: Record<string, unknown> = {};
+      if (tempo?.checkpoints) {
+        characteristics.v_tempoCheckpoints = tempo.checkpoints;
+      }
+      if (tempo?.probe) {
+        characteristics.v_tempoProbe = (made: {
+          candidates?: number;
+          dropped?: { at: number; error: unknown; loadThrew: boolean };
+        }) => {
+          if (made.candidates !== undefined)
+            record.candidates = made.candidates;
+          if (made.dropped) {
+            const { at, error, loadThrew } = made.dropped;
+            record.drops.push({
+              at,
+              error: error instanceof Error ? error.message : String(error),
+              loadThrew,
+            });
+          }
+        };
+      }
+      const mounted = await mountGraphic(module.default, {
+        container: document.getElementById('renderer')!,
+        ...rest,
+        clock,
+        characteristics,
+      });
+      const win = window as TestWindow;
+      win.__graphics ??= [];
+      win.__graphics.push(mounted.element as never);
+      if (tempo?.probe) {
+        win.__tempoProbes ??= {};
+        win.__tempoProbes[win.__graphics.length - 1] = record;
+      }
+      if (clock) {
+        win.__clocks ??= {};
+        win.__clocks[win.__graphics.length - 1] = clock;
+      }
+      return {
+        index: win.__graphics.length - 1,
+        loadResult: mounted.loadResult,
+        selfDefined,
+      };
+    },
+    { main, ...options }
+  );
+
+  const call = (method: string, params: unknown = {}) =>
+    page.evaluate(
+      ([i, m, p]) => {
+        const graphic = (window as TestWindow).__graphics![i]!;
+        return graphic[m]!.call(graphic, p);
+      },
+      [index, method, params] as const
+    );
+
+  const evalIn = <T>(selector: string, fn: (el: HTMLElement) => T) =>
+    page.evaluate(
+      ([i, sel, body]) => {
+        const graphic = (window as TestWindow).__graphics![
+          i
+        ] as unknown as HTMLElement;
+        const el = graphic.shadowRoot?.querySelector<HTMLElement>(sel);
+        if (!el) throw new Error(`No ${sel} in the graphic`);
+        return new Function('el', `return (${body})(el)`)(el) as T;
+      },
+      [index, selector, fn.toString()] as const
+    ) as Promise<T>;
+
+  return {
+    id,
+    loadResult,
+    selfDefined,
+    play: (params = {}) => call('playAction', params),
+    stop: (params = {}) => call('stopAction', params),
+    update: (data, params = {}) => call('updateAction', { ...params, data }),
+    custom: (actionId, payload = null, params = {}) =>
+      call('customAction', { ...params, id: actionId, payload }),
+    schedule: (entries) => call('setActionsSchedule', { schedule: entries }),
+    goToTime: (timestamp) => call('goToTime', { timestamp }),
+    dispose: () => call('dispose', {}),
+    call,
+    keys: (method, params = {}) =>
+      page.evaluate(
+        async ([i, m, p]) => {
+          const graphic = (window as TestWindow).__graphics![i]!;
+          const result = await graphic[m]!.call(graphic, p);
+          const keys =
+            result && typeof result === 'object' ? Object.keys(result) : [];
+          return { result, keys };
+        },
+        [index, method, params] as const
+      ),
+    timed: (method, params = {}) =>
+      page.evaluate(
+        async ([i, m, p]) => {
+          const graphic = (window as TestWindow).__graphics![i]!;
+          // From a fresh frame, the second: the first after a mount is often
+          // slow. Then its callbacks, GSAP's tick among them, have run.
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          await new Promise((resolve) =>
+            requestAnimationFrame(() => setTimeout(resolve, 0))
+          );
+          // The longest gap between frames, read with performance.now() in
+          // each callback (a frame's own timestamp hides a stall).
+          let last = performance.now();
+          let frameGap = 0;
+          let watching = true;
+          const watch = () => {
+            const now = performance.now();
+            frameGap = Math.max(frameGap, now - last);
+            last = now;
+            if (watching) requestAnimationFrame(watch);
+          };
+          requestAnimationFrame(watch);
+          const start = performance.now();
+          const result = await graphic[m]!.call(graphic, p);
+          const ms = performance.now() - start;
+          watching = false;
+          frameGap = Math.max(frameGap, performance.now() - last);
+          return { ms, result, frameGap };
+        },
+        [index, method, params] as const
+      ),
+    together: (calls) =>
+      page.evaluate(
+        ([i, list]) => {
+          const graphic = (window as TestWindow).__graphics![i]!;
+          return Promise.all(
+            list.map(([m, p]) => graphic[m]!.call(graphic, p ?? {}))
+          );
+        },
+        [index, calls] as const
+      ),
+    frame: () =>
+      page.evaluate(
+        ([i, body]) => {
+          const graphic = (window as TestWindow).__graphics![i];
+          return new Function('g', `return (${body})(g)`)(graphic) as
+            string | Promise<string>;
+        },
+        [index, frameOf.toString()] as const
+      ),
+    begin: (method, params = {}) =>
+      page.evaluate(
+        ([i, m, p]) => {
+          const win = window as TestWindow;
+          const graphic = win.__graphics![i]!;
+          win.__begun ??= {};
+          (win.__begun[i] ??= []).push(graphic[m]!.call(graphic, p));
+        },
+        [index, method, params] as const
+      ),
+    pending: (waitMs = 500) =>
+      page.evaluate(
+        ([i, ms]) => {
+          const begun = (window as TestWindow).__begun?.[i] ?? [];
+          const late = Symbol('late');
+          const timer = new Promise<symbol>((resolve) =>
+            setTimeout(() => resolve(late), ms)
+          );
+          return Promise.all(
+            begun.map((call, n) =>
+              Promise.race([call.then(noop, noop), timer]).then((r) =>
+                r === late ? n : -1
+              )
+            )
+          ).then((list) => list.filter((n) => n >= 0));
+          function noop() {
+            return undefined;
+          }
+        },
+        [index, waitMs] as const
+      ),
+    settled: () =>
+      page.evaluate(
+        (i) => Promise.all((window as TestWindow).__begun?.[i] ?? []),
+        index
+      ),
+    advance: (to) =>
+      page.evaluate(
+        async ([i, t, body]) => {
+          const win = window as TestWindow;
+          const clock = win.__clocks?.[i];
+          if (!clock) throw new Error('Mounted without clock: manual');
+          const graphic = win.__graphics![i];
+          const frameOf = new Function('g', `return (${body})(g)`);
+          const frames: [number, string][] = [];
+          await clock.advance(t, (time) => {
+            // Read as it is painted; a keyed canvas's verdicts are awaited
+            // after the frame's afterFrame callbacks (renderer.ts).
+            const read = frameOf(graphic) as string | Promise<string>;
+            if (typeof read === 'string') {
+              frames.push([time, read]);
+              return;
+            }
+            const entry: [number, string] = [time, ''];
+            frames.push(entry);
+            return read.then((frame) => {
+              entry[1] = frame;
+            });
+          });
+          return frames;
+        },
+        [index, to, frameOf.toString()] as const
+      ),
+    eval: evalIn,
+    host: (fn) =>
+      page.evaluate(
+        ([i, body]) => {
+          const graphic = (window as TestWindow).__graphics![i];
+          return new Function('el', `return (${body})(el)`)(graphic);
+        },
+        [index, fn.toString()] as const
+      ) as never,
+    opacity: (selector) =>
+      evalIn(selector, (el) => Number(getComputedStyle(el).opacity)),
+    text: (selector) => evalIn(selector, (el) => el.textContent?.trim()),
+    tempoProbe: () =>
+      page.evaluate((i) => (window as TestWindow).__tempoProbes?.[i], index),
+  };
+}
+
+/**
+ * Load a built graphic and dispose of it before `load()` has resolved, as
+ * DevTool does when a graphic is reloaded quickly.
+ */
+export async function disposeDuringLoad(
+  page: Page,
+  id: string,
+  outDir = 'dist',
+  /**
+   * Hold back fonts and images this many ms, so load() is still waiting for
+   * them in build() or prepare() when dispose() is called.
+   */
+  assetDelay = 0
+): Promise<{
+  loadResult: unknown;
+  disposeResult: unknown;
+  playResult: unknown;
+  stageChildren: number;
+}> {
+  const { main } = readManifest(id, outDir);
+  if (assetDelay > 0) {
+    await page.route(
+      /\.(woff2?|ttf|otf|svg|png|webp|jpe?g|gif)(\?|$)/,
+      async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, assetDelay));
+        await route.continue();
+      }
+    );
+  }
+  await page.goto('/');
+  return page.evaluate(
+    async ({ main, assetDelay }) => {
+      const componentId = Math.random().toString(36).slice(2);
+      const module = (await import(`/${main}?componentId=${componentId}`)) as {
+        default: CustomElementConstructor;
+      };
+      const tag = `graphic-component-${componentId}`;
+      customElements.define(tag, class extends module.default {});
+      const element = document.createElement(tag) as HTMLElement &
+        Record<string, (p: unknown) => Promise<unknown>>;
+      document.getElementById('renderer')!.append(element);
+      const loading = element.load!({
+        renderType: 'realtime',
+        renderCharacteristics: { resolution: { width: 1920, height: 1080 } },
+      });
+      const disposeResult = await element.dispose!({});
+      const loadResult = await loading;
+      const playResult = await element.playAction!({});
+      // Whatever was still on its way has arrived by now.
+      await new Promise((resolve) => setTimeout(resolve, assetDelay));
+      // This library's stage; -1 for a graphic without one.
+      const stageChildren =
+        element.shadowRoot?.querySelector('.ograf-stage')?.children.length ??
+        -1;
+      return { loadResult, disposeResult, playResult, stageChildren };
+    },
+    { main, assetDelay }
+  );
+}
+
+export interface ThumbnailOptions {
+  /** The output folder of `vite build`. Default `dist`. */
+  outDir?: string;
+  /** Data for `load()`. Defaults to the schema defaults. */
+  data?: unknown;
+  /**
+   * The file to write, which the build lists in the manifest. Default
+   * `src/<id>/thumbnail.png`; set it when the graphic's directory has
+   * another name.
+   */
+  file?: string;
+  /** Width in pixels. The height keeps the renderer's aspect. Default 480. */
+  width?: number;
+  /** A CSS colour under the graphic. Default none: transparent. */
+  background?: string;
+  /**
+   * `'non-realtime'` mounts the graphic for export, for one whose frame
+   * moves with the time (a clock), so `-u` renders the same image each
+   * time. Default `'realtime'`.
+   */
+  renderType?: RenderType;
+  /**
+   * Bring the graphic to the frame to show. Default: play without
+   * animation; in non-real time, a play without animation scheduled at 0
+   * and drawn at 0. A graphic that takes itself out, or shows its best
+   * side at a later step or time, needs its own.
+   */
+  show?: (graphic: MountedGraphic, page: Page) => Promise<unknown>;
+}
+
+/** Throws unless an OGraf call answered 200. */
+function answered(id: string, what: string, result: unknown): void {
+  if ((result as { statusCode?: number } | undefined)?.statusCode !== 200) {
+    throw new Error(
+      `renderThumbnail: "${id}": ${what} answered ${JSON.stringify(result)}`
+    );
+  }
+}
+
+/** The default `show` of a thumbnail in real time: a play that answers 200. */
+async function playNow(graphic: MountedGraphic): Promise<void> {
+  answered(graphic.id, 'play()', await graphic.play({ skipAnimation: true }));
+}
+
+/**
+ * The default `show` of a thumbnail in non-real time: a goToTime(0) that
+ * answers 200, as `exportFrameAt()` checks it.
+ */
+async function showAtZero(graphic: MountedGraphic): Promise<void> {
+  await graphic.schedule([
+    {
+      timestamp: 0,
+      action: { type: 'playAction', params: { skipAnimation: true } },
+    },
+  ]);
+  answered(graphic.id, 'goToTime(0)', await graphic.goToTime(0));
+}
+
+interface ThumbnailWindow {
+  /** The verdicts the check after `show` ended with, per graphic. */
+  __thumbnailVerdicts?: WeakMap<HTMLElement, Map<Element, unknown>>;
+}
+
+/**
+ * The thumbnail's check after `show` (tempo's §7, "Thumbnails and
+ * capture"): every canvas of the graphic as the seek check does it. A
+ * canvas without `drawVerdict` has its `drawFailure` read once, and a
+ * failure throws; a keyed canvas has its verdict taken. Then, with a keyed
+ * canvas (and, once a wait has started, also when the last keyed canvas
+ * has left), the verdicts are awaited and a failure throws; the canvases are
+ * listed again and the keyed ones' verdicts taken, and a change (a draw, a
+ * disposal, a canvas new or gone) is waited on again; with none, every
+ * getter is read once and the verdicts taken once more. At most three
+ * waits. The verdicts it ends with stay in the page for
+ * `recheckCanvases()`. Runs in the page, as its source; exported for its
+ * tests.
+ */
+export async function checkCanvases(
+  graphic: HTMLElement,
+  id: string
+): Promise<void> {
+  const FAILURE = Symbol.for('tempo.drawFailure');
+  const VERDICT = Symbol.for('tempo.drawVerdict');
+  const safeMessage = (failure: unknown) => {
+    try {
+      return failure instanceof Error
+        ? String(failure.message)
+        : String(failure);
+    } catch {
+      return `a thrown ${typeof failure} whose message cannot be read`;
+    }
+  };
+  const failed = (failure: unknown) =>
+    new Error(
+      `renderThumbnail: a canvas of "${id}" does not show its current frame: ${safeMessage(failure)}`,
+      { cause: failure }
+    );
+  const list = () => [
+    ...(graphic.shadowRoot?.querySelectorAll('canvas') ?? []),
+  ];
+  const failureOf = (canvas: Element) =>
+    (canvas as unknown as Record<symbol, unknown>)[FAILURE];
+  const verdictOf = (canvas: Element) => {
+    const method = (canvas as unknown as Record<symbol, unknown>)[VERDICT];
+    return typeof method === 'function'
+      ? { p: Reflect.apply(method, canvas, []) as unknown }
+      : undefined;
+  };
+  const capture = (canvases: Element[]) => {
+    const taken = new Map<Element, unknown>();
+    for (const canvas of canvases) {
+      const v = verdictOf(canvas);
+      if (v) taken.set(canvas, v.p);
+    }
+    return taken;
+  };
+  const differs = (a: Map<Element, unknown>, b: Map<Element, unknown>) => {
+    if (a.size !== b.size) return true;
+    for (const [canvas, p] of b) if (a.get(canvas) !== p) return true;
+    return false;
+  };
+  let keyed = new Map<Element, unknown>();
+  for (const canvas of list()) {
+    const v = verdictOf(canvas);
+    if (v) keyed.set(canvas, v.p);
+    else {
+      const failure = failureOf(canvas);
+      if (failure) throw failed(failure);
+    }
+  }
+  // With no keyed canvas the check ends here. Once it has waited, it goes
+  // on to the final sweep, also when the last keyed canvas has left since.
+  if (keyed.size > 0) {
+    for (let wait = 1; ; wait++) {
+      const failure = (await Promise.all(keyed.values())).find(Boolean);
+      if (failure) throw failed(failure);
+      const now = list();
+      const next = capture(now);
+      let changed = differs(keyed, next);
+      keyed = next;
+      if (!changed) {
+        for (const canvas of now) {
+          const f = failureOf(canvas);
+          if (f) throw failed(f);
+        }
+        const after = capture(list());
+        changed = differs(keyed, after);
+        keyed = after;
+        if (!changed) break;
+      }
+      if (wait === 3) {
+        throw new Error(
+          `renderThumbnail: a canvas of "${id}" kept drawing during the check`
+        );
+      }
+    }
+  }
+  const win = window as ThumbnailWindow;
+  (win.__thumbnailVerdicts ??= new WeakMap()).set(graphic, keyed);
+}
+
+/**
+ * The thumbnail's check after the screenshot (tempo's §7): the verdict of
+ * each canvas `checkCanvases()` ended with a promise for, in the stage or
+ * not, and of each keyed canvas in the stage now; one other than the one
+ * the check ended with means the canvas drew (or arrived) since, perhaps
+ * inside the screenshot, and is awaited, once, and a failure throws. Then
+ * the `drawFailure` of each of those canvases and of every canvas in the
+ * stage is read. Runs in the page, as its source; exported for its tests.
+ */
+export async function recheckCanvases(
+  graphic: HTMLElement,
+  id: string
+): Promise<void> {
+  const FAILURE = Symbol.for('tempo.drawFailure');
+  const VERDICT = Symbol.for('tempo.drawVerdict');
+  const safeMessage = (failure: unknown) => {
+    try {
+      return failure instanceof Error
+        ? String(failure.message)
+        : String(failure);
+    } catch {
+      return `a thrown ${typeof failure} whose message cannot be read`;
+    }
+  };
+  const failed = (failure: unknown) =>
+    new Error(
+      `renderThumbnail: a canvas of "${id}" does not show its captured frame: ${safeMessage(failure)}`,
+      { cause: failure }
+    );
+  const list = () => [
+    ...(graphic.shadowRoot?.querySelectorAll('canvas') ?? []),
+  ];
+  const ended =
+    (window as ThumbnailWindow).__thumbnailVerdicts?.get(graphic) ??
+    new Map<Element, unknown>();
+  const union = new Set<Element>();
+  const changed: unknown[] = [];
+  for (const canvas of new Set([...ended.keys(), ...list()])) {
+    const method = (canvas as unknown as Record<symbol, unknown>)[VERDICT];
+    if (typeof method !== 'function') continue;
+    union.add(canvas);
+    const p: unknown = Reflect.apply(method, canvas, []);
+    if (!ended.has(canvas) || ended.get(canvas) !== p) changed.push(p);
+  }
+  const failure = (await Promise.all(changed)).find(Boolean);
+  if (failure) throw failed(failure);
+  for (const canvas of new Set([...union, ...list()])) {
+    const f = (canvas as unknown as Record<symbol, unknown>)[FAILURE];
+    if (f) throw failed(f);
+  }
+}
+
+/** Runs a page function of this module on the graphic's element. */
+function onGraphic(
+  graphic: MountedGraphic,
+  fn: (el: HTMLElement, id: string) => Promise<void>
+): Promise<void> {
+  // The page awaits the promise the function returns.
+  return graphic.host(
+    new Function(
+      'el',
+      `return (${fn.toString()})(el, ${JSON.stringify(graphic.id)})`
+    ) as (el: HTMLElement) => void
+  );
+}
+
+/**
+ * A built graphic as a PNG: mounted in the renderer page, brought to its
+ * frame by `show`, captured and scaled down to `width`. The mount's
+ * `load()` and the default `show`'s call must answer 200; after every
+ * `show`, default or given, every canvas is checked before the screenshot
+ * (`checkCanvases()`), and again across it (`recheckCanvases()`), so a
+ * shader whose draw failed, at once or later, fails the thumbnail (tempo's
+ * §7, "Thumbnails and capture").
+ */
+export async function renderThumbnail(
+  page: Page,
+  id: string,
+  {
+    outDir,
+    data,
+    width = 480,
+    background,
+    renderType = 'realtime',
+    show = renderType === 'non-realtime' ? showAtZero : playNow,
+  }: Omit<ThumbnailOptions, 'file'> = {}
+): Promise<Buffer> {
+  const graphic = await mount(page, id, { outDir, data, renderType });
+  answered(id, 'load()', graphic.loadResult);
+  await show(graphic, page);
+  await onGraphic(graphic, checkCanvases);
+  const shot = await page
+    .locator('#renderer')
+    .screenshot({ omitBackground: true, animations: 'disabled' });
+  await onGraphic(graphic, recheckCanvases);
+  const png = await page.evaluate(
+    async ({ shot, width, background }) => {
+      const blob = await (await fetch(`data:image/png;base64,${shot}`)).blob();
+      const full = await createImageBitmap(blob);
+      const height = Math.round((width * full.height) / full.width);
+      const scaled = await createImageBitmap(blob, {
+        resizeWidth: width,
+        resizeHeight: height,
+        resizeQuality: 'high',
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d')!;
+      if (background) {
+        context.fillStyle = background;
+        context.fillRect(0, 0, width, height);
+      }
+      context.drawImage(scaled, 0, 0);
+      return canvas.toDataURL('image/png').split(',')[1]!;
+    },
+    { shot: shot.toString('base64'), width, background }
+  );
+  return Buffer.from(png, 'base64');
+}
+
+type Test = TestType<any, any>;
+
+/**
+ * A Playwright test that renders a built graphic's thumbnail into its
+ * source directory, where the next build picks it up. Like a snapshot, the
+ * file is written when it is missing, and rewritten when it differs only
+ * with `--update-snapshots`, so a normal run leaves a committed file alone.
+ *
+ *   ografThumbnail(test, 'lower-third', { data: { name: 'Sam Carter' } });
+ */
+export function ografThumbnail(
+  test: Test,
+  id: string,
+  { file = `src/${id}/thumbnail.png`, ...options }: ThumbnailOptions = {}
+): void {
+  test(`thumbnail: ${id}`, async ({ page }, testInfo) => {
+    const path = resolve(file);
+    if (!existsSync(dirname(path))) {
+      throw new Error(
+        `ografThumbnail: no directory for ${file}; pass the file of "${id}"`
+      );
+    }
+    const png = await renderThumbnail(page, id, options);
+    const old = existsSync(path) ? readFileSync(path) : undefined;
+    const update = testInfo.config.updateSnapshots;
+    const write =
+      !old || ((update === 'all' || update === 'changed') && !old.equals(png));
+    if (write) {
+      writeFileSync(path, png);
+      testInfo.annotations.push({
+        type: 'thumbnail',
+        description: `wrote ${file}; build again to list it in the manifest`,
+      });
+    }
+  });
+}
+
+/** An action played live at a time on a manual clock, and scheduled there. */
+export type TimedAction = [
+  timestamp: number,
+  type: 'playAction' | 'stopAction' | 'updateAction' | 'customAction',
+  params?: object,
+];
+
+export interface LiveEqualsExportOptions {
+  /** Added to the test's title, for more than one test of a graphic. */
+  title?: string;
+  /** The actions, by time in ms; the clock starts at 0, at the load. */
+  actions: TimedAction[];
+  /**
+   * Frames are recorded up to here, in ms. Every action must have ended by
+   * then: the clock stops here, and the test fails at once, naming each
+   * action still running.
+   */
+  until: number;
+  /** The output folder of `vite build`. Default `dist`. */
+  outDir?: string;
+  data?: unknown;
+  /**
+   * Real ms to wait after each action, with the clock standing still, so
+   * its `prepare` (an image, a font) is done before time moves on, as
+   * non-real time assumes. Default 100.
+   */
+  settle?: number;
+  /**
+   * The status each action must answer live, in order. Default 200 for
+   * each; give a refusal's status to compare a refused action live with
+   * export.
+   */
+  statuses?: number[];
+  /**
+   * How many recorded times are each drawn as the first seek of a graphic
+   * mounted for it alone, spread over the recording, the first frame after
+   * each action included. Default 24.
+   */
+  firstSeeks?: number;
+  /**
+   * Tempo graphics: also draw every recorded time, shuffled, on a graphic
+   * that builds every frame from the load and checks each export
+   * checkpoint it passes (`v_tempoCheckpoints: 'check'`), so each frame is
+   * compared with live and with a build from the load. Default false.
+   */
+  fromLoad?: boolean;
+  /**
+   * Tempo graphics: fail unless the schedule's plan has at least this many
+   * export checkpoints after the load, so the test reaches the start-overs
+   * it means to compare. Default 0.
+   */
+  minCandidates?: number;
+  /**
+   * The test's timeout in ms. It draws every recorded time three ways and
+   * mounts a graphic per first seek, so it takes well past Playwright's
+   * default 30 s on a loaded machine. Default 120 000.
+   */
+  timeout?: number;
+}
+
+/**
+ * Why `ografLiveEqualsExport` fails when actions are still running live at
+ * `until`: the manual clock stops there, so they would never answer and the
+ * test would wait for its timeout.
+ */
+export function unsettledMessage(
+  id: string,
+  until: number,
+  running: TimedAction[]
+): string {
+  const list = running.map(([at, type]) => `${type} at ${at} ms`).join(', ');
+  const one = running.length === 1;
+  return `ografLiveEqualsExport: "${id}": ${list} ${one ? 'was' : 'were'} still running live at until (${until} ms), where the clock stops, so ${one ? 'it' : 'they'} would never answer. Set until past ${one ? 'its' : 'their'} end.`;
+}
+
+/**
+ * Why a drop fails `ografLiveEqualsExport` (§7 of tempo's spec), with what
+ * to do about it.
+ */
+export function dropMessage(
+  id: string,
+  drop: TempoProbeRecord['drops'][number]
+): string {
+  return [
+    `"${id}": export dropped its checkpoints at ${drop.at} ms: ${drop.error}`,
+    'Something threw, or a segment the plan placed was refused, after export started over from a checkpoint. ' +
+      'The graphic breaks the render contract or what taktful asks besides it ' +
+      '(packages/tempo-adapter/TEMPO.md, "The render contract"), and export now builds it from the load, at the cost it had before checkpoints. ' +
+      'Fix the graphic.',
+    drop.loadThrew
+      ? 'The build from the load threw as well, so `checkpoints: false` would not help.'
+      : "Set `checkpoints: false` in what setup() returns only if the graphic keeps the first part of the contract and taktful's rules, " +
+        'and breaks only the second part (state a render does not rebuild from its data): the flag relaxes nothing else.',
+  ].join('\n');
+}
+
+/**
+ * One seek of `ografLiveEqualsExport()` on a graphic mounted for export: a
+ * drop at `time` fails first, with `dropMessage()`, also when the seek
+ * answered 200, so an author whose frame from the load differs from live
+ * as well sees the drop, not a frame diff. Then a status other than 200
+ * fails. Gives the frame and the candidate count the probe has.
+ */
+export async function exportFrameAt(
+  nrt: Pick<MountedGraphic, 'id' | 'goToTime' | 'frame' | 'tempoProbe'>,
+  time: number,
+  what: string
+): Promise<{ frame: string; candidates?: number }> {
+  const result = await nrt.goToTime(time);
+  const record = await nrt.tempoProbe();
+  const drop = record?.drops.find((d) => d.at === time);
+  if (drop) throw new Error(dropMessage(nrt.id, drop));
+  if ((result as { statusCode?: number } | undefined)?.statusCode !== 200) {
+    throw new Error(`${what}: goToTime answered ${JSON.stringify(result)}`);
+  }
+  return { frame: await nrt.frame(), candidates: record?.candidates };
+}
+
+/**
+ * Live equals export: the graphic played live through `actions` on a
+ * manual clock (`clock: 'manual'`), every frame recorded as it was painted;
+ * then mounted again for non-real time with the same actions as its
+ * schedule, and every recorded time drawn with `goToTime()` forward,
+ * backward and shuffled, each order on a graphic mounted for it; and a
+ * spread of times each drawn as the first seek of a graphic mounted for it
+ * alone, so a frame cannot depend on the seeks before it. Each frame must
+ * be the live one, as `frame()` gives it, and each action must answer as
+ * `statuses` says. For graphics whose animations run on a clock the
+ * renderer gives (tempo's): the times compared are the times live frames
+ * were painted, on a clock the test moves, so they are exact.
+ *
+ * A tempo graphic is exported with the stage watch on
+ * (`v_tempoCheckpoints: 'watch'`), so a hook that writes the stage fails
+ * with the hook named, and with a probe: the test is annotated with the
+ * number of candidates (export checkpoints) after the load in the
+ * schedule's plan, and fails on any drop. Only frames drawn after a
+ * start-over from a candidate can show a graphic that breaks the second
+ * part of the render contract, so a schedule that reaches none (no stop
+ * and new data before the next play, no retake with new data) cannot find
+ * one. See packages/tempo-adapter/TEMPO.md.
+ */
+export function ografLiveEqualsExport(
+  test: TestType<any, any>,
+  expect: import('@playwright/test').Expect,
+  id: string,
+  {
+    title,
+    actions,
+    until,
+    outDir,
+    data,
+    settle = 100,
+    statuses = actions.map(() => 200),
+    firstSeeks = 24,
+    timeout = 120_000,
+    fromLoad = false,
+    minCandidates = 0,
+  }: LiveEqualsExportOptions
+): void {
+  test(`${id}: frames played live equal the frames drawn in non-real time${title ? ` (${title})` : ''}`, async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    test.setTimeout(timeout);
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const live = await mount(page, id, { outDir, data, clock: 'manual' });
+    const frames: [number, string][] = [];
+    for (const [at, type, params = {}] of actions) {
+      frames.push(...(await live.advance(at)));
+      await live.begin(type, params);
+      await page.waitForTimeout(settle);
+    }
+    frames.push(...(await live.advance(until)));
+    const running = await live.pending();
+    if (running.length > 0)
+      throw new Error(
+        unsettledMessage(
+          id,
+          until,
+          running.map((n) => actions[n]!)
+        )
+      );
+    const results = await live.settled();
+    expect(
+      results.map(
+        (result) => (result as { statusCode?: number } | undefined)?.statusCode
+      ),
+      JSON.stringify(results)
+    ).toEqual(statuses);
+    // Something moved: frames that never change would compare nothing.
+    expect(new Set(frames.map(([, frame]) => frame)).size).toBeGreaterThan(10);
+
+    const schedule = actions.map(([timestamp, type, params = {}]) => ({
+      timestamp,
+      action: { type, params },
+    }));
+    let candidates: number | undefined;
+    /** Fails the test on any drop the graphic's probe has. */
+    const noDrop = async (nrt: MountedGraphic) => {
+      const record = await nrt.tempoProbe();
+      if (record?.candidates !== undefined) candidates = record.candidates;
+      const drop = record?.drops[0];
+      if (drop) throw new Error(dropMessage(id, drop));
+    };
+    /** A graphic mounted for non-real time with the schedule. */
+    const exported = async (
+      append: boolean,
+      checkpoints: 'watch' | 'check' = 'watch'
+    ) => {
+      const nrt = await mount(page, id, {
+        outDir,
+        data,
+        renderType: 'non-realtime',
+        append,
+        tempo: { checkpoints, probe: true },
+      });
+      const scheduled = await nrt.schedule(schedule);
+      // A refused action may be reported as a problem with the schedule.
+      if (statuses.every((status) => status === 200)) {
+        expect(scheduled).toBeUndefined();
+      }
+      return nrt;
+    };
+    const draw = async (nrt: MountedGraphic, time: number, what: string) => {
+      const drawn = await exportFrameAt(nrt, time, what);
+      if (drawn.candidates !== undefined) candidates = drawn.candidates;
+      return drawn.frame;
+    };
+    const orders: [string, [number, string][]][] = [
+      ['forward', frames],
+      ['backward', [...frames].reverse()],
+      [
+        'shuffled',
+        frames
+          .map((f, i) => [f, (i * 7919) % 97] as const)
+          .sort((a, b) => a[1] - b[1])
+          .map(([f]) => f),
+      ],
+    ];
+    for (const [order, list] of orders) {
+      const nrt = await exported(false);
+      for (const [time, frame] of list) {
+        const what = `${order}, at ${time} ms`;
+        expect(await draw(nrt, time, what), what).toBe(frame);
+      }
+      await noDrop(nrt);
+    }
+    if (fromLoad) {
+      const nrt = await exported(false, 'check');
+      for (const [time, frame] of orders[2]![1]) {
+        const what = `from the load, at ${time} ms`;
+        expect(await draw(nrt, time, what), what).toBe(frame);
+      }
+      await noDrop(nrt);
+    }
+    expect(
+      candidates ?? 0,
+      "export checkpoints after the load in the schedule's plan"
+    ).toBeGreaterThanOrEqual(minCandidates);
+    if (candidates !== undefined) {
+      test.info().annotations.push({
+        type: 'checkpoints',
+        description:
+          candidates > 0
+            ? `${candidates} candidate${candidates === 1 ? '' : 's'} after the load in the schedule's plan`
+            : "no candidate after the load in the schedule's plan: every frame was built from the load, so the comparison cannot find a violation of the render contract's second part",
+      });
+    }
+    // A first seek: evenly spread, and the first frame after each action.
+    const picked = new Set<number>();
+    for (let k = 0; k < firstSeeks; k++) {
+      picked.add(Math.floor(((k + 0.5) * frames.length) / firstSeeks));
+    }
+    for (const [at] of actions) {
+      const i = frames.findIndex(([time]) => time > at);
+      if (i >= 0) picked.add(i);
+    }
+    await page.goto('/');
+    for (const i of [...picked].sort((a, b) => a - b)) {
+      const [time, frame] = frames[i]!;
+      const nrt = await exported(true);
+      const what = `the first seek, to ${time} ms`;
+      expect(await draw(nrt, time, what), what).toBe(frame);
+      await noDrop(nrt);
+      await nrt.dispose();
+      await nrt.host((el) => el.remove());
+    }
+    expect(errors).toEqual([]);
+  });
+}

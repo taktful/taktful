@@ -1,0 +1,1453 @@
+import { warpForward } from './ease.ts';
+import type { Channel } from './channels.ts';
+import { nextUp } from './clock.ts';
+import {
+  BASELINE,
+  type BEnd,
+  type BNode,
+  type BPar,
+  type BPart,
+  type BSeq,
+  type Captured,
+  type MorphChecked,
+  type MorphPairing,
+  type Period,
+  type PathTimes,
+  type Placement,
+  type QuietIndex,
+  type Sampled,
+  type StoredCapture,
+  type WrapInfo,
+} from './model.ts';
+import {
+  addsTo,
+  addValue,
+  compatible,
+  fallbackOf,
+  fmt,
+  interpolate,
+  isBeyond,
+  isZeroNumber,
+  mappedValue,
+  markBeyond,
+  num,
+  offsetValue,
+  type PathValue,
+  type Value,
+} from './values.ts';
+import { PATH_NUMBER_MAX } from './shader-path.ts';
+import { flattenFallback } from './writer.ts';
+
+/**
+ * The evaluator (§5.2 to §5.4). For one channel at one time, every node
+ * gives an ordered stack of contributions, lowest first (§5.4.2); the
+ * channel's value is the highest `replace` contribution, or the baseline,
+ * plus every `add` above it.
+ *
+ * Values are lazy: a contribution's value is computed only when the
+ * composition needs it, so a capture never evaluates what ranks above it.
+ * Captures are stored on their placement with the moment they were taken at,
+ * and dropped when an entry is appended at or before that moment (§5.7).
+ */
+
+export interface Item {
+  readonly part: BPart | null;
+  /** Marks where the node being captured for sits in the stack. */
+  readonly sentinel: boolean;
+  readonly compose: 'replace' | 'add';
+  /**
+   * Fills in the direction of the node whose stack holds it: its track's
+   * own, swapped by every `reverse` and reversed yoyo copy on the way up
+   * (§5.2, clipping).
+   */
+  readonly fwd: boolean;
+  readonly bwd: boolean;
+  /** Whether the value it shows needs its part's capture. */
+  readonly needs: boolean;
+  /**
+   * A morph past ±1e150 that needs its capture (§5.12): whether it is left
+   * out after all, which reads the capture, so it is asked only where the
+   * composition reaches the item. A traversal that asks only what is
+   * present counts the item present.
+   */
+  readonly out?: () => boolean;
+  readonly value: () => Sampled;
+  /** For a folded stack: the kind its composite adds with, which a part would give. */
+  readonly kind?: Value | null;
+}
+
+const SENTINEL: Item = {
+  part: null,
+  sentinel: true,
+  compose: 'add',
+  fwd: true,
+  bwd: true,
+  needs: false,
+  value: () => BASELINE,
+};
+
+/** A folded stack as one item, keeping the kind of its composite. */
+export function baseItem(v: Sampled, kind?: Value | null): Item {
+  return {
+    ...(kind !== undefined && { kind }),
+    part: null,
+    sentinel: false,
+    compose: 'replace',
+    fwd: true,
+    bwd: true,
+    needs: false,
+    value: () => v,
+  };
+}
+
+/**
+ * Why a track's captured value stopped fitting it (§5.3.3): its ends no
+ * longer match, so it is discrete (`bound` where an end is a morph's held
+ * value past the path grammar's bound), or a relative value no longer adds
+ * to its base, so it shows the captured value.
+ */
+export type WarnReason =
+  | 'discrete'
+  | 'bound'
+  | 'relative'
+  | 'add'
+  | 'ease'
+  | 'map'
+  | 'morph'
+  | 'pins'
+  | 'overflow';
+/** `detail`: for `morph` and `pins`, what the morph's check found (§5.12). */
+export type Warn = (part: BPart, reason: WarnReason, detail?: string) => void;
+
+/** An eased progress beyond this leaves a morph track out (§5.12, step 7). */
+export const MORPH_PROGRESS_MAX = 1e150;
+
+const pastBound = new WeakMap<PathValue, boolean>();
+
+/**
+ * Whether `v` is a morph's held value with a number written past the path
+ * grammar's bound of 1e38 (§5.3.3): its text is no path data, so a track
+ * without `morph` does not match it. Each number is tested as written, at
+ * 6 decimals, as the grammar would read it.
+ */
+export function heldPastBound(v: Value): boolean {
+  if (v.type !== 'path') return false;
+  let out = pastBound.get(v);
+  if (out !== undefined) return out;
+  const past = (n: number | undefined) =>
+    !(Math.abs(Number(fmt(n!))) <= PATH_NUMBER_MAX);
+  out = v.subpaths.some(
+    (sp) =>
+      past(sp.segs[0]![0]) ||
+      past(sp.segs[0]![1]) ||
+      sp.segs.some((c) => c.slice(2, 8).some(past))
+  );
+  pastBound.set(v, out);
+  return out;
+}
+
+/** Whether a track without `morph` interpolates between two ends (§5.3.3). */
+function plainMatch(start: Value, end: Value): boolean {
+  return compatible(start, end) && !heldPastBound(start) && !heldPastBound(end);
+}
+
+/** Why ends that do not match make a track discrete, for its warning. */
+function discreteReason(start: Value, end: Value): WarnReason {
+  return heldPastBound(start) || heldPastBound(end) ? 'bound' : 'discrete';
+}
+
+/**
+ * A morph's pairing for these ends (§5.12): the latest, kept with the bound
+ * track and keyed on both ends' exact values, or made now. `fresh` always
+ * makes it, as the reference evaluator does.
+ */
+export function morphPairing(
+  part: BPart,
+  from: Value,
+  to: Value,
+  checked: MorphChecked,
+  fresh = false
+): MorphPairing {
+  const m = part.morph!;
+  const c = m.cache;
+  if (!fresh && c && m.binding.same(c.from, from) && m.binding.same(c.to, to))
+    return c.pairing;
+  const pairing = m.binding.pair(checked);
+  if (!fresh) m.cache = { from, to, pairing };
+  return pairing;
+}
+
+export interface EvalContext {
+  /** The node whose position in the stack a capture needs, or null. */
+  readonly sentinel: BNode | null;
+  /** The captured value of a part, with what it decides for the part. */
+  readonly capture: (part: BPart) => Captured;
+  /** Skip subtrees that do not write the channel. */
+  readonly prune: boolean;
+  /** Reports a track whose endpoints stopped matching (§5.3.3). */
+  readonly warn?: Warn;
+  /** Exact local times of the nodes on the way down to a capture (§5.4.3). */
+  readonly along?: PathTimes;
+}
+
+function once(fn: () => boolean): () => boolean {
+  let v: boolean | undefined;
+  return () => (v ??= fn());
+}
+
+function lazy(fn: () => Sampled): () => Sampled {
+  let done = false;
+  let v: Sampled = BASELINE;
+  return () => {
+    if (!done) {
+      v = fn();
+      done = true;
+    }
+    return v;
+  };
+}
+
+/** The start value of a part, given its capture. */
+function endValue(
+  e: BEnd,
+  C: () => Value | undefined,
+  start: () => Value | undefined
+): Value | undefined {
+  switch (e.k) {
+    case 'v':
+      return e.v;
+    case 'c':
+      return C();
+    case 'c+': {
+      const c = C();
+      return c === undefined
+        ? undefined
+        : (offsetValue(c, e.amount, e.sign) ?? c);
+    }
+    case 's+': {
+      const st = start();
+      return st === undefined
+        ? undefined
+        : (offsetValue(st, e.amount, e.sign) ?? st);
+    }
+    case 'none':
+      return undefined;
+  }
+}
+
+export function capturedStart(part: BPart): boolean {
+  return part.start.k === 'c' || part.start.k === 'c+';
+}
+
+/**
+ * Whether the end needs the capture. A relative start makes the whole track
+ * depend on it, since a base it cannot add to shows the captured value
+ * throughout (§5.3.3).
+ */
+export function capturedEnd(part: BPart): boolean {
+  return part.end.k === 'c' || part.end.k === 'c+' || part.start.k === 'c+';
+}
+
+/** Whether a relative value no longer adds to its captured base (§5.3.3). */
+export function brokenRelative(part: BPart, C: Value): boolean {
+  if (part.start.k === 'c+') {
+    const st = offsetValue(C, part.start.amount, part.start.sign);
+    if (!st) return true;
+    if (part.end.k === 's+' && !offsetValue(st, part.end.amount, part.end.sign))
+      return true;
+  }
+  return part.end.k === 'c+' && !offsetValue(C, part.end.amount, part.end.sign);
+}
+
+/** Whether the value a part shows inside its interval at t needs its capture. */
+export function showsCapture(part: BPart, t: number): boolean {
+  const { s, e } = part.track;
+  // Before its start even a zero-length track shows its start (§5.1).
+  if (t < s) return capturedStart(part);
+  if (t >= e) return capturedEnd(part);
+  if (t <= s) return capturedStart(part);
+  return part.needsCapture;
+}
+
+/** Both ends of a part, given its capture. */
+export function endsOf(
+  part: BPart,
+  C: Value | undefined
+): { start: Value | undefined; end: Value } {
+  return endsFrom(part.start, part.end, C);
+}
+
+/** Both ends, from where they come from and the capture. */
+export function endsFrom(
+  startE: BEnd,
+  endE: BEnd,
+  C: Value | undefined
+): { start: Value | undefined; end: Value } {
+  const start = endValue(
+    startE,
+    () => C,
+    () => undefined
+  );
+  const end = endValue(
+    endE,
+    () => C,
+    () => start
+  )!;
+  return { start, end };
+}
+
+/**
+ * A value map's value at eased progress `ep` (§4.3), or null where the map
+ * throws or gives anything but a finite number, so the track is left out
+ * there. On a CSS channel a mapped value can lie anywhere, so it goes down
+ * the write chain (§5.3.4), with the nearer end of its track as the last
+ * step; an `add` delta is never written, only the sum.
+ */
+export function mapAt(part: BPart, ep: number): Value | null {
+  const m = part.map!;
+  let r: unknown;
+  try {
+    r = m.fn(m.from + (m.to - m.from) * ep, m.i, m.n);
+  } catch {
+    return null;
+  }
+  if (typeof r !== 'number' || !Number.isFinite(r)) return null;
+  const v = mappedValue(r, m.unit);
+  if (part.chan.kind !== 'css' || part.compose === 'add') return v;
+  const near = ep < 0.5 ? part.start : part.end;
+  return markBeyond(v, true, near.k === 'v' ? near.v : undefined);
+}
+
+/**
+ * The value of one part at its local time t (§5.1). The capture is taken
+ * only when the value shown needs it, so an authored start shown before the
+ * capture moment never reads the capture (§5.4.3). What the capture decides
+ * (rounding, the write chain) applies only to values derived from it: an
+ * authored end shown after the track never carries it.
+ *
+ * A capture that decides its part's values may be refused is read marked
+ * beyond, so every value derived from it goes down the write chain
+ * (§5.3.4): the captured end, a relative end, whose last step is its base,
+ * and a value between the ends, whose last step is the nearer end, itself
+ * written by the chain.
+ */
+export function evalPart(
+  part: BPart,
+  t: number,
+  capture: (p: BPart) => Captured,
+  warn?: Warn,
+  eased?: number,
+  mapped?: Value,
+  fresh = false
+): Value {
+  const { s, e } = part.track;
+  let rec: Captured | undefined;
+  let C: Value | undefined;
+  let taken = false;
+  const getC = () => {
+    if (!taken) {
+      rec = part.needsCapture ? capture(part) : undefined;
+      C = rec?.beyond ? markBeyond(rec.value, true) : rec?.value;
+      taken = true;
+    }
+    return C;
+  };
+  // A counter writes every number through its format, a captured endpoint
+  // included (§4.3).
+  const fmt = part.format;
+  const out = (v: Value): Value =>
+    fmt && v.type === 'number' && v.format !== fmt
+      ? { type: 'number', n: v.n, format: fmt }
+      : v;
+  if (part.start.k === 'c+' || part.end.k === 'c+') {
+    const c = getC()!;
+    if (brokenRelative(part, c)) {
+      warn?.(part, 'relative');
+      return out(c);
+    }
+  }
+  const startOf = () => endValue(part.start, getC, () => undefined);
+  const endOf = () => endValue(part.end, getC, startOf)!;
+  if (s === e) {
+    if (t >= s || part.start.k === 'none') return out(endOf());
+    return out(startOf() ?? endOf());
+  }
+  if (t <= s) return out(startOf() ?? endOf());
+  if (t >= e || part.start.k === 'none') return out(endOf());
+  const start = startOf()!;
+  const end = endOf();
+  // Inside the interval a capturing part has read its capture.
+  const round = part.needsCapture ? rec?.round : part.round;
+  const ep = eased ?? part.ease((t - s) / (e - s));
+  // A value map's ends were mapped at bind; between them the map gives the
+  // value (§4.3). The stack left the track out where the map fails.
+  if (part.map) return mapped ?? mapAt(part, ep) ?? end;
+  // A morph pairs its ends at the first value between them (§5.12). Its
+  // check was made at bind, or with the capture; one that failed after bind
+  // makes the track discrete. Its values are written as is, never down the
+  // write chain.
+  if (part.morph) {
+    const m = part.needsCapture ? rec?.morph : part.morph.check;
+    if (!m || !m.ok) {
+      warn?.(part, 'morph', m?.why);
+      return (ep < 0 ? 0 : ep > 1 ? 1 : ep) >= 0.5 ? end : start;
+    }
+    if (ep === 0) return start;
+    if (ep === 1) return end;
+    return part.morph.binding.at(
+      morphPairing(part, start, end, m.checked, fresh),
+      ep
+    );
+  }
+  const matched =
+    part.switchAt !== undefined ||
+    (start.type === 'discrete' && end.type === 'discrete') ||
+    plainMatch(start, end);
+  if (!matched) warn?.(part, discreteReason(start, end));
+  // A held value past the path grammar's bound may match by its tokens all
+  // the same; it switches as a value that does not match does.
+  const switchAt = matched ? part.switchAt : 0.5;
+  const v = interpolate(start, end, ep, {
+    ...(switchAt !== undefined && { switchAt }),
+    ...(part.srgb && { srgb: true }),
+    ...(part.format && { format: part.format }),
+  });
+  // The ease or a switch can pick an endpoint, a captured one included,
+  // which still goes through the format. A rounded value can be one the page
+  // refuses (grid-row-start's 0), so it goes down the write chain, with the
+  // nearer end as its last step (§5.3.4); an add delta is not written.
+  // checkEnds sets round only on CSS channels, where the hints are read;
+  // the test says so.
+  if (round && v.type === 'number') {
+    return out(
+      markBeyond(
+        num(Math.round(v.n)),
+        isBeyond(v) || (part.chan.kind === 'css' && part.compose !== 'add'),
+        fallbackOf(v) ?? (ep < 0.5 ? start : end)
+      )
+    );
+  }
+  return out(v);
+}
+
+interface Kid {
+  readonly start: number;
+  /** Declaration order; defaults to the position in the list. */
+  readonly decl?: number;
+  readonly items: Item[];
+}
+
+const childIndex = new WeakMap<BNode, Map<Channel, number | number[]>>();
+const NONE: readonly number[] = [];
+
+/**
+ * The indices of the children of a seq or par that write a channel, a
+ * single index as a number. A small node is scanned, a large one indexed
+ * once, with no array for a channel only one child writes (memory per bound
+ * part).
+ */
+function childrenFor(
+  node: BSeq | BPar,
+  chan: Channel
+): number | readonly number[] {
+  if (node.children.length <= 8) {
+    let one = -1;
+    let many: number[] | null = null;
+    node.children.forEach((c, i) => {
+      if (!c.chans.has(chan)) return;
+      if (many) many.push(i);
+      else if (one < 0) one = i;
+      else many = [one, i];
+    });
+    return many ?? (one < 0 ? NONE : one);
+  }
+  let m = childIndex.get(node);
+  if (!m) {
+    const idx = new Map<Channel, number | number[]>();
+    node.children.forEach((c, i) => {
+      for (const ch of c.chans) {
+        const l = idx.get(ch);
+        if (l === undefined) idx.set(ch, i);
+        else if (typeof l === 'number') idx.set(ch, [l, i]);
+        else l.push(i);
+      }
+    });
+    childIndex.set(node, (m = idx));
+  }
+  return m.get(chan) ?? NONE;
+}
+
+/** Orders children's stacks at local time t (§5.4.2). */
+export function order(kids: Kid[], t: number): Item[] {
+  if (kids.length === 1) return kids[0]!.items;
+  const idx = kids.map((k, i) => ({ k, i: k.decl ?? i }));
+  const started = idx
+    .filter(({ k }) => k.start <= t)
+    .sort((a, b) => a.k.start - b.k.start || a.i - b.i);
+  const waiting = idx
+    .filter(({ k }) => k.start > t)
+    .sort((a, b) => b.k.start - a.k.start || b.i - a.i);
+  const out: Item[] = [];
+  for (const { k } of waiting) out.push(...k.items);
+  for (const { k } of started) out.push(...k.items);
+  return out;
+}
+
+/** Repeat copy index and local time (§5.2). */
+export function copyAt(
+  t: number,
+  p: number,
+  k: number
+): { i: number; u: number } {
+  if (k === Infinity) {
+    if (t < 0) return { i: 0, u: t };
+    let i = Math.floor(t / p);
+    let u = t - i * p;
+    if (u < 0) {
+      i -= 1;
+      u += p;
+    } else if (u >= p) {
+      i += 1;
+      u -= p;
+    }
+    return { i, u };
+  }
+  const last = Math.ceil(k) - 1;
+  let i = Math.min(Math.max(Math.floor(t / p), 0), last);
+  let u = t - i * p;
+  if (u >= p && i < last) {
+    i += 1;
+    u -= p;
+  }
+  return { i, u };
+}
+
+/** A reversed stack: forward and backward fills swap (§5.2). */
+function swapped(items: Item[]): Item[] {
+  return items.map((it) =>
+    it.fwd === it.bwd ? it : { ...it, fwd: it.bwd, bwd: it.fwd }
+  );
+}
+
+/**
+ * The stack of `node` for `chan` at local time t. Its items' fills are in
+ * the node's own direction, so a clip filters on the clipped animation's
+ * direction (§5.2). `noResolved` turns off the backward fill of resolved
+ * starts before their W. `fz`, in a finish's
+ * virtual run, is the finish time in the node's time: a loop started by then
+ * is frozen there, and one not started stays out (§5.4.3).
+ */
+export function stack(
+  node: BNode,
+  t: number,
+  chan: Channel,
+  ctx: EvalContext,
+  noResolved = false,
+  fz?: number
+): Item[] {
+  if (ctx.sentinel === node) return [SENTINEL];
+  if (ctx.prune && !node.chans.has(chan)) return [];
+  // On the way down to a capture, the exact times decide what has started.
+  const along = ctx.along;
+  const timeOf = (c: BNode, u: number): number => along?.get(c) ?? u;
+  switch (node.kind) {
+    case 'track': {
+      const part = node.parts.find((p) => p.chan === chan);
+      if (!part) return [];
+      // Before a capture's moment (before W, or before a start cut), a
+      // contribution whose value needs the capture is left out (R4).
+      const bwd = part.bwd && !(noResolved && capturedStart(part));
+      const fwd = part.fwd && !(noResolved && capturedEnd(part));
+      // An object keyframe's segment holds its end value until the
+      // keyframes' end whatever its fill (§4.5), as a forward fill does.
+      const held =
+        node.hold !== undefined &&
+        t <= node.hold &&
+        !(noResolved && capturedEnd(part));
+      const present =
+        (t >= node.s && (t < node.e || (t === node.e && !part.openEnd))) ||
+        (t > node.e && (fwd || held) && !part.openEnd) ||
+        (t < node.s && bwd && !part.openStart);
+      if (!present) return [];
+      // Inside its interval the track shows its eased progress; where the
+      // ease gives no finite number the track is left out (§5.3.5).
+      let eased: number | undefined;
+      if (t > node.s && t < node.e && part.start.k !== 'none') {
+        eased = part.ease((t - node.s) / (node.e - node.s));
+        if (!Number.isFinite(eased)) {
+          ctx.warn?.(part, 'ease');
+          return [];
+        }
+      }
+      // So does a morph beyond ±1e150, where a number written could
+      // overflow (§5.12), but only one whose check passed: one whose check
+      // failed is discrete there as everywhere, and warns its failure, not
+      // this. A morph with authored ends passed its check at bind, which
+      // refuses one that fails, so it is left out here. One that needs its
+      // capture is never decided here, so building a stack, or asking only
+      // what is present (quiet bounds), takes no capture: its item's `out`
+      // reads the capture where the composition reaches it, and leaves it
+      // out, with the overflow warning, if the check passed. Before the
+      // capture's moment (noResolved) the item is left out below, unread.
+      // Quiet bounds count such an item as present, which loosens the bound
+      // and can keep its placement from being dropped (a fractional repeat
+      // frozen in the spike); that costs memory and speed, never values
+      // (Opus).
+      let out: (() => boolean) | undefined;
+      if (
+        part.morph &&
+        eased !== undefined &&
+        !(Math.abs(eased) <= MORPH_PROGRESS_MAX)
+      ) {
+        if (!part.needsCapture) {
+          ctx.warn?.(part, 'overflow');
+          return [];
+        }
+        out = once(() => {
+          const passed = ctx.capture(part).morph?.ok === true;
+          if (passed) ctx.warn?.(part, 'overflow');
+          return passed;
+        });
+      }
+      // A value map that fails there leaves the track out too (§4.3).
+      let mapped: Value | undefined;
+      if (part.map && eased !== undefined) {
+        const v = mapAt(part, eased);
+        if (v === null) {
+          ctx.warn?.(part, 'map');
+          return [];
+        }
+        mapped = v;
+      }
+      const needs = part.needsCapture && showsCapture(part, t);
+      if (noResolved && t >= node.s && t <= node.e && needs) return [];
+      return [
+        {
+          part,
+          sentinel: false,
+          compose: part.compose,
+          fwd,
+          bwd,
+          needs,
+          ...(out && { out }),
+          value: lazy(() =>
+            evalPart(part, t, ctx.capture, ctx.warn, eased, mapped)
+          ),
+        },
+      ];
+    }
+    case 'marker':
+    case 'hold':
+      return [];
+    case 'seq':
+    case 'par': {
+      // Only the children that write the channel, in declaration order.
+      let idx = ctx.prune
+        ? childrenFor(node, chan)
+        : node.children.map((_, i) => i);
+      if (typeof idx !== 'number' && idx.length === 1) idx = idx[0]!;
+      if (typeof idx === 'number') {
+        // One child writes the channel: its stack, in its own order.
+        const i = idx;
+        const c = node.children[i]!;
+        const off = node.kind === 'seq' ? node.offsets[i]! : 0;
+        return stack(
+          c,
+          timeOf(c, t - off),
+          chan,
+          ctx,
+          noResolved,
+          fz === undefined ? undefined : fz - off
+        );
+      }
+      const kids: Kid[] = [];
+      for (const i of idx) {
+        const c = node.children[i]!;
+        const off = node.kind === 'seq' ? node.offsets[i]! : 0;
+        kids.push({
+          start: off + c.lead,
+          decl: i,
+          items: stack(
+            c,
+            timeOf(c, t - off),
+            chan,
+            ctx,
+            noResolved,
+            fz === undefined ? undefined : fz - off
+          ),
+        });
+      }
+      return order(kids, t);
+    }
+    case 'at': {
+      const u = timeOf(node.child, t - node.offset);
+      // Before a start cut nothing endless has started, so a finish there
+      // leaves every loop inside out (§5.4.4).
+      const fzc =
+        fz === undefined
+          ? undefined
+          : node.offset < 0 && fz - node.offset < -node.offset
+            ? -Infinity
+            : fz - node.offset;
+      if (node.offset >= 0)
+        return stack(node.child, u, chan, ctx, noResolved, fzc);
+      const cut = -node.offset;
+      if (u >= cut) return stack(node.child, u, chan, ctx, noResolved, fzc);
+      // Before a start cut: the stack at the cut, frozen, backward fills
+      // only, without values that need a capture (their moments are at or
+      // after the cut).
+      return stack(node.child, cut, chan, ctx, true, fzc).filter(
+        (it) => it.sentinel || it.bwd
+      );
+    }
+    case 'repeat': {
+      if (fz !== undefined && node.k === Infinity) {
+        // A loop starts at its child's start (§5.4.2).
+        return fz >= node.lead ? stack(node, fz, chan, ctx, noResolved) : [];
+      }
+      const d = node.child.d;
+      const p = d + node.gap;
+      const nr = noResolved || (node.wrap !== null && t < node.wrap.wIn);
+      const exact = along?.get(node.child);
+      const { i, u } =
+        exact !== undefined ? { i: 0, u: exact } : copyAt(t, p, node.k);
+      const reversed = node.yoyo && i % 2 === 1;
+      const evalCopy = (uu: number) =>
+        reversed
+          ? swapped(stack(node.child, d - uu, chan, ctx, nr))
+          : stack(node.child, uu, chan, ctx, nr);
+      if (node.k !== Infinity && i === Math.ceil(node.k) - 1) {
+        const cutEnd = (node.k - Math.ceil(node.k) + 1) * d;
+        if (u > cutEnd) {
+          // Beyond an end cut: the stack at the cut, frozen, forward fills only.
+          return evalCopy(cutEnd).filter((it) => it.sentinel || it.fwd);
+        }
+      }
+      return evalCopy(u);
+    }
+    case 'reverse': {
+      const nr = noResolved || (node.wrap !== null && t < node.wrap.wIn);
+      return swapped(
+        stack(node.child, timeOf(node.child, node.d - t), chan, ctx, nr)
+      );
+    }
+    case 'speed':
+      return stack(
+        node.child,
+        timeOf(node.child, t * node.f),
+        chan,
+        ctx,
+        noResolved,
+        fz === undefined ? undefined : fz * node.f
+      );
+    case 'warp':
+      return stack(
+        node.child,
+        timeOf(node.child, warpForward(t, node.D, node.ease, node.child.d)),
+        chan,
+        ctx,
+        noResolved
+      );
+  }
+}
+
+/**
+ * The after-end state of `node` when finished at local time c (§5.4.4):
+ * finite nodes go past every end; loops freeze at c if started, else stay
+ * out; containers and `speed` pass the finish on.
+ */
+export function finishStack(
+  node: BNode,
+  c: number,
+  chan: Channel,
+  ctx: EvalContext
+): Item[] {
+  if (ctx.sentinel === node) return [SENTINEL];
+  if (node.d !== Infinity) return stack(node, Infinity, chan, ctx);
+  if (ctx.prune && !node.chans.has(chan)) return [];
+  switch (node.kind) {
+    case 'repeat':
+      // Frozen at c if it has started by then, measured from its own start.
+      return c >= node.lead ? stack(node, c, chan, ctx) : [];
+    case 'seq':
+      return order(
+        node.children.map((ch, i) => ({
+          start: node.offsets[i]! + ch.lead,
+          items: finishStack(ch, c - node.offsets[i]!, chan, ctx),
+        })),
+        Infinity
+      );
+    case 'par':
+      return order(
+        node.children.map((ch) => ({
+          start: ch.lead,
+          items: finishStack(ch, c, chan, ctx),
+        })),
+        Infinity
+      );
+    case 'at': {
+      // The finite parts go past their ends whatever the cut; before the cut
+      // no loop inside has started (§5.4.4).
+      const u = c - node.offset;
+      const before = node.offset < 0 && u < -node.offset;
+      return finishStack(node.child, before ? -Infinity : u, chan, ctx);
+    }
+    case 'speed':
+      return finishStack(node.child, c * node.f, chan, ctx);
+    default:
+      return [];
+  }
+}
+
+/**
+ * The value that decides what a track's value at one moment adds with: a
+ * unitless zero belongs to its track's kind, read from the track's authored
+ * ends and relative amounts. A zero of a length track takes only a length,
+ * as the track's other values do. A zero with nothing else to go by, such as
+ * a baseline or a capture, takes any kind it adds to.
+ */
+function kindOf(part: BPart | null, v: Value): Value {
+  if (!part || !isZeroNumber(v)) return v;
+  for (const e of [part.start, part.end]) {
+    const w =
+      e.k === 'v' ? e.v : e.k === 'c+' || e.k === 's+' ? e.amount : undefined;
+    if (w && !isZeroNumber(w)) return w;
+  }
+  return v;
+}
+
+/**
+ * The channel's value from a stack, lowest first (§5.4.2). An `add`
+ * contribution that cannot add to the value below it is left out, and
+ * reported once.
+ */
+export function compose(
+  items: readonly Item[],
+  chan: Channel,
+  warn?: Warn
+): Sampled {
+  return composeKind(items, chan, warn).v;
+}
+
+/** The composite and the kind it adds with, to fold it into one item. */
+export interface Composite {
+  readonly v: Sampled;
+  readonly kind: Value | null;
+}
+
+export function composeKind(
+  items: readonly Item[],
+  chan: Channel,
+  warn?: Warn
+): Composite {
+  // An item left out after all (a morph past ±1e150, `out`) is asked from
+  // the top down, only as far as the highest `replace` that stays.
+  let top = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i]!;
+    if (!it.sentinel && it.compose === 'replace' && !it.out?.()) {
+      top = i;
+      break;
+    }
+  }
+  let base: Sampled = top >= 0 ? items[top]!.value() : BASELINE;
+  const topKind = top >= 0 ? items[top]!.kind : undefined;
+  let kind: Value | null =
+    base === BASELINE
+      ? chan.base
+      : topKind !== undefined
+        ? topKind
+        : kindOf(items[top]!.part, base);
+  for (let i = top + 1; i < items.length; i++) {
+    const it = items[i]!;
+    if (it.sentinel || it.compose !== 'add' || it.out?.()) continue;
+    const delta = it.value();
+    if (delta === BASELINE) continue;
+    const b: Value | null = base === BASELINE ? chan.base : base;
+    if (b === null || kind === null) continue;
+    const dKind = kindOf(it.part, delta);
+    if (!addsTo(kind, dKind, chan.isScale)) {
+      if (it.part) warn?.(it.part, 'add');
+      continue;
+    }
+    base = addValue(b, delta, chan.isScale);
+    if (isZeroNumber(kind)) kind = dKind;
+  }
+  return { v: base, kind: base === BASELINE ? chan.base : kind };
+}
+
+/** The items below the sentinel. */
+export function below(items: readonly Item[]): Item[] {
+  const i = items.findIndex((it) => it.sentinel);
+  return i < 0 ? [...items] : items.slice(0, i);
+}
+
+/** The placement-local moment of a part's capture, ignoring finishes. */
+export function momentLocal(part: BPart): number {
+  return part.slot.kind === 'direct' ? part.slot.mLocal : part.slot.wrap.wLocal;
+}
+
+/**
+ * The library's evaluator for a program: sampling and captures, with stored
+ * captures and the early stop at the highest `replace`.
+ */
+export class Evaluator {
+  readonly #periodAt: (T: number) => Period | null;
+  readonly #inProgress = new Set<BPart>();
+  /** Reports a track whose captured start stopped matching its end. */
+  warn: Warn | undefined;
+  /** Reports a capture that needs itself; it falls back to the baseline. */
+  onCycle: ((part: BPart) => void) | undefined;
+  /** Called with every capture stored. */
+  onStore:
+    ((P: Placement, part: BPart, rec: StoredCapture) => void) | undefined;
+  /**
+   * What a capture decides for the part that reads it (§5.3.3), each time
+   * it is resolved; stored with it.
+   */
+  decide: ((part: BPart, value: Value) => Omit<Captured, 'value'>) | undefined;
+
+  constructor(periodAt: (T: number) => Period | null) {
+    this.#periodAt = periodAt;
+  }
+
+  /** The context for evaluating a placement's own tree. */
+  ctx(
+    P: Placement,
+    sentinel: BNode | null = null,
+    along?: PathTimes
+  ): EvalContext {
+    return {
+      sentinel,
+      capture: (part) => this.captured(P, part),
+      prune: true,
+      ...(this.warn && { warn: this.warn }),
+      ...(along && { along }),
+    };
+  }
+
+  /** A placement's stack for a channel at absolute T, under its control. */
+  placementItems(P: Placement, chan: Channel, T: number): Item[] {
+    if (!P.chans.has(chan)) return [];
+    const control = P.control && P.control.at <= T ? P.control : null;
+    const ctx = this.ctx(P);
+    if (!control) return stack(P.root, T - P.at, chan, ctx);
+    switch (control.kind) {
+      case 'release':
+        return [];
+      case 'cancel':
+        return stack(P.root, control.at - P.at, chan, ctx);
+      case 'finish':
+        return finishStack(P.root, control.at - P.at, chan, ctx);
+    }
+  }
+
+  /**
+   * The composite value of a channel at T over the placements of T's period
+   * with `at <= T`, below `before` when given. Stops at the highest
+   * `replace` contribution.
+   */
+  composite(chan: Channel, T: number, before?: Placement): Sampled {
+    return this.compositeKind(chan, T, before).v;
+  }
+
+  /** `composite`, with the kind the value adds with. */
+  compositeKind(chan: Channel, T: number, before?: Placement): Composite {
+    const period = before ? before.period : this.#periodAt(T);
+    if (!period) return { v: BASELINE, kind: chan.base };
+    // Only the placements that bind the channel, from the top.
+    const list = period.byChan.get(chan) ?? [];
+    const adds: Item[] = [];
+    // A placement quiet at T is left out unbuilt, by its effective quiet
+    // time; a block of 32 whose latest is before T, as a whole (§5.4.6).
+    const qi =
+      letGoSwitches.skip && list.length > 0
+        ? quietIndex(period, chan, list)
+        : undefined;
+    const q = qi?.q;
+    const max = letGoSwitches.index ? qi?.max : undefined;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const P = list[i]!;
+      if (before && P.index >= before.index) continue;
+      if (max !== undefined && (i & 31) === 31 && max[i >> 5]! < T) {
+        i -= 31;
+        continue;
+      }
+      if (P.at > T) continue;
+      if (q !== undefined && q[i]! < T) continue;
+      const items = this.placementItems(P, chan, T);
+      for (let j = items.length - 1; j >= 0; j--) {
+        const it = items[j]!;
+        if (it.out?.()) continue;
+        if (it.compose === 'replace') {
+          return composeKind([it, ...adds.reverse()], chan, this.warn);
+        }
+        adds.push(it);
+      }
+    }
+    return composeKind(adds.reverse(), chan, this.warn);
+  }
+
+  /** The captured value of a part (§5.4.3), stored once computed. */
+  capture(P: Placement, part: BPart): Value {
+    return this.captured(P, part).value;
+  }
+
+  /** The captured value of a part with what it decides, stored once computed. */
+  captured(P: Placement, part: BPart): Captured {
+    const stored = P.captures.get(part);
+    if (stored) return stored;
+    if (this.#inProgress.has(part)) {
+      // Captures cannot form cycles (§5.4.3); if one does, say so.
+      this.onCycle?.(part);
+      return { value: part.chan.base ?? fallbackValue(part) };
+    }
+    this.#inProgress.add(part);
+    try {
+      const mAbs = P.at + momentLocal(part);
+      const finish =
+        P.control?.kind === 'finish' && P.control.at <= mAbs
+          ? P.control.at
+          : null;
+      const lowerTime = finish ?? mAbs;
+      // A finish resolves the capture in a virtual run from its state at
+      // the finish: loops frozen there, the channels below frozen too.
+      const fz = finish === null ? undefined : finish - P.at;
+      // Folded into one item, the stack below keeps its kind.
+      const lower = (chan: Channel, time: number): Item => {
+        const c = this.compositeKind(chan, finish ?? time, P);
+        return baseItem(c.v, c.kind);
+      };
+      let v: Sampled;
+      const slot = part.slot;
+      if (slot.kind === 'direct') {
+        const own = below(
+          stack(
+            P.root,
+            slot.mLocal,
+            part.chan,
+            this.ctx(P, part.track, slot.along),
+            false,
+            fz
+          )
+        );
+        v = compose([lower(part.chan, mAbs), ...own], part.chan, this.warn);
+      } else {
+        v = this.#wrapperCapture(P, part, slot.wrap, lower, fz);
+      }
+      const value = flattenFallback(
+        part.chan,
+        v === BASELINE ? (part.chan.base ?? fallbackValue(part)) : v
+      );
+      const rec: StoredCapture = {
+        value,
+        m: lowerTime,
+        ...(v === BASELINE && part.chan.base === null && { missing: true }),
+        ...this.decide?.(part, value),
+      };
+      P.captures.set(part, rec);
+      this.onStore?.(P, part, rec);
+      if (this.warn && part.morph) {
+        // A morph warns from its check: a failure after bind makes the
+        // track discrete, a geometry misfit drops the pins (§5.12).
+        const m = rec.morph;
+        if (m && !m.ok) this.warn(part, 'morph', m.why);
+        else if (m?.dropped) this.warn(part, 'pins', m.dropped);
+      } else if (this.warn && !matches(part, value)) {
+        if (brokenRelative(part, value)) this.warn(part, 'relative');
+        else {
+          // Not relative and not matching: both ends are there.
+          const { start, end } = endsOf(part, value);
+          this.warn(part, discreteReason(start!, end));
+        }
+      }
+      return rec;
+    } finally {
+      this.#inProgress.delete(part);
+    }
+  }
+
+  #wrapperCapture(
+    P: Placement,
+    part: BPart,
+    wrap: WrapInfo,
+    lower: (chan: Channel, time: number) => Item,
+    fz: number | undefined
+  ): Sampled {
+    const chan = part.chan;
+    const slot = part.slot as Extract<BPart['slot'], { kind: 'wrapper' }>;
+    const W = P.at + wrap.wLocal;
+    const outside = below(
+      stack(
+        P.root,
+        wrap.wLocal,
+        chan,
+        this.ctx(P, wrap.node, wrap.along),
+        false,
+        fz
+      )
+    );
+    const base = composeKind([lower(chan, W), ...outside], chan, this.warn);
+    // The inner animation alone, forwards in its own time. It reads every
+    // contribution below the track except values that need a capture not
+    // yet resolved: a later inner start, or the same and later declared.
+    const inner = below(
+      stack(
+        wrap.node.child,
+        slot.uInner,
+        chan,
+        this.ctx(P, part.track, slot.along)
+      )
+    ).filter((it) => !it.part || !it.needs || earlier(it.part, part));
+    return compose([baseItem(base.v, base.kind), ...inner], chan, this.warn);
+  }
+
+  /** The sample at T on the channels of some targets, as `sample` gives them. */
+  sampleTargets(
+    T: number,
+    targets: Iterable<object>,
+    keep: (target: object) => boolean
+  ): Map<Channel, Sampled> {
+    const out = new Map<Channel, Sampled>();
+    const period = this.#periodAt(T);
+    if (!period) return out;
+    for (const target of targets) {
+      const chans = period.byTarget.get(target);
+      if (!chans || !keep(target)) continue;
+      for (const chan of chans) {
+        if (period.firstAt.get(chan)! <= T)
+          out.set(chan, this.composite(chan, T));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The sample at T: every channel bound in T's period by entries with
+   * at <= T (§5.4.5). Pure; the write path samples only the targets it
+   * visits, with `sampleTargets`.
+   */
+  sample(T: number): Map<Channel, Sampled> {
+    const out = new Map<Channel, Sampled>();
+    const period = this.#periodAt(T);
+    if (!period) return out;
+    for (const chans of period.byTarget.values()) {
+      for (const chan of chans) {
+        if (period.firstAt.get(chan)! <= T)
+          out.set(chan, this.composite(chan, T));
+      }
+    }
+    return out;
+  }
+}
+
+/**
+ * Whether a part's ends still match, given its capture (§5.3.3). A morph's
+ * part warns from its stored check instead, so it never comes here.
+ */
+export function matches(part: BPart, C: Value): boolean {
+  if (brokenRelative(part, C)) return false;
+  if (part.switchAt !== undefined) return true;
+  const { start, end } = endsOf(part, C);
+  if (start === undefined) return true;
+  if (start.type === 'discrete' && end.type === 'discrete') return true;
+  return plainMatch(start, end);
+}
+
+function earlier(a: BPart, b: BPart): boolean {
+  const ua = a.slot.kind === 'wrapper' ? a.slot.uInner : -Infinity;
+  const ub = b.slot.kind === 'wrapper' ? b.slot.uInner : -Infinity;
+  return ua < ub || (ua === ub && a.id < b.id);
+}
+
+/** What a capture shows when there is nothing to capture: the end, unmoved. */
+function fallbackValue(part: BPart): Value {
+  if (part.end.k === 'v') return part.end.v;
+  if (part.start.k === 'v') return part.start.v;
+  return { type: 'number', n: 0 };
+}
+
+// Quiet times (§5.4.6): where a placement's stack on a channel is empty by a
+// time comparison, so evaluation leaves it out unbuilt.
+
+/**
+ * @internal For the equivalence tests only: the skip, its block index and the
+ * player's drop of spent placements (§5.7) can each be turned off, to compare
+ * with them on. On in the library.
+ */
+export const letGoSwitches = { skip: true, index: true, drop: true };
+
+/** Evaluates a tree only to see which contributions are present. */
+const QUIET_CTX: EvalContext = {
+  sentinel: null,
+  capture: () => {
+    throw new Error('a quiet bound read a capture');
+  },
+  prune: true,
+};
+
+const nextDown = (x: number): number => -nextUp(-x);
+
+/**
+ * For a child that runs at `fl(t - o)`: every double past the result gives a
+ * child time past `a`, and every double before the other gives one before
+ * `b`. An offset of 0 is exact.
+ */
+function afterSub(o: number, a: number): number {
+  return o === 0 || !Number.isFinite(a) ? a : nextUp(o + nextUp(a));
+}
+
+function beforeSub(o: number, b: number): number {
+  return o === 0 || !Number.isFinite(b) ? b : nextDown(o + nextDown(b));
+}
+
+/**
+ * Local times that bound where `stack(node, t, chan)` can be non-empty: it
+ * is empty at every double `t > after` and every double `t < before`,
+ * `±Infinity` included (§5.4.6).
+ */
+export interface QuietBounds {
+  readonly after: number;
+  readonly before: number;
+}
+
+const NEVER: QuietBounds = { after: -Infinity, before: Infinity };
+const ALWAYS: QuietBounds = { after: Infinity, before: -Infinity };
+
+/**
+ * The quiet bounds of a node on a channel, by the rules of §5.4.6. Each rule
+ * bounds the time the evaluator computes for the child, rounding outward at
+ * that operation, so it holds in doubles with no assumption on magnitude,
+ * count of operations or depth. They read the bound tree only.
+ */
+export function quietBounds(node: BNode, chan: Channel): QuietBounds {
+  if (!node.chans.has(chan)) return NEVER;
+  switch (node.kind) {
+    case 'track': {
+      // Present at s <= t <= e, or by a fill outside: exact comparisons.
+      const part = node.parts.find((p) => p.chan === chan);
+      if (!part) return NEVER;
+      return {
+        after: part.fwd && !part.openEnd ? Infinity : (node.hold ?? node.e),
+        before: part.bwd && !part.openStart ? -Infinity : node.s,
+      };
+    }
+    case 'marker':
+    case 'hold':
+      return NEVER;
+    case 'seq':
+    case 'par': {
+      // A child runs at fl(t - offset); a par's offset is 0.
+      let after = -Infinity;
+      let before = Infinity;
+      const idx = childrenFor(node, chan);
+      for (const i of typeof idx === 'number' ? [idx] : idx) {
+        const off = node.kind === 'seq' ? node.offsets[i]! : 0;
+        const b = quietBounds(node.children[i]!, chan);
+        after = Math.max(after, afterSub(off, b.after));
+        before = Math.min(before, beforeSub(off, b.before));
+      }
+      return { after, before };
+    }
+    case 'at': {
+      // The child runs at fl(t - offset). Before a start cut the node shows
+      // the child's stack at the cut, frozen, backward fills only, as the
+      // evaluator computes it. If that shows, the child shows at the cut, so
+      // its `after` is at or past the cut already.
+      const b = quietBounds(node.child, chan);
+      const cutShows =
+        node.offset < 0 &&
+        stack(node.child, -node.offset, chan, QUIET_CTX, true).some(
+          (it) => it.sentinel || it.bwd
+        );
+      return {
+        after: afterSub(node.offset, b.after),
+        before: cutShows ? -Infinity : beforeSub(node.offset, b.before),
+      };
+    }
+    case 'speed': {
+      // The child runs at fl(t * f), f > 0.
+      const b = quietBounds(node.child, chan);
+      const f = node.f;
+      return {
+        after:
+          f === 1 || !Number.isFinite(b.after)
+            ? b.after
+            : nextUp(nextUp(b.after) / f),
+        before:
+          f === 1 || !Number.isFinite(b.before)
+            ? b.before
+            : nextDown(nextDown(b.before) / f),
+      };
+    }
+    case 'reverse': {
+      // The child runs at fl(d - t): past the end, before its own start.
+      const b = quietBounds(node.child, chan);
+      const d = node.d;
+      if (!Number.isFinite(d)) return ALWAYS;
+      return {
+        after: Number.isFinite(b.before)
+          ? nextUp(d - nextDown(b.before))
+          : -b.before,
+        before: Number.isFinite(b.after)
+          ? nextDown(d - nextUp(b.after))
+          : -b.after,
+      };
+    }
+    case 'warp': {
+      // Before 0 the child runs at t; inside [0, D] at an eased time that
+      // can be anywhere in it; past D at fl(fl(dc + t) - D).
+      const b = quietBounds(node.child, chan);
+      const before = Math.min(b.before, 0);
+      const dc = node.child.d;
+      if (!Number.isFinite(b.after) || !Number.isFinite(dc))
+        return { after: Infinity, before };
+      const D = node.D;
+      return {
+        after: Math.max(D, nextUp(nextUp(D + nextUp(b.after)) - dc)),
+        before,
+      };
+    }
+    case 'repeat': {
+      // Before 0, copy 0 runs at t itself.
+      const b = quietBounds(node.child, chan);
+      const before = Math.min(b.before, 0);
+      const d = node.child.d;
+      if (node.k === Infinity || !Number.isFinite(d))
+        return { after: Infinity, before };
+      // Past the last copy's cut it shows that copy frozen at the cut,
+      // forward fills only, the same at every such time and at Infinity.
+      if (stack(node, Infinity, chan, QUIET_CTX).length > 0)
+        return { after: Infinity, before };
+      // The evaluator reaches it once the copy is the last, at
+      // t >= last * p exactly, and fl(t - fl(last * p)) > cutEnd. The
+      // expressions are copyAt's and stack's own.
+      const p = d + node.gap;
+      const last = Math.ceil(node.k) - 1;
+      const start = last * p;
+      const cutEnd = (node.k - Math.ceil(node.k) + 1) * d;
+      return { after: nextUp(start + nextUp(cutEnd)), before };
+    }
+  }
+}
+
+/**
+ * The absolute quiet time of a placement on a channel with no control:
+ * `S + q`, rounded outward, or `q` itself at `S = 0`, since the placement
+ * runs at `fl(T - S)` (§5.4.6). Computed once for every channel the
+ * placement binds, at first use, and kept as one number when they agree (a
+ * timeline over many targets usually does), else per channel.
+ */
+export function uncontrolledQuiet(P: Placement, chan: Channel): number {
+  let m = P.quiet;
+  if (m === null) {
+    const each = new Map<Channel, number>();
+    let all: number | undefined;
+    let same = true;
+    for (const c of P.chans) {
+      const q = quietBounds(P.root, c).after;
+      const Q =
+        P.at === 0 || !Number.isFinite(q) ? q : nextUp(P.at + nextUp(q));
+      if (Q === Infinity && Number.isFinite(q)) P.quietOverflow = true;
+      each.set(c, Q);
+      if (all === undefined) all = Q;
+      else if (Q !== all) same = false;
+    }
+    P.quiet = m = same && all !== undefined ? all : each;
+  }
+  return typeof m === 'number' ? m : m.get(chan)!;
+}
+
+/**
+ * The effective quiet time `Q(P, c)`, absolute: the placement's stack on
+ * the channel, under its control, is empty at every `T > Q` (§5.4.6). A
+ * cancel compares absolute times with the same `S + q`.
+ */
+export function effectiveQuiet(P: Placement, chan: Channel): number {
+  const Q = uncontrolledQuiet(P, chan);
+  const c = P.control;
+  if (c === null) return Q;
+  switch (c.kind) {
+    case 'release':
+      return Math.min(Q, c.at);
+    case 'cancel':
+      return c.at > Q ? Q : Infinity;
+    case 'finish':
+      // §5.4.6 asks whether q is finite. A finite q can still give an
+      // infinite S + q once rounded (q near the largest double): only then,
+      // noted when the quiet times were computed, look at q itself.
+      if (Q < Infinity) return Math.min(Q, c.at);
+      return P.quietOverflow && Number.isFinite(quietBounds(P.root, chan).after)
+        ? c.at
+        : Infinity;
+  }
+}
+
+/** A channel's quiet index in its period, extended to the list's length. */
+function quietIndex(
+  period: Period,
+  chan: Channel,
+  list: readonly Placement[]
+): QuietIndex {
+  let qi = period.quiet.get(chan);
+  if (!qi) period.quiet.set(chan, (qi = { q: [], max: [] }));
+  for (let i = qi.q.length; i < list.length; i++) {
+    const Q = effectiveQuiet(list[i]!, chan);
+    qi.q.push(Q);
+    const b = i >> 5;
+    qi.max[b] = (i & 31) === 0 ? Q : Math.max(qi.max[b]!, Q);
+  }
+  return qi;
+}
+
+/** P's position in a channel's list, by `index`, which rises along it. */
+function positionOf(list: readonly Placement[], P: Placement): number {
+  let lo = 0;
+  let hi = list.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const x = list[mid]!;
+    if (x === P) return mid;
+    if (x.index < P.index) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return list.lastIndexOf(P);
+}
+
+/**
+ * A control appended to P, or removed by a truncate: each channel's index
+ * updates P's entry and its block's latest, and nothing else
+ * (`O(log n + 32)`).
+ */
+export function quietControlled(P: Placement): void {
+  for (const chan of P.chans) {
+    const qi = P.period.quiet.get(chan);
+    const list = P.period.byChan.get(chan);
+    if (!qi || !list) continue;
+    const i = positionOf(list, P);
+    if (i < 0 || i >= qi.q.length) continue;
+    qi.q[i] = effectiveQuiet(P, chan);
+    const b = i >> 5;
+    let m = -Infinity;
+    for (let j = b << 5, end = Math.min(qi.q.length, j + 32); j < end; j++)
+      m = Math.max(m, qi.q[j]!);
+    qi.max[b] = m;
+  }
+}
+
+/**
+ * P is about to leave its lists (a drop, or a failed bind): each index is
+ * cut back to the start of P's block, to be extended again at next use.
+ */
+export function quietRemoved(P: Placement): void {
+  for (const chan of P.chans) {
+    const qi = P.period.quiet.get(chan);
+    const list = P.period.byChan.get(chan);
+    if (!qi || !list) continue;
+    const i = positionOf(list, P);
+    if (i < 0) continue;
+    const b = i >> 5;
+    if (qi.q.length > b << 5) qi.q.length = b << 5;
+    if (qi.max.length > b) qi.max.length = b;
+  }
+}

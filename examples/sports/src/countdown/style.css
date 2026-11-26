@@ -1,0 +1,7 @@
+canvas {
+  position: absolute;
+  top: var(--safe-top);
+  right: var(--safe-side);
+  width: 360px;
+  height: 360px;
+}

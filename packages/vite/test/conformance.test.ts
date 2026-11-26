@@ -1,0 +1,193 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Expect, TestType } from '@playwright/test';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { OGRAF_SPEC_NAME } from '@taktful/schema/spec-revision';
+import {
+  ografConformance,
+  type ConformanceProfile,
+} from '../src/conformance.ts';
+
+/**
+ * A stand-in for Playwright's test, which only records the titles, the
+ * tags by title, and the describe titles.
+ */
+const recorder = () => {
+  const titles: string[] = [];
+  const tags: Record<string, string[]> = {};
+  const describes: string[] = [];
+  const test = Object.assign(
+    (title: string, details?: { tag?: string | string[] }) => {
+      titles.push(title);
+      const tag = typeof details === 'object' ? details.tag : undefined;
+      tags[title] = tag === undefined ? [] : [tag].flat();
+    },
+    {
+      describe: (title: string, body: () => void) => {
+        describes.push(title);
+        body();
+      },
+    }
+  ) as unknown as TestType<any, any>;
+  return { test, titles, tags, describes };
+};
+
+const noExpect = (() => {}) as unknown as Expect;
+
+describe('ografConformance', () => {
+  let outDir: string;
+  /** Writes a built manifest with these fields into outDir. */
+  const built = (id: string, fields: object) =>
+    writeFileSync(
+      join(outDir, `${id}.ograf.json`),
+      JSON.stringify({
+        $schema:
+          'https://ograf.ebu.io/v1/specification/json-schemas/graphics/schema.json',
+        id,
+        name: id,
+        main: `${id}.mjs`,
+        supportsRealTime: true,
+        supportsNonRealTime: false,
+        ...fields,
+      })
+    );
+
+  beforeEach(() => {
+    outDir = mkdtempSync(join(tmpdir(), 'conformance-'));
+  });
+  afterEach(() => {
+    rmSync(outDir, { recursive: true, force: true });
+  });
+
+  it('refuses updateDurations for a graphic without real time', () => {
+    built('frames', { supportsRealTime: false, supportsNonRealTime: true });
+    const { test } = recorder();
+    expect(() =>
+      ografConformance(test, noExpect, 'frames', {
+        outDir,
+        updateDurations: [{ data: { text: 'a' }, duration: 100 }],
+      })
+    ).toThrow(
+      'ografConformance: "frames" does not support real time, so its updateDurations would never be measured'
+    );
+    // Without them, the suite is declared as before.
+    expect(() =>
+      ografConformance(test, noExpect, 'frames', { outDir })
+    ).not.toThrow();
+  });
+
+  it('gives two equal updateDurations entries distinct titles, and leaves a single one as it was', () => {
+    built('live', {
+      actionDurations: [{ type: 'updateAction', duration: -1 }],
+    });
+    const { test, titles } = recorder();
+    ografConformance(test, noExpect, 'live', {
+      outDir,
+      updateDurations: [
+        { data: { text: 'a' }, duration: 100 },
+        { data: { text: 'b' }, duration: 100 },
+        { data: { text: 'a' }, duration: 100 },
+      ],
+    });
+    const updates = titles.filter((t) => t.startsWith('updateAction with'));
+    expect(updates).toEqual([
+      'updateAction with {"text":"a"} takes 100 ms (entry 1)',
+      'updateAction with {"text":"b"} takes 100 ms',
+      'updateAction with {"text":"a"} takes 100 ms (entry 3)',
+    ]);
+    expect(new Set(titles).size).toBe(titles.length);
+  });
+
+  it('names the spec revision in the describe title', () => {
+    built('live', {});
+    const { test, describes } = recorder();
+    ografConformance(test, noExpect, 'live', { outDir });
+    expect(describes).toEqual([`live: conformance to ${OGRAF_SPEC_NAME}`]);
+    expect(OGRAF_SPEC_NAME).toBe('OGraf v1 at ebu/ograf@f89f789');
+  });
+
+  describe('profiles', () => {
+    /** Real and non-real time, a custom action, durations to measure. */
+    const both = () =>
+      built('both', {
+        supportsNonRealTime: true,
+        stepCount: 2,
+        customActions: [{ id: 'flash', name: 'Flash' }],
+        actionDurations: [
+          { type: 'playAction', duration: 500 },
+          { type: 'stopAction', duration: 300 },
+          { type: 'updateAction', duration: -1 },
+          { type: 'customAction', customActionId: 'flash', duration: 200 },
+        ],
+      });
+    const declared = (profiles?: ConformanceProfile[]) => {
+      const { test, titles, tags } = recorder();
+      ografConformance(test, noExpect, 'both', {
+        outDir,
+        updateDurations: [{ data: { text: 'a' }, duration: 100 }],
+        ...(profiles && { profiles }),
+      });
+      return { titles, tags };
+    };
+    const spec = [
+      'the manifest in the folder is valid against the official schema',
+      'loads, plays and stops with shadow mode none',
+      'playAction without goto or delta, and past the last step',
+      'skipAnimation resolves at once',
+      'action payloads have only the keys the spec allows',
+      'overlapping calls all resolve and end where they would one by one',
+      'non-real-time frames depend only on the time',
+    ];
+    const devtool = [
+      'loads, plays and stops with shadow mode open',
+      'loads, plays and stops with shadow mode closed',
+      'leaves defining its element to the renderer (DevTool)',
+      'has an open shadow root, so renderers do not wrap it (DevTool)',
+      'a new schedule redraws the frame at the time last sought (DevTool)',
+    ];
+    const library = [
+      'dispose() during load() wins',
+      'dispose() while load() waits for fonts and images wins',
+      'an unknown custom action is refused (this library)',
+      'playAction to step 0 takes the declared 500 ms',
+      'playAction to step 1 takes the declared 500 ms',
+      'stopAction takes the declared 300 ms',
+      'updateAction with {"text":"a"} takes 100 ms',
+      'customAction flash takes the declared 200 ms',
+      'actions are refused while rendering non-real-time (this library)',
+    ];
+
+    beforeEach(both);
+
+    it('declares every group by default, each test tagged with its own', () => {
+      const { titles, tags } = declared();
+      expect([...titles].sort()).toEqual(
+        [...spec, ...devtool, ...library].sort()
+      );
+      for (const title of spec) expect(tags[title]).toEqual(['@spec']);
+      for (const title of devtool) expect(tags[title]).toEqual(['@devtool']);
+      for (const title of library) expect(tags[title]).toEqual(['@library']);
+    });
+
+    it('declares only the groups given', () => {
+      expect(declared(['spec']).titles.sort()).toEqual([...spec].sort());
+      expect(declared(['devtool']).titles.sort()).toEqual([...devtool].sort());
+      expect(declared(['library']).titles.sort()).toEqual([...library].sort());
+      expect(declared(['spec', 'devtool']).titles.sort()).toEqual(
+        [...spec, ...devtool].sort()
+      );
+    });
+
+    it('refuses an unknown profile and an empty list', () => {
+      expect(() =>
+        declared(['spec', 'devtools' as ConformanceProfile])
+      ).toThrow(
+        'ografConformance: unknown profile "devtools"; the profiles are spec, devtool, library'
+      );
+      expect(() => declared([])).toThrow(
+        'ografConformance: profiles is empty, so "both" would have no checks'
+      );
+    });
+  });
+});

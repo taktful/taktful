@@ -1,0 +1,86 @@
+.super-message-chat {
+  --message-marker-width: 10px;
+  /* From the fontSize field. */
+  --message-font-size: 32px;
+
+  position: absolute;
+  inset: 0;
+
+  .safe-area {
+    position: absolute;
+    top: var(--overlay-safe-top);
+    right: var(--overlay-safe-horizontal);
+    bottom: var(--overlay-safe-bottom);
+    left: var(--overlay-safe-horizontal);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-end;
+  }
+
+  /* As wide as the message, capped to the safe area so long ones wrap. */
+  .box {
+    position: relative;
+    display: flex;
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--overlay-text);
+    font-size: var(--message-font-size);
+    transform: translateZ(0);
+    will-change: transform;
+    contain: layout;
+  }
+
+  .main-slab,
+  .lead-slab {
+    position: absolute;
+    inset: 0;
+    /* Keep the marker visible where the slabs start. */
+    left: var(--message-marker-width);
+  }
+
+  .main-slab {
+    background: var(--overlay-slab);
+  }
+
+  .lead-slab {
+    z-index: 2;
+    background: var(--overlay-accent);
+  }
+
+  .marker {
+    flex-shrink: 0;
+    width: var(--message-marker-width);
+    background: var(--overlay-accent);
+    /* Off air: the take slides it in from behind the left edge. */
+    clip-path: inset(0% 100% 0% 0%);
+  }
+
+  .content {
+    position: relative;
+    z-index: 1;
+    flex: 1;
+    min-width: 0;
+    padding: 25px;
+    line-height: 1.5em;
+  }
+
+  .message {
+    display: block;
+    word-break: break-word;
+    overflow-wrap: break-word;
+
+    /* The name is cut at 12 characters; the width cap only catches runs of
+       wide glyphs, such as W's or emoji. */
+    .username {
+      display: inline-block;
+      max-width: min(36%, 8em);
+      text-overflow: ellipsis;
+      word-break: keep-all;
+      white-space: nowrap;
+      overflow: hidden;
+      vertical-align: bottom;
+      font-weight: bold;
+    }
+  }
+}

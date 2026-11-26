@@ -1,0 +1,275 @@
+<h1>Program and export</h1>
+<p class="lede">
+  A manual program is the model without a clock. You append entries with
+  explicit times and write any time you like, in any order. It is how a graphic
+  renders to video. Given the same entries at the same times, bound over the
+  same starting page (the baselines and function values read at bind), the frame
+  it draws at <code>t</code> is the frame live playback shows at <code>t</code>.
+</p>
+
+<section id="create-program">
+  <h2>createProgram()</h2>
+  <p>
+    <code>createProgram(options)</code> makes an empty manual program. A
+    <a href="#/player">player</a> holds the same kind of program inside it, and
+    appends to it at the clock's time.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th>Default</th>
+        <th>What it does</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>strict</code></td>
+        <td><code>false</code></td>
+        <td>
+          Refuses a captured start that would be read from computed style (see
+          <a href="#/clock/strict">strict mode</a>).
+        </td>
+      </tr>
+      <tr>
+        <td><code>draw</code></td>
+        <td>none</td>
+        <td>
+          <code>draw(time)</code>, called after every write of targets, as on
+          the <a href="#/player/draw">player</a>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>onWarning</code></td>
+        <td><code>console.warn</code></td>
+        <td>
+          Receives each warning as a string, such as a track left out where its
+          ease gave NaN.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="place-and-write">
+  <h2>place() and write()</h2>
+  <p>
+    <code>program.place(anim, { at })</code> places an animation at
+    <code>at</code> and returns a handle. It first writes the program's state at
+    <code>at</code>, so the page shows what it would show live at that moment,
+    then binds the animation against the page. If the bind fails, nothing is
+    appended. <code>program.write(t)</code> writes the state at
+    <code>t</code> to the targets, changing only what differs from the last
+    write.
+  </p>
+  <p>
+    The demo places one animation at 0 and draws a frame every 150 ms, from the
+    last to the first, into a filmstrip. Each frame depends only on its time, so
+    the order of the writes does not matter. Every scrubbed demo on this site
+    works the same way: its scrubber calls <code>write()</code>.
+  </p>
+  <div data-demo="program-filmstrip"></div>
+</section>
+
+<section id="controls">
+  <h2>Controls and resets</h2>
+  <p>
+    The controls and resets of a player exist on a program too, with an explicit
+    time:
+  </p>
+  <table>
+    <tbody>
+      <tr>
+        <td><code>finish(p, { at })</code></td>
+        <td>From <code>at</code> on, <code>p</code> shows its end state.</td>
+      </tr>
+      <tr>
+        <td><code>cancel(p, { at })</code></td>
+        <td>
+          From <code>at</code> on, <code>p</code> is frozen as it was at
+          <code>at</code>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>release(p, { at })</code></td>
+        <td>
+          From <code>at</code> on, <code>p</code> shows nothing, and what is
+          below it shows.
+        </td>
+      </tr>
+      <tr>
+        <td><code>reset({ at })</code></td>
+        <td>
+          From <code>at</code> on, every placement before the reset shows
+          nothing, and every property they wrote shows its baseline again.
+          Returns a handle for <code>truncate()</code> and
+          <code>dropBefore()</code>.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Entries are appended in time order: an <code>at</code> earlier than the last
+    entry's is an error,
+    <code
+      >place: at 50 is before the last entry's at 100; entries are appended in
+      time order</code
+    >. Only the first control on a placement counts. Drag the slider, or press
+    the buttons, to write any time.
+  </p>
+  <div data-demo="program-controls"></div>
+  <p>
+    <code>program.restore()</code> puts every property the program has written
+    back to its baseline and forgets what was written; the entries stay, and the
+    next write draws again. <code>reset()</code> writes the state at its time
+    when it is appended, so a host renders onto the rest state.
+  </p>
+</section>
+
+<section id="sample">
+  <h2>sample() and markersBetween()</h2>
+  <p>
+    <code>program.sample(t)</code> returns the program's value at
+    <code>t</code> without writing anything: a <code>Map</code> from each target
+    to a <code>Map</code> from each channel to its value, or
+    <code>'baseline'</code> where the channel shows its resting value. It reads
+    no page and does not depend on which times were sampled before.
+    <code>program.markersBetween(t0, t1)</code> returns the
+    <a href="#/markers">markers</a> crossed in <code>(t0, t1]</code>, in order,
+    and dispatches nothing; an export uses it to fire the events a live player
+    would.
+  </p>
+  <div data-demo="program-sample"></div>
+  <p>
+    Both are pure, so they are safe to call for planning or tests at any time.
+  </p>
+</section>
+
+<section id="update">
+  <h2>update()</h2>
+  <p>
+    <code>program.update(t, render)</code> is the host-render transaction at
+    <code>t</code>, the same as the <a href="#/player/update">player's</a>:
+    write the state at <code>t</code>, call <code>render()</code>, report
+    properties the render changed that the program owns, and write again. It
+    returns <code>{ time, check }</code>. An export replays each data change of
+    the schedule through it at the change's time, then places what the change
+    animated at the same time:
+  </p>
+  <pre><code>const program = createProgram();
+for (const event of schedule) {
+  if (event.data) program.update(event.time, () => render(event.data));
+  if (event.anim) program.place(event.anim(), { at: event.time });
+}
+program.write(t);</code></pre>
+  <p>
+    A render must depend only on its data and the program state written before
+    it, not on what earlier renders left behind, or the graphic cannot be
+    exported. A third argument, <code>{ inPage }</code>, makes the first write
+    treat exactly those targets as in the page; it is for hosts that rewind to
+    an on-air checkpoint (below).
+  </p>
+</section>
+
+<section id="export">
+  <h2>Drawing frames for a video</h2>
+  <p>
+    A video export answers <code>goToTime(t)</code> for frame after frame. With
+    a program, the answer is: make sure every event up to <code>t</code> has
+    been appended, then <code>program.write(t)</code>. Frames can be drawn in
+    any order, and a seek backwards that crosses no render is a single write. A
+    seek back past a render cannot just write: the page no longer shows what the
+    renders up to <code>t</code> left there, so the host starts over:
+  </p>
+  <pre><code>// Back past a render: build again from the start.
+program.restore();
+program.truncate();
+for (const event of schedule.filter((e) =&gt; e.time &lt;= t)) build(event);
+program.write(t);</code></pre>
+  <p>
+    The taktful adapter does all of this for OGraf graphics, including starting
+    from the nearest checkpoint instead of from the load.
+  </p>
+</section>
+
+<section id="live-and-export">
+  <h2>Why live and export match</h2>
+  <p>
+    For a fixed program, <code>sample(t)</code> is a pure function of
+    <code>t</code>. A player writes <code>sample(now)</code> each frame, and
+    appending an entry at time <code>c</code> never changes the sample before
+    <code>c</code>. A player never appends at or before a frame it has drawn
+    (that is the <a href="#/player/command-time">command time</a> rule), so
+    every frame drawn live stays the frame an export draws at that time, given
+    the same entries at the same times.
+  </p>
+  <p>
+    Press <em>Take</em>, then <em>Take out</em> while it moves, then
+    <em>Export and compare</em>. The demo records each command's time and each
+    live frame's value, places the same animations at the same times on a manual
+    program, and writes every frame time again.
+  </p>
+  <div data-demo="program-live-export"></div>
+  <p>
+    The same holds for captured starts: the take-out starts from where the take
+    was at its time, in both. What breaks it is code outside tempo that depends
+    on history, such as a render that builds on what the previous render left,
+    or a marker handler that changes the page.
+  </p>
+</section>
+
+<section id="truncate">
+  <h2>truncate() and dropBefore()</h2>
+  <p>
+    <code>program.truncate(r)</code> drops every entry after the reset
+    <code>r</code>; with no argument it drops every entry, and the program is
+    empty again. The baselines read by what it drops are forgotten.
+    <code>program.dropBefore(r)</code> drops every entry before the reset
+    <code>r</code>, as a live player does at each reset: the program is then the
+    one that starts at <code>r</code>, and nothing may be written before
+    <code>r</code> after it.
+  </p>
+  <pre><code>const r = program.reset({ at: 4000 });
+program.place(next, { at: 4000 });
+
+program.truncate(r); // only the entries up to the reset are left
+program.dropBefore(r); // and now only the reset itself</code></pre>
+</section>
+
+<section id="mark-rewind">
+  <h2>mark() and rewind()</h2>
+  <p>
+    <code>program.mark()</code> remembers the entries so far.
+    <code>program.rewind(m)</code> drops every entry appended after the mark, as
+    if it had never been appended, puts every written property back to its
+    baseline, and wakes every target, so the next write draws the program the
+    kept entries make. A host uses it to go back to a point in a schedule
+    without building from the start. A mark that a <code>truncate()</code>, an
+    earlier rewind or a <code>dropBefore()</code> has passed is refused with a
+    <code>TempoError</code> of code <code>'state'</code>. Rewinding to a mark of
+    no entries is <code>restore()</code> and <code>truncate()</code>.
+  </p>
+  <pre><code>const m = program.mark();
+program.update(9000, () => render(nextData));
+program.place(change, { at: 9000 });
+// …
+program.rewind(m); // the update's placement is gone; build again from here</code></pre>
+  <p>
+    <code>program.targets()</code> lists the targets bound in the current
+    period, in the order first bound. <code>mark()</code>,
+    <code>rewind()</code>, <code>dropBefore()</code>, <code>targets()</code> and
+    <code>inPage</code> exist only on a manual program.
+  </p>
+</section>
+
+<section id="check">
+  <h2>check() and invalidate()</h2>
+  <p>
+    As on the player, the program owns every property it binds until the next
+    reset, and writes only what changed. <code>program.check()</code> lists
+    owned properties whose inline value is not what it last wrote, and targets
+    put back in the page outside <code>update()</code>.
+    <code>program.invalidate(target)</code> makes the next write rewrite every
+    property of that target. See <a href="#/player/check">the player's demo</a>.
+  </p>
+</section>

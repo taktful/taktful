@@ -1,0 +1,249 @@
+<h1>Capture and precedence</h1>
+<p class="lede">
+  Two rules decide what a property shows when several animations touch it. A
+  start that is not given is <em>captured</em> from what the property shows at
+  the moment the tween starts. When several animations write the same property
+  at once, <em>precedence</em> picks the winner. Nothing is ever killed or
+  overwritten; an animation that is beaten is still there underneath.
+</p>
+
+<section id="capture">
+  <h2>Capture</h2>
+  <p>
+    A <code>to</code> tween has no start value of its own. It takes its start
+    from the property at its <em>capture moment</em>, which is the moment the
+    tween starts: its place in the timeline, its <code>delay</code> and the time
+    it was placed, all counted. The value it captures is what the property shows
+    there from everything that ranks below the tween.
+  </p>
+  <div data-demo="precedence-capture"></div>
+  <p>
+    The second tween starts at 800 ms. The slide has the box at 160 px then, so
+    the second tween runs from 160 to 0. Nothing about the start was known when
+    the timeline was built, and the same happens if the second animation is
+    placed by a <a href="#/player">player</a> while the first is running.
+  </p>
+  <p>Captures cover three cases:</p>
+  <ul>
+    <li>
+      the start of a <code>to</code>, and of any property without a from value;
+    </li>
+    <li>
+      a relative value such as <code>'+=100'</code>, which is the captured value
+      plus 100 (see <a href="#/properties">Properties and values</a>);
+    </li>
+    <li>the end of a <code>from()</code> tween.</li>
+  </ul>
+  <p>
+    Where nothing below writes the property, the capture is its
+    <em>baseline</em>: the page's own value. The page is read for it once per
+    target and property, when the first animation that writes it is placed, and
+    again after a reset.
+  </p>
+</section>
+
+<section id="never-early">
+  <h2>A captured value never shows early</h2>
+  <p>
+    Before its capture moment, a captured value does not exist yet, so it cannot
+    be shown. A tween with a captured start shows nothing before it starts; what
+    is below it shows instead. That is why a captured start never fills
+    backwards, and asking it to is an error when the tween is built:
+  </p>
+  <pre><code>to(box, { x: 100, fill: 'backwards' });
+// to x: fill: 'backwards' needs an authored start; a captured start never
+// fills backwards</code></pre>
+  <p>
+    It also means an entry added later never changes an earlier frame. A capture
+    reads only entries placed at or before its moment, so the frame at any time
+    is the same whether it was drawn live or in an export.
+  </p>
+</section>
+
+<section id="chaining">
+  <h2>Chaining</h2>
+  <p>
+    Since each tween captures when it starts, tweens in sequence chain: in
+    <code>seq(to(box, { x: 100 }), to(box, { x: 200 }))</code> the second starts
+    at 100. A delayed tween captures at its own start, not when its timeline
+    starts.
+  </p>
+  <p>
+    Inside <code>repeat</code>, <code>loop</code> and <code>reverse</code>, the
+    captures are worked out once, when the outermost of them starts: the inner
+    animation is run forwards from the values below at that moment, and every
+    copy reuses what it found. So a repeated sequence chains the same way in
+    every copy, and copies never add up: the second copy starts from the same
+    value as the first, not from where the first left the property.
+  </p>
+  <div data-demo="precedence-chain"></div>
+  <p>
+    The second tween starts at 150 in every copy, and each copy starts again
+    from 0, the value found when the repeat started.
+  </p>
+  <p>
+    If a playback is <a href="#/player">finished</a> before some of its tweens
+    have started, their captures are worked out at the finish in the same way,
+    so the end state is the one a full run would reach.
+  </p>
+</section>
+
+<section id="placements">
+  <h2>Between placements: the later one wins</h2>
+  <p>
+    A program is a list of placements. On a property that two of them write, the
+    one placed later wins, whatever its start time or how long the earlier one
+    has left. The earlier one is not stopped. It keeps running underneath, and
+    shows again if the later one lets go.
+  </p>
+  <div data-demo="precedence-later-wins"></div>
+  <p>
+    Press <em>Right</em>, then <em>Left</em> half way: the second captures the
+    box where it is and takes over. The first playback still ends on time and
+    its <code>finished</code> promise resolves <code>'ended'</code>; it was
+    hidden, not killed.
+  </p>
+</section>
+
+<section id="inside">
+  <h2>Inside one placement</h2>
+  <p>
+    Inside one animation, its tree decides. For the children of a timeline,
+    <code>seq</code>, <code>par</code>, <code>at</code> or <code>delay</code>,
+    at any time:
+  </p>
+  <ol>
+    <li>children that have started rank above children that have not;</li>
+    <li>
+      among started children, the later start ranks higher, and for equal starts
+      the one declared later;
+    </li>
+    <li>
+      among children that have not started, the next to start ranks highest.
+    </li>
+  </ol>
+  <p>
+    A child's start is where its parent puts it plus its own leading shift: a
+    tween's <code>delay</code>, a <code>delay()</code> or positive
+    <code>at()</code>. A nested timeline, a <code>seq</code>, a
+    <code>par</code> and a <code>reverse</code> start at 0 of their own place,
+    whatever is inside them. A child ranks as one block, so a sibling that
+    starts later outranks everything inside a nested timeline, even tracks in it
+    that start later still.
+  </p>
+  <div data-demo="precedence-inside"></div>
+  <p>
+    The nested timeline starts at 0, the sibling tween at 500. From 500 on the
+    sibling ranks above the whole nested timeline, so the nested tween at 800 is
+    hidden and the box ends at 200, not 400. To let a part take over at its own
+    time, give it its own position in the outer timeline, or wrap it in
+    <code>delay()</code> (see
+    <a href="#/combinators/delay">delay versus seq(hold)</a>).
+  </p>
+  <p>
+    <code>repeat</code> and <code>loop</code> rank by the copy that is playing,
+    and <code>reverse</code>, <code>speed</code> and <code>warp</code> by their
+    inner animation at the mapped time.
+  </p>
+</section>
+
+<section id="compose-add">
+  <h2>compose: 'add'</h2>
+  <p>
+    By default a tween replaces the value below it (<code
+      >compose: 'replace'</code
+    >). With <code>compose: 'add'</code> it adds to it instead: the property
+    shows the highest replacing value, or the baseline, plus every
+    <code>add</code> above it. Use it to put a shake, a bob or a nudge on top of
+    a property that something else is moving.
+  </p>
+  <div data-demo="precedence-add"></div>
+  <ul>
+    <li>
+      An <code>add</code> tween's values are deltas. A missing start is 0, or 1
+      for <code>scale</code>, which multiplies. It never captures.
+    </li>
+    <li>
+      It works on numbers, lengths, angles and transform components; on any
+      other property it is an error when it is placed.
+    </li>
+    <li>
+      An <code>add</code> that cannot add to the value below, such as a length
+      on top of a plain number, is left out, with one warning for that tween.
+    </li>
+  </ul>
+</section>
+
+<section id="let-go">
+  <h2>Fills and letting go</h2>
+  <p>
+    A tween is present on its property while it runs, and outside that time only
+    by its fill. While it is present, it hides what ranks below it. When it
+    stops being present it <em>lets go</em>, and the property shows what is
+    below again: an earlier tween still running, or the baseline.
+  </p>
+  <div data-demo="precedence-let-go"></div>
+  <p>
+    Both boxes dip to 0 at 800 ms over a slide. The top one fills forwards, as
+    every tween does by default, so it stays at 0 and hides the slide for good.
+    The bottom one has <code>fill: 'none'</code>: at 1300 ms it lets go, and the
+    slide, which has kept running underneath, shows again.
+  </p>
+  <h3>fill: 'auto'</h3>
+  <p>
+    The default fill, <code>'auto'</code>, fills forwards, and also backwards
+    when the start is authored. So a staggered <code>fromTo</code> or
+    <code>from</code> shows its from values on every target from the moment it
+    is placed, while a staggered <code>to</code>, whose start is captured,
+    leaves each target alone until it starts.
+  </p>
+  <div data-demo="precedence-fill-auto"></div>
+  <p>
+    The other fills, <code>'forwards'</code>, <code>'backwards'</code>,
+    <code>'both'</code> and <code>'none'</code>, are on
+    <a href="#/tween-options">Tween options</a>.
+  </p>
+  <div class="note">
+    A graphic that stays on air for hours and keeps placing animations that let
+    go does not slow down: a placement that can no longer show anything is
+    skipped when frames are drawn, and the player drops it once it has drawn a
+    frame after that point.
+  </div>
+</section>
+
+<section id="cut-in">
+  <h2>When a new animation cuts in</h2>
+  <p>Playing a new animation while another runs on the same property:</p>
+  <ul>
+    <li>
+      The new one captures the value on screen at its start and runs from there.
+      The value is continuous; the speed is not blended, so a fast movement cut
+      by a slow one changes pace at once.
+    </li>
+    <li>
+      The new one ranks above the old one on the properties both write. The old
+      one keeps playing underneath on those, and keeps showing on any property
+      only it writes.
+    </li>
+    <li>
+      If the new one lets go (<code>fill: 'none'</code>, or a
+      <code>release()</code>), the old one shows again where it has got to.
+    </li>
+  </ul>
+  <div data-demo="precedence-cut-in"></div>
+  <p>
+    Start the pulse, then cut in. <em>Grow and hold</em> starts from the pulse's
+    scale at that moment and holds 2, hiding the pulse, which keeps running
+    beneath. <em>Grow and let go</em> lets go when it ends, and the pulse shows
+    again. <em>Release pulse</em> takes the loop out; where nothing else writes
+    the scale, the baseline shows.
+  </p>
+  <p>
+    To stop an old animation rather than hide it, use its playback's controls:
+    <code>finish()</code> jumps to its end, <code>cancel()</code> freezes it,
+    and <code>release()</code> takes it away so what is below shows. Releasing a
+    loop before playing what replaces it means the new animation does not
+    capture a value frozen part way through the loop. The controls are on
+    <a href="#/player">Player</a>.
+  </p>
+</section>

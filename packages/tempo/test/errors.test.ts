@@ -1,0 +1,829 @@
+import { afterEach, describe, expect, test } from 'vitest';
+import {
+  createProgram,
+  from,
+  fromTo,
+  hold,
+  loop,
+  repeat,
+  reverse,
+  set,
+  spring,
+  timeline,
+  to,
+  warp,
+  TempoError,
+} from '../src/index.ts';
+import { enumerableValue, ownCopy, shownText } from '../src/errors.ts';
+
+// §6.13: every invalid input throws, at build or at bind as §2 says, with a
+// message naming the target and the property.
+
+afterEach(() => {
+  document.body.innerHTML = '';
+  document.head.innerHTML = '';
+});
+
+function el(html = '<div id="box"></div>'): HTMLElement {
+  const host = document.createElement('div');
+  host.innerHTML = html;
+  const e = host.firstElementChild as HTMLElement;
+  document.body.append(e);
+  return e;
+}
+
+function bindError(fn: () => unknown, ...parts: (string | RegExp)[]): void {
+  let error: unknown;
+  try {
+    fn();
+  } catch (e) {
+    error = e;
+  }
+  expect(error).toBeInstanceOf(TempoError);
+  expect((error as TempoError).code).toBe('bind');
+  for (const p of parts) expect((error as Error).message).toMatch(p);
+}
+
+function buildError(fn: () => unknown, pattern?: RegExp): void {
+  let error: unknown;
+  try {
+    fn();
+  } catch (e) {
+    error = e;
+  }
+  expect(error).toBeInstanceOf(TempoError);
+  expect((error as TempoError).code).toBe('build');
+  if (pattern) expect((error as Error).message).toMatch(pattern);
+}
+
+describe('bind errors name the target and the property', () => {
+  test('an unknown property', () => {
+    const box = el();
+    bindError(
+      () => createProgram().place(to(box, { foo: 1 }), { at: 0 }),
+      '<div#box>',
+      'foo'
+    );
+  });
+
+  test('a raw translate', () => {
+    const box = el();
+    bindError(
+      () => createProgram().place(to(box, { translate: '10px' }), { at: 0 }),
+      '<div#box>',
+      'translate'
+    );
+  });
+
+  test('width: 10 on an element', () => {
+    const box = el();
+    bindError(
+      () => createProgram().place(to(box, { width: 10 }), { at: 0 }),
+      '<div#box>',
+      'width',
+      /unit/
+    );
+  });
+
+  test('a null target', () => {
+    bindError(
+      () => createProgram().place(to(null, { x: 1 }), { at: 0 }),
+      'null',
+      'x'
+    );
+    // optional skips it.
+    expect(() =>
+      createProgram().place(to(null, { x: 1, optional: true }), { at: 0 })
+    ).not.toThrow();
+  });
+
+  test('mismatched structured values', () => {
+    const box = el();
+    bindError(
+      () =>
+        createProgram().place(
+          fromTo(
+            box,
+            { clipPath: 'inset(0 100% 0 0)' },
+            { clipPath: 'circle(50%)' }
+          ),
+          { at: 0 }
+        ),
+      '<div#box>',
+      'clipPath'
+    );
+  });
+
+  test('path arcs whose flags differ', () => {
+    // 0.5 is no flag: the path would vanish between the ends (§5.3.3).
+    const svg = el(
+      '<svg><path id="arc" d="M50 100 A50 50 0 0 1 150 100"></path></svg>'
+    );
+    const path = svg.querySelector('path')!;
+    const arcs = [
+      'M50 100 A50 50 0 0 1 150 100',
+      'M50 100 A50 50 0 1 0 150 100',
+    ];
+    bindError(
+      () =>
+        createProgram().place(
+          fromTo(path, { 'attr:d': arcs[0] }, { 'attr:d': arcs[1] }),
+          { at: 0 }
+        ),
+      '<path#arc>',
+      'attr:d',
+      /arc flags differ/
+    );
+    // A captured end is checked too, with the same reason, under to() and
+    // under from().
+    bindError(
+      () => createProgram().place(to(path, { 'attr:d': arcs[1] }), { at: 0 }),
+      `<path#arc> attr:d: the captured value "${arcs[0]}" does not match "${arcs[1]}": their arc flags differ, and a flag does not interpolate; give it morph() from tempo/path to morph any two paths, or set switch to make it discrete`
+    );
+    bindError(
+      () => createProgram().place(from(path, { 'attr:d': arcs[1] }), { at: 0 }),
+      `<path#arc> attr:d: the from value "${arcs[1]}" does not match the captured value "${arcs[0]}" it plays to: their arc flags differ, and a flag does not interpolate; give it morph() from tempo/path to morph any two paths, or set switch to make it discrete`
+    );
+    // Compact flags, and an implicit second arc.
+    bindError(
+      () =>
+        createProgram().place(
+          fromTo(
+            path,
+            { 'attr:d': 'M0 0a2 2 0 012-2' },
+            { 'attr:d': 'M0 0a2 2 0 002-2' }
+          ),
+          { at: 0 }
+        ),
+      /arc flags differ/
+    );
+    bindError(
+      () =>
+        createProgram().place(
+          fromTo(
+            path,
+            { 'attr:d': 'M0 0A1 1 0 0 1 2 2 1 1 0 1 0 4 4' },
+            { 'attr:d': 'M0 0A1 1 0 0 1 2 2 1 1 0 1 1 4 4' }
+          ),
+          { at: 0 }
+        ),
+      /arc flags differ/
+    );
+    // switch makes it discrete.
+    const p = createProgram();
+    p.place(
+      fromTo(
+        path,
+        { 'attr:d': arcs[0] },
+        {
+          'attr:d': { to: arcs[1], switch: 0.5 },
+          duration: 100,
+          ease: 'linear',
+        }
+      ),
+      { at: 0 }
+    );
+    p.write(40);
+    expect(path.getAttribute('d')).toBe(arcs[0]);
+    p.write(60);
+    expect(path.getAttribute('d')).toBe(arcs[1]);
+  });
+
+  test('a from() whose authored start does not match the captured end', () => {
+    // The captured value is the end a from() plays to, and the authored
+    // value its start: the message shows both, worded so.
+    const o = { x: 0 };
+    bindError(
+      () => createProgram().place(from(o, { x: 'red' }), { at: 0 }),
+      'object x: the from value "red" does not match the captured value "0" it plays to; set switch to make it discrete'
+    );
+    // Between paths it gives morph() as to() does.
+    const t = { d: 'M0 0L10 10' };
+    bindError(
+      () =>
+        createProgram().place(from(t, { d: 'M0 0C1 1 2 2 3 3' }), { at: 0 }),
+      'object d: the from value "M0 0C1 1 2 2 3 3" does not match the captured value "M0 0L10 10" it plays to: segment 2 of their path data is C at one end and L at the other; give it morph() from tempo/path to morph any two paths, or set switch to make it discrete'
+    );
+    // fromTo() and to() keep their wording.
+    bindError(
+      () =>
+        createProgram().place(fromTo(o, { x: '+=5' }, { x: 'red' }), {
+          at: 0,
+        }),
+      'object x: the captured value "0" does not match "red"; set switch to make it discrete'
+    );
+    bindError(
+      () => createProgram().place(to(o, { x: 'red' }), { at: 0 }),
+      'object x: the captured value "0" does not match "red"; set switch to make it discrete'
+    );
+    // An authored end with no text shows its value, not the value object
+    // (Fable).
+    bindError(
+      () => createProgram().place(to({ x: 'red' }, { x: 5 }), { at: 0 }),
+      'object x: the captured value "red" does not match "5"; set switch to make it discrete'
+    );
+  });
+
+  test('text on an element with element children', () => {
+    const box = el('<div id="box"><b>1</b></div>');
+    bindError(
+      () => createProgram().place(set(box, { text: 'x' }), { at: 0 }),
+      '<div#box>',
+      'text'
+    );
+  });
+
+  test('skewX over a stylesheet transform', () => {
+    const style = document.createElement('style');
+    style.textContent = '.t { transform: rotate(10deg); }';
+    document.head.append(style);
+    const box = el('<div id="box" class="t"></div>');
+    bindError(
+      () => createProgram().place(to(box, { skewX: 10 }), { at: 0 }),
+      '<div#box.t>',
+      'transform'
+    );
+  });
+
+  test('a raw transform track and an appended component on one target', () => {
+    const box = el();
+    const p = createProgram();
+    p.place(set(box, { transform: 'scale(2)' }), { at: 0 });
+    bindError(
+      () => p.place(to(box, { rotateX: 10 }), { at: 0 }),
+      '<div#box>',
+      'rotateX'
+    );
+  });
+
+  test('a captured text that is not a number cannot count', () => {
+    const box = el('<div id="box">hello</div>');
+    bindError(
+      () => createProgram().place(to(box, { text: 5 }), { at: 0 }),
+      '<div#box>',
+      'text'
+    );
+  });
+
+  test('a plain object without the property', () => {
+    bindError(
+      () => createProgram().place(to({ a: 1 }, { b: 2 }), { at: 0 }),
+      'object',
+      'b'
+    );
+  });
+});
+
+describe('build errors', () => {
+  test('reverse(loop(a)) and a non-monotonic warp ease', () => {
+    const a = to({ x: 0 }, { x: 1 });
+    buildError(() => reverse(loop(a)), /finite/);
+    buildError(() => warp(a, 100, 'outBack'), /non-decreasing/);
+    buildError(() => warp(a, 100, (p) => p), /non-decreasing/);
+    expect(() => warp(a, 100, 'inOutCubic')).not.toThrow();
+  });
+
+  test('a spring with a duration on the tween', () => {
+    const s = spring();
+    buildError(() => to({ x: 0 }, { x: 1, ease: s, duration: 300 }), /spring/);
+    buildError(
+      () => to({ x: 0 }, { x: { to: 1, duration: 300 }, ease: s }),
+      /spring/
+    );
+    // One from defaults is not an error; the spring's duration wins.
+    const tl = timeline({ defaults: { duration: 300 } }).to(
+      { x: 0 },
+      { x: 1, ease: s }
+    );
+    expect(tl.duration).toBe(s.springDuration);
+  });
+
+  test('an ease function that returns a value that is not a finite number (§5.3.5)', () => {
+    const half = (q: number) => (q > 0.5 ? NaN : q);
+    buildError(
+      () => fromTo({ x: 0 }, { x: 0 }, { x: 100, duration: 1000, ease: half }),
+      /^fromTo: the ease returns NaN at 0\.75; an ease must return a finite number/
+    );
+    buildError(
+      () => to({ x: 0 }, { x: { to: 1, ease: () => Infinity } }),
+      /to x: the ease returns Infinity at 0;/
+    );
+    buildError(
+      () =>
+        to(
+          { x: 0 },
+          { keyframes: [{ x: 1, ease: (() => undefined) as never }] }
+        ),
+      /to keyframe: the ease returns undefined at 0;/
+    );
+    buildError(
+      () =>
+        to([{ x: 0 }, { x: 0 }], { x: 1, stagger: { each: 10, ease: half } }),
+      /stagger: the ease returns NaN at 0\.75;/
+    );
+    // An ease that leaves [0, 1] is not an error; on a track it must end
+    // at 1 (§5.3.5).
+    const wiggle = (q: number) => 1 + Math.sin(6 * Math.PI * q) * (1 - q);
+    expect(() =>
+      fromTo({ x: 0 }, { x: 0 }, { x: 100, duration: 1000, ease: wiggle })
+    ).not.toThrow();
+    buildError(
+      () =>
+        fromTo(
+          { x: 0 },
+          { x: 0 },
+          { x: 100, ease: (q: number) => Math.sin(6 * Math.PI * q) }
+        ),
+      /fromTo x: the ease gives .* at 1; a track's ease must end at 1/
+    );
+  });
+
+  test("fill: 'backwards' on a captured track, and '+=n' on an add track", () => {
+    buildError(() => to({ x: 0 }, { x: 1, fill: 'backwards' }), /captured/);
+    buildError(() => to({ x: 0 }, { x: '+=1', compose: 'add' }), /add/);
+  });
+
+  test('fill and gap given a CSS value say how to animate the property (round 13)', () => {
+    const o = { x: 0 };
+    expect(() => to(o, { x: 1, fill: 'red' } as never)).toThrow(
+      'to: unknown fill "red"; fill and gap are tween options: for the fill property write attr:fill, or a --custom property the stylesheet reads'
+    );
+    expect(() => set(o, { x: 1, gap: '20px' } as never)).toThrow(
+      'set: gap must be a finite number >= 0, got "20px"; fill and gap are tween options: for the gap property write rowGap and columnGap'
+    );
+    expect(() => to(o, { x: 1, gap: -1 })).toThrow(
+      'to: gap must be a finite number >= 0, got -1'
+    );
+  });
+
+  test('repeat of a set without a gap, and loop(loop(a))', () => {
+    const s = set({ x: 0 }, { x: 1 });
+    buildError(() => repeat(s, { iterations: 2 }), /gap/);
+    expect(() => repeat(s, { iterations: 2, gap: 10 })).not.toThrow();
+    buildError(() => loop(loop(to({ x: 0 }, { x: 1 }))), /finite/);
+  });
+
+  test('invalid timing', () => {
+    buildError(() => to({ x: 0 }, { x: 1, duration: -1 }));
+    buildError(() => to({ x: 0 }, { x: 1, duration: NaN }));
+    buildError(() => to({ x: 0 }, { x: 1, iterations: 0 }));
+    buildError(() => to({ x: 0 }, { x: 1, gap: Infinity }));
+    buildError(() => hold(-5));
+    buildError(() => timeline().to({ x: 0 }, { x: 1 }, 'nope'), /label/);
+    buildError(() => timeline().to({ x: 0 }, { x: 1 }, -10));
+    buildError(() => timeline().to({ x: 0 }, { x: 1 }, '-=10'), /before 0/);
+    buildError(
+      () =>
+        timeline()
+          .add(loop(to({ x: 0 }, { x: 1 })))
+          .to({ x: 0 }, { x: 1 }),
+      /endless/
+    );
+    buildError(
+      () =>
+        timeline()
+          .add(loop(to({ x: 0 }, { x: 1 })))
+          .to({ x: 0 }, { x: 1 }, '>'),
+      /endless/
+    );
+    expect(() =>
+      timeline()
+        .add(loop(to({ x: 0 }, { x: 1 })))
+        .to({ x: 0 }, { x: 1 }, '<')
+    ).not.toThrow();
+  });
+
+  test('time errors: entries out of order', () => {
+    const p = createProgram();
+    p.place(to({ x: 0 }, { x: 1 }), { at: 100 });
+    expect(() => p.place(to({ x: 0 }, { x: 1 }), { at: 50 })).toThrow(
+      /before the last entry/
+    );
+  });
+});
+
+describe('non-finite baselines', () => {
+  test('a capture or an add track over a non-finite baseline is a bind error', () => {
+    for (const x of [Infinity, -Infinity, NaN]) {
+      const p = createProgram();
+      bindError(
+        () => p.place(to({ x }, { x: 10, duration: 100 }), { at: 0 }),
+        /x/,
+        /finite/
+      );
+      bindError(
+        () => p.place(to({ x }, { x: '+=10', duration: 100 }), { at: 0 }),
+        /finite/
+      );
+      bindError(
+        () =>
+          p.place(to({ x }, { x: 10, compose: 'add', duration: 100 }), {
+            at: 0,
+          }),
+        /finite/
+      );
+      // An authored track never reads it.
+      expect(() =>
+        p.place(fromTo({ x }, { x: 0 }, { x: 10, duration: 100 }), { at: 0 })
+      ).not.toThrow();
+    }
+  });
+});
+
+test('a capture that could fall through to a non-finite baseline is a bind error', () => {
+  const o = { x: NaN };
+  const p = createProgram();
+  p.place(fromTo(o, { x: 0 }, { x: 10, duration: 1000 }), { at: 0 });
+  bindError(
+    () => p.place(to(o, { x: 20, duration: 100 }), { at: 500 }),
+    /baseline/
+  );
+});
+
+test('an add track whose delta cannot add to the baseline is a bind error (R3)', () => {
+  const cases: [Record<string, unknown>, unknown][] = [
+    [{ value: '10px' }, 10],
+    [{ value: 'red' }, 10],
+    [{ value: 5 }, '10px'],
+    [{ value: '10deg' }, '5px'],
+  ];
+  for (const [target, delta] of cases) {
+    const p = createProgram();
+    bindError(
+      () =>
+        p.place(
+          to(target, {
+            value: delta as number,
+            compose: 'add',
+            duration: 100,
+          }),
+          { at: 0 }
+        ),
+      /value/,
+      /cannot be added to the baseline/
+    );
+  }
+  // Matching kinds, and a unitless 0 baseline under a length, add.
+  for (const [target, delta, at50] of [
+    [{ value: '10px' }, '10px', '15px'],
+    [{ value: 0 }, '10px', '5px'],
+    [{ value: 5 }, 10, 10],
+  ] as const) {
+    const o = { ...target };
+    const p = createProgram();
+    p.place(
+      to(o, {
+        value: delta as number,
+        compose: 'add',
+        duration: 100,
+        ease: 'linear',
+      }),
+      { at: 0 }
+    );
+    p.write(50);
+    expect(o.value).toBe(at50);
+  }
+});
+
+test('an add track on a channel with no baseline is a bind error', () => {
+  const add = (target: object, prop: string, value: unknown) => () =>
+    createProgram().place(
+      to(target, { [prop]: value, compose: 'add', duration: 100 }),
+      { at: 0 }
+    );
+  bindError(
+    add(el(), 'attr:data-count', 10),
+    /<div#box> attr:data-count/,
+    /there is no value to add to; set it on the element/
+  );
+  bindError(
+    add(el(), '--size', '10px'),
+    /<div#box> --size/,
+    /there is no value to add to; set it on the element/
+  );
+  const detached = document.createElement('div');
+  bindError(
+    add(detached, 'width', '10px'),
+    /<div> width/,
+    /there is no value to add to; set it on the element/
+  );
+  // With the value set on the element, it adds.
+  const e = el('<div id="box" data-count="5"></div>');
+  const p = createProgram();
+  p.place(
+    to(e, {
+      'attr:data-count': 10,
+      compose: 'add',
+      duration: 100,
+      ease: 'linear',
+    }),
+    { at: 0 }
+  );
+  p.write(50);
+  expect(e.getAttribute('data-count')).toBe('10');
+});
+
+test('the add error names an authored value, not the neutral one bind fills in', () => {
+  bindError(
+    () =>
+      createProgram().place(
+        to({ v: 'abc' }, { v: 10, compose: 'add', duration: 100 }),
+        { at: 0 }
+      ),
+    /v: 10 cannot be added to the baseline abc/
+  );
+});
+
+test('fromTo with an array to value and a from value for it is a build error', () => {
+  buildError(
+    () => fromTo({ x: 0 }, { x: 50 }, { x: [10, 20, 30] }),
+    /fromTo x: array keyframes give their own start; remove x from the from values/
+  );
+  // Without a from value for it, the array plays as keyframes.
+  const o = { x: 0, y: 0 };
+  const p = createProgram();
+  p.place(
+    fromTo(
+      o,
+      { y: 5 },
+      { x: [10, 20, 30], y: 15, duration: 100, ease: 'linear' }
+    ),
+    { at: 0 }
+  );
+  p.write(50);
+  expect(o.x).toBe(20);
+  expect(o.y).toBe(10);
+});
+
+test('a literal value of the wrong type is a build error naming the property, or keyframe, and no target', () => {
+  const o = { x: 0 };
+  const cases: [() => unknown, RegExp][] = [
+    [() => to(o, { opacity: null }), /^to opacity: null /],
+    [() => to(o, { x: [0, null] }), /^to x: null /],
+    [
+      () => to(o, { keyframes: [{ x: null as never }] }),
+      /^to x in keyframe 0: null /,
+    ],
+    [() => fromTo(o, { x: null }, { x: 1 }), /^fromTo x: null /],
+    [() => to(o, { x: { to: [0, 50] } }), /^to x: to: an array /],
+    [() => to(o, { x: [0, [1], 2] }), /^to x: an array /],
+    [() => to(o, { x: [0, {}] }), /^to x: an object /],
+    [() => to(o, { x: 5n }), /^to x: 5n /],
+    [() => to(o, { x: Symbol('s') }), /^to x: a symbol /],
+    // The same message with any number of targets.
+    [() => to([o, { x: 1 }], { x: [0, 1, null] }), /^to x: null /],
+    [() => to([], { x: [0, 1, null] }), /^to x: null /],
+  ];
+  for (const [fn, pattern] of cases) {
+    buildError(fn, pattern);
+    buildError(
+      fn,
+      /is not a value; give a string, number, boolean or function/
+    );
+  }
+  // A function's result is checked at bind.
+  bindError(
+    () => createProgram().place(to(o, { x: () => null as never }), { at: 0 }),
+    /^object x: a function value returned null/
+  );
+  // What it returned is shown short, by its kind, and never throws: a bigint
+  // keeps its n (String gave "returned 10"), an array of 5,000 numbers is
+  // not spelt out (10,000 characters), and an object with no prototype is
+  // a bind error, not String's TypeError.
+  for (const [v, shown] of [
+    [10n, '10n'],
+    [new Array(5000).fill(1), 'an array'],
+    [Object.create(null), 'an object'],
+  ] as const) {
+    bindError(
+      () => createProgram().place(to(o, { x: () => v as never }), { at: 0 }),
+      new RegExp(`^object x: a function value returned ${shown}$`)
+    );
+  }
+});
+
+test('shownText cuts a string and shows anything else short, never throwing', () => {
+  expect(shownText('x'.repeat(300))).toBe(`"${'x'.repeat(240)}…"`);
+  // JSON.stringify threw on a bigint and spelt out a long array uncut.
+  expect(shownText(10n)).toBe('10n');
+  expect(shownText(new Array(5000).fill(1))).toBe('an array');
+  expect(shownText(5)).toBe('5');
+  expect(shownText(undefined)).toBe('undefined');
+});
+
+test('an object that is not property options is a literal of the wrong type; empty options are refused (§4.3, round 8)', () => {
+  const o = { x: 0 };
+  const objects: [unknown, string][] = [
+    [new Date(0), 'to x: an object is not a value'],
+    [new Number(5), 'to x: an object is not a value'],
+    [new String('5px'), 'to x: an object is not a value'],
+    [{}, 'to x: give to, from or both'],
+  ];
+  for (const [value, message] of objects) {
+    expect(() => to(o, { x: value as number })).toThrow(message);
+  }
+  // Property options without Object.prototype still are options.
+  const bare = Object.assign(Object.create(null) as object, { to: 5 });
+  const p = createProgram();
+  p.place(
+    to(o, { x: bare as unknown as number, duration: 100, ease: 'linear' }),
+    {
+      at: 0,
+    }
+  );
+  p.write(100);
+  expect(o.x).toBe(5);
+});
+
+describe('ownCopy (#1)', () => {
+  // The shared option copy, pinned directly rather than only through its
+  // callers (Sol, Opus).
+  test('each own enumerable string key read once, while still own and enumerable', () => {
+    let reads = 0;
+    const sym = Symbol('s');
+    const o: Record<PropertyKey, unknown> = {
+      get a() {
+        reads++;
+        delete o.b;
+        Object.defineProperty(o, 'c', { enumerable: false });
+        return 1;
+      },
+      b: 2,
+      c: 3,
+      d: 4,
+      [sym]: 5,
+    };
+    const copy = ownCopy(o);
+    expect(reads).toBe(1);
+    expect(Object.getPrototypeOf(copy)).toBe(null);
+    // b was deleted and c made non-enumerable after the keys were listed.
+    expect(Object.keys(copy)).toEqual(['a', 'd']);
+    expect(copy).toEqual(Object.assign(Object.create(null), { a: 1, d: 4 }));
+    expect(Object.getOwnPropertySymbols(copy)).toEqual([]);
+  });
+
+  test('an inherited key is not copied, and a non-object gives an empty record', () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    proto.inherited = 1;
+    try {
+      expect(Object.keys(ownCopy({ own: 1 }))).toEqual(['own']);
+    } finally {
+      delete proto.inherited;
+    }
+    for (const v of [undefined, null, 1, 'x']) {
+      expect(Object.keys(ownCopy(v))).toEqual([]);
+    }
+  });
+
+  test('an own enumerable key whose value is undefined is copied', () => {
+    const copy = ownCopy({
+      u: undefined,
+      get g() {
+        return undefined;
+      },
+    });
+    expect(Object.keys(copy)).toEqual(['u', 'g']);
+  });
+});
+
+describe('enumerableValue (#1)', () => {
+  test('the value of an own enumerable key, else undefined or the absent value given', () => {
+    const absent = Symbol('absent');
+    let reads = 0;
+    const o: Record<string, unknown> = Object.create({ inherited: 1 });
+    o.v = 2;
+    o.u = undefined;
+    Object.defineProperty(o, 'g', {
+      enumerable: true,
+      get(this: unknown) {
+        reads++;
+        return this === o ? 3 : 'wrong this';
+      },
+    });
+    Object.defineProperty(o, 'hidden', { enumerable: false, value: 4 });
+    expect(enumerableValue(o, 'v')).toBe(2);
+    expect(enumerableValue(o, 'g', absent)).toBe(3);
+    expect(reads).toBe(1);
+    expect(enumerableValue(o, 'u', absent)).toBe(undefined);
+    for (const key of ['hidden', 'inherited', 'missing']) {
+      expect(enumerableValue(o, key)).toBe(undefined);
+      expect(enumerableValue(o, key, absent)).toBe(absent);
+    }
+    // A setter-only property reads as undefined, not absent.
+    Object.defineProperty(o, 's', { enumerable: true, set() {} });
+    expect(enumerableValue(o, 's', absent)).toBe(undefined);
+  });
+
+  test("a Proxy's descriptor asked once, its get trap not run, never the prototype's value", () => {
+    const traps: string[] = [];
+    const target: Record<string, unknown> = Object.create({ k: 'proto' });
+    target.k = 'own';
+    const p = new Proxy(target, {
+      getOwnPropertyDescriptor(t, key) {
+        traps.push('descriptor');
+        const d = Reflect.getOwnPropertyDescriptor(t, key);
+        // Gone as it is described: a later read would find the prototype's.
+        delete t[key as string];
+        return d;
+      },
+      get(t, key, r) {
+        traps.push('get');
+        return Reflect.get(t, key, r) as unknown;
+      },
+    });
+    expect(enumerableValue(p, 'k')).toBe('own');
+    expect(traps).toEqual(['descriptor']);
+  });
+});
+
+describe("TempoError's own fields (round 12's finding 1 of the WGSL design)", () => {
+  const attrs = (e: object, k: string) => {
+    const d = Object.getOwnPropertyDescriptor(e, k)!;
+    return [d.value, d.writable, d.enumerable, d.configurable];
+  };
+
+  test('code and then name, own, writable, enumerable and configurable; Object.keys(), String() and JSON as before', () => {
+    const e = new TempoError('bind', 'no such property', { cause: 1 });
+    expect(Object.keys(e)).toEqual(['code', 'name']);
+    expect(attrs(e, 'code')).toEqual(['bind', true, true, true]);
+    expect(attrs(e, 'name')).toEqual(['TempoError', true, true, true]);
+    expect(String(e)).toBe('TempoError: no such property');
+    expect(JSON.stringify(e)).toBe('{"code":"bind","name":"TempoError"}');
+    expect(e.cause).toBe(1);
+    expect(e).toBeInstanceOf(Error);
+    const w = new TempoError('window', 'inside the frame window');
+    expect(Object.keys(w)).toEqual(['code', 'name']);
+    expect(String(w)).toBe('TempoWindowError: inside the frame window');
+    expect(JSON.stringify(w)).toBe(
+      '{"code":"window","name":"TempoWindowError"}'
+    );
+  });
+
+  /** Runs `body` with `key` defined on `proto` as given, then restores it. */
+  const onPrototype = (
+    proto: object,
+    key: string,
+    descriptor: PropertyDescriptor,
+    body: () => void
+  ) => {
+    const before = Object.getOwnPropertyDescriptor(proto, key);
+    Object.defineProperty(proto, key, { configurable: true, ...descriptor });
+    try {
+      body();
+    } finally {
+      if (before) Object.defineProperty(proto, key, before);
+      else delete (proto as Record<string, unknown>)[key];
+    }
+  };
+
+  for (const [where, proto] of [
+    ['TempoError.prototype', TempoError.prototype],
+    ['Error.prototype', Error.prototype],
+  ] as const) {
+    for (const key of ['name', 'code']) {
+      test(`a getter alone for ${key} on ${where} does not throw, and is shadowed`, () => {
+        onPrototype(proto, key, { get: () => 'inherited' }, () => {
+          const e = new TempoError('draw', 'm');
+          expect(Object.keys(e)).toEqual(['code', 'name']);
+          expect([e.code, e.name]).toEqual(['draw', 'TempoError']);
+        });
+      });
+
+      test(`a setter for ${key} on ${where} is never called`, () => {
+        const calls: unknown[] = [];
+        onPrototype(
+          proto,
+          key,
+          { get: () => 'inherited', set: (v: unknown) => calls.push(v) },
+          () => {
+            const e = new TempoError('state', 'm');
+            expect([e.code, e.name]).toEqual(['state', 'TempoError']);
+          }
+        );
+        expect(calls).toEqual([]);
+      });
+    }
+  }
+
+  for (const [field, descriptor] of [
+    ['get', { value: () => 'from the prototype' }],
+    ['set', { value: () => {} }],
+    ['value', { value: 'from the prototype' }],
+    ['writable', { value: false }],
+    ['enumerable', { value: false }],
+    ['configurable', { value: false }],
+  ] as const) {
+    test(`${field} on Object.prototype is not read as a descriptor's field`, () => {
+      // Read inside, checked after: expect() defines properties itself.
+      let got: unknown[] = [];
+      onPrototype(Object.prototype, field, descriptor, () => {
+        const e = new TempoError('draw', 'm');
+        got = [attrs(e, 'code'), attrs(e, 'name')];
+      });
+      expect(got).toEqual([
+        ['draw', true, true, true],
+        ['TempoError', true, true, true],
+      ]);
+    });
+  }
+});

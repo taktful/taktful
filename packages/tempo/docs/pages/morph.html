@@ -1,0 +1,355 @@
+<h1>Morph</h1>
+<p class="lede">
+  Two paths interpolate number by number only when their commands match.
+  <code>morph()</code> from <code>@taktful/tempo/path</code> makes any two paths
+  match: different commands, different point counts, different numbers of
+  subpaths. The in-between shapes are a function of the two paths and the
+  options alone, so every frame is the same live and in export.
+</p>
+
+<section id="morph">
+  <h2>morph()</h2>
+  <p>
+    Give the path property's options a <code>morph</code>:
+    <code>{ to, morph: morph(options) }</code>. Without it, two paths whose
+    structures differ are an error when the tween is placed, and the message
+    points here:
+    <code
+      >the captured value "…" does not match "…"; give it morph() from
+      tempo/path to morph any two paths, or set switch to make it discrete</code
+    >.
+  </p>
+  <div data-demo="morph-shapes"></div>
+  <p>What morph does with the two ends:</p>
+  <ul>
+    <li>
+      <strong>Pairs the subpaths</strong> by area, the largest of one end with
+      the largest of the other, and so on. Ties go to document order.
+    </li>
+    <li>
+      <strong>Cuts</strong> the subpath with fewer segments in each pair until
+      both have as many, splitting the longest segments first.
+    </li>
+    <li>
+      <strong>Turns and rotates</strong> each pair so the points travel as
+      little as they can: a subpath drawn the other way is reversed, and the
+      start point is chosen among the partner's points. Reversing never changes
+      what a fill covers.
+    </li>
+    <li>
+      <strong>Grows or shrinks the rest.</strong> A subpath with no partner
+      shrinks to a point, or grows from one. If it lies inside a paired subpath,
+      the point is its centre carried over to that subpath's partner, so a hole
+      closes inside the shape it was cut from; otherwise it is its own centre.
+      It is left out of the written path once it is a point.
+    </li>
+  </ul>
+  <p>
+    The ends are written as given; only the frames between them use the
+    normalised paths, as one <code>C</code> command per segment with numbers at
+    6 decimals. A morph applies even to two paths that already match, so adding
+    it can change the in-between frames of such a pair.
+  </p>
+</section>
+
+<section id="properties">
+  <h2>Where it works</h2>
+  <p>Both ends must be path data, on one of these:</p>
+  <table>
+    <tbody>
+      <tr>
+        <td><code>'attr:d'</code></td>
+        <td>An SVG path's <code>d</code> attribute.</td>
+      </tr>
+      <tr>
+        <td><code>d</code></td>
+        <td>The CSS property, as <code>path("…")</code>.</td>
+      </tr>
+      <tr>
+        <td><code>clipPath</code></td>
+        <td>
+          <code>path("…")</code>, with an optional fill rule (<code
+            >path(evenodd, "…")</code
+          >) and an optional geometry box before or after it. Both ends must
+          have the same rule and box.
+        </td>
+      </tr>
+      <tr>
+        <td><code>offsetPath</code></td>
+        <td>
+          <code>path("…")</code>, one subpath at each end. Here
+          <code>orient: 'keep'</code> is the default (below).
+        </td>
+      </tr>
+      <tr>
+        <td>A plain object's string property</td>
+        <td>Holding path data, for a canvas target that draws it.</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    <code>path()</code> is read with either quote. Anything else at an end,
+    <code>none</code>, <code>polygon()</code> or <code>shape()</code>, is an
+    error when the tween is placed. A clip that morphs:
+  </p>
+  <div data-demo="morph-clip"></div>
+  <p>
+    A plain object that holds path data, drawn with <code>Path2D</code> by a
+    self-drawing target:
+  </p>
+  <div data-demo="morph-object"></div>
+  <p>The CSS <code>d</code> property takes the same options:</p>
+  <pre><code>to(path, { d: { to: `path("${STAR}")`, morph: morph() }, duration: 800 });</code></pre>
+</section>
+
+<section id="captured">
+  <h2>Starting from the screen</h2>
+  <p>
+    A morph's start may be captured, as any <code>to()</code> captures it: the
+    page's own value, or the shape an earlier morph has reached. So a morph can
+    cut into another half way. Press the buttons in quick succession.
+  </p>
+  <div data-demo="morph-live"></div>
+  <p>
+    Ends are never relative. A captured end that cannot be morphed (not path
+    data, say) is an error when the tween is placed that suggests giving a
+    <code>from</code> value.
+  </p>
+</section>
+
+<section id="sequence">
+  <h2>Through several shapes</h2>
+  <p>
+    Keyframes cannot carry a morph, so a morph through several shapes is
+    consecutive tweens, each with its own <code>morph()</code>. Each step
+    captures the shape the one before it ended on.
+  </p>
+  <div data-demo="morph-sequence"></div>
+</section>
+
+<section id="options">
+  <h2>Options</h2>
+  <p>
+    Every option pins one of the decisions above. Leave them all out for the
+    automatic morph. The options are a plain object; an unknown option, or one
+    of the wrong type, is a build error from <code>morph()</code>.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th>What it pins</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>orient</code></td>
+        <td>
+          <code>'auto'</code> (default) reverses and rotates subpaths;
+          <code>'keep'</code> does neither (below).
+        </td>
+      </tr>
+      <tr>
+        <td><code>fillRule</code></td>
+        <td>
+          <code>'nonzero'</code> (default), <code>'evenodd'</code> or
+          <code>'none'</code> (below).
+        </td>
+      </tr>
+      <tr>
+        <td><code>order</code></td>
+        <td>
+          One entry per subpath of the <code>from</code> path: the index of its
+          partner in the <code>to</code> path, or <code>null</code> for none. No
+          index twice.
+        </td>
+      </tr>
+      <tr>
+        <td><code>start</code></td>
+        <td>
+          One entry per <code>from</code> subpath: the rotation of its partner's
+          start, counted in segments, or <code>null</code> to search.
+        </td>
+      </tr>
+      <tr>
+        <td><code>reverse</code></td>
+        <td><code>{ from, to }</code>, a boolean per subpath of each end.</td>
+      </tr>
+      <tr>
+        <td><code>pieces</code></td>
+        <td>
+          One entry per <code>from</code> subpath: how many pieces each segment
+          of the shorter side is cut into, or <code>null</code>. Needs
+          <code>segments</code> and <code>order</code>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>host</code></td>
+        <td>
+          <code>{ from, to }</code>: for a subpath without a partner, the
+          subpath it grows inside, or <code>null</code> for none. Needs
+          <code>order</code>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>segments</code>, <code>closed</code></td>
+        <td>
+          <code>{ from, to }</code>: each subpath's segment count and whether it
+          is closed. These are checks: they say which paths the other pins were
+          made for.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Pins that do not fit the paths are an error when the tween is placed, with
+    one exception: when <code>segments</code> or <code>closed</code> differ from
+    the paths, or <code>reverse</code> would reverse only part of a group of
+    touching subpaths, the pins were made for other paths. Then they are
+    dropped, the morph runs automatically, and the player reports a warning.
+    That lets a pinned morph survive a change of content.
+  </p>
+  <h3>order</h3>
+  <p>
+    A circle into four equal squares: the areas tie, so the circle becomes the
+    first square and the other three grow in place. <code>order</code>
+    sends it to another.
+  </p>
+  <div data-demo="morph-order"></div>
+</section>
+
+<section id="orient">
+  <h2>orient: 'keep'</h2>
+  <p>
+    Reversing a subpath or moving its start changes nothing a fill or a plain
+    stroke shows, but it changes where a dash starts, where
+    <code>offset-distance</code> puts an element, and which end a marker sits
+    on. <code>orient: 'keep'</code> keeps both ends as drawn, so a point at a
+    fraction of the length moves continuously from one end's place to the
+    other's. Use it with <a href="#/paths/draw-path">drawPath()</a> on a
+    morphing path.
+  </p>
+  <div data-demo="morph-orient"></div>
+  <p>
+    With <code>'keep'</code>, a <code>start</code> other than all
+    <code>null</code> or a <code>reverse</code> other than all
+    <code>false</code> is a build error:
+    <code
+      >morph: start with orient: 'keep', which rotates nothing; give null for
+      each subpath</code
+    >. On <code>offsetPath</code>, <code>'keep'</code> is the default and
+    <code>'auto'</code> is an error.
+  </p>
+</section>
+
+<section id="fill-rule">
+  <h2>fillRule</h2>
+  <p>
+    Reversing a subpath can change what a fill covers, so the morph reverses
+    subpaths together where they could affect each other's fill.
+  </p>
+  <ul>
+    <li>
+      <code>'nonzero'</code>, the default: subpaths whose bounding boxes touch
+      or overlap are reversed together. Neither end's filled area changes under
+      either fill rule.
+    </li>
+    <li>
+      <code>'evenodd'</code>: each subpath is turned on its own, which keeps the
+      area under the even-odd rule only.
+    </li>
+    <li>
+      <code>'none'</code>: each subpath on its own, for paths that are only
+      stroked, such as line icons.
+    </li>
+  </ul>
+  <p>
+    On <code>clipPath</code> the rule is the value's own (<code>nonzero</code>
+    when it gives none), and a <code>fillRule</code>
+    option that disagrees is an error.
+  </p>
+</section>
+
+<section id="morph-plan">
+  <h2>morphPlan()</h2>
+  <p>
+    <code>morphPlan(from, to, options)</code> returns every decision the morph
+    would make between two paths, as an object with the options' keys. Pass it
+    back, <code>morph(plan)</code> or <code>morph({ ...plan })</code>, to pin
+    them all. To change one decision, pass it to <code>morphPlan</code> as an
+    option and take the plan it returns, so the decisions that depend on it are
+    worked out again. The ends are path data or <code>path()</code> values. On
+    ends that cannot be morphed, or pins that do not fit, it throws what placing
+    the tween would; given pins that would be dropped, it returns the automatic
+    plan. It never warns.
+  </p>
+  <div data-demo="morph-plan"></div>
+  <pre><code>import { morph, morphPlan } from '@taktful/tempo/path';
+
+// Pair the logo's first subpath with the other's second, and let the
+// plan work out the rest; check the plan in so the frames stay put.
+const plan = morphPlan(LOGO_A, LOGO_B, { order: [1, 0] });
+to(logo, { 'attr:d': { to: LOGO_B, morph: morph(plan) }, duration: 800 });</code></pre>
+</section>
+
+<section id="refused">
+  <h2>What is refused</h2>
+  <p>
+    A morph interpolates paths and nothing else, so these are build errors, each
+    naming the target and property:
+  </p>
+  <pre><code>// morph with keyframes
+to(el, { d: { to: B, morph: morph() }, keyframes: [{ d: C }] });
+// to d: morph with object keyframes that set d; use consecutive tweens, …
+to(el, { keyframes: [{ d: { to: B, morph: morph() } }] });
+// to d: morph in an object keyframe; use consecutive tweens, …
+
+// morph on a set, which has no frames between its ends
+set(el, { d: { to: B, morph: morph() } });
+
+// morph with switch, map, format or space
+to(el, { d: { to: B, morph: morph(), switch: 0.5 } });
+// to d: morph with switch; a morph interpolates any two paths
+
+// anything but morph()'s result
+to(el, { d: { to: B, morph: {} } });
+// to d: morph must be made by morph() from tempo/path, got an object</code></pre>
+  <p>These are errors when the tween is placed:</p>
+  <ul>
+    <li>
+      <code>morph</code> on any other attribute or CSS property, on a discrete
+      property, or on a plain object's property that does not hold a string
+      (<code>morph on a property that holds number, not path data</code>);
+    </li>
+    <li>
+      <code>compose: 'add'</code>
+      (<code>morph with compose: 'add'; a path has no arithmetic to add</code>);
+    </li>
+    <li>
+      an end that is not path data, <code>clipPath</code> ends whose fill rules
+      or boxes differ, and <code>margin-box</code> on <code>offsetPath</code>;
+    </li>
+    <li>
+      an end with a coordinate beyond ±1e150, or with more than 1,000 segments,
+      and a morph whose written path would have more than 1,000 segments.
+    </li>
+  </ul>
+</section>
+
+<section id="cost">
+  <h2>When the work is done</h2>
+  <p>
+    The ends are checked when the tween is placed. The pairing runs the first
+    time a frame between the ends is drawn, and is kept with the placed tween.
+    The player does it earlier when it can, in idle time after a
+    <code>play()</code>, so the first frame of a large morph does not pay for
+    it. Either way the frames are the same.
+  </p>
+  <div class="note">
+    <p>
+      A subpath that grows from a point draws a blob the width of the stroke in
+      its first frame if it is stroked, since a tiny closed subpath still draws
+      its joins. Filled shapes show nothing of it.
+    </p>
+  </div>
+</section>

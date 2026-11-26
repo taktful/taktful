@@ -1,0 +1,164 @@
+<h1>Markers</h1>
+<p class="lede">
+  A marker is a named point in an animation's time. When playback crosses it,
+  the player reports it, so your code can react: send a cue, log an event, start
+  something outside tempo. Markers are the only side effect in tempo, and they
+  never change what is on screen.
+</p>
+
+<section id="marker">
+  <h2>.marker()</h2>
+  <p>
+    <code>timeline.marker(name, data, position)</code> adds a marker. The
+    <code>name</code> is a string, <code>data</code> is any value passed back
+    with the report (default <code>undefined</code>), and
+    <code>position</code> is a <a href="#/timeline">timeline position</a>, by
+    default the end of the timeline so far. A marker has no length. The free
+    function <code>marker(name, data)</code> is a marker on its own, for
+    <a href="#/combinators">combinators</a> such as <code>seq()</code>.
+  </p>
+  <div data-demo="markers-timeline"></div>
+  <p>
+    A name that is not a string is an error when the animation is built:
+    <code>marker: name must be a string</code>.
+  </p>
+</section>
+
+<section id="report">
+  <h2>MarkerReport</h2>
+  <p>Each report has these fields:</p>
+  <table>
+    <tbody>
+      <tr>
+        <td><code>name</code></td>
+        <td>The marker's name.</td>
+      </tr>
+      <tr>
+        <td><code>data</code></td>
+        <td>The data given to <code>marker()</code>, as given.</td>
+      </tr>
+      <tr>
+        <td><code>time</code></td>
+        <td>
+          When it was crossed, in program time (the player's clock): the
+          placement's start plus the marker's time in the animation. If it was
+          crossed several times in one interval, the first crossing. A skipped
+          marker has the time it would have been crossed at.
+        </td>
+      </tr>
+      <tr>
+        <td><code>count</code></td>
+        <td>How many times it was crossed in the interval, usually 1.</td>
+      </tr>
+      <tr>
+        <td><code>skipped</code></td>
+        <td><code>true</code> when <code>finish()</code> jumped over it.</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="on-marker">
+  <h2>Listening on a player</h2>
+  <p>
+    <code>player.on('marker', handler)</code> receives a report for every marker
+    crossed. Every write reports the markers whose time falls after the previous
+    write's time and at or before its own, in time order: a frame, a command,
+    <code>update()</code>, <code>write()</code>, a timer. A marker at an
+    animation's very start is reported by its first write.
+  </p>
+  <div data-demo="markers-player"></div>
+  <p>
+    Handlers run after the write, never inside it: for a frame, after the paint;
+    for a command, in a microtask after it. A handler's error goes to
+    <code>reportError</code> and does not stop the others.
+  </p>
+</section>
+
+<section id="finish">
+  <h2>Markers and controls</h2>
+  <p>
+    <code>finish()</code> reports every marker it jumps over, with
+    <code>skipped: true</code>, so a cue that must happen still happens, and the
+    handler can tell it was not played. In the demo above, press
+    <em>Play</em> and then <em>Finish</em> before the box reaches half way.
+  </p>
+  <p>
+    After a <code>cancel()</code> or <code>release()</code>, or a reset that
+    cuts a placement off, its later markers are not reported. A placement hidden
+    by a later one still reports its markers.
+  </p>
+</section>
+
+<section id="combinators">
+  <h2>Inside repeat, reverse and loop</h2>
+  <p>
+    A marker is mapped through the combinators like a zero-length track. A
+    <code>repeat()</code> or <code>loop()</code> reports it once per copy, a
+    <code>reverse()</code> mirrors its time, <code>speed()</code> scales it, and
+    in a <code>warp()</code> it is at the earliest time the warped animation
+    reaches it. Press Play and watch the log.
+  </p>
+  <div data-demo="markers-repeat"></div>
+</section>
+
+<section id="count">
+  <h2>Several crossings at once</h2>
+  <p>
+    When one write crosses a marker more than once, as a loop does after the
+    page stalls, the marker is reported once with <code>count</code> set. The
+    loop below has a <code>tick</code> marker every 500 ms; block the page and
+    the next frame reports several ticks in one report.
+  </p>
+  <div data-demo="markers-count"></div>
+</section>
+
+<section id="markers-between">
+  <h2>markersBetween()</h2>
+  <p>
+    On a manual program, <code>program.markersBetween(t0, t1)</code> returns the
+    reports for <code>(t0, t1]</code>, for <code>t0 &lt; t1</code>, in the same
+    order and with the same rules as a player, and dispatches nothing. Either
+    bound may be <code>-Infinity</code> or <code>Infinity</code>. An export
+    walks its frames and asks for the markers between each pair:
+  </p>
+  <pre><code>let previous = -Infinity;
+for (const t of frameTimes) {
+  for (const m of program.markersBetween(previous, t)) cue(m.name, m.data);
+  program.write(t);
+  previous = t;
+}</code></pre>
+  <p>
+    It is pure, so a host can also ask ahead, for example to list the cues of a
+    take. See also the <a href="#/program/sample">program demo</a>.
+  </p>
+</section>
+
+<section id="handlers">
+  <h2>What a handler may do</h2>
+  <p>
+    A marker handler must not decide what is on screen. An export draws a frame
+    by writing the program's state, and it does not run handlers before each
+    frame; a handler that changes the page would show live and be missing from
+    the video, or depend on which frames were drawn. Put visual changes in
+    tracks, or in the data the host renders.
+  </p>
+  <pre><code>// Wrong: the class appears live, but not in an export.
+player.on('marker', (m) => {
+  if (m.name === 'score') scoreboard.classList.add('flash');
+});
+
+// Right: the flash is a track, and the marker only sends the cue.
+timeline()
+  .to(scoreboard, { backgroundColor: '#ff4136', duration: 150 })
+  .to(scoreboard, { backgroundColor: '#15171a', duration: 400 })
+  .marker('score', { home: 2 }, 0);
+player.on('marker', (m) => {
+  if (m.name === 'score') sendCue(m.data);
+});</code></pre>
+  <div class="note">
+    Handlers never re-enter a command and cannot change the frame they were
+    reported for. They are for cues to the outside world: a sound, a GPI, a
+    message to the control room.
+  </div>
+</section>

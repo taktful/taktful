@@ -1,0 +1,13 @@
+:host {
+  /* EBU graphics safe, 5% of the 1920x1080 stage. */
+  --safe-top: 54px;
+  --safe-side: 96px;
+  --safe-bottom: 54px;
+
+  --ink: #0b1f4d;
+  --paper: #ffffff;
+  /* --accent: set by each graphic from its data; the default is in accent.ts. */
+
+  font-family: 'taktful Inter', system-ui, sans-serif;
+  font-size: 16px;
+}

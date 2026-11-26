@@ -1,0 +1,110 @@
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { defineGraphic, gdd, Type } from '@taktful/schema';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { graphicProblems, graphicWarnings } from '../src/problems.ts';
+
+const valid = defineGraphic({
+  id: 'card',
+  name: 'Card',
+  schema: gdd.object({ title: gdd.singleLine({ default: 'Hello' }) }),
+  customActions: [
+    {
+      id: 'flash',
+      name: 'Flash',
+      schema: Type.Object({ times: Type.Integer({ default: 2 }) }),
+    },
+  ],
+});
+
+describe('graphicProblems', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'taktful-problems-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('is empty for a graphic the build accepts, thumbnails included', () => {
+    copyFileSync(
+      new URL('./fixtures/size.png', import.meta.url),
+      join(dir, 'thumbnail.png')
+    );
+    expect(graphicProblems(valid, dir)).toEqual([]);
+  });
+
+  it('lists every problem, not only the first', () => {
+    const broken = defineGraphic({
+      id: 'card',
+      name: 'Card',
+      // A version is a string in the manifest.
+      version: 2 as unknown as string,
+      schema: gdd.object({
+        title: gdd.singleLine({ default: 'x', minLength: 3 }),
+        code: Type.Optional(Type.String({ pattern: '\\p{Foo}' })),
+      }),
+      customActions: [
+        {
+          id: 'flash',
+          name: 'Flash',
+          schema: Type.Object({
+            times: Type.Integer({ default: 0, minimum: 1 }),
+          }),
+        },
+      ],
+    });
+    writeFileSync(join(dir, 'thumbnail.svg'), '<svg/>');
+    const problems = graphicProblems(broken, dir);
+    expect(problems).toEqual([
+      expect.stringMatching(/^the defaults do not match the schema: title/),
+      expect.stringMatching(
+        /^the payload defaults of action "flash" do not match its schema: payload\.times/
+      ),
+      expect.stringMatching(
+        /^patterns that do not compile \(with the u flag, as Ajv\): .*code/
+      ),
+      expect.stringMatching(
+        /^thumbnail\.svg: a thumbnail is PNG, JPEG, GIF or WebP/
+      ),
+      expect.stringMatching(/^card\.ograf\.json: \/version must be string/),
+    ]);
+  });
+
+  it('checks the manifest with the thumbnails it would list', () => {
+    copyFileSync(
+      new URL('./fixtures/size.jpg', import.meta.url),
+      join(dir, 'thumbnail.png')
+    );
+    expect(graphicProblems(valid, dir)).toEqual([
+      'thumbnail.png: a JPEG image named .png',
+    ]);
+  });
+});
+
+describe('graphicWarnings', () => {
+  it('is empty for a graphic whose schemas the checker applies in full', () => {
+    expect(graphicWarnings(valid)).toEqual([]);
+  });
+
+  it('names the ignored keywords in the data and the payloads', () => {
+    const graphic = defineGraphic({
+      id: 'card',
+      name: 'Card',
+      schema: gdd.object({
+        tags: Type.Array(Type.String(), { contains: { const: 'news' } }),
+      }),
+      customActions: [
+        {
+          id: 'flash',
+          name: 'Flash',
+          schema: Type.Object({
+            x: Type.Unsafe<string>({ not: { type: 'null' } }),
+          }),
+        },
+      ],
+    });
+    expect(graphicWarnings(graphic)).toEqual([
+      'the checker ignores schema.properties.tags.contains, customActions "flash".properties.x.not: data they refuse is accepted on air',
+    ]);
+  });
+});

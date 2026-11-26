@@ -1,0 +1,436 @@
+import { gdd, Type } from '@taktful/schema';
+import Value from 'typebox/value';
+import { describe, expect, test } from 'vitest';
+import {
+  check,
+  convert,
+  createDefault,
+  ignoredKeywords,
+  invalidPatterns,
+  type JsonSchema,
+} from '../src/check.ts';
+
+const schema = Type.Object({
+  name: gdd.singleLine({ default: 'Alexandra', maxLength: 12, minLength: 1 }),
+  size: Type.Integer({ default: 32, minimum: 16, maximum: 56 }),
+  share: gdd.percentage({ default: 0.5, minimum: 0, maximum: 1 }),
+  color: gdd.colorRRGGBB({ default: '#2dd17d' }),
+  choice: gdd.select(['one', 'two'], { default: 'one' }),
+  many: gdd.selectMultiple([1, 2, 3], { default: [1] }),
+  on: Type.Boolean({ default: false }),
+  rows: Type.Array(
+    Type.Object({
+      text: Type.String(),
+      percentage: Type.Number({ minimum: 0 }),
+    }),
+    { default: [], maxItems: 3 }
+  ),
+  note: Type.Optional(Type.String()),
+});
+const json = schema as unknown as JsonSchema;
+
+const values: unknown[] = [
+  {
+    name: 'Egil',
+    size: 40,
+    share: 0.2,
+    color: '#000000',
+    choice: 'two',
+    many: [2, 3],
+    on: true,
+    rows: [{ text: 'a', percentage: 1 }],
+  },
+  {
+    name: '',
+    size: 40,
+    share: 0.2,
+    color: '#000000',
+    choice: 'two',
+    many: [],
+    on: true,
+    rows: [],
+  },
+  {
+    name: 'A name that is too long',
+    size: 40,
+    share: 0.2,
+    color: '#000000',
+    choice: 'two',
+    many: [],
+    on: true,
+    rows: [],
+  },
+  {
+    name: 'Egil',
+    size: 40.5,
+    share: 0.2,
+    color: '#000000',
+    choice: 'two',
+    many: [],
+    on: true,
+    rows: [],
+  },
+  {
+    name: 'Egil',
+    size: 99,
+    share: 0.2,
+    color: '#000000',
+    choice: 'two',
+    many: [],
+    on: true,
+    rows: [],
+  },
+  {
+    name: 'Egil',
+    size: 40,
+    share: 2,
+    color: '#000000',
+    choice: 'two',
+    many: [],
+    on: true,
+    rows: [],
+  },
+  {
+    name: 'Egil',
+    size: 40,
+    share: 0.2,
+    color: '#ABCDEF',
+    choice: 'two',
+    many: [],
+    on: true,
+    rows: [],
+  },
+  {
+    name: 'Egil',
+    size: 40,
+    share: 0.2,
+    color: '#000000',
+    choice: 'three',
+    many: [],
+    on: true,
+    rows: [],
+  },
+  {
+    name: 'Egil',
+    size: 40,
+    share: 0.2,
+    color: '#000000',
+    choice: 'two',
+    many: [4],
+    on: true,
+    rows: [],
+  },
+  {
+    name: 'Egil',
+    size: 40,
+    share: 0.2,
+    color: '#000000',
+    choice: 'two',
+    many: [],
+    on: 'yes',
+    rows: [],
+  },
+  {
+    name: 'Egil',
+    size: 40,
+    share: 0.2,
+    color: '#000000',
+    choice: 'two',
+    many: [],
+    on: true,
+    rows: [{ text: 1, percentage: 1 }],
+  },
+  {
+    name: 'Egil',
+    size: 40,
+    share: 0.2,
+    color: '#000000',
+    choice: 'two',
+    many: [],
+    on: true,
+    rows: [{}, {}, {}, {}],
+  },
+  {
+    name: 'Egil',
+    size: 40,
+    share: 0.2,
+    color: '#000000',
+    choice: 'two',
+    many: [],
+    on: true,
+    rows: [],
+    note: 5,
+  },
+  { size: 40 },
+  'not an object',
+];
+
+describe('check', () => {
+  test.each(values.map((v, i) => [i, v]))(
+    'agrees with TypeBox on value %i',
+    (_i, value) => {
+      expect(check(json, value) === undefined).toBe(Value.Check(schema, value));
+    }
+  );
+
+  test('an invalid pattern is reported, not thrown', () => {
+    expect(check({ type: 'string', pattern: '[' }, 'a')).toMatch(
+      /invalid pattern/
+    );
+  });
+
+  test('uniqueItems, which GDD allows', () => {
+    const list = { type: 'array', uniqueItems: true } as JsonSchema;
+    expect(check(list, ['a', 'b'])).toBeUndefined();
+    expect(check(list, ['a', 'a'])).toBe('value must have unique items');
+    const strict = Type.Array(Type.String(), { uniqueItems: true });
+    expect(Value.Check(strict, ['a', 'a'])).toBe(false);
+    // Objects are equal whatever the order of their keys.
+    expect(
+      check(list, [
+        { a: 1, b: 2 },
+        { b: 2, a: 1 },
+      ])
+    ).toBe('value must have unique items');
+    expect(
+      check(list, [
+        [1, 2],
+        [2, 1],
+      ])
+    ).toBeUndefined();
+  });
+
+  test('enum and const compare objects whatever the order of their keys', () => {
+    const point = {
+      type: 'object',
+      enum: [
+        { x: 0, y: 0 },
+        { x: 1, y: 2 },
+      ],
+    } as JsonSchema;
+    expect(check(point, { y: 2, x: 1 })).toBeUndefined();
+    expect(check(point, { x: 2, y: 1 })).toMatch(/must be one of/);
+    const fixed = { const: { a: 1, b: [1, 2] } } as JsonSchema;
+    expect(check(fixed, { b: [1, 2], a: 1 })).toBeUndefined();
+    expect(check(fixed, { a: 1, b: [2, 1] })).toMatch(/must be/);
+  });
+
+  test('enum of strings, numbers, booleans and null', () => {
+    const strings = { enum: ['a', 'b', '\ud800', ''] } as JsonSchema;
+    expect(check(strings, 'b')).toBeUndefined();
+    expect(check(strings, '')).toBeUndefined();
+    // A lone surrogate is its own string, not U+FFFD.
+    expect(check(strings, '\ud800')).toBeUndefined();
+    expect(check(strings, '�')).toMatch(/must be one of/);
+    expect(check(strings, 'c')).toBe(
+      'value must be one of "a", "b", "\\ud800", ""'
+    );
+    // A string is not the number it spells, nor an object holding it.
+    const numbers = { enum: [0, 1.5, 2] } as JsonSchema;
+    expect(check(numbers, 1.5)).toBeUndefined();
+    expect(check(numbers, -0)).toBeUndefined();
+    expect(check(numbers, '2')).toMatch(/must be one of/);
+    expect(check(numbers, NaN)).toBe('value must be a number');
+    expect(check({ enum: [-0] } as JsonSchema, 0)).toBeUndefined();
+    const flags = { enum: [true] } as JsonSchema;
+    expect(check(flags, true)).toBeUndefined();
+    expect(check(flags, false)).toMatch(/must be one of/);
+    expect(check(flags, 'true')).toMatch(/must be one of/);
+    const nothing = { enum: [null] } as JsonSchema;
+    expect(check(nothing, null)).toBeUndefined();
+    expect(check(nothing, 0)).toMatch(/must be one of/);
+    expect(check(nothing, 'null')).toMatch(/must be one of/);
+  });
+
+  test('Infinity is not null, as its type says', () => {
+    // JSON turns Infinity into null, but check() sees the value itself:
+    // data and payloads reach it as parsed JSON, so this only matters to a
+    // direct call, and there Infinity is a number, which `type: null` refuses.
+    expect(check({ type: 'null' }, Infinity)).toBe('value must be null');
+    expect(check({ enum: [null] } as JsonSchema, Infinity)).toMatch(
+      /must be one of/
+    );
+    expect(check({ const: null }, -Infinity)).toBe('value must be null');
+    expect(check({ enum: [Infinity] } as JsonSchema, null)).toMatch(
+      /must be one of/
+    );
+  });
+
+  test('enum mixing objects, arrays and primitives', () => {
+    const mixed = {
+      enum: ['a', 1, null, { x: 1, y: [1, 2] }, [1, { b: 2, a: 1 }], '{}'],
+    } as JsonSchema;
+    expect(check(mixed, 'a')).toBeUndefined();
+    expect(check(mixed, 1)).toBeUndefined();
+    expect(check(mixed, null)).toBeUndefined();
+    expect(check(mixed, { y: [1, 2], x: 1 })).toBeUndefined();
+    expect(check(mixed, [1, { a: 1, b: 2 }])).toBeUndefined();
+    expect(check(mixed, '{}')).toBeUndefined();
+    // An object is not the string of its JSON, nor a string an object.
+    expect(check(mixed, {})).toMatch(/must be one of/);
+    expect(check(mixed, ['a'])).toMatch(/must be one of/);
+    expect(check(mixed, { x: 1, y: [2, 1] })).toMatch(/must be one of/);
+    expect(check(mixed, '{"x":1,"y":[1,2]}')).toMatch(/must be one of/);
+    // The same again, from the entries' remembered forms.
+    expect(check(mixed, { y: [1, 2], x: 1 })).toBeUndefined();
+    expect(check(mixed, { x: 2 })).toMatch(/must be one of/);
+  });
+
+  test('const of each kind', () => {
+    expect(check({ const: 'on' }, 'on')).toBeUndefined();
+    expect(check({ const: 'on' }, 'off')).toBe('value must be "on"');
+    expect(check({ const: 3 }, 3)).toBeUndefined();
+    expect(check({ const: 0 }, -0)).toBeUndefined();
+    expect(check({ const: 3 }, '3')).toBe('value must be 3');
+    expect(check({ const: false }, false)).toBeUndefined();
+    expect(check({ const: false }, 0)).toBe('value must be false');
+    expect(check({ const: null }, null)).toBeUndefined();
+    expect(check({ const: null }, {})).toBe('value must be null');
+    expect(check({ const: [1, 2] }, [1, 2])).toBeUndefined();
+    expect(check({ const: [1, 2] }, '[1,2]')).toBe('value must be [1,2]');
+    expect(
+      check({ const: { a: { c: 1, b: 2 } } }, { a: { b: 2, c: 1 } })
+    ).toBeUndefined();
+    expect(check({ const: { a: 1 } }, 'a')).toBe('value must be {"a":1}');
+  });
+
+  test('object constraints GDD allows', () => {
+    const item = {
+      type: 'object',
+      minProperties: 1,
+      maxProperties: 2,
+      dependentRequired: { b: ['a'] },
+    } as JsonSchema;
+    expect(check(item, {})).toBe('value must have at least 1 properties');
+    expect(check(item, { a: 1, b: 2, c: 3 })).toBe(
+      'value must have at most 2 properties'
+    );
+    expect(check(item, { b: 2 })).toBe('a is required with b');
+    expect(check(item, { a: 1, b: 2 })).toBeUndefined();
+  });
+
+  test('oneOf means exactly one; NaN is not a number', () => {
+    const one = {
+      oneOf: [{ type: 'number' }, { type: 'integer' }],
+    } as JsonSchema;
+    expect(check(one, 1.5)).toBeUndefined();
+    expect(check(one, 2)).toBe(
+      'value matches more than one of the alternatives'
+    );
+    expect(check({ type: 'number', minimum: 0 }, NaN)).toBe(
+      'value must be a number'
+    );
+  });
+
+  test('counts code points, not UTF-16 units', () => {
+    expect(check({ type: 'string', maxLength: 2 }, '😀😀')).toBeUndefined();
+  });
+
+  test('messages name the field', () => {
+    expect(check(json, { ...(values[0] as object), size: 99 })).toBe(
+      'size must be <= 56'
+    );
+    expect(
+      check(json, {
+        ...(values[0] as object),
+        rows: [{ text: 'a', percentage: -1 }],
+      })
+    ).toBe('rows[0].percentage must be >= 0');
+  });
+});
+
+describe('invalidPatterns', () => {
+  test('finds patterns that do not compile with the u flag, wherever they are', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        phone: { type: 'string', pattern: '^\\d{3}\\-\\d{4}$' },
+        rows: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { id: { type: 'string', pattern: '[\\w-.]' } },
+          },
+        },
+        fine: { type: 'string', pattern: '^[a-z]+$', default: 'a' },
+        value: { type: 'object', default: { pattern: '(' } },
+        // A field named like a keyword is a field.
+        default: { type: 'string', pattern: '[' },
+        // A GDD label under a key named "pattern" is not a pattern.
+        fill: {
+          type: 'string',
+          enum: ['solid', 'pattern'],
+          gddOptions: { labels: { solid: 'Solid', pattern: 'Dots :)' } },
+        },
+      },
+    };
+    expect(invalidPatterns(schema)).toEqual([
+      'schema.properties.phone.pattern ^\\d{3}\\-\\d{4}$ is not a valid pattern',
+      'schema.properties.rows.items.properties.id.pattern [\\w-.] is not a valid pattern',
+      'schema.properties.default.pattern [ is not a valid pattern',
+    ]);
+  });
+});
+
+describe('createDefault', () => {
+  test('matches TypeBox', () => {
+    expect(createDefault(json)).toEqual(Value.Create(schema));
+  });
+});
+
+describe('convert', () => {
+  test('numbers and booleans from strings', () => {
+    expect(convert({ type: 'integer' }, '48')).toBe(48);
+    expect(convert({ type: 'number' }, 'x')).toBe('x');
+    expect(convert({ type: 'boolean' }, 'true')).toBe(true);
+    expect(convert({ type: 'string' }, '48')).toBe('48');
+  });
+});
+
+describe('ignoredKeywords', () => {
+  test('is empty for the schemas the helpers make', () => {
+    expect(ignoredKeywords(schema)).toEqual([]);
+  });
+
+  test('finds the keywords check() does not apply, wherever they are', () => {
+    const tags = {
+      type: 'array',
+      items: { type: 'string' },
+      contains: { const: 'news' },
+      minContains: 1,
+    };
+    const found = ignoredKeywords({
+      type: 'object',
+      properties: {
+        tags,
+        pair: {
+          type: 'array',
+          items: [{ type: 'string' }, { type: 'number' }],
+        },
+        either: { anyOf: [{ type: 'string', not: { const: '' } }] },
+        // A field named like a keyword is a field.
+        contains: { type: 'string' },
+      },
+      patternProperties: { '^x-': { type: 'string' } },
+      $ref: '#/$defs/thing',
+    });
+    expect(found).toEqual([
+      'schema.patternProperties',
+      'schema.$ref',
+      'schema.properties.tags.contains',
+      'schema.properties.tags.minContains',
+      'schema.properties.pair.items (a list)',
+      'schema.properties.either.anyOf[0].not',
+    ]);
+  });
+
+  test('values those keywords refuse pass check()', () => {
+    // The reason for the warning: Ajv would refuse this list.
+    const tags = {
+      type: 'array',
+      items: { type: 'string' },
+      contains: { const: 'news' },
+    } as JsonSchema;
+    expect(check(tags, ['sport'])).toBeUndefined();
+  });
+});

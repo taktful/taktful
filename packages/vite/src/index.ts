@@ -1,0 +1,1070 @@
+import {
+  createReadStream,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from 'node:fs';
+import { dirname, extname, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  descriptorModule,
+  idProblem,
+  toManifest,
+  type GraphicDescriptor,
+} from '@taktful/schema';
+import { validateManifest } from '@taktful/schema/validate';
+import {
+  normalizePath,
+  runnerImport,
+  transformWithOxc,
+  type Plugin,
+  type UserConfig,
+} from 'vite';
+import {
+  PROBLEMS_EVENT,
+  PROBLEMS_PATH,
+  type ProblemsEvent,
+} from './dev-paths.ts';
+import { chunkFileName } from './chunk-name.ts';
+import { outputName } from './output-name.ts';
+import { graphicProblems, graphicWarnings } from './problems.ts';
+import { findThumbnails } from './thumbnails.ts';
+
+export interface TaktfulOptions {
+  /**
+   * Directories, relative to the Vite root, each holding a graphic:
+   * `manifest.ts`, whose default export is the result of `defineGraphic()`,
+   * and `graphic.ts`, whose default export is the graphic's element class.
+   * Thumbnails are image files next to them: `thumbnail.png`, or
+   * `thumbnail-<label>.png` for more than one (or .jpg, .gif, .webp).
+   * Default:
+   * every directory in `src/` with a `manifest.ts`.
+   */
+  graphics?: string[];
+  /** How the build splits npm packages into chunks. */
+  chunks?: ChunkOptions;
+}
+
+export interface ChunkOptions {
+  /**
+   * Lists of npm packages, each built into one chunk named after its first
+   * package, rather than a chunk per package:
+   * `[['marked', 'dompurify']]` gives `chunks/marked.<hash>.mjs`. A
+   * renderer then fetches one file for them, and a graphic that uses any
+   * of them loads them all. A package's chunk already takes along the
+   * packages it imports that no other group takes (`lit` takes `lit-html`
+   * and `@lit/reactive-element`), so list packages that do not import each
+   * other. taktful's packages and GSAP
+   * (`gsap`) keep chunks of their own, which the
+   * instances of a graphic share, and are refused here.
+   * Default: none.
+   */
+  merge?: string[][];
+}
+
+/**
+ * The packages chunks.merge cannot take: taktful's own (the front package
+ * `taktful` and `@taktful/*`) and the animation libraries, which the groups
+ * before the package group take.
+ */
+const GUARDED_PACKAGES = /^(gsap|taktful|@taktful\/.+)$/;
+
+/**
+ * Per package in `merge`, the chunk it goes into: the chunk of the first
+ * package of its list. Throws for a list that is empty, a package listed
+ * twice, or one GUARDED_PACKAGES refuses.
+ */
+function mergedChunks(merge: string[][]): Map<string, string> {
+  const chunks = new Map<string, string>();
+  for (const list of merge) {
+    const [first] = list;
+    if (first === undefined) {
+      throw new Error('taktful: chunks.merge holds an empty list');
+    }
+    for (const name of list) {
+      if (typeof name !== 'string' || !name) {
+        throw new Error(
+          `taktful: chunks.merge holds ${JSON.stringify(name)}, not a package name`
+        );
+      }
+      if (GUARDED_PACKAGES.test(name)) {
+        throw new Error(
+          `taktful: chunks.merge cannot take ${name}: taktful's packages and GSAP keep chunks of their own, which the instances of a graphic share`
+        );
+      }
+      if (chunks.has(name)) {
+        throw new Error(`taktful: chunks.merge lists ${name} twice`);
+      }
+      chunks.set(name, packageChunkName(first));
+    }
+  }
+  return chunks;
+}
+
+/** The directories in `src/` that hold a `manifest.ts`. */
+function findGraphics(root: string): string[] {
+  const src = resolve(root, 'src');
+  if (!existsSync(src)) return [];
+  return readdirSync(src, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        existsSync(resolve(src, entry.name, 'manifest.ts'))
+    )
+    .map((entry) => `src/${entry.name}`)
+    .sort();
+}
+
+interface GraphicEntry {
+  id: string;
+  /** The output file name, see outputName(). */
+  name: string;
+  dir: string;
+  manifest: string;
+  main: string;
+  descriptor: GraphicDescriptor;
+  /** The files `manifest.ts` imports, itself included, normalized. */
+  dependencies: Set<string>;
+}
+
+const VIRTUAL_GRAPHICS = 'virtual:taktful/graphics';
+
+/**
+ * taktful's packages and animators as the build resolves them, so the
+ * chunk groups match them wherever they are: this repository's
+ * `packages/gsap-adapter/`, a published build's
+ * `node_modules/@taktful/gsap-adapter/`, or wherever a link points.
+ */
+export interface OwnModules {
+  /**
+   * The folders of the core, html, schema and Web Animations adapter
+   * packages, each ending in `/`.
+   */
+  packages: string[];
+  /** The folder of `@taktful/core`, ending in `/`. */
+  core?: string;
+  /** The folder of `@taktful/schema`, ending in `/`. */
+  schemaPackage?: string;
+  /** The folder of `@taktful/tempo`, ending in `/`. */
+  tempoPackage?: string;
+  /** The folders of `@taktful/gsap-adapter` and `/tempo-adapter`. */
+  gsapAdapter?: string;
+  tempoAdapter?: string;
+  /**
+   * The folder of the front package `taktful`, ending in `/`. Not in
+   * `packages`: its modules re-export, and in the runtime group they would
+   * take tempo with them.
+   */
+  front?: string;
+  /**
+   * The folders `@taktful/core` resolves to from the project, from
+   * `taktful` and from each adapter, and those `@taktful/tempo` resolves to
+   * from the project, from `taktful` and from the tempo adapter: more than
+   * one is two copies in the build.
+   */
+  coreFolders?: string[];
+  tempoFolders?: string[];
+}
+
+/** The folder, ending in `/`, of the package `name` that holds `file`. */
+function packageFolder(file: string, name: string): string | undefined {
+  let dir = dirname(file);
+  for (;;) {
+    try {
+      const json = JSON.parse(
+        readFileSync(resolve(dir, 'package.json'), 'utf8')
+      ) as { name?: unknown };
+      if (json.name === name) return `${normalizePath(dir)}/`;
+    } catch {
+      // No package.json here, or not one that can be read.
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+/**
+ * Whether `id` is a module of the package in the folder `dir` (ending in
+ * `/`), and not of a package installed in that folder's node_modules.
+ */
+function inPackage(id: string, dir: string | undefined): boolean {
+  if (dir === undefined) return false;
+  const path = normalizePath(id);
+  return (
+    path.startsWith(dir) &&
+    !path.slice(dir.length).split('/').includes('node_modules')
+  );
+}
+
+/**
+ * Core's modules that only a non-real-time load imports (the schedule, the
+ * planner and the planner's entry, `@taktful/core/plan`), by path in core:
+ * the `runtime-export` group, for every engine. Exported for tests.
+ */
+export const coreExportModules = [
+  'src/schedule.ts',
+  'src/plan.ts',
+  'src/plan-entry.ts',
+];
+
+/**
+ * The tempo adapter's module that only a non-real-time load imports (its
+ * export walk), by path in the adapter: the `tempo-export` group too
+ * (packages/tempo-adapter/TEMPO.md, "What loads when"). Exported for tests.
+ */
+export const tempoAdapterExportModules = ['src/export.ts'];
+
+/**
+ * The front package's module that re-exports core's planner entry
+ * (`taktful/plan`), by path in `taktful`: `runtime-export` with what it
+ * re-exports, so `import('taktful/plan')` is not a chunk of its own.
+ * Exported for tests.
+ */
+export const frontExportModules = ['src/plan.ts'];
+
+/**
+ * The front package's modules that re-export tempo's subpaths
+ * (`taktful/split`, …), by path in `taktful`: `tempo` with what they
+ * re-export, for the same reason. Its other modules (the main entry, the
+ * manifest helpers, the plugin's) hold no code and are in no group.
+ * Exported for tests.
+ */
+export const frontTempoModules = [
+  'src/split.ts',
+  'src/shader.ts',
+  'src/path.ts',
+  'src/text.ts',
+  'src/motion.ts',
+  'src/ease.ts',
+];
+
+/**
+ * The path of `id` in the package `name`, by the folder `dir` gives or
+ * after the last `node_modules/<name>/`; undefined outside the package.
+ */
+function pathInPackage(
+  id: string,
+  dir: string | undefined,
+  name: string
+): string | undefined {
+  const path = normalizePath(id).split('?')[0]!;
+  if (dir !== undefined && inPackage(path, dir)) {
+    return path.slice(dir.length);
+  }
+  const marker = `node_modules/${name}/`;
+  const at = path.lastIndexOf(marker);
+  if (at < 0) return undefined;
+  const rest = path.slice(at + marker.length);
+  return rest.split('/').includes('node_modules') ? undefined : rest;
+}
+
+/**
+ * The tests of the chunk groups for taktful's runtime and the animation
+ * libraries, each library with its taktful adapter. A module goes by its
+ * innermost package: the one after the last node_modules/ in its path, or
+ * a folder `own` gives that holds it with no node_modules between, so a
+ * core installed inside an adapter's node_modules is core, not the
+ * adapter. The libraries and adapters are matched by their name or the
+ * folder `own` gives, taktful's other packages by the folders `own` gives
+ * and by the scope `@taktful/`, so a project's own `packages/core` is not
+ * taken for taktful's. The front package `taktful` by its name or folder:
+ * its planner and tempo modules in the groups of what they re-export, the
+ * rest in no group. Exported for tests.
+ */
+export function chunkGroupTests(own: OwnModules) {
+  const named = (id: string, names: string[]) => {
+    const name = innermostPackage(id);
+    return name !== undefined && names.includes(name);
+  };
+  const gsap = (id: string) =>
+    named(id, ['gsap', '@taktful/gsap-adapter']) ||
+    inPackage(id, own.gsapAdapter);
+  const front = (id: string) =>
+    named(id, ['taktful']) || inPackage(id, own.front);
+  const inFront = (id: string, modules: string[]) => {
+    const path = pathInPackage(id, own.front, 'taktful');
+    return path !== undefined && modules.includes(path);
+  };
+  // The tempo adapter's export-only module, which a real-time graphic does
+  // not load: a group of its own below tempo, so it takes only it (a group
+  // takes its modules' static imports, which tempo holds already).
+  const tempoExport = (id: string) => {
+    const inAdapter = pathInPackage(
+      id,
+      own.tempoAdapter,
+      '@taktful/tempo-adapter'
+    );
+    return (
+      inAdapter !== undefined && tempoAdapterExportModules.includes(inAdapter)
+    );
+  };
+  const tempo = (id: string) =>
+    ((named(id, ['@taktful/tempo', '@taktful/tempo-adapter']) ||
+      inPackage(id, own.tempoPackage) ||
+      inPackage(id, own.tempoAdapter)) &&
+      !tempoExport(id)) ||
+    inFront(id, frontTempoModules);
+  // Core's export-only modules (the schedule and the planner), which a
+  // real-time graphic does not load: a group of their own below gsap and
+  // tempo and above tempo-export. Above the runtime it would take the
+  // protocol and the steps, which they import, and the runtime would import
+  // it; below tempo-export, the walk's group would take them (the walk
+  // imports statesFrom), and a GSAP or Web Animations non-real-time load
+  // would fetch tempo-export and, through it, tempo.
+  const runtimeExport = (id: string) => {
+    const inCore = pathInPackage(id, own.core, '@taktful/core');
+    return (
+      (inCore !== undefined && coreExportModules.includes(inCore)) ||
+      inFront(id, frontExportModules)
+    );
+  };
+  const animationLibrary = (id: string) =>
+    gsap(id) || tempo(id) || tempoExport(id);
+  const taktful = (id: string) =>
+    innermostPackage(id)?.startsWith('@taktful/') === true ||
+    own.packages.some((dir) => inPackage(id, dir));
+  return {
+    runtime: (id: string) =>
+      taktful(id) && !animationLibrary(id) && !runtimeExport(id),
+    gsap,
+    tempo,
+    runtimeExport,
+    tempoExport,
+    packages: (id: string) =>
+      !animationLibrary(id) && !taktful(id) && !runtimeExport(id) && !front(id),
+  };
+}
+
+/**
+ * Finds taktful's packages and adapters by resolving them with
+ * `resolveId`, from the project unless given another importer: the front
+ * package `taktful`, the adapters (the tempo adapter from `taktful` too),
+ * core (from `taktful`, then from an adapter, too), html and schema (from
+ * core too), and tempo from `taktful` and from tempo's adapter too, whose
+ * peer it is. A package the project does not have is left out. Exported
+ * for tests.
+ */
+export async function findOwnModules(
+  resolveId: (id: string, importer?: string) => Promise<string | undefined>
+): Promise<OwnModules> {
+  const found = async (id: string, importer?: string) => {
+    const module = await resolveId(id, importer);
+    return module && !module.startsWith('\0') && !module.includes('?')
+      ? normalizePath(module)
+      : undefined;
+  };
+  /** `id` resolved from the project and from each of `importers`. */
+  const foundFrom = async (id: string, importers: (string | undefined)[]) => {
+    const all = [await found(id)];
+    for (const importer of importers) {
+      all.push(importer && (await found(id, importer)));
+    }
+    return all.filter((module): module is string => module !== undefined);
+  };
+  const front = await found('taktful');
+  const gsapAdapter = await found('@taktful/gsap-adapter');
+  const tempoAdapter =
+    (await found('@taktful/tempo-adapter')) ??
+    (front && (await found('@taktful/tempo-adapter', front)));
+  const waapiAdapter = await found('@taktful/waapi-adapter');
+  // The project's core, else taktful's, else an adapter's.
+  const cores = await foundFrom('@taktful/core', [
+    front,
+    gsapAdapter,
+    tempoAdapter,
+    waapiAdapter,
+  ]);
+  const core = cores[0];
+  const html =
+    (await found('@taktful/html')) ??
+    (core && (await found('@taktful/html', core)));
+  const schema =
+    (await found('@taktful/schema')) ??
+    (core && (await found('@taktful/schema', core)));
+  const tempos = await foundFrom('@taktful/tempo', [front, tempoAdapter]);
+  const tempoEntry = tempos[0];
+  /** The folders of `name` that `modules` are in, each once. */
+  const folders = (modules: string[], name: string) => [
+    ...new Set(
+      modules
+        .map((module) => packageFolder(module, name))
+        .filter((dir): dir is string => dir !== undefined)
+    ),
+  ];
+  const htmlPackage = html && packageFolder(html, '@taktful/html');
+  const schemaPackage = schema && packageFolder(schema, '@taktful/schema');
+  const corePackage = core && packageFolder(core, '@taktful/core');
+  const packages = [
+    corePackage,
+    htmlPackage,
+    schemaPackage,
+    waapiAdapter && packageFolder(waapiAdapter, '@taktful/waapi-adapter'),
+  ].filter((dir): dir is string => dir !== undefined);
+  return {
+    packages,
+    core: corePackage,
+    schemaPackage,
+    tempoPackage: tempoEntry && packageFolder(tempoEntry, '@taktful/tempo'),
+    gsapAdapter:
+      gsapAdapter && packageFolder(gsapAdapter, '@taktful/gsap-adapter'),
+    tempoAdapter:
+      tempoAdapter && packageFolder(tempoAdapter, '@taktful/tempo-adapter'),
+    front: front && packageFolder(front, 'taktful'),
+    coreFolders: folders(cores, '@taktful/core'),
+    tempoFolders: folders(tempos, '@taktful/tempo'),
+  };
+}
+
+/**
+ * The npm package a module comes from, as a chunk name: the folder after
+ * the last node_modules/, so pnpm's nested store and Windows paths give the
+ * same name. A scoped one joins its parts with `+`, which a package name
+ * cannot hold (`@lit/x` is `lit+x`, apart from a package `lit-x`), and a
+ * package named like one of the other groups gets a `+` before it, which
+ * neither kind of name can start with (`runtime` is `+runtime`, apart from
+ * `npm-runtime` and `@npm/runtime`, which is `npm+runtime`). Rolldown
+ * writes a `+` as `_` in the file name; the names above keep the groups
+ * apart, and each file has a hash.
+ * Undefined for a module that is not in a package, or that carries a query
+ * (a file's `?url`), which stays with what imports it.
+ */
+export function packageChunk(id: string): string | undefined {
+  const name = packageName(id);
+  return name === undefined ? undefined : packageChunkName(name);
+}
+
+/**
+ * The npm package a module comes from (`@lit/reactive-element`), as
+ * packageChunk() finds it, or undefined.
+ */
+function packageName(id: string): string | undefined {
+  return id.includes('?') ? undefined : innermostPackage(id);
+}
+
+/**
+ * The package after the last whole node_modules folder in `id`, not the
+ * text inside a name, or undefined.
+ */
+function innermostPackage(id: string): string | undefined {
+  const parts = id.split(/[\\/]/);
+  const at = parts.lastIndexOf('node_modules');
+  if (at < 0) return undefined;
+  const [first, second] = parts.slice(at + 1);
+  if (!first || first.startsWith('.')) return undefined;
+  return first.startsWith('@') && second ? `${first}/${second}` : first;
+}
+
+/** The chunk name of the package `name`, see packageChunk(). */
+function packageChunkName(name: string): string {
+  const chunk = name.replace(/^@/, '').replace('/', '+');
+  return [
+    'runtime',
+    'runtime-export',
+    'gsap',
+    'tempo',
+    'tempo-export',
+  ].includes(chunk)
+    ? `+${chunk}`
+    : chunk;
+}
+
+const contentTypes: Record<string, string> = {
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.woff2': 'font/woff2',
+  '.json': 'application/json',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+};
+const RESOLVED_VIRTUAL_GRAPHICS = '\0' + VIRTUAL_GRAPHICS;
+
+const harnessEntry = fileURLToPath(
+  new URL('./harness/main.ts', import.meta.url)
+);
+
+const rendererSource = fileURLToPath(new URL('./renderer.ts', import.meta.url));
+/** Where `vite preview` serves renderer.ts, for tests of built graphics. */
+export const PREVIEW_RENDERER_PATH = '/__taktful/renderer.mjs';
+
+const harnessHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>taktful harness</title>
+  </head>
+  <body>
+    <script type="module" src="/@fs${harnessEntry}"></script>
+  </body>
+</html>
+`;
+
+/**
+ * A blank 1920x1080 page at the root of `vite preview`, so tests can load
+ * the built graphics from the same origin, as a renderer would.
+ */
+const previewHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>taktful renderer</title>
+    <style>
+      html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: transparent; }
+      #renderer { position: relative; width: 1920px; height: 1080px; }
+    </style>
+  </head>
+  <body><div id="renderer"></div></body>
+</html>
+`;
+
+/**
+ * A graphic's `manifest.ts`, imported fresh. Throws when the directory is
+ * not a graphic: a file missing, or a default export not from
+ * `defineGraphic()`.
+ */
+async function importGraphic(root: string, dir: string): Promise<GraphicEntry> {
+  // Vite ids use forward slashes on every platform.
+  const abs = normalizePath(resolve(root, dir));
+  const manifest = normalizePath(resolve(abs, 'manifest.ts'));
+  const main = normalizePath(resolve(abs, 'graphic.ts'));
+  for (const file of [manifest, main]) {
+    if (!existsSync(file)) {
+      throw new Error(`taktful: ${dir} has no ${file.slice(abs.length + 1)}`);
+    }
+  }
+  const { module, dependencies } = await runnerImport<{
+    default: GraphicDescriptor;
+  }>(manifest, { root, configFile: false, logLevel: 'error' });
+  const descriptor = module.default;
+  if (
+    typeof descriptor?.id !== 'string' ||
+    !descriptor.id ||
+    !descriptor.schema
+  ) {
+    throw new Error(
+      `taktful: the default export of ${manifest} is not from defineGraphic()`
+    );
+  }
+  // defineGraphic() refuses such an id; a descriptor written by hand gets
+  // here with it.
+  const problem = idProblem(descriptor.id);
+  if (problem) throw new Error(`taktful: ${manifest}: ${problem}`);
+  return {
+    id: descriptor.id,
+    name: outputName(descriptor.id),
+    dir: abs,
+    manifest,
+    main,
+    descriptor,
+    dependencies: new Set(
+      [manifest, ...dependencies].map((file) => normalizePath(resolve(file)))
+    ),
+  };
+}
+
+async function loadGraphics(
+  root: string,
+  dirs: string[]
+): Promise<GraphicEntry[]> {
+  const entries: GraphicEntry[] = [];
+  for (const dir of dirs) {
+    const entry = await importGraphic(root, dir);
+    if (entries.some((e) => e.id === entry.id)) {
+      throw new Error(`taktful: two graphics with id "${entry.id}"`);
+    }
+    // One file for both, on a system that ignores case or once names are
+    // made from the ids.
+    const clash = entries.find(
+      (e) => e.name.toLowerCase() === entry.name.toLowerCase()
+    );
+    if (clash) {
+      throw new Error(
+        `taktful: graphics "${clash.id}" and "${entry.id}" would both be built as ${entry.name}.mjs; give one another id`
+      );
+    }
+    entries.push(entry);
+  }
+  return entries;
+}
+
+const listed = (problems: string[]) =>
+  problems.map((problem) => `\n  - ${problem}`).join('');
+
+/**
+ * Builds OGraf graphics into one folder that DevTool or any OGraf renderer
+ * can open, and serves a harness for developing them at the root of
+ * `vite dev`.
+ *
+ * Output of `vite build`:
+ *
+ *   <name>.ograf.json one manifest per graphic, validated
+ *   <name>.mjs        the graphic's module, default export the element class
+ *
+ * where <name> is the graphic's id made safe as a file name, see
+ * outputName(); the manifest keeps the id.
+ *   chunks/           code shared by the graphics (GSAP, tempo, taktful),
+ *                     as <name>.<hash>.mjs, see chunkName()
+ *   assets/           fonts and images, loaded relative to the modules, and
+ *                     the thumbnails the manifests list
+ */
+export function taktful(options: TaktfulOptions = {}): Plugin {
+  /** Per package in chunks.merge, its chunk. */
+  const merged = mergedChunks(options.chunks?.merge ?? []);
+  /** A module's package chunk: its package's, or the merged one. */
+  const chunkOf = (id: string): string | undefined => {
+    const name = packageName(id);
+    if (name === undefined) return undefined;
+    return merged.get(name) ?? packageChunkName(name);
+  };
+  let graphics: GraphicEntry[] = [];
+  let building = false;
+  /** taktful's modules, found in buildStart. */
+  let own: OwnModules = { packages: [] };
+  /** The chunk groups' tests, made from `own`. */
+  let groups = chunkGroupTests(own);
+  /** Per graphic id, each thumbnail's emitted file and its size. */
+  let thumbnails = new Map<
+    string,
+    { ref: string; resolution: { width: number; height: number } }[]
+  >();
+
+  return {
+    name: 'taktful',
+
+    async config(config, { command }): Promise<UserConfig> {
+      const root = resolve(config.root ?? process.cwd());
+      graphics = await loadGraphics(
+        root,
+        options.graphics ?? findGraphics(root)
+      );
+      building = command === 'build';
+      if (building) {
+        for (const g of graphics) {
+          const problems = graphicProblems(g.descriptor, g.dir);
+          if (problems.length > 0) {
+            throw new Error(
+              `taktful: "${g.id}" cannot be built:${listed(problems)}`
+            );
+          }
+        }
+      } else {
+        // The harness imports the graphics dynamically, so Vite's scan of
+        // index.html would miss their dependencies (GSAP) and optimize them
+        // only once a page asks, after the page has started loading them.
+        return {
+          optimizeDeps: {
+            entries: [
+              relative(root, harnessEntry),
+              ...graphics.flatMap((g) => [
+                relative(root, g.main),
+                relative(root, g.manifest),
+              ]),
+            ],
+          },
+        };
+      }
+      return {
+        base: './',
+        build: {
+          // The oldest Chromium among common broadcast renderers: vMix 27-29
+          // render through CEF 115. Raise it when that is retired.
+          target: 'chrome115',
+          modulePreload: false,
+          // Fonts and images stay files next to the modules.
+          assetsInlineLimit: 0,
+          rolldownOptions: {
+            input: Object.fromEntries(graphics.map((g) => [g.name, g.main])),
+            // Keep the default export of each entry.
+            preserveEntrySignatures: 'strict',
+            output: {
+              format: 'es',
+              entryFileNames: '[name].mjs',
+              chunkFileNames: (chunk) => chunkFileName(chunk.name),
+              assetFileNames: 'assets/[name]-[hash][extname]',
+              // The libraries in chunks of their own, even for a single
+              // graphic. A renderer imports the entry again for each
+              // instance (DevTool adds `?componentId=N`); a shared chunk is
+              // imported once, so the instances share one GSAP and ticker.
+              // taktful's runtime (with the Web Animations adapter), GSAP
+              // and tempo each with its adapter, and each other npm package
+              // apart, so a graphic does not load a library it does not use
+              // (a Lit graphic's Lit, beside GSAP ones). Core's schedule and
+              // planner below gsap and tempo, in runtime-export, and the
+              // tempo adapter's export walk below that, in tempo-export:
+              // only a non-real-time load imports either. In that order: a group takes the modules its own
+              // import, so GSAP first would take the protocol with it,
+              // runtime-export above the runtime would take the protocol,
+              // and tempo-export above tempo or runtime-export would take
+              // tempo or the planner.
+              // chunks.merge only renames package chunks, so it cannot take
+              // a module from the groups before.
+              codeSplitting: {
+                groups: [
+                  {
+                    name: 'runtime',
+                    test: (id) => groups.runtime(id),
+                    priority: 5,
+                  },
+                  { name: 'gsap', test: (id) => groups.gsap(id), priority: 4 },
+                  {
+                    name: 'tempo',
+                    test: (id) => groups.tempo(id),
+                    priority: 4,
+                  },
+                  {
+                    name: 'runtime-export',
+                    test: (id) => groups.runtimeExport(id),
+                    priority: 3,
+                  },
+                  {
+                    name: 'tempo-export',
+                    test: (id) => groups.tempoExport(id),
+                    priority: 2,
+                  },
+                  {
+                    name: (id) => chunkOf(id) ?? null,
+                    debugName: 'npm packages',
+                    test: (id) => groups.packages(id),
+                    priority: 1,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      };
+    },
+
+    async buildStart() {
+      if (!building) return;
+      // As a graphic in the project would import them.
+      const importer = resolve(this.environment.config.root, 'graphic.ts');
+      own = await findOwnModules(
+        async (id, from = importer) => (await this.resolve(id, from))?.id
+      );
+      groups = chunkGroupTests(own);
+      // Folders as Vite resolves them: one folder behind several links is
+      // one copy, but under resolve.preserveSymlinks two links are two.
+      for (const [name, folders] of [
+        ['@taktful/core', own.coreFolders],
+        ['@taktful/tempo', own.tempoFolders],
+      ] as const) {
+        if (folders && folders.length > 1) {
+          this.warn(
+            `taktful: the build has ${folders.length} copies of ${name}, in ${folders.join(', ')}. ` +
+              'A graphic and its adapter can each get a different one, and each is in the bundle; ' +
+              'install taktful and the @taktful/* packages at one version.'
+          );
+        }
+      }
+      for (const g of graphics) {
+        for (const warning of graphicWarnings(g.descriptor)) {
+          this.warn(`taktful: "${g.id}": ${warning}`);
+        }
+      }
+      // Read here rather than in config, so a rebuild in watch mode sees
+      // thumbnails added or changed since.
+      thumbnails = new Map();
+      for (const g of graphics) {
+        let found;
+        try {
+          found = findThumbnails(g.dir);
+        } catch (error) {
+          this.error(
+            `taktful: "${g.id}" has a thumbnail it cannot use: ${(error as Error).message}`
+          );
+        }
+        thumbnails.set(
+          g.id,
+          found.map((t) => {
+            this.addWatchFile(t.path);
+            return {
+              // Hashed like the other assets, named after the graphic, as
+              // several graphics share the output folder.
+              ref: this.emitFile({
+                type: 'asset',
+                name: `${g.name}-${t.name}`,
+                source: t.source,
+              }),
+              resolution: { width: t.width, height: t.height },
+            };
+          })
+        );
+      }
+    },
+
+    resolveId(id) {
+      if (id === VIRTUAL_GRAPHICS) return RESOLVED_VIRTUAL_GRAPHICS;
+    },
+
+    async load(id) {
+      // A built graphic gets its descriptor as plain JSON, so neither TypeBox
+      // nor the schema helpers end up in its module.
+      const manifestOf = building && graphics.find((g) => g.manifest === id);
+      if (manifestOf) {
+        return descriptorModule(manifestOf.descriptor);
+      }
+      // So does any other manifest.ts a graphic imports, such as one shared
+      // with another project, when its only export is the descriptor.
+      if (building && /[\\/]manifest\.ts$/.test(id)) {
+        const { module } = await runnerImport<Record<string, unknown>>(id, {
+          root: this.environment.config.root,
+          configFile: false,
+          logLevel: 'error',
+        });
+        const descriptor = module.default as GraphicDescriptor | undefined;
+        const onlyDefault = Object.keys(module).every((k) => k === 'default');
+        if (descriptor?.id && descriptor.schema && onlyDefault) {
+          return descriptorModule(descriptor);
+        }
+        return;
+      }
+      if (id !== RESOLVED_VIRTUAL_GRAPHICS) return;
+      const items = graphics.map(
+        (g) => `  {
+    id: ${JSON.stringify(g.id)},
+    descriptor: () => import(${JSON.stringify(g.manifest)}).then((m) => m.default),
+    main: () => import(${JSON.stringify(g.main)}).then((m) => m.default),
+  }`
+      );
+      return `export default [\n${items.join(',\n')}\n];\n`;
+    },
+
+    configureServer(server) {
+      const { root, publicDir, logger } = server.config;
+
+      // The checks the build makes, run at start and again after an edit to
+      // a manifest, a file it imports, or a file next to it (a thumbnail).
+      // Problems go to the terminal and the harness; the server carries on.
+      const problems = new Map<string, string[]>();
+      /** Per graphic, the check running, so results land in order. */
+      const checks = new Map<string, Promise<void>>();
+      /** Per graphic, the warnings last logged. */
+      const warned = new Map<string, string>();
+      const warn = (g: GraphicEntry) => {
+        const warnings = graphicWarnings(g.descriptor);
+        const text = warnings.join('\n');
+        if (text && text !== warned.get(g.id)) {
+          logger.warn(`taktful: "${g.id}":${listed(warnings)}`, {
+            timestamp: true,
+          });
+        }
+        warned.set(g.id, text);
+      };
+      const report = (g: GraphicEntry, found: string[]) => {
+        const before = problems.get(g.id) ?? [];
+        problems.set(g.id, found);
+        if (found.length > 0) {
+          if (found.join('\n') !== before.join('\n')) {
+            logger.warn(`taktful: "${g.id}" would not build:${listed(found)}`, {
+              timestamp: true,
+            });
+          }
+        } else if (before.length > 0) {
+          logger.info(`taktful: "${g.id}" builds again`, {
+            timestamp: true,
+          });
+        }
+        server.ws.send(PROBLEMS_EVENT, {
+          id: g.id,
+          problems: found,
+        } satisfies ProblemsEvent);
+      };
+      const recheck = (g: GraphicEntry) => {
+        const run = async () => {
+          let found: string[];
+          try {
+            const fresh = await importGraphic(root, g.dir);
+            g.descriptor = fresh.descriptor;
+            g.dependencies = fresh.dependencies;
+            for (const file of g.dependencies) server.watcher.add(file);
+            found = graphicProblems(fresh.descriptor, g.dir);
+            warn(g);
+            if (fresh.id !== g.id) {
+              found.unshift(
+                `the id changed from "${g.id}" to "${fresh.id}"; restart the dev server`
+              );
+            }
+          } catch (error) {
+            found = [(error as Error).message.replace(/^taktful: /, '')];
+          }
+          report(g, found);
+        };
+        checks.set(g.id, (checks.get(g.id) ?? Promise.resolve()).then(run));
+      };
+      for (const g of graphics) {
+        for (const file of g.dependencies) server.watcher.add(file);
+        report(g, graphicProblems(g.descriptor, g.dir));
+        warn(g);
+      }
+      const changed = (file: string) => {
+        const path = normalizePath(resolve(file));
+        for (const g of graphics) {
+          const inDir =
+            path.startsWith(g.dir + '/') &&
+            !path.slice(g.dir.length + 1).includes('/');
+          if (inDir || g.dependencies.has(path)) recheck(g);
+        }
+      };
+      server.watcher.on('change', changed);
+      server.watcher.on('add', changed);
+      server.watcher.on('unlink', changed);
+      server.middlewares.use(async (req, res, next) => {
+        if (req.url?.split('?')[0] !== PROBLEMS_PATH) return next();
+        // After the checks started by an edit, which also reloads the page.
+        await Promise.all(checks.values());
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(Object.fromEntries(problems)));
+      });
+
+      // The build puts public/ next to the graphics' modules, so a relative
+      // path in the data (a GDD image-path) resolves against the module to a
+      // file from public/. In dev the module is src/<graphic>/graphic.ts:
+      // serve public/ under each graphic's directory too.
+      const prefixes = graphics.map(
+        (g) => '/' + normalizePath(relative(root, g.dir)) + '/'
+      );
+      server.middlewares.use((req, res, next) => {
+        if (!publicDir) return next();
+        // A malformed escape is not a file here; Vite answers it.
+        let url: string;
+        try {
+          url = decodeURIComponent(req.url?.split('?')[0] ?? '');
+        } catch {
+          return next();
+        }
+        const prefix = prefixes.find((p) => url.startsWith(p));
+        if (!prefix) return next();
+        if (existsSync(resolve(root, url.slice(1)))) return next();
+        // Compared with forward slashes: resolve() gives backslashes on
+        // Windows, where publicDir has forward ones.
+        const file = normalizePath(
+          resolve(publicDir, url.slice(prefix.length))
+        );
+        if (!file.startsWith(normalizePath(publicDir) + '/')) return next();
+        if (!existsSync(file) || !statSync(file).isFile()) return next();
+        res.setHeader(
+          'Content-Type',
+          contentTypes[extname(file).toLowerCase()] ??
+            'application/octet-stream'
+        );
+        createReadStream(file).pipe(res);
+      });
+
+      server.middlewares.use(async (req, res, next) => {
+        const url = req.url?.split('?')[0];
+        if (url !== '/' && url !== '/index.html') return next();
+        const html = await server.transformIndexHtml(
+          req.url ?? '/',
+          harnessHtml
+        );
+        res.setHeader('Content-Type', 'text/html');
+        res.end(html);
+      });
+    },
+
+    configurePreviewServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const url = req.url?.split('?')[0];
+        if (url === PREVIEW_RENDERER_PATH) {
+          const { code } = await transformWithOxc(
+            readFileSync(rendererSource, 'utf8'),
+            rendererSource
+          );
+          res.setHeader('Content-Type', 'text/javascript');
+          res.end(code);
+          return;
+        }
+        if (url !== '/' && url !== '/index.html') return next();
+        res.setHeader('Content-Type', 'text/html');
+        res.end(previewHtml);
+      });
+    },
+
+    generateBundle(_options, bundle) {
+      // TypeBox in the output means a graphic imports the schema helpers
+      // some other way than through a manifest.ts replaced above.
+      const typebox = /[\\/]node_modules[\\/](\.pnpm[\\/])?typebox[@\\/]/;
+      // Modules not the project's: npm packages, and @taktful/schema and
+      // taktful (whose taktful/schema re-exports it) as the build resolves
+      // them, so a published build or a linked one is passed through and a
+      // project's own packages/schema is not.
+      const notTheProjects = (id: string) =>
+        /[\\/]node_modules[\\/]/.test(id) ||
+        [own.schemaPackage, own.front].some(
+          (dir) => dir !== undefined && normalizePath(id).startsWith(dir)
+        );
+      const heavy = Object.values(bundle).filter(
+        (file) =>
+          file.type === 'chunk' &&
+          Object.keys(file.modules).some((m) => typebox.test(m))
+      );
+      if (heavy.length > 0) {
+        // The project's modules that lead to TypeBox.
+        const through = new Set<string>();
+        const seen = new Set<string>();
+        const walk = (id: string) => {
+          if (seen.has(id)) return;
+          seen.add(id);
+          if (!notTheProjects(id)) {
+            through.add(
+              normalizePath(relative(this.environment.config.root, id))
+            );
+            return;
+          }
+          for (const importer of this.getModuleInfo(id)?.importers ?? []) {
+            walk(importer);
+          }
+        };
+        for (const file of heavy) {
+          if (file.type !== 'chunk') continue;
+          for (const m of Object.keys(file.modules)) {
+            if (typebox.test(m)) walk(m);
+          }
+        }
+        this.warn(
+          `taktful: TypeBox is in ${heavy.map((f) => f.fileName).join(', ')}, imported through ${[...through].sort().join(', ')}. ` +
+            'A manifest.ts whose only export is the descriptor is replaced by it as JSON; ' +
+            'import the schema helpers only there.'
+        );
+      }
+      for (const g of graphics) {
+        const chunk = Object.values(bundle).find(
+          (file) =>
+            file.type === 'chunk' &&
+            file.isEntry &&
+            file.facadeModuleId !== null &&
+            normalizePath(file.facadeModuleId) === g.main
+        );
+        if (!chunk) this.error(`taktful: no entry chunk for "${g.id}"`);
+        const manifest = toManifest(g.descriptor, {
+          main: chunk.fileName,
+          thumbnails: (thumbnails.get(g.id) ?? []).map((t) => ({
+            file: this.getFileName(t.ref),
+            resolution: t.resolution,
+          })),
+        });
+        const problems = validateManifest(manifest);
+        if (problems.length > 0) {
+          this.error(
+            `taktful: ${g.name}.ograf.json is not a valid OGraf manifest:\n  ${problems.join('\n  ')}`
+          );
+        }
+        this.emitFile({
+          type: 'asset',
+          fileName: `${g.name}.ograf.json`,
+          source: JSON.stringify(manifest, null, 2) + '\n',
+        });
+      }
+    },
+  };
+}
+
+export default taktful;

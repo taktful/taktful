@@ -1,0 +1,48 @@
+import {
+  createPlayer,
+  createProgram,
+  to,
+  type Animation,
+} from '@taktful/tempo';
+import type { DemoContext, Live } from '../src/harness.ts';
+
+export const html = `<div class="big">0</div>`;
+
+export default function (stage: HTMLElement, { log }: DemoContext): Live {
+  const big = stage.querySelector('.big')!;
+  const live = { x: 0 };
+  const take = (o: object) => to(o, { x: 300, duration: 1500 });
+  const out = (o: object) => to(o, { x: 0, duration: 800, ease: 'inCubic' });
+
+  // What was played and when, and every frame the player drew.
+  const played: [(o: object) => Animation, number][] = [];
+  const frames: [number, number][] = [];
+  const player = createPlayer({
+    draw: () => (big.textContent = live.x.toFixed(2)),
+  });
+  player.on('frame', ({ time }) => {
+    if (played.length) frames.push([time, live.x]);
+  });
+
+  const play = (make: (o: object) => Animation) =>
+    played.push([make, player.play(make(live)).at]);
+
+  return {
+    controls: {
+      Take: () => play(take),
+      'Take out': () => play(out),
+      'Export and compare': () => {
+        // The same commands at the same times, on a manual program.
+        const copy = { x: 0 };
+        const program = createProgram();
+        for (const [make, at] of played) program.place(make(copy), { at });
+        const differ = frames.filter(([t, x]) => {
+          program.write(t);
+          return copy.x !== x;
+        });
+        log(`${frames.length} live frames, ${differ.length} differ in export`);
+      },
+    },
+    dispose: () => player.dispose(),
+  };
+}

@@ -1,0 +1,14 @@
+:host {
+  /* EBU graphics safe, 5% of the 1920x1080 stage. */
+  --safe-top: 54px;
+  --safe-side: 96px;
+  --safe-bottom: 54px;
+
+  --ink: #0b1f4d;
+  --paper: #ffffff;
+  --accent: #8f3fea;
+  --warning: #ef4444;
+
+  font-family: 'taktful Inter', system-ui, sans-serif;
+  font-size: 16px;
+}

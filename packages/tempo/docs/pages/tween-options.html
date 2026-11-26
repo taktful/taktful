@@ -1,0 +1,519 @@
+<h1>Tween options</h1>
+<p class="lede">
+  Options sit beside the properties in a tween's vars. They set its timing, its
+  repeats, how it combines with other tweens and what it shows outside its own
+  time. A property can override most of them with its own options.
+</p>
+
+<section id="overview">
+  <h2>Overview</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th>Default</th>
+        <th>Takes</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>
+          <a href="#/tween-options/duration"><code>duration</code></a>
+        </td>
+        <td>500</td>
+        <td>ms, finite and &gt;= 0, or a function of <code>(i, n)</code></td>
+      </tr>
+      <tr>
+        <td>
+          <a href="#/tween-options/delay"><code>delay</code></a>
+        </td>
+        <td>0</td>
+        <td>ms, finite and &gt;= 0, or a function of <code>(i, n)</code></td>
+      </tr>
+      <tr>
+        <td>
+          <a href="#/tween-options/ease"><code>ease</code></a>
+        </td>
+        <td><code>'outQuad'</code></td>
+        <td>a named ease or an ease function</td>
+      </tr>
+      <tr>
+        <td>
+          <a href="#/tween-options/iterations"><code>iterations</code></a>
+        </td>
+        <td>1</td>
+        <td>a number &gt; 0, fractional or <code>Infinity</code></td>
+      </tr>
+      <tr>
+        <td>
+          <a href="#/tween-options/yoyo"><code>yoyo</code></a>
+        </td>
+        <td><code>false</code></td>
+        <td><code>true</code> or <code>false</code>; needs iterations</td>
+      </tr>
+      <tr>
+        <td>
+          <a href="#/tween-options/gap"><code>gap</code></a>
+        </td>
+        <td>0</td>
+        <td>ms between iterations; needs iterations</td>
+      </tr>
+      <tr>
+        <td>
+          <a href="#/stagger"><code>stagger</code></a>
+        </td>
+        <td>none</td>
+        <td>ms, a function of <code>(i, n)</code>, or stagger options</td>
+      </tr>
+      <tr>
+        <td>
+          <a href="#/tween-options/compose"><code>compose</code></a>
+        </td>
+        <td><code>'replace'</code></td>
+        <td><code>'replace'</code> or <code>'add'</code></td>
+      </tr>
+      <tr>
+        <td>
+          <a href="#/tween-options/fill"><code>fill</code></a>
+        </td>
+        <td><code>'auto'</code></td>
+        <td>
+          <code>'auto'</code>, <code>'forwards'</code>,
+          <code>'backwards'</code>, <code>'both'</code>, <code>'none'</code>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <a href="#/tween-options/optional"><code>optional</code></a>
+        </td>
+        <td><code>false</code></td>
+        <td><code>true</code> or <code>false</code></td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    An option is unset when it is missing or <code>undefined</code>. A
+    timeline's <code>defaults</code> hold the same options and fill in what a
+    tween leaves unset (see <a href="#/timeline">Timeline</a>). Option names are
+    never properties, so an object's own <code>delay</code> property cannot be
+    animated.
+  </p>
+</section>
+
+<section id="duration">
+  <h2>duration</h2>
+  <p>
+    How long the tween takes, in ms. The default is 500. It must be finite and
+    &gt;= 0; a zero-length tween shows its end values from its start on.
+  </p>
+  <div data-demo="tween-options-duration"></div>
+</section>
+
+<section id="delay">
+  <h2>delay</h2>
+  <p>
+    How long the tween waits before it starts, in ms, as part of the tween: its
+    duration includes the delay. In a timeline it moves the tween as a later
+    position would, and for <a href="#/precedence">precedence</a> the tween
+    starts where it starts moving. The difference is in the positions after it:
+    <code>'&lt;'</code> refers to where the tween was put, before its delay.
+  </p>
+  <div data-demo="tween-options-delay"></div>
+  <p>
+    The delay comes before the repeats: with <code>iterations</code>, the tween
+    waits once, then repeats.
+  </p>
+</section>
+
+<section id="ease">
+  <h2>ease</h2>
+  <p>
+    The ease maps the tween's progress to eased progress. The default is
+    <code>'outQuad'</code>. It takes a name such as <code>'inOutCubic'</code>, a
+    factory such as <code>cubicBezier()</code>, <code>steps()</code> or
+    <code>spring()</code>, or a function of your own. Every ease is on the
+    <a href="#/easing">Easing</a> page.
+  </p>
+  <div data-demo="tween-options-ease"></div>
+  <p>
+    A <code>spring()</code> ease sets the duration itself, so a spring beside a
+    <code>duration</code> on the same tween or property is a build error,
+    <code
+      >to x: a spring ease sets the duration; remove the duration from the tween
+      or property</code
+    >.
+  </p>
+</section>
+
+<section id="iterations">
+  <h2>iterations</h2>
+  <p>
+    How many times the tween plays in total: 1 by default, any number &gt; 0. A
+    fractional count stops part way through the last play and holds there:
+    <code>2.5</code> ends half way. <code>Infinity</code> plays for ever, and
+    the tween's duration is <code>Infinity</code>.
+  </p>
+  <div data-demo="tween-options-iterations"></div>
+  <p>
+    Each play starts again from the start values; repeats never add up. With a
+    <a href="#/stagger">stagger</a>, the tween's <code>iterations</code> repeat
+    the whole staggered group, and the stagger's own
+    <code>iterations</code> repeat each target. To repeat any animation, use
+    <a href="#/combinators">repeat() and loop()</a>.
+  </p>
+</section>
+
+<section id="yoyo">
+  <h2>yoyo</h2>
+  <p>
+    With <code>yoyo: true</code>, every second play runs backwards, so the tween
+    goes there and back. With a whole, even <code>iterations</code>, it ends at
+    the start values. The backward play is the forward one reflected in time, so
+    the ease is mirrored too: an <code>'outQuad'</code> eases in on the way
+    back.
+  </p>
+  <div data-demo="tween-options-yoyo"></div>
+</section>
+
+<section id="gap">
+  <h2>gap</h2>
+  <p>
+    A pause between iterations, in ms, 0 by default. During a gap each property
+    shows what its fill gives at that end: the end values, or the page's own
+    value with <code>fill: 'none'</code>.
+  </p>
+  <div data-demo="tween-options-gap"></div>
+  <p>
+    A repeated tween's duration is
+    <code>iterations · duration + (ceil(iterations) - 1) · gap</code>, plus its
+    delay. A zero-length tween, such as a <code>set()</code>, can only repeat
+    with a gap &gt; 0.
+  </p>
+</section>
+
+<section id="compose">
+  <h2>compose</h2>
+  <p>
+    <code>compose: 'replace'</code>, the default, makes a tween's value the
+    property's value while it is the highest tween there. With
+    <code>compose: 'add'</code>, the tween's value is a delta added on top of
+    whatever is below it: a move plus a wobble, a hover plus a breathing scale.
+  </p>
+  <div data-demo="tween-options-compose"></div>
+  <p>
+    The channel's value is the highest <code>replace</code> value (or the page's
+    own value if there is none), plus every <code>add</code> above it. A
+    <code>replace</code> tween that ranks above an <code>add</code> hides it.
+    How tweens rank is on <a href="#/precedence">Capture and precedence</a>.
+  </p>
+  <ul>
+    <li>
+      An <code>add</code> tween never captures. An end it does not give is the
+      neutral value: 0, or a factor of 1 for <code>scale</code>, where deltas
+      multiply (a scale of 2 plus an added 1.5 shows 3).
+    </li>
+    <li>
+      It works on numbers, lengths, angles and transform components. On a colour
+      or a keyword it is a bind error,
+      <code
+        >&lt;div&gt; backgroundColor: compose: 'add' works on numbers, lengths
+        and angles</code
+      >.
+    </li>
+    <li>
+      It needs a value to add to. On an attribute or custom property that is not
+      set:
+      <code
+        >&lt;div&gt; --q: there is no value to add to; set it on the
+        element</code
+      >.
+    </li>
+    <li>Relative values (<code>'+=n'</code>) are a build error on it.</li>
+  </ul>
+</section>
+
+<section id="fill">
+  <h2>fill</h2>
+  <p>
+    <code>fill</code> says what a tween shows outside its own interval: before
+    it starts (backwards) and after it ends (forwards). A tween's interval
+    starts after its delay.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>fill</th>
+        <th>Before the start</th>
+        <th>After the end</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>'auto'</code> (default)</td>
+        <td>the start value, if the start is authored</td>
+        <td>the end value</td>
+      </tr>
+      <tr>
+        <td><code>'forwards'</code></td>
+        <td>nothing</td>
+        <td>the end value</td>
+      </tr>
+      <tr>
+        <td><code>'backwards'</code></td>
+        <td>the start value</td>
+        <td>nothing</td>
+      </tr>
+      <tr>
+        <td><code>'both'</code></td>
+        <td>the start value</td>
+        <td>the end value</td>
+      </tr>
+      <tr>
+        <td><code>'none'</code></td>
+        <td>nothing</td>
+        <td>nothing</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Where a tween shows nothing, the property shows what is below it, or the
+    page's own value. In the demo each box goes from 100 to 300 between 600 and
+    1600 ms; scrub before and after that.
+  </p>
+  <div data-demo="tween-options-fill"></div>
+  <p>
+    <code>'auto'</code> fills backwards only for an authored start, so a
+    staggered <code>fromTo</code> shows its from values before each target
+    starts, while a <code>to</code> shows the page until it moves. A captured
+    start never fills backwards: <code>'backwards'</code> or
+    <code>'both'</code> on a <code>to</code> is a build error,
+    <code
+      >to x: fill: 'both' needs an authored start; a captured start never fills
+      backwards</code
+    >, and on a <code>set</code>, which has no start,
+    <code>set x: fill: 'backwards' on a set, which has no start value</code>. A
+    fill from a timeline's defaults is not an error there: it fills backwards
+    only where <code>'auto'</code> would (see
+    <a href="#/timeline/defaults">Timeline: Defaults</a>).
+  </p>
+</section>
+
+<section id="optional">
+  <h2>optional</h2>
+  <p>
+    A missing target (<code>null</code> or <code>undefined</code>) is an error
+    when the tween is placed, <code>null x: missing target</code>. With
+    <code>optional: true</code> the tween skips it and animates the rest. Use it
+    for an element that is only there on some rundowns. See
+    <a href="#/tweens/missing">Missing targets</a>.
+  </p>
+  <pre><code>to([$.one('.title'), $.one('.subtitle')], { opacity: 1, optional: true });</code></pre>
+</section>
+
+<section id="per-property">
+  <h2>Per-property options</h2>
+  <p>
+    A property's value may be an object of options instead of a value. It gives
+    that property its own ends and timing inside the tween. Whatever it leaves
+    out comes from the tween.
+  </p>
+  <div data-demo="tween-options-per-property"></div>
+  <table>
+    <thead>
+      <tr>
+        <th>Key</th>
+        <th>What it does</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>to</code>, <code>from</code></td>
+        <td>
+          the ends; a missing one is captured. In any tween kind
+          <code>to</code> is the end and <code>from</code> the start.
+        </td>
+      </tr>
+      <tr>
+        <td><code>duration</code>, <code>delay</code>, <code>ease</code></td>
+        <td>the property's own timing, from the target's start</td>
+      </tr>
+      <tr>
+        <td><code>compose</code>, <code>fill</code></td>
+        <td>as the tween options</td>
+      </tr>
+      <tr>
+        <td><code>switch</code></td>
+        <td>
+          makes the value discrete, switching at this eased progress (<a
+            href="#/properties/discrete"
+            >Discrete values</a
+          >)
+        </td>
+      </tr>
+      <tr>
+        <td><code>space</code></td>
+        <td>
+          <code>'oklab'</code> or <code>'srgb'</code> for colours (<a
+            href="#/properties/colours"
+            >Colours</a
+          >)
+        </td>
+      </tr>
+      <tr>
+        <td><code>format</code></td>
+        <td>
+          how a <code>text</code> counter writes its number (<a
+            href="#/properties/text"
+            >Text</a
+          >)
+        </td>
+      </tr>
+      <tr>
+        <td><code>map</code>, <code>unit</code></td>
+        <td><a href="#/value-maps">Value maps</a></td>
+      </tr>
+      <tr>
+        <td><code>morph</code></td>
+        <td><a href="#/morph">Morph</a></td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    The tween lasts until the latest <code>delay + duration</code> of its
+    properties, so a property with a longer timing lengthens the tween. Property
+    options with neither <code>to</code> nor <code>from</code> are an error,
+    <code>to x: give to, from or both</code>, and an unknown key is refused with
+    the list of keys:
+    <code
+      >to x: unknown option "eas"; it takes to, from, duration, delay, ease,
+      switch, space, format, map, unit, morph, compose, fill</code
+    >.
+  </p>
+</section>
+
+<section id="timing-functions">
+  <h2>Timing functions</h2>
+  <p>
+    <code>duration</code> and <code>delay</code>, on the tween or on a property,
+    may be functions of <code>(i, n)</code>: the target's index and the target
+    count. They run when the tween is built. They never get the target, so a
+    tween's duration is known without reading the page.
+  </p>
+  <p>
+    With no targets none of them is called, since there is no index to give
+    them: a timing that reads a list by index, such as
+    <code>delay: (i) =&gt; rows[i].ms</code>, reads a list that is empty exactly
+    when the targets are. A function <code>duration</code> then counts as not
+    given, so the next number applies: the tween's, then the timeline defaults',
+    then 500 ms. A function <code>delay</code> or <code>stagger</code> is 0.
+    Object keyframes without a <code>duration</code> share what that number
+    leaves, 0 at least.
+  </p>
+  <div data-demo="tween-options-timing"></div>
+  <p>
+    For offsets between targets, a <a href="#/stagger">stagger</a> is usually
+    simpler. A function that returns something other than a finite number &gt;=
+    0 is a build error, such as
+    <code>to: duration must be a finite number &gt;= 0, got undefined</code>
+    for <code>(el) =&gt; el.offsetWidth</code>, which was given a number.
+  </p>
+</section>
+
+<section id="rules">
+  <h2>Rules for combining options</h2>
+  <p>
+    Options are checked when the tween is built, by the keys you give. An option
+    that could have no effect is an error rather than ignored. These are the
+    ones you are likely to meet:
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Rule</th>
+        <th>Error</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>
+          <code>yoyo</code> and <code>gap</code> need <code>iterations</code>,
+          the tween's own or a timeline default
+        </td>
+        <td><code>to: yoyo needs iterations</code></td>
+      </tr>
+      <tr>
+        <td>
+          <code>fill: 'backwards'</code> or <code>'both'</code> needs an
+          authored start
+        </td>
+        <td>
+          <code
+            >to x: fill: 'both' needs an authored start; a captured start never
+            fills backwards</code
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>Relative values do not go with <code>compose: 'add'</code></td>
+        <td>
+          <code
+            >to x: '+=' and '-=' values are not allowed on compose: 'add'
+            tracks</code
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>A spring ease sets the duration</td>
+        <td>
+          <code
+            >to x: a spring ease sets the duration; remove the duration from the
+            tween or property</code
+          >
+        </td>
+      </tr>
+      <tr>
+        <td>Flags are <code>true</code> or <code>false</code>, nothing else</td>
+        <td><code>to: yoyo must be true or false, got 1</code></td>
+      </tr>
+      <tr>
+        <td><code>null</code> is never an option's value</td>
+        <td><code>to: unknown ease null</code></td>
+      </tr>
+      <tr>
+        <td>
+          <code>iterations</code> &gt; 0; <code>duration</code>,
+          <code>delay</code> and <code>gap</code> finite and &gt;= 0
+        </td>
+        <td><code>to: iterations must be a number &gt; 0, got 0</code></td>
+      </tr>
+      <tr>
+        <td>
+          <code>fill</code> and <code>gap</code> are options, not the CSS
+          properties
+        </td>
+        <td>
+          <code
+            >to: unknown fill "red"; fill and gap are tween options: for the
+            fill property write attr:fill, or a --custom property the stylesheet
+            reads</code
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>unit</code> needs <code>map</code></td>
+        <td>
+          <code
+            >to x: unit is allowed only with map; an unmapped value carries its
+            own unit</code
+          >
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    A <code>yoyo</code> or <code>gap</code> in a timeline's defaults is the
+    exception: it applies only to tweens that repeat, and the rest ignore it.
+    The stagger's options have rules of their own, on
+    <a href="#/stagger">Stagger</a>.
+  </p>
+</section>

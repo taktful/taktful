@@ -1,0 +1,1737 @@
+<h1>API index</h1>
+<p class="lede">
+  Every export of tempo's seven entry points, types included: what it is, and
+  the section that explains it. Where no section explains a type's fields, its
+  description lists them. Selecting elements is not tempo's:
+  <code>within()</code>, <code>html`…`</code> and <code>collectRefs()</code> are
+  in <code>@taktful/html</code> (see
+  <a href="#/tweens/within">Finding targets</a>).
+</p>
+
+<section id="animation">
+  <h2>Animation</h2>
+  <p>
+    <code>Animation</code> is the class of every animation value.
+    <code>to()</code>, <code>from()</code>, <code>fromTo()</code>,
+    <code>set()</code>, <code>timeline()</code>, <code>marker()</code>,
+    <code>hold()</code>, every combinator, and the helpers
+    <code>typewriter()</code> and <code>shaderTime()</code> return one. A
+    <code>Timeline</code> is an <code>Animation</code> too.
+  </p>
+  <ul>
+    <li>
+      It is an immutable value. Building one reads and writes nothing on the
+      page, and a combinator never changes the animation it is given. A timeline
+      is the one exception: it is a builder until it is first used (placed,
+      added to another timeline or given to a combinator), and frozen from then
+      on (see
+      <a href="#/timeline/freeze">Builder, then frozen</a>).
+    </li>
+    <li>
+      <code>anim.duration</code> is its length in ms, or
+      <code>Infinity</code> for one that never ends. It is known from the value
+      alone, without the page, and <code>duration(anim)</code> gives the same
+      number. Reading it does not freeze a timeline.
+    </li>
+    <li>
+      Test for one with <code>value instanceof Animation</code>. The combinators
+      do, and refuse anything else with a <code>'build'</code> error, such as
+      <code>seq: expected an animation, got 1</code>.
+    </li>
+    <li>
+      Apart from a timeline's builder methods, it has no methods: no
+      <code>play()</code>, <code>pause()</code>, <code>seek()</code>,
+      <code>kill()</code>, <code>revert()</code> or <code>invalidate()</code>,
+      and no playhead. To run it, place it with
+      <a href="#/player/play"><code>player.play()</code></a> or
+      <a href="#/program/place-and-write"><code>program.place()</code></a
+      >, and control the placement through the handle they return. Placing binds
+      it, the only time the page is read.
+    </li>
+    <li>
+      Its one other property, <code>node</code>, is the tree of tracks and
+      markers the animation is. Placements and combinators read it, and reading
+      it freezes a timeline. A graphic has no use for it.
+    </li>
+  </ul>
+</section>
+
+<section id="tempo">
+  <h2><code>@taktful/tempo</code></h2>
+  <p>
+    The core: tweens, timelines, combinators, eases, the player and the program,
+    clocks, errors and the keys for plain-object targets.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Kind</th>
+        <th>What it is</th>
+        <th>Explained in</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>Animation</code></td>
+        <td>class</td>
+        <td>The class of every animation value (above).</td>
+        <td><a href="#/api/animation">API index: Animation</a></td>
+      </tr>
+      <tr>
+        <td><code>at</code></td>
+        <td>function</td>
+        <td>
+          <code>at(offset, anim)</code>: shifts an animation; a negative offset
+          cuts its start off.
+        </td>
+        <td><a href="#/combinators/at">Combinators: at()</a></td>
+      </tr>
+      <tr>
+        <td><code>delay</code></td>
+        <td>function</td>
+        <td>
+          <code>delay(anim, ms)</code>: a leading shift that also counts for
+          precedence.
+        </td>
+        <td><a href="#/combinators/delay">Combinators: delay()</a></td>
+      </tr>
+      <tr>
+        <td><code>duration</code></td>
+        <td>function</td>
+        <td>
+          <code>duration(anim)</code>: an animation's length in ms, or
+          <code>Infinity</code>, known from the value alone.
+        </td>
+        <td>
+          <a href="#/utilities/duration">Utilities and errors: duration()</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>hold</code></td>
+        <td>function</td>
+        <td><code>hold(ms)</code>: nothing, for a length of time.</td>
+        <td><a href="#/combinators/hold">Combinators: hold()</a></td>
+      </tr>
+      <tr>
+        <td><code>loop</code></td>
+        <td>function</td>
+        <td><code>loop(anim, options?)</code>: plays an animation for ever.</td>
+        <td><a href="#/combinators/loop">Combinators: loop()</a></td>
+      </tr>
+      <tr>
+        <td><code>marker</code></td>
+        <td>function</td>
+        <td>
+          <code>marker(name, data?)</code>: a marker on its own, an animation of
+          length 0.
+        </td>
+        <td><a href="#/markers/marker">Markers: .marker()</a></td>
+      </tr>
+      <tr>
+        <td><code>par</code></td>
+        <td>function</td>
+        <td>
+          <code>par(...anims)</code>: animations together; the duration is the
+          longest.
+        </td>
+        <td><a href="#/combinators/par">Combinators: par()</a></td>
+      </tr>
+      <tr>
+        <td><code>repeat</code></td>
+        <td>function</td>
+        <td>
+          <code>repeat(anim, options)</code>: plays an animation a finite number
+          of times.
+        </td>
+        <td><a href="#/combinators/repeat">Combinators: repeat()</a></td>
+      </tr>
+      <tr>
+        <td><code>reverse</code></td>
+        <td>function</td>
+        <td><code>reverse(anim)</code>: an animation played backwards.</td>
+        <td><a href="#/combinators/reverse">Combinators: reverse()</a></td>
+      </tr>
+      <tr>
+        <td><code>seq</code></td>
+        <td>function</td>
+        <td><code>seq(...anims)</code>: animations one after another.</td>
+        <td><a href="#/combinators/seq">Combinators: seq()</a></td>
+      </tr>
+      <tr>
+        <td><code>speed</code></td>
+        <td>function</td>
+        <td><code>speed(anim, factor)</code>: a constant time scale.</td>
+        <td><a href="#/combinators/speed">Combinators: speed()</a></td>
+      </tr>
+      <tr>
+        <td><code>warp</code></td>
+        <td>function</td>
+        <td>
+          <code>warp(anim, duration, ease)</code>: maps outer time onto an
+          animation through a monotonic ease.
+        </td>
+        <td><a href="#/combinators/warp">Combinators: warp()</a></td>
+      </tr>
+      <tr>
+        <td><code>Compose</code></td>
+        <td>type</td>
+        <td>
+          <code>'replace' | 'add'</code>, the <code>compose</code> option.
+        </td>
+        <td><a href="#/tween-options/compose">Tween options: compose</a></td>
+      </tr>
+      <tr>
+        <td><code>Fill</code></td>
+        <td>type</td>
+        <td>
+          <code>'auto' | 'forwards' | 'backwards' | 'both' | 'none'</code>, the
+          <code>fill</code> option.
+        </td>
+        <td><a href="#/tween-options/fill">Tween options: fill</a></td>
+      </tr>
+      <tr>
+        <td><code>LoopOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>loop()</code>: <code>yoyo</code> (default false),
+          <code>gap</code> (default 0).
+        </td>
+        <td><a href="#/combinators/loop">Combinators: loop()</a></td>
+      </tr>
+      <tr>
+        <td><code>MapFn</code></td>
+        <td>type</td>
+        <td>
+          <code>(v, i, n) =&gt; number</code>, a value map: the parameter, the
+          target's index and the target count.
+        </td>
+        <td><a href="#/value-maps/map">Value maps: map</a></td>
+      </tr>
+      <tr>
+        <td><code>RawValue</code></td>
+        <td>type</td>
+        <td>
+          A property value as written: a string, number or boolean, or a
+          function <code>(target, index, count)</code> that returns one, called
+          at bind.
+        </td>
+        <td>
+          <a href="#/properties/function-values"
+            >Properties and values: Function values</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>RepeatOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>repeat()</code>:
+          <code>iterations</code> (required), <code>yoyo</code> (default false),
+          <code>gap</code> (default 0).
+        </td>
+        <td><a href="#/combinators/repeat">Combinators: repeat()</a></td>
+      </tr>
+      <tr>
+        <td><code>back</code></td>
+        <td>function</td>
+        <td>
+          <code>back(overshoot?, kind?)</code>: a back ease with your own
+          overshoot.
+        </td>
+        <td><a href="#/easing/back">Easing: back()</a></td>
+      </tr>
+      <tr>
+        <td><code>cubicBezier</code></td>
+        <td>function</td>
+        <td>
+          <code>cubicBezier(x1, y1, x2, y2)</code>: CSS's
+          <code>cubic-bezier()</code>.
+        </td>
+        <td><a href="#/easing/cubic-bezier">Easing: cubicBezier()</a></td>
+      </tr>
+      <tr>
+        <td><code>eases</code></td>
+        <td>constant</td>
+        <td>A frozen record of every named ease as a function, by name.</td>
+        <td><a href="#/easing/eases-record">Easing: The eases record</a></td>
+      </tr>
+      <tr>
+        <td><code>elastic</code></td>
+        <td>function</td>
+        <td>
+          <code>elastic(amplitude?, period?, kind?)</code>: an elastic ease.
+        </td>
+        <td><a href="#/easing/elastic">Easing: elastic()</a></td>
+      </tr>
+      <tr>
+        <td><code>spring</code></td>
+        <td>function</td>
+        <td>
+          <code>spring(options?)</code>: a damped spring, which sets the
+          duration of its tween.
+        </td>
+        <td><a href="#/easing/spring">Easing: spring()</a></td>
+      </tr>
+      <tr>
+        <td><code>steps</code></td>
+        <td>function</td>
+        <td><code>steps(n, position?)</code>: CSS's <code>steps()</code>.</td>
+        <td><a href="#/easing/steps">Easing: steps()</a></td>
+      </tr>
+      <tr>
+        <td><code>Ease</code></td>
+        <td>type</td>
+        <td>
+          What an <code>ease</code> option takes: an <code>EaseName</code> or an
+          <code>EaseFn</code>.
+        </td>
+        <td><a href="#/easing/ease-option">Easing: Giving an ease</a></td>
+      </tr>
+      <tr>
+        <td><code>EaseFn</code></td>
+        <td>interface</td>
+        <td>
+          An ease function, <code>(p) =&gt; number</code>, with two optional
+          read-only facts the library sets on its own eases:
+          <code>warpable</code>, whether <code>warp()</code> accepts it, and
+          <code>springDuration</code>, the ms a <code>spring()</code> ease
+          takes.
+        </td>
+        <td><a href="#/easing/functions">Easing: Your own ease function</a></td>
+      </tr>
+      <tr>
+        <td><code>EaseKind</code></td>
+        <td>type</td>
+        <td>
+          <code>'in' | 'out' | 'inOut'</code>, the <code>kind</code> argument of
+          <code>back()</code> and <code>elastic()</code>.
+        </td>
+        <td><a href="#/easing/back">Easing: back()</a></td>
+      </tr>
+      <tr>
+        <td><code>EaseName</code></td>
+        <td>type</td>
+        <td>
+          The names of the named eases: <code>'linear'</code>, and
+          <code>in</code>, <code>out</code> or <code>inOut</code> followed by
+          one of ten families, such as <code>'outCubic'</code>.
+        </td>
+        <td><a href="#/easing/named">Easing: Named eases</a></td>
+      </tr>
+      <tr>
+        <td><code>SpringOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>spring()</code>: <code>stiffness</code> (default
+          100), <code>damping</code> (10), <code>mass</code> (1),
+          <code>velocity</code> (0).
+        </td>
+        <td><a href="#/easing/spring">Easing: spring()</a></td>
+      </tr>
+      <tr>
+        <td><code>StepPosition</code></td>
+        <td>type</td>
+        <td>
+          <code>'start' | 'end' | 'both' | 'none'</code>, where
+          <code>steps()</code> puts its jumps.
+        </td>
+        <td><a href="#/easing/steps">Easing: steps()</a></td>
+      </tr>
+      <tr>
+        <td><code>hash</code></td>
+        <td>function</td>
+        <td>
+          <code>hash(seed, i?, j?)</code>: a seeded random number in [0, 1).
+        </td>
+        <td><a href="#/utilities/hash">Utilities and errors: hash()</a></td>
+      </tr>
+      <tr>
+        <td><code>defaultClock</code></td>
+        <td>function</td>
+        <td>
+          <code>defaultClock()</code>: the clock a player uses when given none:
+          <code>performance.now()</code>, <code>requestAnimationFrame</code> and
+          timers.
+        </td>
+        <td>
+          <a href="#/clock/default-clock">Clocks and time: defaultClock()</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>nextUp</code></td>
+        <td>function</td>
+        <td>
+          <code>nextUp(t)</code>: the next representable double after
+          <code>t</code>.
+        </td>
+        <td><a href="#/clock/next-up">Clocks and time: nextUp()</a></td>
+      </tr>
+      <tr>
+        <td><code>quantize</code></td>
+        <td>function</td>
+        <td>
+          <code>quantize(clock, options)</code>: a clock snapped to a frame
+          grid.
+        </td>
+        <td><a href="#/clock/quantize">Clocks and time: quantize()</a></td>
+      </tr>
+      <tr>
+        <td><code>Clock</code></td>
+        <td>interface</td>
+        <td>
+          The clock a player runs on: <code>now()</code>,
+          <code>frame(cb)</code> and <code>timeout(at, cb)</code>, and
+          optionally <code>next(t)</code>, <code>afterFrame(cb)</code> and
+          <code>idle(cb)</code>.
+        </td>
+        <td>
+          <a href="#/clock/clock-interface"
+            >Clocks and time: The Clock interface</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>Ms</code></td>
+        <td>type</td>
+        <td>
+          <code>number</code>: milliseconds on an absolute, monotonic clock.
+        </td>
+        <td>
+          <a href="#/clock/clock-interface"
+            >Clocks and time: The Clock interface</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>QuantizeOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>quantize()</code>: <code>rate</code>, frames per
+          second as <code>[num, den]</code> (required), and <code>origin</code>,
+          a time on the grid (default 0).
+        </td>
+        <td><a href="#/clock/quantize">Clocks and time: quantize()</a></td>
+      </tr>
+      <tr>
+        <td><code>TempoError</code></td>
+        <td>class</td>
+        <td>
+          The error tempo throws: an <code>Error</code> with a
+          <code>code</code>. A draw error has the thrown error as
+          <code>cause</code>; a draw error from <code>program.place()</code> or
+          <code>program.reset()</code> also holds the appended entry as
+          <code>placed</code> or <code>reset</code>.
+        </td>
+        <td>
+          <a href="#/utilities/errors">Utilities and errors: TempoError</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>TempoErrorCode</code></td>
+        <td>type</td>
+        <td>
+          <code>'build' | 'bind' | 'time' | 'window' | 'state' | 'draw'</code>,
+          a <code>TempoError</code>'s <code>code</code>.
+        </td>
+        <td>
+          <a href="#/utilities/errors">Utilities and errors: TempoError</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>acceptsValue</code></td>
+        <td>constant</td>
+        <td>
+          The symbol key of a plain object's value check,
+          <code>(prop, value) =&gt; void</code>, called at bind; a throw is a
+          bind error.
+        </td>
+        <td>
+          <a href="#/utilities/accepts-value"
+            >Utilities and errors: acceptsValue</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>discreteProps</code></td>
+        <td>constant</td>
+        <td>
+          The symbol key of a plain object's set of property names that never
+          interpolate.
+        </td>
+        <td>
+          <a href="#/utilities/discrete-props"
+            >Utilities and errors: discreteProps</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>drawFailure</code></td>
+        <td>constant</td>
+        <td>
+          The symbol key of a getter for the failure that keeps a self-drawing
+          object stale.
+        </td>
+        <td>
+          <a href="#/utilities/draw-target"
+            >Utilities and errors: drawTarget and drawFailure</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>drawVerdict</code></td>
+        <td>constant</td>
+        <td>
+          The symbol key of a method that captures a self-drawing object's last
+          draw and gives a promise of its verdict, for a draw whose errors come
+          later (a WebGPU shader); only hosts call it.
+        </td>
+        <td>
+          <a href="#/utilities/draw-verdict"
+            >Utilities and errors: drawVerdict</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>drawTarget</code></td>
+        <td>constant</td>
+        <td>
+          The symbol key of the method the writer calls after each write that
+          changed a plain object.
+        </td>
+        <td>
+          <a href="#/utilities/draw-target"
+            >Utilities and errors: drawTarget and drawFailure</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>AcceptsValue</code></td>
+        <td>interface</td>
+        <td>
+          A plain object with an
+          <code>[acceptsValue](prop, value)</code> method.
+        </td>
+        <td>
+          <a href="#/utilities/accepts-value"
+            >Utilities and errors: acceptsValue</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>DiscreteProps</code></td>
+        <td>interface</td>
+        <td>
+          A plain object with <code>[discreteProps]</code>, a
+          <code>ReadonlySet&lt;string&gt;</code>.
+        </td>
+        <td>
+          <a href="#/utilities/discrete-props"
+            >Utilities and errors: discreteProps</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>DrawTarget</code></td>
+        <td>interface</td>
+        <td>
+          A plain object with a <code>[drawTarget]()</code> method, an optional
+          <code>[drawFailure]</code> getter and an optional
+          <code>[drawVerdict]()</code> method.
+        </td>
+        <td>
+          <a href="#/utilities/draw-target"
+            >Utilities and errors: drawTarget and drawFailure</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>MarkerReport</code></td>
+        <td>interface</td>
+        <td>
+          What a <code>'marker'</code> listener gets and
+          <code>markersBetween()</code> returns: <code>name</code>,
+          <code>data</code>, <code>time</code>, <code>count</code>,
+          <code>skipped</code>.
+        </td>
+        <td><a href="#/markers/report">Markers: MarkerReport</a></td>
+      </tr>
+      <tr>
+        <td><code>createPlayer</code></td>
+        <td>function</td>
+        <td>
+          <code>createPlayer(options?)</code>: makes a player and starts its
+          frame loop.
+        </td>
+        <td><a href="#/player/create-player">Player: createPlayer()</a></td>
+      </tr>
+      <tr>
+        <td><code>Player</code></td>
+        <td>class</td>
+        <td>A live player. <code>createPlayer()</code> returns one.</td>
+        <td><a href="#/player/create-player">Player: createPlayer()</a></td>
+      </tr>
+      <tr>
+        <td><code>Playback</code></td>
+        <td>class</td>
+        <td>
+          The handle <code>player.play()</code> returns: <code>state</code>,
+          <code>at</code>, <code>duration</code>, <code>end</code>,
+          <code>finished</code>, and <code>finish()</code>,
+          <code>cancel()</code> and <code>release()</code>.
+        </td>
+        <td><a href="#/player/playback">Player: The Playback</a></td>
+      </tr>
+      <tr>
+        <td><code>FrameEvent</code></td>
+        <td>interface</td>
+        <td>
+          What a <code>'frame'</code> listener gets: <code>time</code>, and
+          <code>gap</code>, the time since the previous frame callback.
+        </td>
+        <td><a href="#/player/events">Player: Events</a></td>
+      </tr>
+      <tr>
+        <td><code>Outcome</code></td>
+        <td>type</td>
+        <td>
+          <code>'ended' | 'finished' | 'cancelled'</code>, how a playback ended.
+          <code>finished</code> resolves to <code>{ outcome }</code>.
+        </td>
+        <td><a href="#/player/playback">Player: The Playback</a></td>
+      </tr>
+      <tr>
+        <td><code>PlaybackState</code></td>
+        <td>type</td>
+        <td>
+          <code>'running'</code> or an <code>Outcome</code>: a playback's
+          <code>state</code>.
+        </td>
+        <td><a href="#/player/playback">Player: The Playback</a></td>
+      </tr>
+      <tr>
+        <td><code>PlayerOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>createPlayer()</code>: <code>clock</code>,
+          <code>strict</code>, <code>draw</code>.
+        </td>
+        <td><a href="#/player/create-player">Player: createPlayer()</a></td>
+      </tr>
+      <tr>
+        <td><code>createProgram</code></td>
+        <td>function</td>
+        <td>
+          <code>createProgram(options?)</code>: makes an empty manual program,
+          for export.
+        </td>
+        <td>
+          <a href="#/program/create-program"
+            >Program and export: createProgram()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>Program</code></td>
+        <td>class</td>
+        <td>A manual program. <code>createProgram()</code> returns one.</td>
+        <td>
+          <a href="#/program/create-program"
+            >Program and export: createProgram()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>Mark</code></td>
+        <td>interface</td>
+        <td>
+          What <code>program.mark()</code> returns, for <code>rewind()</code>.
+          Its one field, <code>entries</code>, is the number of entries when it
+          was taken.
+        </td>
+        <td>
+          <a href="#/program/mark-rewind"
+            >Program and export: mark() and rewind()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>Placed</code></td>
+        <td>interface</td>
+        <td>
+          What <code>program.place()</code> returns, to give to
+          <code>finish()</code>, <code>cancel()</code> and
+          <code>release()</code>: <code>at</code> and <code>duration</code>.
+        </td>
+        <td>
+          <a href="#/program/place-and-write"
+            >Program and export: place() and write()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>ProgramOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>createProgram()</code>: <code>strict</code>,
+          <code>draw</code>, <code>onWarning</code>.
+        </td>
+        <td>
+          <a href="#/program/create-program"
+            >Program and export: createProgram()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>ResetHandle</code></td>
+        <td>interface</td>
+        <td>
+          What <code>program.reset()</code> returns, for
+          <code>truncate()</code> and <code>dropBefore()</code>. Its one field
+          is <code>at</code>.
+        </td>
+        <td>
+          <a href="#/program/controls"
+            >Program and export: Controls and resets</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>Sample</code></td>
+        <td>type</td>
+        <td>
+          What <code>program.sample(t)</code> returns:
+          <code>Map&lt;object, Map&lt;string, Value | 'baseline'&gt;&gt;</code>,
+          a value per target and channel.
+        </td>
+        <td>
+          <a href="#/program/sample"
+            >Program and export: sample() and markersBetween()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>UpdateResult</code></td>
+        <td>interface</td>
+        <td>
+          What <code>update()</code> returns, on a program or a player:
+          <code>time</code>, and <code>check</code>, the owned properties the
+          render changed, as <code>Violation</code>s.
+        </td>
+        <td><a href="#/program/update">Program and export: update()</a></td>
+      </tr>
+      <tr>
+        <td><code>timeline</code></td>
+        <td>function</td>
+        <td>
+          <code>timeline(options?)</code>: an empty timeline, a builder until
+          first used.
+        </td>
+        <td><a href="#/timeline/timeline">Timeline: timeline()</a></td>
+      </tr>
+      <tr>
+        <td><code>Timeline</code></td>
+        <td>class</td>
+        <td>
+          A timeline: an <code>Animation</code> with the builder methods
+          <code>to</code>, <code>from</code>, <code>fromTo</code>,
+          <code>set</code>, <code>add</code>, <code>label</code>,
+          <code>marker</code> and <code>clone</code>.
+          <code>timeline()</code> returns one.
+        </td>
+        <td><a href="#/timeline/methods">Timeline: Methods</a></td>
+      </tr>
+      <tr>
+        <td><code>Position</code></td>
+        <td>type</td>
+        <td>
+          <code>number | string</code>: where a timeline entry starts, in ms or
+          as <code>'+=n'</code>, <code>'&lt;'</code>, a label and the rest.
+        </td>
+        <td><a href="#/timeline/positions">Timeline: Positions</a></td>
+      </tr>
+      <tr>
+        <td><code>TimelineDefaults</code></td>
+        <td>interface</td>
+        <td>
+          What a timeline's <code>defaults</code> may hold: the tween options
+          (<code>TweenOptions</code>), and not <code>keyframes</code>.
+        </td>
+        <td><a href="#/timeline/defaults">Timeline: Defaults</a></td>
+      </tr>
+      <tr>
+        <td><code>TimelineOptions</code></td>
+        <td>interface</td>
+        <td>The options of <code>timeline()</code>: <code>defaults</code>.</td>
+        <td><a href="#/timeline/defaults">Timeline: Defaults</a></td>
+      </tr>
+      <tr>
+        <td><code>from</code></td>
+        <td>function</td>
+        <td>
+          <code>from(targets, vars)</code>: a tween from the given values to the
+          values the properties would otherwise have.
+        </td>
+        <td><a href="#/tweens/from">Tweens and targets: from()</a></td>
+      </tr>
+      <tr>
+        <td><code>fromTo</code></td>
+        <td>function</td>
+        <td>
+          <code>fromTo(targets, fromVars, toVars)</code>: a tween with both ends
+          given.
+        </td>
+        <td><a href="#/tweens/fromto">Tweens and targets: fromTo()</a></td>
+      </tr>
+      <tr>
+        <td><code>set</code></td>
+        <td>function</td>
+        <td><code>set(targets, vars)</code>: a tween of length 0.</td>
+        <td><a href="#/tweens/set">Tweens and targets: set()</a></td>
+      </tr>
+      <tr>
+        <td><code>to</code></td>
+        <td>function</td>
+        <td>
+          <code>to(targets, vars)</code>: a tween to the given values, from
+          captured starts.
+        </td>
+        <td><a href="#/tweens/to">Tweens and targets: to()</a></td>
+      </tr>
+      <tr>
+        <td><code>Keyframe</code></td>
+        <td>interface</td>
+        <td>
+          An object keyframe: property values, with an optional
+          <code>duration</code> and <code>ease</code>.
+        </td>
+        <td><a href="#/keyframes/object">Keyframes: Object keyframes</a></td>
+      </tr>
+      <tr>
+        <td><code>PropertyOptions</code></td>
+        <td>interface</td>
+        <td>
+          One property's options in place of its value: <code>to</code>,
+          <code>from</code>, <code>duration</code>, <code>delay</code>,
+          <code>ease</code>, <code>switch</code>, <code>space</code>,
+          <code>format</code>, <code>map</code>, <code>unit</code>,
+          <code>morph</code>, <code>compose</code>, <code>fill</code>.
+        </td>
+        <td>
+          <a href="#/tween-options/per-property"
+            >Tween options: Per-property options</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>Stagger</code></td>
+        <td>type</td>
+        <td>
+          What the <code>stagger</code> option takes: ms,
+          <code>StaggerOptions</code>, or a function
+          <code>(index, count) =&gt; number</code>.
+        </td>
+        <td><a href="#/stagger/each">Stagger: stagger: n</a></td>
+      </tr>
+      <tr>
+        <td><code>StaggerOptions</code></td>
+        <td>interface</td>
+        <td>
+          The object form of <code>stagger</code>: <code>each</code>,
+          <code>amount</code>, <code>from</code>, <code>grid</code>,
+          <code>axis</code>, <code>ease</code>, <code>seed</code>,
+          <code>iterations</code>, <code>yoyo</code>, <code>gap</code>.
+        </td>
+        <td><a href="#/stagger/object-form">Stagger: The object form</a></td>
+      </tr>
+      <tr>
+        <td><code>Timing</code></td>
+        <td>type</td>
+        <td>
+          What <code>duration</code> and <code>delay</code> take: ms, or a
+          function <code>(index, count) =&gt; number</code> run at build.
+        </td>
+        <td>
+          <a href="#/tween-options/timing-functions"
+            >Tween options: Timing functions</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>TweenOptions</code></td>
+        <td>type</td>
+        <td>
+          The tween options: <code>duration</code>, <code>delay</code>,
+          <code>ease</code>, <code>iterations</code>, <code>yoyo</code>,
+          <code>gap</code>, <code>stagger</code>, <code>compose</code>,
+          <code>fill</code>, <code>optional</code>.
+        </td>
+        <td><a href="#/tween-options/overview">Tween options: Overview</a></td>
+      </tr>
+      <tr>
+        <td><code>TweenVars</code></td>
+        <td>type</td>
+        <td>
+          A tween's <code>vars</code>: the tween options,
+          <code>keyframes</code>, and properties, each keyed by name.
+        </td>
+        <td><a href="#/tween-options/overview">Tween options: Overview</a></td>
+      </tr>
+      <tr>
+        <td><code>formatValue</code></td>
+        <td>function</td>
+        <td>
+          <code>formatValue(value)</code>: a <code>Value</code> as the CSS or
+          attribute string the writer writes.
+        </td>
+        <td>
+          <a href="#/utilities/format-value"
+            >Utilities and errors: formatValue() and numberOf()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>numberOf</code></td>
+        <td>function</td>
+        <td>
+          <code>numberOf(value)</code>: the plain number of a
+          <code>Value</code>, or <code>NaN</code>.
+        </td>
+        <td>
+          <a href="#/utilities/format-value"
+            >Utilities and errors: formatValue() and numberOf()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>Value</code></td>
+        <td>type</td>
+        <td>
+          A parsed value, as <code>sample()</code> gives it, told apart by its
+          <code>type</code>: <code>'number'</code>, <code>'length'</code>,
+          <code>'angle'</code>, <code>'color'</code>, <code>'struct'</code>,
+          <code>'discrete'</code> or <code>'path'</code>. Read it with
+          <code>formatValue()</code> or <code>numberOf()</code>.
+        </td>
+        <td>
+          <a href="#/utilities/format-value"
+            >Utilities and errors: formatValue() and numberOf()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>Violation</code></td>
+        <td>interface</td>
+        <td>
+          One finding of <code>check()</code>: <code>target</code>,
+          <code>channel</code>, <code>expected</code>, <code>actual</code>, and
+          an optional <code>message</code>.
+        </td>
+        <td>
+          <a href="#/utilities/check"
+            >Utilities and errors: check() and Violation</a
+          >
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="split">
+  <h2><code>@taktful/tempo/split</code></h2>
+  <p>Splitting an element's text into spans, in the host's render.</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Kind</th>
+        <th>What it is</th>
+        <th>Explained in</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>split</code></td>
+        <td>function</td>
+        <td>
+          <code>split(el, options?)</code>: wraps each character or word of an
+          element's text in a span and returns the spans; called again with the
+          same text and options, it returns the same spans.
+        </td>
+        <td><a href="#/text/split">Text: split()</a></td>
+      </tr>
+      <tr>
+        <td><code>lines</code></td>
+        <td>function</td>
+        <td><code>lines(spans)</code>: groups spans into lines by layout.</td>
+        <td><a href="#/text/lines">Text: lines()</a></td>
+      </tr>
+      <tr>
+        <td><code>eachSegment</code></td>
+        <td>function</td>
+        <td>
+          <code>eachSegment(segmenter, text, each)</code>: the segmenting loop
+          <code>split()</code> uses. Marked <code>@internal</code> in its
+          source: it is exported for tempo's tests and is not meant for
+          graphics.
+        </td>
+        <td><a href="#/text/each-segment">Text: eachSegment()</a></td>
+      </tr>
+      <tr>
+        <td><code>SplitOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>split()</code>: <code>by</code>,
+          <code>className</code>, <code>mask</code>, <code>maskClassName</code>,
+          <code>maskMargin</code>.
+        </td>
+        <td><a href="#/text/options">Text: split() options</a></td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="shader">
+  <h2><code>@taktful/tempo/shader</code></h2>
+  <p>
+    Fragment shaders as targets (experimental), today GLSL ES 3.00 drawn with
+    WebGL2.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Kind</th>
+        <th>What it is</th>
+        <th>Explained in</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>createGlslShader</code></td>
+        <td>function</td>
+        <td>
+          <code>createGlslShader(options)</code>: a GLSL ES 3.00 fragment
+          shader, drawn with WebGL2, as a plain object whose uniforms and
+          texture sources are properties a tween can animate.
+        </td>
+        <td>
+          <a href="#/shader/create-glsl-shader"
+            >Shader targets: createGlslShader()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>createWgslShader</code></td>
+        <td>function</td>
+        <td>
+          <code>createWgslShader(options)</code>: a WGSL module, drawn with
+          WebGPU, as the same kind of shader; ready once <code>load()</code> has
+          the device.
+        </td>
+        <td>
+          <a href="#/shader/wgsl">Shader targets: The WGSL backend</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>shaderTime</code></td>
+        <td>function</td>
+        <td>
+          <code>shaderTime(shader, { duration, name? })</code>: a linear tween
+          of the <code>time</code> uniform (or <code>name</code>) from 0 to
+          <code>duration / 1000</code>.
+        </td>
+        <td><a href="#/shader/shader-time">Shader targets: shaderTime()</a></td>
+      </tr>
+      <tr>
+        <td><code>pathTexture</code></td>
+        <td>function</td>
+        <td>A texture of SVG path data, drawn with <code>Path2D</code>.</td>
+        <td><a href="#/shader/textures">Shader targets: Textures</a></td>
+      </tr>
+      <tr>
+        <td><code>textTexture</code></td>
+        <td>function</td>
+        <td>A texture of a text, drawn with <code>fillText</code>.</td>
+        <td><a href="#/shader/textures">Shader targets: Textures</a></td>
+      </tr>
+      <tr>
+        <td><code>textMaskTexture</code></td>
+        <td>function</td>
+        <td>
+          A texture of a text as three masks: the fill, an outline and a glow,
+          in red, green and blue.
+        </td>
+        <td><a href="#/shader/textures">Shader targets: Textures</a></td>
+      </tr>
+      <tr>
+        <td><code>svgTexture</code></td>
+        <td>function</td>
+        <td>
+          A texture of static SVG markup, drawn once by <code>load()</code>.
+        </td>
+        <td><a href="#/shader/textures">Shader targets: Textures</a></td>
+      </tr>
+      <tr>
+        <td><code>imageTexture</code></td>
+        <td>function</td>
+        <td>
+          A texture of an image URL, fetched and drawn once by
+          <code>load()</code>.
+        </td>
+        <td><a href="#/shader/textures">Shader targets: Textures</a></td>
+      </tr>
+      <tr>
+        <td><code>parseGlslUniforms</code></td>
+        <td>function</td>
+        <td>
+          <code>parseGlslUniforms(source)</code>: a GLSL fragment's uniform
+          declarations and their <code>@control</code> annotations, read as text
+          without a DOM.
+        </td>
+        <td>
+          <a href="#/shader/parse-glsl-uniforms"
+            >Shader targets: parseGlslUniforms()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>parseWgslUniforms</code></td>
+        <td>function</td>
+        <td>
+          <code>parseWgslUniforms(source)</code>: the fields of a WGSL module's
+          <code>struct Uniforms</code> and their <code>@control</code>
+          annotations, read as text without a DOM.
+        </td>
+        <td>
+          <a href="#/shader/parse-wgsl-uniforms"
+            >Shader targets: parseWgslUniforms()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>Shader</code></td>
+        <td>type</td>
+        <td>
+          What a shader factory returns: its uniforms and texture sources as
+          properties, and the <code>ShaderMembers</code>.
+        </td>
+        <td>
+          <a href="#/shader/what-it-is">Shader targets: What a shader is</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>ShaderMembers</code></td>
+        <td>interface</td>
+        <td>
+          A shader's own members: <code>canvas</code>, <code>failure</code>,
+          <code>load()</code>, <code>set()</code>, <code>dispose()</code>,
+          <code>stats</code>, and the <code>drawTarget</code>,
+          <code>discreteProps</code> and <code>acceptsValue</code> keys.
+        </td>
+        <td>
+          <a href="#/shader/what-it-is">Shader targets: What a shader is</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>ShaderOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options every shader factory takes: <code>width</code>,
+          <code>height</code>, <code>canvas</code>, <code>uniforms</code>,
+          <code>textures</code>, <code>onLost</code>, <code>onRestored</code>,
+          <code>onError</code>.
+        </td>
+        <td>
+          <a href="#/shader/create-glsl-shader"
+            >Shader targets: createGlslShader()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>GlslShaderOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>createGlslShader()</code>: the
+          <code>ShaderOptions</code>, <code>fragment</code> and
+          <code>preserveDrawingBuffer</code>.
+        </td>
+        <td>
+          <a href="#/shader/create-glsl-shader"
+            >Shader targets: createGlslShader()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>WgslShader</code></td>
+        <td>type</td>
+        <td>
+          What <code>createWgslShader()</code> returns: a
+          <code>Shader</code> whose <code>[drawVerdict]()</code>, on itself and
+          on its canvas, is typed as present.
+        </td>
+        <td>
+          <a href="#/utilities/draw-verdict"
+            >Utilities and errors: drawVerdict</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>WgslShaderOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>createWgslShader()</code>: the
+          <code>ShaderOptions</code> and <code>fragment</code>, a WGSL module.
+        </td>
+        <td>
+          <a href="#/shader/wgsl">Shader targets: The WGSL backend</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>ShaderStats</code></td>
+        <td>interface</td>
+        <td>
+          <code>shader.stats</code>: <code>draws</code>, <code>skipped</code>,
+          <code>rasterized</code> (per texture), <code>restored</code>.
+        </td>
+        <td><a href="#/shader/stats">Shader targets: stats</a></td>
+      </tr>
+      <tr>
+        <td><code>ShaderTexture</code></td>
+        <td>interface</td>
+        <td>
+          What turns a texture source into pixels:
+          <code>rasterize(source)</code>, and optionally
+          <code>load(source)</code> with <code>check(source)</code>. The
+          built-in textures are ones; a texture of your own is one too.
+        </td>
+        <td><a href="#/shader/textures">Shader targets: Textures</a></td>
+      </tr>
+      <tr>
+        <td><code>FontOptions</code></td>
+        <td>interface</td>
+        <td>
+          The font of <code>textTexture()</code> and
+          <code>textMaskTexture()</code>: <code>family</code> and
+          <code>size</code> (required), <code>weight</code> (default 400),
+          <code>style</code> (<code>'normal'</code>),
+          <code>lang</code> (<code>'und'</code>).
+        </td>
+        <td>
+          <a href="#/shader/text-textures">Shader targets: Text textures</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>TextTextureOptions</code></td>
+        <td>interface</td>
+        <td>
+          The layout and paint of <code>textTexture()</code>:
+          <code>width</code>, <code>height</code>, <code>x</code>,
+          <code>y</code>, <code>align</code>, <code>baseline</code>,
+          <code>fill</code> (default white), <code>stroke</code>,
+          <code>lineWidth</code>.
+        </td>
+        <td><a href="#/shader/textures">Shader targets: Textures</a></td>
+      </tr>
+      <tr>
+        <td><code>TextMaskOptions</code></td>
+        <td>interface</td>
+        <td>
+          The layout of <code>textMaskTexture()</code>: <code>width</code>,
+          <code>height</code>, <code>x</code>, <code>y</code>,
+          <code>align</code>, <code>baseline</code>, and
+          <code>outline</code> and <code>blur</code> in px.
+        </td>
+        <td><a href="#/shader/textures">Shader targets: Textures</a></td>
+      </tr>
+      <tr>
+        <td><code>PathTextureOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>pathTexture()</code>: <code>width</code>,
+          <code>height</code>, <code>fill</code> (default white),
+          <code>stroke</code>, <code>lineWidth</code>.
+        </td>
+        <td><a href="#/shader/textures">Shader targets: Textures</a></td>
+      </tr>
+      <tr>
+        <td><code>UniformDeclaration</code></td>
+        <td>interface</td>
+        <td>
+          One entry of <code>parseGlslUniforms()</code>: <code>name</code>,
+          <code>type</code>, and <code>control</code>,
+          <code>{ min, max, default, label? }</code>, when annotated.
+        </td>
+        <td>
+          <a href="#/shader/parse-glsl-uniforms"
+            >Shader targets: parseGlslUniforms()</a
+          >
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="ease">
+  <h2><code>@taktful/tempo/ease</code></h2>
+  <p>Eases parsed from text, for curves copied from CSS or an ease editor.</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Kind</th>
+        <th>What it is</th>
+        <th>Explained in</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>easeFromCss</code></td>
+        <td>function</td>
+        <td>
+          <code>easeFromCss(text)</code>: an ease from a CSS easing function:
+          <code>linear(…)</code>, <code>cubic-bezier(…)</code>,
+          <code>steps(…)</code> or a keyword.
+        </td>
+        <td><a href="#/easing/ease-from-css">Easing: easeFromCss()</a></td>
+      </tr>
+      <tr>
+        <td><code>customEase</code></td>
+        <td>function</td>
+        <td>
+          <code>customEase(path)</code>: an ease from SVG path data, progress
+          against eased progress.
+        </td>
+        <td><a href="#/easing/custom-ease">Easing: customEase()</a></td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="path">
+  <h2><code>@taktful/tempo/path</code></h2>
+  <p>Motion along paths, drawing strokes, and morphing between paths.</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Kind</th>
+        <th>What it is</th>
+        <th>Explained in</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>motionPath</code></td>
+        <td>function</td>
+        <td>
+          <code>motionPath(path, options?)</code>: tween vars that move a target
+          along a path, as value maps.
+        </td>
+        <td>
+          <a href="#/paths/motion-path"
+            >Motion paths and drawing: motionPath()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>measurePath</code></td>
+        <td>function</td>
+        <td>
+          <code>measurePath(path, options?)</code>: a path's length, whether it
+          is closed, and the point at any fraction of its length.
+        </td>
+        <td>
+          <a href="#/paths/measure-path"
+            >Motion paths and drawing: measurePath()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>drawPath</code></td>
+        <td>function</td>
+        <td>
+          <code>drawPath(from, to, options?)</code>: property options that draw
+          a stroke from one segment to another.
+        </td>
+        <td>
+          <a href="#/paths/draw-path">Motion paths and drawing: drawPath()</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>morph</code></td>
+        <td>function</td>
+        <td>
+          <code>morph(options?)</code>: the <code>morph</code> property option,
+          so two paths of any structure interpolate.
+        </td>
+        <td><a href="#/morph/morph">Morph: morph()</a></td>
+      </tr>
+      <tr>
+        <td><code>morphPlan</code></td>
+        <td>function</td>
+        <td>
+          <code>morphPlan(from, to, options?)</code>: every decision a morph
+          would make between two paths.
+        </td>
+        <td><a href="#/morph/morph-plan">Morph: morphPlan()</a></td>
+      </tr>
+      <tr>
+        <td><code>PathSource</code></td>
+        <td>type</td>
+        <td>
+          A path: SVG path data, or at least two <code>[x, y]</code> points.
+        </td>
+        <td>
+          <a href="#/paths/sources">Motion paths and drawing: Path sources</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>MeasureOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>measurePath()</code>:
+          <code>curviness</code> (default 1), for a list of points.
+        </td>
+        <td>
+          <a href="#/paths/sources">Motion paths and drawing: Path sources</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>MotionPathOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>motionPath()</code>: <code>curviness</code>,
+          <code>start</code> (default 0), <code>end</code> (default 1),
+          <code>rotate</code>, <code>props</code>, <code>offset</code>,
+          <code>align</code>.
+        </td>
+        <td>
+          <a href="#/paths/motion-path"
+            >Motion paths and drawing: motionPath()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>PathPoint</code></td>
+        <td>interface</td>
+        <td>
+          What a measure's <code>at(u)</code> returns: <code>x</code>,
+          <code>y</code>, and <code>angle</code>, the tangent's direction in
+          degrees, unwrapped.
+        </td>
+        <td>
+          <a href="#/paths/measure-path"
+            >Motion paths and drawing: measurePath()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>PathMeasure</code></td>
+        <td>interface</td>
+        <td>
+          What <code>measurePath()</code> returns: <code>length</code>,
+          <code>closed</code>, <code>at(u)</code>.
+        </td>
+        <td>
+          <a href="#/paths/measure-path"
+            >Motion paths and drawing: measurePath()</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>Caps</code></td>
+        <td>type</td>
+        <td>
+          <code>'butt' | 'round' | 'square'</code>, the <code>caps</code> option
+          of <code>drawPath()</code>.
+        </td>
+        <td><a href="#/paths/caps">Motion paths and drawing: caps</a></td>
+      </tr>
+      <tr>
+        <td><code>DrawPathOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>drawPath()</code>: <code>caps</code> (default
+          <code>'butt'</code>), <code>ease</code> (the tween's),
+          <code>letGo</code> (true).
+        </td>
+        <td>
+          <a href="#/paths/draw-path">Motion paths and drawing: drawPath()</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>Morph</code></td>
+        <td>interface</td>
+        <td>
+          What <code>morph()</code> returns, the value of a path property's
+          <code>morph</code> option.
+        </td>
+        <td><a href="#/morph/morph">Morph: morph()</a></td>
+      </tr>
+      <tr>
+        <td><code>MorphOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>morph()</code> and <code>morphPlan()</code>: any
+          of a plan's fields, each pinning one decision.
+        </td>
+        <td><a href="#/morph/options">Morph: Options</a></td>
+      </tr>
+      <tr>
+        <td><code>MorphPlan</code></td>
+        <td>interface</td>
+        <td>
+          What <code>morphPlan()</code> returns: <code>orient</code>,
+          <code>fillRule</code>, <code>order</code>, <code>start</code>,
+          <code>reverse</code>, <code>pieces</code>, <code>host</code>,
+          <code>segments</code>, <code>closed</code>.
+        </td>
+        <td><a href="#/morph/morph-plan">Morph: morphPlan()</a></td>
+      </tr>
+      <tr>
+        <td><code>Orient</code></td>
+        <td>type</td>
+        <td>
+          <code>'auto' | 'keep'</code>, the <code>orient</code> option of a
+          morph.
+        </td>
+        <td><a href="#/morph/orient">Morph: orient: 'keep'</a></td>
+      </tr>
+      <tr>
+        <td><code>FillRule</code></td>
+        <td>type</td>
+        <td>
+          <code>'nonzero' | 'evenodd' | 'none'</code>, the
+          <code>fillRule</code> option of a morph.
+        </td>
+        <td><a href="#/morph/fill-rule">Morph: fillRule</a></td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="text">
+  <h2><code>@taktful/tempo/text</code></h2>
+  <p>Text effects built from tweens.</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Kind</th>
+        <th>What it is</th>
+        <th>Explained in</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>scramble</code></td>
+        <td>function</td>
+        <td>
+          <code>scramble(text, options)</code>: <code>text</code> property
+          options that reveal a text over random characters.
+        </td>
+        <td><a href="#/text/scramble">Text: scramble()</a></td>
+      </tr>
+      <tr>
+        <td><code>typewriter</code></td>
+        <td>function</td>
+        <td>
+          <code>typewriter(spans, { each })</code>: a tween that shows one span
+          after another.
+        </td>
+        <td><a href="#/text/typewriter">Text: typewriter()</a></td>
+      </tr>
+      <tr>
+        <td><code>ScrambleOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>scramble()</code>: <code>seed</code> (required),
+          <code>chars</code>, <code>flicker</code> (default 3),
+          <code>revealDelay</code> (default 0).
+        </td>
+        <td><a href="#/text/scramble">Text: scramble()</a></td>
+      </tr>
+      <tr>
+        <td><code>TypewriterOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>typewriter()</code>: <code>each</code>, the ms
+          from one span to the next (required).
+        </td>
+        <td><a href="#/text/typewriter">Text: typewriter()</a></td>
+      </tr>
+      <tr>
+        <td><code>ScrambleText</code></td>
+        <td>interface</td>
+        <td>
+          What <code>scramble()</code> returns: property options with
+          <code>from: 0</code>, <code>to: 1</code>,
+          <code>ease: 'linear'</code> and a <code>format</code>.
+        </td>
+        <td><a href="#/text/scramble">Text: scramble()</a></td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="motion">
+  <h2><code>@taktful/tempo/motion</code></h2>
+  <p>Wiggle, squash, noise and physics, each a formula of time.</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Kind</th>
+        <th>What it is</th>
+        <th>Explained in</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>wiggle</code></td>
+        <td>function</td>
+        <td>
+          <code>wiggle(options)</code>: property options for a shake that starts
+          and ends at 0, added to what is below.
+        </td>
+        <td>
+          <a href="#/motion/wiggle">Wiggle, noise and physics: wiggle()</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>squash</code></td>
+        <td>function</td>
+        <td>
+          <code>squash(options)</code>: <code>scaleX</code> and
+          <code>scaleY</code> options that pulse at a bounce's impacts.
+        </td>
+        <td>
+          <a href="#/motion/squash">Wiggle, noise and physics: squash()</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>noise</code></td>
+        <td>function</td>
+        <td>
+          <code>noise(options)</code>: a value map for smooth random drift.
+        </td>
+        <td><a href="#/motion/noise">Wiggle, noise and physics: noise()</a></td>
+      </tr>
+      <tr>
+        <td><code>physics</code></td>
+        <td>function</td>
+        <td>
+          <code>physics(options)</code>: <code>x</code> and
+          <code>y</code> options for ballistic motion with drag.
+        </td>
+        <td>
+          <a href="#/motion/physics">Wiggle, noise and physics: physics()</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>WiggleType</code></td>
+        <td>type</td>
+        <td>
+          <code
+            >'uniform' | 'easeOut' | 'easeInOut' | 'anticipate' | 'random'</code
+          >, the shape of a wiggle.
+        </td>
+        <td>
+          <a href="#/motion/wiggle-types"
+            >Wiggle, noise and physics: Wiggle types</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>WiggleOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>wiggle()</code>:
+          <code>amplitude</code> (required), <code>wiggles</code> (default 10),
+          <code>type</code> (<code>'easeOut'</code>),
+          <code>seed</code> (required with <code>type: 'random'</code>, refused
+          otherwise).
+        </td>
+        <td>
+          <a href="#/motion/wiggle">Wiggle, noise and physics: wiggle()</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>SquashAxis</code></td>
+        <td>type</td>
+        <td>
+          <code>'both' | 'x' | 'y'</code>, which scales
+          <code>squash()</code> returns.
+        </td>
+        <td>
+          <a href="#/motion/squash">Wiggle, noise and physics: squash()</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>SquashOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>squash()</code>: <code>amount</code> (required),
+          <code>width</code> (default 0.04),
+          <code>axis</code> (<code>'both'</code>).
+        </td>
+        <td>
+          <a href="#/motion/squash">Wiggle, noise and physics: squash()</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>NoiseOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>noise()</code>: <code>seed</code>,
+          <code>amplitude</code>, <code>frequency</code>, all required.
+        </td>
+        <td><a href="#/motion/noise">Wiggle, noise and physics: noise()</a></td>
+      </tr>
+      <tr>
+        <td><code>MappedOptions</code></td>
+        <td>type</td>
+        <td>
+          Property options whose <code>map</code> is always there, as
+          <code>wiggle()</code>, <code>squash()</code> and
+          <code>physics()</code> return them, so the map can be wrapped.
+        </td>
+        <td>
+          <a href="#/motion/offsets-factors"
+            >Wiggle, noise and physics: Offsets and factors</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>PerTarget</code></td>
+        <td>type</td>
+        <td>
+          A finite number, or a pure function
+          <code>(i, n) =&gt; number</code> of the target's index and count: the
+          type of five <code>physics()</code> options.
+        </td>
+        <td>
+          <a href="#/motion/physics-options"
+            >Wiggle, noise and physics: physics() options</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>PhysicsOptions</code></td>
+        <td>interface</td>
+        <td>
+          The options of <code>physics()</code>: <code>velocity</code>,
+          <code>angle</code>, <code>gravity</code>, <code>acceleration</code>,
+          <code>accelerationAngle</code> (default 0 each),
+          <code>drag</code> (default 0), <code>duration</code> (required).
+        </td>
+        <td>
+          <a href="#/motion/physics-options"
+            >Wiggle, noise and physics: physics() options</a
+          >
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</section>

@@ -1,0 +1,12 @@
+.box {
+  position: absolute;
+  left: 96px;
+  bottom: 108px;
+  padding: 20px 32px;
+  border-left: 10px solid var(--accent, #2dd17d);
+  background: #000;
+  color: #fff;
+  font:
+    600 40px/1.2 system-ui,
+    sans-serif;
+}

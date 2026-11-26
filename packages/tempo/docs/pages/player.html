@@ -1,0 +1,419 @@
+<h1>Player</h1>
+<p class="lede">
+  A player runs a program in real time. Each command, such as
+  <code>play()</code> or <code>finish()</code>, is appended to the program at
+  the current time, and each frame writes the program's state at that frame's
+  time. It is the same model a <a href="#/program">manual program</a> runs for
+  export, so what plays live is what renders.
+</p>
+
+<section id="create-player">
+  <h2>createPlayer()</h2>
+  <p>
+    <code>createPlayer(options)</code> makes a player and starts its frame loop.
+    A graphic makes one player and plays everything on it, so later animations
+    take over from earlier ones by <a href="#/precedence">precedence</a>.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th>Default</th>
+        <th>What it does</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>clock</code></td>
+        <td><code>defaultClock()</code></td>
+        <td>
+          Where time and frames come from: <code>performance.now()</code>,
+          <code>requestAnimationFrame</code> and timers. See
+          <a href="#/clock">Clocks and time</a>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>strict</code></td>
+        <td><code>false</code></td>
+        <td>
+          Refuses a captured start that would be read from computed style (see
+          <a href="#/clock/strict">strict mode</a>).
+        </td>
+      </tr>
+      <tr>
+        <td><code>draw</code></td>
+        <td>none</td>
+        <td>
+          <code>draw(time)</code>, called after every write, before the paint,
+          for graphics that render plain objects themselves (see
+          <a href="#draw">draw</a> below).
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <pre><code>import { createPlayer } from '@taktful/tempo';
+
+const player = createPlayer();</code></pre>
+</section>
+
+<section id="play">
+  <h2>play()</h2>
+  <p>
+    <code>player.play(anim, { at })</code> places an animation and returns a
+    <code>Playback</code>. <code>at</code> defaults to the
+    <a href="#/player/command-time">command time</a>, which is now. The command
+    binds the animation (reads each property's resting value, calls function
+    values) and writes the program's state at once, before it returns, so code
+    that reads the page next sees the animation's first frame.
+  </p>
+  <div data-demo="player-play"></div>
+  <p>
+    There is no start in the future: <code>at</code> can be earlier than now,
+    within limits, but never later. To start later, put a delay in the
+    animation, or use <a href="#/player/after">after()</a>.
+  </p>
+</section>
+
+<section id="playback">
+  <h2>The Playback</h2>
+  <p>
+    A playback is a handle to one placement. It is not a promise and cannot be
+    awaited itself; its <code>finished</code> property is the promise.
+  </p>
+  <table>
+    <tbody>
+      <tr>
+        <td><code>state</code></td>
+        <td>
+          <code>'running'</code>, then <code>'ended'</code>,
+          <code>'finished'</code> or <code>'cancelled'</code>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>at</code></td>
+        <td>When it was placed, in clock time.</td>
+      </tr>
+      <tr>
+        <td><code>duration</code></td>
+        <td>
+          The animation's duration, repeats included, or
+          <code>Infinity</code>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>end</code></td>
+        <td>
+          The effective end: <code>at + duration</code>, or the time of a
+          finish, cancel, release or reset that came first.
+        </td>
+      </tr>
+      <tr>
+        <td><code>finished</code></td>
+        <td>
+          A promise of <code>{ outcome }</code>, with the outcome
+          <code>'ended'</code>, <code>'finished'</code> or
+          <code>'cancelled'</code>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>finish({ at })</code></td>
+        <td>Jumps to the end of the whole animation, repeats included.</td>
+      </tr>
+      <tr>
+        <td><code>cancel({ at })</code></td>
+        <td>Freezes it where it is.</td>
+      </tr>
+      <tr>
+        <td><code>release({ at })</code></td>
+        <td>Lets go of its properties, so what is below it shows.</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    <code>finished</code> resolves exactly once and never rejects, whatever
+    happens: <code>'ended'</code> at the natural end, <code>'finished'</code> on
+    <code>finish()</code>, <code>'cancelled'</code> on <code>cancel()</code>,
+    <code>release()</code>, a reset or <code>dispose()</code>. Any number of
+    callers can wait on it.
+  </p>
+</section>
+
+<section id="controls">
+  <h2>finish(), cancel() and release()</h2>
+  <p>
+    Press <em>Play</em>, then one of the controls while the box moves.
+    <em>Finish</em> jumps to the end, <em>Cancel</em> freezes the box where it
+    is, and <em>Release</em> lets go, so the box shows what is below: here its
+    own stylesheet position, since nothing else animates it. Only the first
+    control on a playback counts; later ones do nothing.
+  </p>
+  <div data-demo="player-controls"></div>
+  <p>
+    An endless animation, such as a <a href="#/combinators">loop</a>, cannot
+    finish. <code>finish()</code> on it takes its finite parts to their end,
+    freezes its loops where they are, and settles <code>'cancelled'</code>, as
+    <em>Play loop</em> then <em>Finish</em> shows. To replace a loop with a new
+    animation that starts from its rest value, release it.
+  </p>
+  <p>
+    Each control takes the command time by default, or an explicit
+    <code>at</code> under the same rules as <code>play()</code>. A control never
+    changes a frame already drawn.
+  </p>
+</section>
+
+<section id="reset">
+  <h2>reset()</h2>
+  <p>
+    <code>player.reset({ at })</code> ends everything placed before it: every
+    property the player wrote goes back to its baseline, the value the page had
+    before tempo touched it (an inline style, its absence, an attribute, an
+    object's property). Running playbacks settle <code>'cancelled'</code>. Use
+    it at a takeout, or before a fresh take, so the next animation starts from
+    the graphic's rest state.
+  </p>
+  <div data-demo="player-reset"></div>
+  <p>
+    After a reset, properties are read again at their next bind. The player also
+    drops everything before the reset from memory.
+  </p>
+</section>
+
+<section id="after">
+  <h2>after()</h2>
+  <p>
+    <code>player.after(playback, fn)</code> runs <code>fn</code> at the
+    playback's end, with the player's time pinned there, so whatever
+    <code>fn</code> plays starts exactly at that end, however late the frame
+    that reaches it is. <code>player.after(time, fn)</code> does the same at a
+    clock time, for a deadline such as an auto-out; a timer runs it even in a
+    hidden tab. <code>fn</code> gets the pinned time, and
+    <code>after</code> returns a promise of what it returns.
+  </p>
+  <div data-demo="player-after"></div>
+  <ul>
+    <li>
+      Callbacks run in time order, before anything is written past their time.
+      One callback never runs inside another.
+    </li>
+    <li>
+      If the playback is released, or a reset cuts it off before its end, the
+      callback is dropped and the promise resolves <code>undefined</code>.
+    </li>
+    <li>
+      Otherwise, if the playback has already settled, or the time is at or
+      before a frame already drawn, the callback runs at once, pinned at the
+      command time.
+    </li>
+    <li>
+      An <code>after</code> cannot be cancelled: guard <code>fn</code> with a
+      token, as the demo does, if the deadline can move.
+    </li>
+    <li>
+      Only the synchronous part of <code>fn</code> is pinned; after an
+      <code>await</code> it runs at the command time then.
+    </li>
+    <li>
+      If <code>fn</code> throws, what it already did stays, and the promise
+      rejects.
+    </li>
+  </ul>
+</section>
+
+<section id="command-time">
+  <h2>The command time</h2>
+  <p>
+    A command with no <code>at</code> runs at the command time, the latest of:
+  </p>
+  <ul>
+    <li>the clock's time, <code>clock.now()</code>;</li>
+    <li>
+      just after the last frame drawn (the next grid time on a
+      <a href="#/clock/quantize">quantized</a> clock);
+    </li>
+    <li>the time of the latest entry in the program.</li>
+  </ul>
+  <p>
+    So the command time never goes back, and a command never lands at or before
+    a frame that is already on screen. That is what keeps live and export equal:
+    every frame the player draws stays the frame an export draws at that time
+    (see <a href="#/program/live-and-export">why live and export match</a>).
+  </p>
+  <p>
+    An explicit <code>at</code> is checked against the same rules: it must be
+    after the last frame and not before any later write, not before the latest
+    entry, and not after the command time. A time a frame has already drawn is
+    refused, and so is any time in the future.
+  </p>
+  <div data-demo="player-command-time"></div>
+  <p>
+    Inside an <code>after</code> callback the command time is the pinned time.
+  </p>
+</section>
+
+<section id="update">
+  <h2>update() and write()</h2>
+  <p>
+    When the graphic re-renders with new data, it does so through
+    <code>player.update(render)</code>, a transaction that:
+  </p>
+  <ol>
+    <li>
+      writes the program's state at the command time, so the render reads it;
+    </li>
+    <li>calls <code>render()</code>;</li>
+    <li>
+      checks whether the render changed any property the player owns, and
+      reports each as a violation;
+    </li>
+    <li>writes the state again, putting back what the render touched.</li>
+  </ol>
+  <p>
+    It returns <code>{ time, check }</code>. Play the update's animation at
+    <code>time</code>, so it starts exactly when its render ran. If
+    <code>render()</code> throws, step 4 still runs and the error is rethrown. A
+    manual program runs the same transaction with an explicit time, so an export
+    replays each render at its time.
+  </p>
+  <div data-demo="player-update"></div>
+  <p>
+    <code>player.write()</code> writes the state at the command time and returns
+    that time. Use it when your own code needs the page current, for example
+    before measuring.
+  </p>
+</section>
+
+<section id="check">
+  <h2>check() and invalidate()</h2>
+  <p>
+    From a property's first bind until the next reset, the player owns it, and
+    the host must not write it. Writes are diffed: the player writes only what
+    changed since its last write, so a host write to an owned property stays on
+    screen. In development, <code>player.check()</code> lists owned properties
+    whose inline value is not what the player last wrote, each with the target,
+    the channel, the expected and the actual value.
+  </p>
+  <div data-demo="player-check"></div>
+  <p>
+    A host that has to write an owned property calls
+    <code>player.invalidate(target)</code> afterwards; the next write rewrites
+    every property of that target. A target taken out of the page and put back
+    outside <code>update()</code> is not written until then, and
+    <code>check()</code> reports it too.
+  </p>
+</section>
+
+<section id="events">
+  <h2>Events</h2>
+  <p>
+    <code>player.on(event, handler)</code> listens, and returns a function that
+    stops listening.
+  </p>
+  <table>
+    <tbody>
+      <tr>
+        <td><code>'marker'</code></td>
+        <td>
+          A marker was crossed, with a <code>MarkerReport</code>. See
+          <a href="#/markers">Markers</a>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>'frame'</code></td>
+        <td>
+          After each painted frame, with <code>{ time, gap }</code>: the frame's
+          time, and the time since the previous frame callback's stamp (0 for
+          the first).
+        </td>
+      </tr>
+      <tr>
+        <td><code>'error'</code></td>
+        <td>
+          A draw error: <code>draw(time)</code> or a target that draws itself
+          threw. It is a <code>TempoError</code> with code
+          <code>'draw'</code> and the thrown error as its <code>cause</code>.
+          Without a listener it goes to <code>reportError</code>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>'warning'</code></td>
+        <td>
+          A warning, such as a track left out where its ease gave NaN, or an
+          <code>add</code> track that cannot add to what is below it. Without a
+          listener it goes to <code>console.warn</code>.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <div data-demo="player-events"></div>
+  <p>
+    A draw error never stops the player: frames go on, and a command that hit
+    one finishes and does not throw it. The same error from the same source is
+    reported once, until a draw of that source succeeds. Handlers run after the
+    write, never inside it.
+  </p>
+</section>
+
+<section id="draw">
+  <h2>draw</h2>
+  <p>
+    <code>createPlayer({ draw })</code> takes a function called synchronously
+    after every write of targets, before the paint: each frame, each command, a
+    reset. It is for graphics that animate plain objects and render them to a
+    canvas or WebGL. It reads the targets and must not call the player. See also
+    <a href="#/tweens/objects">plain objects</a>.
+  </p>
+  <div data-demo="player-draw"></div>
+</section>
+
+<section id="frame-window">
+  <h2>Frames and the frame window</h2>
+  <p>
+    A frame callback first runs the <code>after</code> callbacks due by the
+    frame's time, then writes the frame. That write opens the
+    <em>frame window</em>, which lasts until just after the paint. Settlements,
+    marker reports and <code>'frame'</code> events caused in a frame callback
+    are held until the window ends, so they run after the frame is on screen.
+  </p>
+  <p>
+    Some code can still run inside the window: another
+    <code>requestAnimationFrame</code> callback in the same frame, and input
+    events such as a click. Inside it:
+  </p>
+  <ul>
+    <li>
+      A command such as <code>play()</code> or <code>finish()</code> is allowed.
+      It is appended just after the frame's time, and shows from the next frame;
+      the painted frame stays as it is.
+    </li>
+    <li><code>player.write()</code> writes nothing.</li>
+    <li>
+      <code>update()</code>, a late <code>after()</code>, and a command that
+      would reach a pending <code>after</code> throw a
+      <code>TempoError</code> with code <code>'window'</code>, because a host
+      render cannot be undone after the paint.
+    </li>
+  </ul>
+  <p>
+    <code>player.outside(fn)</code> runs <code>fn</code> now when called outside
+    the window, and at the window's end otherwise, and returns a promise of its
+    result. Host code that reaches the player from an event handler, a timer or
+    a promise goes through it.
+  </p>
+  <div data-demo="player-outside"></div>
+</section>
+
+<section id="dispose">
+  <h2>dispose()</h2>
+  <p>
+    <code>player.dispose()</code> stops the frame loop, settles every running
+    playback <code>'cancelled'</code>, drops pending
+    <code>after</code> callbacks (their promises resolve
+    <code>undefined</code>), and leaves the page as it is. After it,
+    <code>play()</code>, the controls, <code>reset()</code>,
+    <code>update()</code> and <code>write()</code> throw, and
+    <code>after()</code> resolves <code>undefined</code>. Call
+    <code>reset()</code> first if the page should go back to its rest state.
+  </p>
+  <div data-demo="player-dispose"></div>
+</section>

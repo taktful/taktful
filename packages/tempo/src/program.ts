@@ -1,0 +1,2066 @@
+import { checkFlag, nodeOf, type Animation } from './anim.ts';
+import {
+  bindTree,
+  checkEnds,
+  checkResolved,
+  decideEnds,
+  mismatchReason,
+  recheckAnswers,
+  type BindContext,
+} from './bind.ts';
+import { chanOnElement, type Channel, type Decl } from './channels.ts';
+import {
+  TempoError,
+  bindError,
+  describeTarget,
+  drawError,
+  report,
+  shownText,
+} from './errors.ts';
+import {
+  drawFailure,
+  drawTarget,
+  drawsItself,
+  type DrawTarget,
+} from './keys.ts';
+import {
+  capturedStart,
+  endsOf,
+  Evaluator,
+  heldPastBound,
+  momentLocal,
+  morphPairing,
+  quietControlled,
+  quietRemoved,
+  type WarnReason,
+} from './evaluate.ts';
+import { warpForward, warpInverse } from './ease.ts';
+import { Heap } from './heap.ts';
+import { placementMarkers, sortReports, type MarkerReport } from './markers.ts';
+import {
+  BASELINE,
+  type BAt,
+  type BNode,
+  type BRepeat,
+  type BReverse,
+  type BSpeed,
+  type BWarp,
+  type BPart,
+  type BTrack,
+  type Control,
+  type Entry,
+  type MorphChecked,
+  type Period,
+  type Placement,
+  type Reset,
+  type Sampled,
+  type StoredCapture,
+  type Unstored,
+} from './model.ts';
+import {
+  compatible,
+  finiteValue,
+  formatValue,
+  mismatchHint,
+  type Value,
+} from './values.ts';
+import {
+  readDecl,
+  shownValue,
+  toDesired,
+  Writer,
+  type Violation,
+  type WriterSnapshot,
+} from './writer.ts';
+
+/** @internal What a live run did, for replaying it as an export. */
+export type JournalEntry =
+  | { kind: 'place'; anim: Animation; at: number; ref: Placement }
+  | { kind: 'finish' | 'cancel' | 'release'; ref: Placement; at: number }
+  | { kind: 'reset'; at: number }
+  | { kind: 'update'; at: number; render: (() => void) | undefined };
+
+/** A placed animation (§5.4). */
+export interface Placed {
+  readonly at: number;
+  readonly duration: number;
+}
+
+/** @internal The state a frame window puts back. */
+export interface CoreSnapshot {
+  readonly writer: WriterSnapshot;
+  readonly wentDormant: Set<object>;
+}
+
+/** A reset entry (§5.4.4). */
+export interface ResetHandle {
+  readonly at: number;
+}
+
+/**
+ * A place in a program's entries, for `rewind()` (§5.7): the entries
+ * appended before it. Opaque apart from their count.
+ */
+export interface Mark {
+  /** How many entries there were. */
+  readonly entries: number;
+}
+
+/** What a mark holds besides its count. */
+interface MarkRecord extends Mark {
+  /** The program it was taken on. */
+  readonly core: Core;
+  /** The last entry, so a mark an earlier truncate or rewind passed is refused. */
+  readonly last: Entry | undefined;
+  /** Core's drops then, so a mark taken before a `dropBefore` is refused. */
+  readonly drops: number;
+}
+
+/** What `sample(T)` returns: per target, per channel, a value or "baseline". */
+export type Sample = Map<object, Map<string, Value | 'baseline'>>;
+
+export interface UpdateResult {
+  readonly time: number;
+  readonly check: Violation[];
+}
+
+export interface ProgramOptions {
+  /** Every captured channel needs an inline, attribute or property baseline (§5.5). */
+  strict?: boolean;
+  /** Called after every write of targets, for canvas graphics (§5.7). */
+  draw?: (time: number) => void;
+  /** Warnings (§5.3.3): a capture that stopped fitting its track. Default: `console.warn`. */
+  onWarning?: (message: string) => void;
+}
+
+function unstoredHeap(): Heap<Unstored> {
+  return new Heap((a, b) => a.key < b.key);
+}
+
+function newPeriod(at: number): Period {
+  return {
+    at,
+    targets: new WeakMap(),
+    placements: [],
+    byChan: new Map(),
+    firstAt: new Map(),
+    byTarget: new Map(),
+    keptBound: new Set(),
+    awake: new Set(),
+    dormant: new Set(),
+    withMarkers: [],
+    unstored: unstoredHeap(),
+    unstoredStale: 0,
+    quiet: new Map(),
+    drawers: new Set(),
+  };
+}
+
+/** Empties a period's indexes and bindings. */
+function clearPeriod(period: Period): void {
+  period.targets = new WeakMap();
+  period.placements.length = 0;
+  period.byChan.clear();
+  period.firstAt.clear();
+  period.byTarget.clear();
+  period.keptBound.clear();
+  period.awake.clear();
+  period.dormant.clear();
+  period.withMarkers.length = 0;
+  period.unstored = unstoredHeap();
+  period.unstoredStale = 0;
+  period.quiet.clear();
+  period.drawers.clear();
+}
+
+interface StoredEntry {
+  readonly P: Placement;
+  readonly part: BPart;
+  readonly rec: StoredCapture;
+}
+
+/** Adds a placement to its period's indexes. */
+function index(P: Placement): void {
+  const period = P.period;
+  for (const chan of P.chans) {
+    let list = period.byChan.get(chan);
+    if (!list) period.byChan.set(chan, (list = []));
+    list.push(P);
+    const first = period.firstAt.get(chan);
+    if (first === undefined) {
+      let l = period.byTarget.get(chan.target);
+      if (!l) {
+        period.byTarget.set(chan.target, (l = []));
+        period.awake.add(chan.target);
+        if (drawsItself(chan.target)) period.drawers.add(chan.target);
+      }
+      l.push(chan);
+    }
+    if (first === undefined || P.at < first) period.firstAt.set(chan, P.at);
+  }
+  if (P.hasMarkers) period.withMarkers.push(P);
+}
+
+/**
+ * Removes a placement from its period's indexes. With `keepBound`, its
+ * channels stay bound in the period (a dropped released or spent
+ * placement, which may be old: live compaction), and are recorded in
+ * `keptBound`. Without, it must be the latest placement (a failed bind, or
+ * a rewind's, which drops them newest first), so the earliest `at` of the
+ * others is unchanged, and what it added to the indexes is at their ends:
+ * searched from the end, a rewind that drops N placements searches N
+ * entries, not N² (§5.6). It unbinds only the channels it bound first: not
+ * one in `keptBound`, whose binding came from a placement compaction
+ * dropped, with nothing left in `byChan` to show it.
+ */
+export function unindex(
+  P: Placement,
+  keepBound: boolean,
+  unbound?: (target: object, period: Period) => void
+): void {
+  quietRemoved(P);
+  const period = P.period;
+  const i = period.placements.lastIndexOf(P);
+  if (i >= 0) period.placements.splice(i, 1);
+  let freed: Channel[] | undefined;
+  for (const chan of P.chans) {
+    const list = period.byChan.get(chan);
+    if (list) {
+      const j = list.lastIndexOf(P);
+      if (j >= 0) list.splice(j, 1);
+      if (list.length === 0) {
+        period.byChan.delete(chan);
+        period.quiet.delete(chan);
+      }
+    }
+    if (keepBound) period.keptBound.add(chan);
+    else if (
+      !period.byChan.has(chan) &&
+      !period.keptBound.has(chan) &&
+      period.firstAt.delete(chan)
+    ) {
+      (freed ??= []).push(chan);
+    }
+  }
+  // The channels P freed, which P bound first, unbound in reverse binding
+  // order: P is the latest placement, so each is then the last of its
+  // target's list.
+  if (freed) {
+    for (let c = freed.length - 1; c >= 0; c--) {
+      const chan = freed[c]!;
+      const l = period.byTarget.get(chan.target)!;
+      l.splice(l.lastIndexOf(chan), 1);
+      if (l.length === 0) {
+        period.byTarget.delete(chan.target);
+        period.awake.delete(chan.target);
+        period.drawers.delete(chan.target);
+        if (period.dormant.delete(chan.target)) unbound?.(chan.target, period);
+      }
+    }
+  }
+  if (P.hasMarkers) {
+    // Newest first from the end; live compaction's released placements are
+    // old, so from the front as before.
+    const k = keepBound
+      ? period.withMarkers.indexOf(P)
+      : period.withMarkers.lastIndexOf(P);
+    if (k >= 0) period.withMarkers.splice(k, 1);
+  }
+}
+
+/**
+ * Whether the target is an element in the period: the answer of the builds
+ * that bound its channels there (chanOnElement), not its prototype now.
+ * Bind keeps one answer per target in a period (§4.3), so its first
+ * channel gives it.
+ */
+function onElement(period: Period, target: object): boolean {
+  const first = period.byTarget.get(target)?.[0];
+  return first !== undefined && chanOnElement(first);
+}
+
+/** Whether a write reaches the target: a plain object, or an element in the page. */
+function connected(period: Period, target: object): boolean {
+  return !onElement(period, target) || (target as Element).isConnected;
+}
+
+function checkTimeArg(at: unknown, what: string): number {
+  if (typeof at !== 'number' || !Number.isFinite(at)) {
+    throw new TempoError(
+      'time',
+      `${what}: at must be a finite number, got ${String(at)}`
+    );
+  }
+  return at;
+}
+
+/**
+ * A bound of a time range (§5.2): a number, `-Infinity` and `Infinity`
+ * included, never `NaN`. Nothing is coerced, and the value is shown with
+ * `shownText` (errors.ts's `shownValue`, with a long string cut), so no
+ * author code runs.
+ */
+function checkBound(v: unknown, what: string): number {
+  if (typeof v !== 'number' || Number.isNaN(v)) {
+    throw new TempoError(
+      'time',
+      `${what} must be a number or ±Infinity, got ${shownText(v)}`
+    );
+  }
+  return v;
+}
+
+/** No parts: shared by every placement without a morph. */
+const NO_PARTS: readonly BPart[] = [];
+
+/**
+ * Idle periods a morph's estimate may miss before idle work stops asking for
+ * it until the next command; it then pairs at its first sample, as without
+ * idle work (§5.12).
+ */
+const IDLE_TRIES = 3;
+
+/** A warning's text (§5.3.3, §5.3.5, §4.3, §5.12). */
+function warningText(reason: WarnReason, detail: string | undefined): string {
+  switch (reason) {
+    case 'relative':
+      return 'the relative value no longer adds to the captured base, so the track shows the captured value';
+    case 'add':
+      return 'the add value cannot be added to the value below it, so it is left out';
+    case 'ease':
+      return 'the ease returned a value that is not a finite number, so the track is left out where it does';
+    case 'map':
+      return 'the value map threw or returned a value that is not a finite number, so the track is left out where it does';
+    case 'morph':
+      return `the morph's check fails on the captured end${detail ? ` (${detail})` : ''}, so the track is discrete`;
+    case 'pins':
+      return `the morph's pins are dropped and it pairs automatically${detail ? `: ${detail}` : ''}`;
+    case 'overflow':
+      return 'the morph is at an eased progress outside ±1e150, so the track is left out there';
+    case 'discrete':
+      return 'the captured value no longer matches the authored end, so the track is discrete';
+    case 'bound':
+      return "the captured value has a number past ±1e38, the path grammar's bound, so it is not path data to tween and the track is discrete";
+  }
+}
+
+/**
+ * The model shared by both modes: an ordered list of entries, the store of
+ * baselines, the evaluator and the writer. `createProgram()` wraps it for
+ * non-real time, and the live player appends to one.
+ */
+export class Core {
+  readonly entries: Entry[] = [];
+  /**
+   * The periods the entries make, oldest first. Core alone adds and removes
+   * them (`reset`, `truncate`, `truncateTo`, `dropBefore`), so every index
+   * of them stays exact; others read the list.
+   */
+  readonly #periods: Period[] = [];
+  get periods(): readonly Period[] {
+    return this.#periods;
+  }
+  /**
+   * How many times `dropBefore` dropped entries from the front: a mark
+   * records it, so one taken before a drop is refused (§5.7).
+   */
+  #drops = 0;
+  get drops(): number {
+    return this.#drops;
+  }
+  /**
+   * Per dormant target, the periods it is dormant in: exactly the pairs
+   * with the target in `period.dormant`. A place and a wake of one target
+   * look up only that target, and a render's pass visits each dormant
+   * target once, not every held period (§5.5 rule 4). Core alone adds and
+   * removes periods, so every period it drops leaves this index.
+   */
+  #dormantOf = new Map<object, Set<Period>>();
+  /** A target is dormant in a period: index it. */
+  #linkDormant(target: object, period: Period): void {
+    let set = this.#dormantOf.get(target);
+    if (!set) this.#dormantOf.set(target, (set = new Set()));
+    set.add(period);
+  }
+  /** A target is no longer dormant in a period. */
+  #unlinkDormant = (target: object, period: Period): void => {
+    const set = this.#dormantOf.get(target);
+    if (set?.delete(period) && set.size === 0) this.#dormantOf.delete(target);
+  };
+  /** The index, for tests: per dormant target, its periods. @internal */
+  dormantIndex(): ReadonlyMap<object, ReadonlySet<Period>> {
+    return this.#dormantOf;
+  }
+  /** A period goes: its dormant targets leave the index. */
+  #dropPeriod(period: Period): void {
+    for (const t of period.dormant) this.#unlinkDormant(t, period);
+  }
+  readonly writer = new Writer();
+  readonly evaluator: Evaluator;
+  readonly strict: boolean;
+  lastAt = -Infinity;
+  /**
+   * When set, every appended entry and update is recorded here, in order,
+   * even if the player later drops it. Used by tests to replay a live run.
+   */
+  journal: JournalEntry[] | undefined;
+  /** Called with a part whose captured start stopped matching its end. */
+  onWarning: ((message: string) => void) | undefined;
+  /**
+   * Parts warned about, once per bound track (§5.12): a pins drop, a notice
+   * on a track that still morphs, apart from every other warning, so a
+   * drop does not hide a later failure.
+   */
+  #warned = new WeakSet<BPart>();
+  #warnedPins = new WeakSet<BPart>();
+  /** Stored captures, latest moment first, to drop those at or after c. */
+  #stored = new Heap<StoredEntry>((a, b) => a.rec.m > b.rec.m);
+  /** Stored-heap entries whose capture was dropped another way. */
+  #stale = 0;
+  /** Changes with every entry appended or dropped. */
+  #version = 0;
+  /** The last write, to skip writing the same sample again. */
+  #lastWrite: { T: number; version: number; generation: number } | null = null;
+  /**
+   * Targets whose channels an entry appended since the last write may have
+   * changed, or null when anything may have. An entry appended at T changes
+   * `sample(T)` only on the channels it binds or controls, so a write at the
+   * same T right after it samples only those targets.
+   */
+  #touched: Set<object> | null = null;
+
+  /** The targets of a placement's channels: what appending or controlling it can change. */
+  static #targetsOf(P: Placement): Set<object> {
+    const out = new Set<object>();
+    for (const chan of P.chans) out.add(chan.target);
+    return out;
+  }
+
+  /**
+   * The one place the program's version changes: an entry appended or
+   * dropped. `targets` are those whose channels it can change, or null
+   * when it can change any.
+   */
+  #changed(targets: Iterable<object> | null): void {
+    this.#version++;
+    if (!targets) this.#touched = null;
+    else if (this.#touched) for (const t of targets) this.#touched.add(t);
+  }
+
+  constructor(strict: boolean) {
+    this.strict = strict;
+    this.#periods.push(newPeriod(-Infinity));
+    this.evaluator = new Evaluator((T) => this.periodAt(T));
+    this.evaluator.warn = (part, reason, detail) => {
+      if (this.#held?.parts.has(part)) {
+        this.#held.list.push([part, reason, detail]);
+        return;
+      }
+      const warned = reason === 'pins' ? this.#warnedPins : this.#warned;
+      if (warned.has(part)) return;
+      warned.add(part);
+      this.#pending.push(`${part.where}: ${warningText(reason, detail)}`);
+    };
+    this.evaluator.onStore = (P, part, rec) => {
+      this.#stored.push({ P, part, rec });
+    };
+    // A capture is resolved again whenever a later entry can move it, so
+    // whether the values round, or may be refused, is decided with it and
+    // stored with it: a frame depends only on the entries, never on what
+    // was sampled or written before it (§5.3.3). The bind check throws for
+    // the first one.
+    this.evaluator.decide = decideEnds;
+    this.evaluator.onCycle = (part) => {
+      this.#pending.push(
+        `${part.where}: a capture needs its own value; the baseline is used`
+      );
+    };
+  }
+
+  /**
+   * Warnings found since the last delivery, in order. Evaluation only
+   * records them; writes and the bind deliver them, so sampling runs no user
+   * code (R6).
+   */
+  #pending: string[] = [];
+  /**
+   * While the bind checks captures: the new placement's parts, and their
+   * warnings, kept until it is appended. Warnings on earlier placements'
+   * parts, from captures the check computes and stores, are recorded as
+   * any are, since a refusal does not compute them again.
+   */
+  #held: {
+    parts: ReadonlySet<BPart>;
+    list: [BPart, WarnReason, string | undefined][];
+  } | null = null;
+
+  /**
+   * Delivers the recorded warnings to `onWarning`. Every one is delivered,
+   * and a handler's error is reported as a listener's is, so it never
+   * breaks the write or the placement that delivers it.
+   */
+  deliverWarnings(): void {
+    if (this.#pending.length === 0) return;
+    const list = this.#pending;
+    this.#pending = [];
+    for (const message of list) {
+      try {
+        this.onWarning?.(message);
+      } catch (e) {
+        report(e);
+      }
+    }
+  }
+
+  get period(): Period {
+    return this.#periods[this.#periods.length - 1]!;
+  }
+
+  periodAt(T: number): Period | null {
+    for (let i = this.#periods.length - 1; i >= 0; i--) {
+      const p = this.#periods[i]!;
+      if (p.at <= T) return p;
+    }
+    return null;
+  }
+
+  checkAt(at: unknown, what: string): number {
+    const t = checkTimeArg(at, what);
+    if (t < this.lastAt) {
+      throw new TempoError(
+        'time',
+        `${what}: at ${t} is before the last entry's at ${this.lastAt}; entries are appended in time order`
+      );
+    }
+    return t;
+  }
+
+  /** The moment a part's capture is taken at, a finish included (§5.4.3). */
+  #momentOf(P: Placement, part: BPart): number {
+    const m = P.at + momentLocal(part);
+    const c = P.control;
+    return c?.kind === 'finish' && c.at <= m ? c.at : m;
+  }
+
+  /**
+   * Drops stored captures an entry at c can change (§5.4.3): a control, a
+   * reset or a drop. A placement changes none, so `place` does not call it.
+   * `targets` are the targets whose channels the entry can change: a
+   * control's own, or null (a reset, a truncate) for every one. A write at
+   * c right after it samples only those; at another time, everything.
+   */
+  invalidateFrom(c: number, targets: Iterable<object> | null): void {
+    this.#changed(this.#lastWrite?.T === c ? targets : null);
+    const heap = this.#stored;
+    for (let top = heap.peek(); top && top.rec.m >= c; top = heap.peek()) {
+      heap.pop();
+      const { P, part, rec } = top;
+      if (P.captures.get(part) !== rec) {
+        this.#stale = Math.max(0, this.#stale - 1);
+        continue;
+      }
+      P.captures.delete(part);
+      Core.#enqueue(P, part, this.#momentOf(P, part));
+    }
+  }
+
+  /**
+   * Queues a capture not stored, at most once per part and key: its moment,
+   * or a finish's time (§5.7). Otherwise every control, reset or truncate
+   * at or before a stored capture's moment queued its part again, once
+   * more each time.
+   */
+  static #enqueue(P: Placement, part: BPart, key: number): void {
+    const keys = part.queued;
+    if (keys === null) part.queued = [key];
+    else if (keys.includes(key)) return;
+    else keys.push(key);
+    P.period.unstored.push({ P, part, key });
+  }
+
+  /** An entry taken off the queue: its part no longer has that key. */
+  static #dequeued(e: Unstored): void {
+    const keys = e.part.queued;
+    const i = keys ? keys.indexOf(e.key) : -1;
+    if (i >= 0) keys!.splice(i, 1);
+  }
+
+  #storedAfterPrune = 0;
+
+  /**
+   * Forgets the stored-heap entries of captures with a moment before c: the
+   * player calls it with its append floor, below which no entry can come, so
+   * those captures are never dropped again (memory per bound part). The heap
+   * is filtered once it has doubled since the last time.
+   */
+  pruneStored(c: number): void {
+    const heap = this.#stored;
+    if (heap.size < 256 || heap.size < 2 * this.#storedAfterPrune) return;
+    heap.filter((e) => e.rec.m >= c && e.P.captures.get(e.part) === e.rec);
+    this.#stale = 0;
+    this.#storedAfterPrune = heap.size;
+  }
+
+  /**
+   * Stores every capture of the period with a moment up to c (§5.7), except
+   * those of placements about to be dropped.
+   */
+  storeCapturesUpTo(period: Period, c: number, skip: Set<Placement>): void {
+    const heap = period.unstored;
+    for (let top = heap.peek(); top && top.key <= c; top = heap.peek()) {
+      heap.pop();
+      Core.#dequeued(top);
+      const { P, part } = top;
+      if (this.entries[P.index] !== P) {
+        // Counted as stale when P left the program.
+        if (period.unstoredStale > 0) period.unstoredStale--;
+        continue;
+      }
+      if (skip.has(P)) continue;
+      if (P.captures.has(part)) continue;
+      this.evaluator.capture(P, part);
+    }
+  }
+
+  /**
+   * A placement leaves the program: dropped by the player after
+   * `storeCapturesUpTo` took its entries up to then off the queue, or a
+   * bind that failed. The keys its parts still have in the queue are stale
+   * entries, which refer to it and its tree until their moments come; the
+   * period counts them exactly (§5.7).
+   */
+  countStale(P: Placement): void {
+    for (const part of P.captureParts)
+      P.period.unstoredStale += part.queued?.length ?? 0;
+  }
+
+  /**
+   * Filters the period's queue once its stale entries are more than 64 and
+   * at least half of it, so each filter is paid for by the stale entries
+   * that made it due. Entries' `index` must be current.
+   */
+  sweepUnstored(period: Period): void {
+    const stale = period.unstoredStale;
+    if (stale <= 64 || stale * 2 < period.unstored.size) return;
+    period.unstored.filter((e) => {
+      if (this.entries[e.P.index] === e.P) return true;
+      Core.#dequeued(e);
+      return false;
+    });
+    period.unstoredStale = 0;
+  }
+
+  /**
+   * Forgets a placement the player drops: its stored captures become stale
+   * entries, swept once they are half the heap.
+   */
+  forget(P: Placement): void {
+    this.#changed(null);
+    this.#stale += P.captures.size;
+    P.captures.clear();
+    if (this.#stale > 64 && this.#stale * 2 > this.#stored.size) this.sweep();
+  }
+
+  /**
+   * Drops stale stored-heap entries. The player calls it after dropping the
+   * entries before a reset, since one stale entry would keep its placement,
+   * and through it the whole old period, alive.
+   */
+  sweep(): void {
+    this.#stored.filter((e) => e.P.captures.get(e.part) === e.rec);
+    this.#stale = 0;
+  }
+
+  /**
+   * Binds and appends a placement (§5.4.1). `prepare(at)` writes the
+   * program's state at `at` first. Atomic: on a bind error nothing is
+   * appended and no baseline is kept.
+   */
+  place(anim: Animation, at: number, prepare: (at: number) => void): Placement {
+    // `in`, not a read: reading `node` would freeze a timeline (§4).
+    if (!anim || typeof anim !== 'object' || !('node' in anim)) {
+      throw new TempoError('state', 'place: expected an animation');
+    }
+    prepare(at);
+    // Placing uses it: a timeline freezes (§4), bound or not.
+    const node = nodeOf(anim, 'placing it (play() or place())');
+    if (typeof node !== 'object' || node === null) {
+      throw new TempoError('state', 'place: expected an animation');
+    }
+    const period = this.period;
+    const ctx: BindContext = {
+      period,
+      strict: this.strict,
+      newChans: new Map(),
+      newDecls: new Map(),
+      created: { chans: [], decls: [] },
+      nextPart: 0,
+      nextMarker: 0,
+      parts: [],
+      ends: new Map(),
+      segEnds: new Map(),
+      chains: new Map(),
+      passed: new Map(),
+      mapProbed: new Map(),
+    };
+    const root = bindTree(node, ctx);
+    recheckAnswers(ctx);
+    const chans = new Set<Channel>(ctx.parts.map((p) => p.chan));
+    const P: Placement = {
+      kind: 'place',
+      at,
+      root,
+      duration: node.d,
+      period,
+      index: this.entries.length,
+      control: null,
+      chans,
+      created: ctx.created,
+      captures: new Map(),
+      captureParts: ctx.parts.filter((p) => p.needsCapture),
+      morphParts: ctx.parts.some((p) => p.morph)
+        ? ctx.parts.filter((p) => p.morph)
+        : NO_PARTS,
+      hasMarkers: ctx.nextMarker > 0,
+      quiet: null,
+      quietOverflow: false,
+    };
+    // Commit the new channels so captures can read their baselines.
+    for (const [target, m] of ctx.newChans) {
+      const rec = this.#record(period, target);
+      for (const [name, chan] of m) rec.chans.set(name, chan);
+    }
+    for (const [target, m] of ctx.newDecls) {
+      const rec = this.#record(period, target);
+      for (const [key, decl] of m) rec.decls.set(key, decl);
+    }
+    // A capture reads only what ranks below its track, and P ranks above
+    // every earlier placement (§5.4.2, §5.4.3): appending it moves no
+    // stored capture, so none is dropped. Dropping them made the bind check
+    // take every earlier capture of a chain again, `n(n+1)/2` captures for
+    // `n` overlapping delayed captures on one channel.
+    this.#changed(this.#lastWrite?.T === at ? Core.#targetsOf(P) : null);
+    this.entries.push(P);
+    period.placements.push(P);
+    index(P);
+    try {
+      this.#checkCaptures(P, ctx.parts);
+    } catch (e) {
+      this.entries.pop();
+      unindex(P, false, this.#unlinkDormant);
+      this.#forgetCreated(P);
+      // The captures the check stored below P stay right without it; P's
+      // own become stale entries, as a dropped placement's do.
+      this.forget(P);
+      this.countStale(P);
+      this.sweepUnstored(P.period);
+      throw e;
+    }
+    // A target bound again may be back in the page: the next write looks,
+    // in every period that skipped it (§5.5 rule 4).
+    for (const chan of chans) {
+      const set = this.#dormantOf.get(chan.target);
+      if (set) for (const p of [...set]) this.#wake(p, chan.target);
+    }
+    // The page shows the baselines the bind just read (§5.5 rule 1).
+    for (const decl of ctx.created.decls) this.writer.noteBaseline(decl);
+    this.lastAt = at;
+    this.journal?.push({ kind: 'place', anim, at, ref: P });
+    this.#idleAgain();
+    this.deliverWarnings();
+    return P;
+  }
+
+  #record(period: Period, target: object) {
+    let rec = period.targets.get(target);
+    if (!rec)
+      period.targets.set(
+        target,
+        (rec = { chans: new Map(), decls: new Map() })
+      );
+    return rec;
+  }
+
+  #forgetCreated(P: Placement): void {
+    for (const chan of P.created.chans) {
+      const rec = P.period.targets.get(chan.target);
+      if (rec?.chans.get(chan.name) === chan) rec.chans.delete(chan.name);
+    }
+    for (const decl of P.created.decls) {
+      const rec = P.period.targets.get(decl.target);
+      if (rec?.decls.get(decl.key) === decl) rec.decls.delete(decl.key);
+    }
+  }
+
+  /**
+   * A captured start is checked against the capture as the entries so far
+   * resolve it (§5.3.3). Warnings found on the way are kept, and reported
+   * only once the placement is appended: a capture stored here is not
+   * computed again.
+   */
+  #checkCaptures(P: Placement, parts: readonly BPart[]): void {
+    const held = {
+      parts: new Set(parts),
+      list: [] as [BPart, WarnReason, string | undefined][],
+    };
+    this.#held = held;
+    try {
+      // A morph whose authored ends dropped its pins at bind (§5.12).
+      for (const part of parts) {
+        const m = part.morph?.check;
+        if (m?.ok && m.dropped) this.evaluator.warn?.(part, 'pins', m.dropped);
+      }
+      this.#checkEach(P);
+    } finally {
+      this.#held = null;
+    }
+    for (const [part, reason, detail] of held.list)
+      this.evaluator.warn?.(part, reason, detail);
+  }
+
+  #checkEach(P: Placement): void {
+    for (const part of P.captureParts) {
+      const where = part.where;
+      const C = this.evaluator.capture(P, part);
+      const stored = P.captures.get(part);
+      if (stored?.missing) {
+        throw bindError(
+          `${where}: there is no value to capture; give a from value or set the property on the element`
+        );
+      }
+      // A later control can let the capture fall through to the baseline,
+      // so a non-finite baseline is refused as well as a non-finite capture.
+      for (const [what, v] of [
+        ['captured value', C],
+        ['baseline', part.chan.base],
+      ] as const) {
+        if (v && !finiteValue(v)) {
+          throw bindError(
+            `${where}: the ${what} ${v.text ?? formatValue(v)} is not a finite number`
+          );
+        }
+      }
+      if (part.morph) {
+        // A morph's ends are checked as a pairing, with no probes (§5.12):
+        // a capture that is not path data, or fails the check, is a bind
+        // error here and the discrete switch after.
+        const m = stored?.morph;
+        if (m && !m.ok) {
+          throw bindError(
+            `${where}: the captured ${capturedStart(part) ? 'start' : 'end'} does not morph: ${m.why}; give a${capturedStart(part) ? ' from' : ' to'} value`
+          );
+        }
+        continue;
+      }
+      // The capture just stored ran the checks leniently; run them again,
+      // to throw, only where it refused something, so a capture's page
+      // probes run once. !stored is a guard: Evaluator.captured returns a
+      // capture unstored only to the inner call of a cycle, and the call
+      // above is an outer one, which stores; if that changes, check here.
+      if (!stored || stored.refused)
+        checkEnds(part.chan, part.start, part.end, part.spec, where, C);
+      const { start, end } = endsOf(part, C);
+      if (part.chan.kind === 'object') {
+        // A relative value over the capture, resolved (§5.3.1): a relative
+        // start, an end relative to it, or an end over a captured start.
+        const relStart = part.start.k === 'c+';
+        if (relStart && start)
+          checkResolved(part.chan.target, part.chan, start);
+        if (part.end.k === 'c+' || (part.end.k === 's+' && relStart))
+          checkResolved(part.chan.target, part.chan, end);
+      }
+      if (part.switchAt !== undefined) continue;
+      if (start === undefined) continue;
+      if (start.type === 'discrete' && end.type === 'discrete') continue;
+      // A morph's held value past the path grammar's bound is no path data
+      // (§5.3.3), even where its tokens match the other end's. The hint
+      // suggests morph() only where both ends read as paths.
+      const held = [start, end].find(heldPastBound);
+      if (held) {
+        throw bindError(
+          `${where}: the captured value ${shownText(held.text ?? formatValue(held))} has a number past ±1e38, the path grammar's bound, so it is not path data to tween; ${mismatchHint(start, end)}`
+        );
+      }
+      if (!compatible(start, end)) {
+        if (part.chan.kind === 'text') {
+          throw bindError(
+            `${where}: the text is not a number, so it cannot count`
+          );
+        }
+        // The captured value's text: the author may not have written it,
+        // as a morph's held value (§5.3.3).
+        const captured = C ? ` ${shownText(C.text ?? formatValue(C))}` : '';
+        const reason = mismatchReason(start, end);
+        // A `from()` captures its end: the value it does not match is the
+        // authored start, the value the track plays from.
+        if (part.end.k === 'c') {
+          throw bindError(
+            `${where}: the from value ${shownText(start.text ?? formatValue(start))} does not match the captured value${captured} it plays to${reason}`
+          );
+        }
+        throw bindError(
+          `${where}: the captured value${captured} does not match ${shownText(end.text ?? formatValue(end))}${reason}`
+        );
+      }
+    }
+  }
+
+  /**
+   * Each placement's morph tracks by when they play in placement-local
+   * time, with their span, for idle work.
+   */
+  #trackSpans = new WeakMap<Placement, Map<BTrack, TrackSpan>>();
+  /**
+   * Idle periods each morph part's estimate did not fit since the last
+   * command (§5.12).
+   */
+  #idleMisses = new WeakMap<BPart, number>();
+
+  /**
+   * A command (a placement, a control, a reset, an update) clears the
+   * misses, so a busy stretch does not keep a part out of idle work for
+   * good.
+   */
+  #idleAgain(): void {
+    this.#idleMisses = new WeakMap();
+  }
+
+  /**
+   * Idle work's scan (§5.12). Its candidates are the morph parts of the
+   * current period's placements with no control yet that are not paired for
+   * their ends, whose ends are known without evaluating anything (authored,
+   * or a capture already stored that passed the check), whose track has a
+   * length, plays at all and stops playing after `now`, and whose estimate
+   * missed fewer than `IDLE_TRIES` idle periods since the last command.
+   * With `fits`, the candidate whose next playing moment after `now` comes
+   * first whose written segments fit is paired, and each that plays before
+   * it, or every one when none fits, counts a miss, but only when the
+   * period fits `short` segments: a shorter one is not held against a part
+   * (the player derives `short` from a threshold in ms). Returns whether a
+   * candidate is left for another idle period. It computes no capture,
+   * stores nothing but the pairing and never warns.
+   */
+  idleMorph(
+    now: number,
+    fits: ((segments: number) => boolean) | null,
+    short = 0
+  ): boolean {
+    const found: {
+      at: number;
+      part: BPart;
+      from: Value;
+      to: Value;
+      checked: MorphChecked;
+    }[] = [];
+    for (const P of this.period.placements) {
+      if (P.morphParts.length === 0 || P.control !== null) continue;
+      for (const part of P.morphParts) {
+        if ((this.#idleMisses.get(part) ?? 0) >= IDLE_TRIES) continue;
+        const m = part.morph!;
+        let start: Value | undefined;
+        let end: Value | undefined;
+        let check = m.check;
+        if (part.needsCapture) {
+          const rec = P.captures.get(part);
+          if (!rec) continue;
+          check = rec.morph ?? null;
+          ({ start, end } = endsOf(part, rec.value));
+        } else {
+          start = part.start.k === 'v' ? part.start.v : undefined;
+          end = part.end.k === 'v' ? part.end.v : undefined;
+        }
+        if (!check?.ok || start === undefined || end === undefined) continue;
+        const c = m.cache;
+        if (c && m.binding.same(c.from, start) && m.binding.same(c.to, end))
+          continue;
+        if (part.track.s === part.track.e) continue;
+        const { plays, s, e } = this.#spanOf(P, part.track);
+        if (s === Infinity || P.at + e <= now) continue;
+        // The next moment it plays at or after now; before its first start
+        // that is the first start, so the walk is asked only once it began.
+        const local = now - P.at;
+        const next = local > s ? plays.first(local) : s;
+        // Stopped for good (behind a warp's plateau, say; Fable).
+        if (next === Infinity) continue;
+        found.push({
+          at: P.at + next,
+          part,
+          from: start,
+          to: end,
+          checked: check.checked,
+        });
+      }
+    }
+    if (!fits) return found.length > 0;
+    found.sort((a, b) => a.at - b.at);
+    let left = found.length;
+    let counts: boolean | undefined;
+    for (const f of found) {
+      const binding = f.part.morph!.binding;
+      if (fits(binding.written(f.checked))) {
+        morphPairing(f.part, f.from, f.to, f.checked);
+        left--;
+        break;
+      }
+      counts ??= fits(short);
+      if (!counts) continue;
+      const misses = (this.#idleMisses.get(f.part) ?? 0) + 1;
+      this.#idleMisses.set(f.part, misses);
+      if (misses >= IDLE_TRIES) left--;
+    }
+    return left > 0;
+  }
+
+  /**
+   * When a track plays in its placement's time, through the tree above it,
+   * with its span (when it first starts playing and when it last stops),
+   * walked through each node by `Plays` (`liftPlays`), so through every copy
+   * of a `repeat`, its direction and its cut, at any nesting, and through a
+   * `warp`'s ease. A track that never plays (cut off by a repeat's
+   * fractional end or a start cut) starts at Infinity.
+   */
+  #spanOf(P: Placement, track: BTrack): TrackSpan {
+    let spans = this.#trackSpans.get(P);
+    if (!spans) {
+      const out = new Map<BTrack, TrackSpan>();
+      // Only morph tracks are ordered; a placement can hold many others.
+      const morphs = new Set(P.morphParts.map((part) => part.track));
+      type Up = (p: Plays) => Plays;
+      const visit = (n: BNode, up: Up): void => {
+        switch (n.kind) {
+          case 'track': {
+            if (!morphs.has(n)) return;
+            const plays = up(trackPlays(n.s, n.e));
+            const s = plays.first(-Infinity);
+            out.set(n, { plays, s, e: plays.last(Infinity) });
+            return;
+          }
+          case 'seq':
+            n.children.forEach((c, i) => {
+              const o = n.offsets[i]!;
+              visit(c, (p) => up(shiftPlays(p, o)));
+            });
+            return;
+          case 'par':
+            for (const c of n.children) visit(c, up);
+            return;
+          case 'at':
+          case 'speed':
+          case 'reverse':
+          case 'repeat':
+          case 'warp':
+            visit(n.child, (p) => up(liftPlays(n, p)));
+            return;
+          default:
+            return;
+        }
+      };
+      visit(P.root, (p) => p);
+      this.#trackSpans.set(P, (spans = out));
+    }
+    return (
+      spans.get(track) ?? { plays: trackPlays(0, Infinity), s: 0, e: Infinity }
+    );
+  }
+
+  control(P: Placement, kind: Control['kind'], at: number): Control | null {
+    if (!this.entries.includes(P)) {
+      throw new TempoError('state', `${kind}: unknown placement`);
+    }
+    if (P.control) return null;
+    const c: Control = { kind, at, placement: P, index: this.entries.length };
+    this.invalidateFrom(at, Core.#targetsOf(P));
+    this.entries.push(c);
+    P.control = c;
+    quietControlled(P);
+    if (kind === 'finish') {
+      // Captures not taken by the finish now resolve at it.
+      for (const part of P.captureParts) {
+        if (!P.captures.has(part) && P.at + momentLocal(part) >= at)
+          Core.#enqueue(P, part, at);
+      }
+    }
+    this.lastAt = at;
+    this.journal?.push({ kind, ref: P, at });
+    this.#idleAgain();
+    return c;
+  }
+
+  reset(at: number): Reset {
+    const period: Period = newPeriod(at);
+    const r: Reset = { kind: 'reset', at, period, index: this.entries.length };
+    // The earlier periods' dormant targets wake (§5.5 rule 4): only a write
+    // in their period reads them, and it looks again. So a render's pass
+    // visits the targets dormant since the last reset, not every one a
+    // program kept across many resets holds (ONAIR.md, question 30).
+    this.#wakeAll();
+    this.invalidateFrom(at, null);
+    this.entries.push(r);
+    this.#periods.push(period);
+    this.lastAt = at;
+    this.journal?.push({ kind: 'reset', at });
+    this.#idleAgain();
+    return r;
+  }
+
+  /**
+   * Drops every entry after `r` (all, when omitted), and the baselines they
+   * read. Every placement in r's period comes after r, so that period is
+   * emptied and later ones removed; without r the program starts fresh.
+   */
+  truncate(r?: Reset): void {
+    if (!r) {
+      this.entries.length = 0;
+      this.#periods.length = 0;
+      this.#dormantOf.clear();
+      this.#periods.push(newPeriod(-Infinity));
+      this.#stored = new Heap<StoredEntry>((a, b) => a.rec.m > b.rec.m);
+      this.#stale = 0;
+      this.#changed(null);
+      this.lastAt = -Infinity;
+      return;
+    }
+    const idx = this.entries.indexOf(r) + 1;
+    if (idx === 0) throw new TempoError('state', 'truncate: unknown reset');
+    const dropped = this.entries.splice(idx);
+    if (dropped.length === 0) return;
+    for (const e of dropped) {
+      if (e.kind === 'place') this.forget(e);
+      else if (e.kind !== 'reset' && e.placement.control === e) {
+        e.placement.control = null;
+        quietControlled(e.placement);
+      }
+    }
+    const pi = this.#periods.indexOf(r.period);
+    for (const p of this.#periods.splice(pi + 1)) this.#dropPeriod(p);
+    this.#dropPeriod(r.period);
+    clearPeriod(r.period);
+    this.invalidateFrom(dropped[0]!.at, null);
+    this.lastAt = this.entries.length
+      ? this.entries[this.entries.length - 1]!.at
+      : -Infinity;
+  }
+
+  /**
+   * Drops every entry after the first `n`, newest first, and what each
+   * bound: its channels and declarations when it read them first, its
+   * stored and queued captures, a control's effect on its placement, a
+   * reset's period. The program is then the one those `n` entries make
+   * (§5.6, an on-air checkpoint). The writer puts back, at its next write,
+   * every channel it wrote that no longer has a binding.
+   */
+  truncateTo(n: number): void {
+    if (n >= this.entries.length) return;
+    const dropped = this.entries.splice(n);
+    const periods = new Set<Period>();
+    for (let i = dropped.length - 1; i >= 0; i--) {
+      const e = dropped[i]!;
+      if (e.kind === 'place') {
+        unindex(e, false, this.#unlinkDormant);
+        this.#forgetCreated(e);
+        this.forget(e);
+        this.countStale(e);
+        periods.add(e.period);
+      } else if (e.kind === 'reset') {
+        // Newest first, so the later resets' periods are gone and this
+        // one's is the last: found from the end.
+        const pi = this.#periods.lastIndexOf(e.period);
+        if (pi >= 0)
+          for (const p of this.#periods.splice(pi)) this.#dropPeriod(p);
+      } else if (e.placement.control === e) {
+        e.placement.control = null;
+        quietControlled(e.placement);
+      }
+    }
+    // A dropped placement's period that is kept is the current one: every
+    // reset after it was dropped too, with its period.
+    if (periods.has(this.period)) this.sweepUnstored(this.period);
+    this.invalidateFrom(dropped[0]!.at, null);
+    this.lastAt = this.entries.length
+      ? this.entries[this.entries.length - 1]!.at
+      : -Infinity;
+  }
+
+  /**
+   * Drops the entries before reset `r` and the periods before r's, with
+   * every index that names them: none can show again where nothing is
+   * written before `r` (the live player at each reset, §5.7; an adapter's
+   * walk that starts over, §7). Core owns the removal, so no index keeps a
+   * dropped period.
+   */
+  dropBefore(r: Reset): void {
+    const i = this.entries.indexOf(r);
+    if (i < 0) throw new TempoError('state', 'dropBefore: unknown reset');
+    this.#drops++;
+    for (const e of this.entries.splice(0, i))
+      if (e.kind === 'place') this.forget(e);
+    this.sweep();
+    for (const p of this.#periods.splice(0, this.#periods.indexOf(r.period)))
+      this.#dropPeriod(p);
+    this.entries.forEach((e, k) => (e.index = k));
+  }
+
+  /** The targets bound in the current period, in the order first bound. */
+  boundTargets(): object[] {
+    return [...this.period.byTarget.keys()];
+  }
+
+  /**
+   * The draws that end a write (§5.7): each target that draws itself whose
+   * properties the write changed, in the order first changed, then each one
+   * bound in the current period whose `drawFailure` gives an error, in the
+   * order first bound. Every one runs; `result` hears each outcome, an
+   * error included.
+   */
+  drawTargets(
+    result: (source: object, error: unknown, failed: boolean) => void,
+    before?: (target: DrawTarget) => void
+  ): void {
+    const changed = this.writer.takeChanged();
+    const draw = (t: DrawTarget) => {
+      before?.(t);
+      try {
+        t[drawTarget]();
+      } catch (e) {
+        result(t, e, true);
+        return;
+      }
+      result(t, undefined, false);
+    };
+    for (const t of changed) draw(t);
+    const drawers = this.period.drawers;
+    if (drawers.size === 0) return;
+    const drawn = changed.length ? new Set<object>(changed) : null;
+    for (const t of drawers) {
+      if (drawn?.has(t)) continue;
+      let failure: unknown;
+      try {
+        failure = (t as DrawTarget)[drawFailure];
+      } catch (e) {
+        failure = e;
+      }
+      if (failure) draw(t as DrawTarget);
+    }
+  }
+
+  /** Placements that show at T: in T's period, `at <= T`. */
+  sampleChannels(T: number): Map<Channel, Sampled> {
+    return this.evaluator.sample(T);
+  }
+
+  sample(T: number): Sample {
+    const out: Sample = new Map();
+    for (const [chan, v] of this.sampleChannels(T)) {
+      let m = out.get(chan.target);
+      if (!m) out.set(chan.target, (m = new Map()));
+      m.set(chan.name, v === BASELINE ? 'baseline' : v);
+    }
+    return out;
+  }
+
+  /** Targets visited by the last write, for the benchmark. @internal */
+  visited = 0;
+
+  /**
+   * Whether a write reaches the target. One that does not is put back once
+   * and made dormant, so later writes do not visit it (§5.5 rule 4).
+   */
+  #reaches(period: Period, target: object, T: number): boolean {
+    this.visited++;
+    const inPage = this.#inPage;
+    if (inPage ? inPage.has(target) : connected(period, target)) {
+      this.#wake(period, target);
+      return true;
+    }
+    period.awake.delete(target);
+    period.dormant.add(target);
+    this.#linkDormant(target, period);
+    // The baselines of the sampled period (§5.5 rule 4).
+    const decls = new Map<string, Decl>();
+    for (const chan of period.byTarget.get(target) ?? [])
+      if (period.firstAt.get(chan)! <= T) decls.set(chan.decl.key, chan.decl);
+    this.writer.detach(target, decls);
+    this.#wentDormant?.add(target);
+    return false;
+  }
+
+  /**
+   * For the first write of `update(t, render, { inPage })`: the targets that
+   * write counts as in the page, whether they are or not (§5.6, a rewind).
+   */
+  #inPage: ReadonlySet<object> | null = null;
+
+  #wake(period: Period, target: object): boolean {
+    if (!period.dormant.delete(target)) return false;
+    this.#unlinkDormant(target, period);
+    period.awake.add(target);
+    return true;
+  }
+
+  /**
+   * Writes visit the dormant targets again: `restore()`, `invalidate()` or
+   * a window put-back may have put them back in the page (§5.5 rule 4).
+   * Of one target, or of every one, in every period.
+   */
+  wake(target: object | null): void {
+    let woke = false;
+    if (target) {
+      const set = this.#dormantOf.get(target);
+      if (set) for (const p of [...set]) woke = this.#wake(p, target) || woke;
+    } else woke = this.#wakeAll();
+    // The same sample is written again, now to them.
+    if (woke) this.writer.touch();
+  }
+
+  /** Every dormant target awake, in every period; whether there was one. */
+  #wakeAll(): boolean {
+    const woke = this.#dormantOf.size > 0;
+    for (const [t, set] of this.#dormantOf) {
+      for (const p of set) {
+        p.dormant.delete(t);
+        p.awake.add(t);
+      }
+    }
+    this.#dormantOf.clear();
+    return woke;
+  }
+
+  /**
+   * After a render: wakes the dormant targets that are in the page again,
+   * in every period, so a later write in any of them reaches them, and
+   * returns them. One pass over the dormant sets; the targets still
+   * detached are left as they are. The caller touches the writer.
+   */
+  #wakeConnected(): Set<object> {
+    const woke = new Set<object>();
+    for (const [t, periods] of this.#dormantOf) {
+      for (const p of periods) {
+        if (connected(p, t)) {
+          woke.add(t);
+          break;
+        }
+      }
+    }
+    for (const t of woke)
+      for (const p of [...this.#dormantOf.get(t)!]) this.#wake(p, t);
+    return woke;
+  }
+
+  /** Targets made dormant since the last snapshot. */
+  #wentDormant: Set<object> | null = null;
+
+  /** The writer's state at a frame, to put back after a command in its window (§5.7). */
+  snapshot(): CoreSnapshot {
+    this.#wentDormant = new Set();
+    return { writer: this.writer.snapshot(), wentDormant: this.#wentDormant };
+  }
+
+  /**
+   * Puts the targets back as they were at the snapshot. A target the
+   * window's writes found detached is skipped and stays forgotten, and
+   * writes visit it again, as they would have without the window.
+   */
+  putBack(snap: CoreSnapshot): void {
+    for (const t of this.writer.putBack(snap.writer)) this.wake(t);
+    for (const t of snap.wentDormant) this.wake(t);
+    snap.wentDormant.clear();
+    this.#wentDormant = snap.wentDormant;
+  }
+
+  /** The window is over: nothing more is put back. */
+  dropSnapshot(): void {
+    this.#wentDormant = null;
+    this.writer.dropSnapshot();
+  }
+
+  /**
+   * Writes sample(T), diffed (§5.5 rule 4). The caller delivers the
+   * warnings found once its own bookkeeping is done.
+   */
+  writeTargets(T: number): void {
+    // The same sample over an untouched record writes nothing (R1).
+    const w = this.#lastWrite;
+    const writer = this.writer;
+    this.visited = 0;
+    if (
+      w &&
+      w.T === T &&
+      w.version === this.#version &&
+      w.generation === writer.generation
+    )
+      return;
+    const period = this.periodAt(T);
+    const touched = this.#touched;
+    const reaches = (t: object) => !!period && this.#reaches(period, t, T);
+    if (w && w.T === T && w.generation === writer.generation && touched) {
+      // Only entries at T were appended since the last write at T.
+      writer.write(
+        toDesired(this.evaluator.sampleTargets(T, touched, reaches)),
+        touched
+      );
+    } else {
+      // The awake targets of T's period; the dormant ones are skipped.
+      writer.write(
+        toDesired(
+          period
+            ? this.evaluator.sampleTargets(T, period.awake, reaches)
+            : new Map()
+        )
+      );
+    }
+    this.#lastWrite = {
+      T,
+      version: this.#version,
+      generation: writer.generation,
+    };
+    this.#touched = new Set();
+  }
+
+  /**
+   * Declarations owned in T's period: bound there by entries with at <= T.
+   * From the period's bindings, which outlive a dropped released placement.
+   * Of the awake targets, or of the targets given; detached ones included,
+   * since reading skips them and a render may put them back.
+   */
+  owned(T: number, targets?: Iterable<object>): Set<Decl> {
+    const out = new Set<Decl>();
+    const period = this.periodAt(T);
+    if (!period) return out;
+    for (const target of targets ?? period.awake) {
+      for (const chan of period.byTarget.get(target) ?? []) {
+        if (period.firstAt.get(chan)! <= T) out.add(chan.decl);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The host-render transaction (§5.6): write, render, check, write again.
+   * `write` does the writes (and draws); the render's error is rethrown
+   * after the second write.
+   */
+  update(
+    t: number,
+    render: (() => void) | undefined,
+    write: (t: number) => void,
+    inPage?: ReadonlySet<object>
+  ): UpdateResult {
+    this.journal?.push({ kind: 'update', at: t, render });
+    this.#idleAgain();
+    if (inPage) {
+      // The first write reaches exactly these targets (§5.7, a rewind): one
+      // that writes no longer visit is visited again.
+      for (const target of inPage) {
+        const set = this.#dormantOf.get(target);
+        if (set) for (const p of [...set]) this.#wake(p, target);
+      }
+      this.#inPage = inPage;
+      this.writer.touch();
+      try {
+        write(t);
+      } finally {
+        this.#inPage = null;
+      }
+    } else write(t);
+    const writer = this.writer;
+    const owned = this.owned(t);
+    const before = writer.read(owned);
+    let error: unknown;
+    let failed = false;
+    try {
+      render?.();
+    } catch (e) {
+      error = e;
+      failed = true;
+    }
+    const after = writer.read(owned);
+    const check: Violation[] = [];
+    // The second write puts back what the render changed: the targets of
+    // owned declarations whose value moved are rewritten whole.
+    const changed = new Set<object>();
+    const report = (decl: Decl, expected: unknown, actual: unknown) => {
+      changed.add(decl.target);
+      check.push({ target: decl.target, channel: decl.key, expected, actual });
+    };
+    for (const [decl, now] of after) {
+      if (before.has(decl)) {
+        if (before.get(decl) !== now) report(decl, before.get(decl), now);
+        continue;
+      }
+      // Detached since the last write and put back by the render: the page
+      // read before it is what the writer last left there.
+      const shown = writer.expected(decl);
+      if ((now ?? null) !== (shown ?? null)) report(decl, shown, now);
+    }
+    // Dormant targets the render put back in the page: they show what the
+    // writer left when it found them detached, and are rewritten whole.
+    const woke = this.#wakeConnected();
+    for (const [decl, now] of writer.read(this.owned(t, woke))) {
+      // Already compared above when it was awake in this period too.
+      if (after.has(decl)) continue;
+      const shown = writer.expected(decl);
+      if ((now ?? null) !== (shown ?? null)) report(decl, shown, now);
+    }
+    for (const target of woke) changed.add(target);
+    for (const target of changed) writer.invalidate(target);
+    writer.touch();
+    write(t);
+    if (failed) throw error;
+    return { time: t, check };
+  }
+
+  /**
+   * Owned channels whose value is not what the writer last wrote (§5.5
+   * rule 3), and the channels of targets back in the page that writes no
+   * longer visit: put back outside a render (§5.6). A development call: it
+   * looks at every dormant target.
+   */
+  check(T: number): Violation[] {
+    const out = this.writer.check(this.owned(T));
+    const period = this.periodAt(T);
+    if (!period) return out;
+    const back = [...period.dormant].filter((t) => connected(period, t));
+    if (back.length === 0) return out;
+    const desired = toDesired(
+      this.evaluator.sampleTargets(T, back, () => true)
+    );
+    for (const target of back) {
+      const message = `${describeTarget(target, onElement(period, target))} is in the page again, but writes no longer visit it: it was put back outside update(). A host render goes through update() (§5.6); otherwise call invalidate(target).`;
+      for (const [key, { decl, value }] of desired.get(target) ?? []) {
+        out.push({
+          target,
+          channel: key,
+          expected: shownValue(decl, value),
+          actual: readDecl(decl),
+          message,
+        });
+      }
+    }
+    return out;
+  }
+
+  /** The next write rewrites every channel of the target (§5.5 rule 3). */
+  invalidate(target: object): void {
+    this.wake(target);
+    this.writer.invalidate(target);
+  }
+
+  /** The time of the reset that ends a period, or null. */
+  resetAfter(period: Period): number | null {
+    const i = this.#periods.indexOf(period);
+    const next = i >= 0 ? this.#periods[i + 1] : undefined;
+    return next ? next.at : null;
+  }
+
+  /**
+   * Markers in (t0, t1] (§5.8). Live passes the placements that can still
+   * report, where each one's interval starts, and which finishes are due.
+   */
+  markers(
+    t0: number,
+    t1: number,
+    live?: {
+      readonly placements: Iterable<Placement>;
+      readonly lo: (P: Placement) => { lo: number; included: boolean };
+      readonly finishDue: (c: Control) => boolean;
+    }
+  ): MarkerReport[] {
+    const reports: Parameters<typeof sortReports>[0] = [];
+    const each = (P: Placement, resetAt: number | null) => {
+      const range = live ? live.lo(P) : { lo: t0, included: false };
+      reports.push(
+        ...placementMarkers(
+          P,
+          P.index,
+          range.lo,
+          range.included,
+          t1,
+          resetAt,
+          live?.finishDue
+        )
+      );
+    };
+    if (live) {
+      for (const P of live.placements) each(P, this.resetAfter(P.period));
+    } else {
+      for (let pi = 0; pi < this.#periods.length; pi++) {
+        const period = this.#periods[pi]!;
+        const next = this.#periods[pi + 1];
+        for (const P of period.withMarkers) each(P, next ? next.at : null);
+      }
+    }
+    return sortReports(reports);
+  }
+}
+
+/**
+ * A manual program, for non-real time (§5.7): entries are appended with an
+ * explicit `at`, and `write(T)` draws any time in any order.
+ */
+export class Program {
+  readonly #core: Core;
+  readonly #draw: ((time: number) => void) | undefined;
+  /** The draw errors of the command running, or null outside one (§5.7). */
+  #drawErrors: TempoError[] | null = null;
+
+  constructor(options: ProgramOptions = {}) {
+    this.#core = new Core(checkFlag(options.strict, 'createProgram: strict'));
+    this.#draw = options.draw;
+    this.#core.onWarning =
+      options.onWarning ?? ((message) => console.warn(message));
+  }
+
+  /** @internal */
+  get core(): Core {
+    return this.#core;
+  }
+
+  #placement(p: Placed, what: string): Placement {
+    const P = p as Placement;
+    if (!P || P.kind !== 'place' || !this.#core.entries.includes(P)) {
+      throw new TempoError('state', `${what}: not a placement of this program`);
+    }
+    return P;
+  }
+
+  /**
+   * Targets that draw themselves, then the host's `draw(time)`: every one
+   * runs, and each error is kept for the command (§5.7).
+   */
+  #doDraw(time: number): void {
+    const failed = (e: unknown) => {
+      const error = drawError(e);
+      if (this.#drawErrors) this.#drawErrors.push(error);
+      else report(error);
+    };
+    this.#core.drawTargets((_, e, isError) => {
+      if (isError) failed(e);
+    });
+    if (!this.#draw) return;
+    try {
+      this.#draw(time);
+    } catch (e) {
+      failed(e);
+    }
+  }
+
+  /**
+   * Runs a command whose writes may fail to draw (§5.7): the command
+   * finishes, then the first draw error is thrown, with `handle` given the
+   * command's result to attach (`placed`, `reset`), and the others go to
+   * `reportError`. When the command fails for its own reason, that error is
+   * thrown and every draw error goes to `reportError`. A command inside
+   * another runs as part of it.
+   */
+  #command<T>(
+    run: () => T,
+    handle?: (error: TempoError, result: T) => void
+  ): T {
+    if (this.#drawErrors) return run();
+    const errors: TempoError[] = [];
+    this.#drawErrors = errors;
+    let result: T;
+    try {
+      result = run();
+    } catch (e) {
+      this.#drawErrors = null;
+      for (const d of errors) report(d);
+      throw e;
+    }
+    this.#drawErrors = null;
+    if (errors.length === 0) return result;
+    const [first, ...rest] = errors as [TempoError, ...TempoError[]];
+    for (const d of rest) report(d);
+    handle?.(first, result);
+    throw first;
+  }
+
+  /** Places an animation at `at` (§5.4.1). Writes the program's state at `at` first. */
+  place(anim: Animation, options: { at: number }): Placed {
+    const at = this.#core.checkAt(options?.at, 'place');
+    return this.#command(
+      () => this.#core.place(anim, at, (t) => this.#write(t)),
+      (e, placed) => (e.placed = placed)
+    );
+  }
+
+  finish(p: Placed, options: { at: number }): void {
+    const at = this.#core.checkAt(options?.at, 'finish');
+    this.#core.control(this.#placement(p, 'finish'), 'finish', at);
+  }
+
+  cancel(p: Placed, options: { at: number }): void {
+    const at = this.#core.checkAt(options?.at, 'cancel');
+    this.#core.control(this.#placement(p, 'cancel'), 'cancel', at);
+  }
+
+  release(p: Placed, options: { at: number }): void {
+    const at = this.#core.checkAt(options?.at, 'release');
+    this.#core.control(this.#placement(p, 'release'), 'release', at);
+  }
+
+  /** Appends a reset and writes sample(r), so the host renders onto the rest state. */
+  reset(options: { at: number }): ResetHandle {
+    const at = this.#core.checkAt(options?.at, 'reset');
+    return this.#command(
+      () => {
+        const r = this.#core.reset(at);
+        this.#write(at);
+        return r;
+      },
+      (e, r) => (e.reset = r)
+    );
+  }
+
+  /**
+   * The host-render transaction at t (§5.6). With `inPage`, its first write
+   * counts exactly those targets as in the page, whether they are or not, so
+   * it writes to a target out of the page and puts back one in it; the
+   * render, the check and the second write are as without it (§5.7, for a
+   * rewind to an on-air checkpoint).
+   */
+  update(
+    t: number,
+    render?: () => void,
+    options?: { inPage?: ReadonlySet<object> }
+  ): UpdateResult {
+    checkTimeArg(t, 'update');
+    return this.#command(() =>
+      this.#core.update(t, render, (time) => this.#write(time), options?.inPage)
+    );
+  }
+
+  /** Drops every entry after r (all, when omitted). */
+  truncate(r?: ResetHandle): void {
+    this.#core.truncate(r as Reset | undefined);
+  }
+
+  /**
+   * Drops every entry before reset `r`, and the periods before r's, as the
+   * live player does at each reset (§5.7): the program is then the one that
+   * starts at `r`. Nothing may be written before `r` after it. A mark of one
+   * or more entries taken before the drop is refused; the mark of 0 entries
+   * is not.
+   */
+  dropBefore(r: ResetHandle): void {
+    this.#core.dropBefore(r as Reset);
+  }
+
+  /** The entries so far, for `rewind()` (§5.7). */
+  mark(): Mark {
+    const core = this.#core;
+    const entries = core.entries;
+    const mark: MarkRecord = {
+      entries: entries.length,
+      core,
+      last: entries[entries.length - 1],
+      drops: core.drops,
+    };
+    return mark;
+  }
+
+  /**
+   * Drops every entry appended after `mark`, newest first, as if they had
+   * never been appended (§5.7): a placement leaves its period's lists and
+   * quiet index, and the channels and declarations it read first are
+   * forgotten with their baselines; its stored captures go and its queued
+   * ones are counted stale; a control comes off its placement; a reset takes
+   * its period. Then, as `restore()`, every written channel is put back, in
+   * the page or not, and every target is woken. A mark that a truncate, an
+   * earlier rewind or a `dropBefore` passed is refused (a `state` error).
+   * Rewinding to a mark of 0 entries is `restore()` and `truncate()`.
+   */
+  rewind(mark: Mark): void {
+    this.#command(() => this.#rewind(mark));
+  }
+
+  #rewind(mark: Mark): void {
+    const core = this.#core;
+    const m = mark as MarkRecord | undefined;
+    const entries = core.entries;
+    if (!m || m.core !== core) {
+      throw new TempoError('state', 'rewind: not a mark of this program');
+    }
+    if (m.entries === 0) {
+      this.#restore();
+      core.truncate();
+      return;
+    }
+    if (
+      m.drops !== core.drops ||
+      m.entries > entries.length ||
+      entries[m.entries - 1] !== m.last
+    ) {
+      throw new TempoError(
+        'state',
+        'rewind: a truncate, a rewind or a dropBefore passed this mark'
+      );
+    }
+    core.truncateTo(m.entries);
+    // Every written channel put back, in the page or not, and every target
+    // woken, as restore() does (§5.7).
+    this.#restore();
+  }
+
+  /**
+   * The targets bound in the current period, in the order first bound, so
+   * after a rewind the targets of the entries kept come first, in the same
+   * order (§5.7).
+   */
+  targets(): object[] {
+    return this.#core.boundTargets();
+  }
+
+  /** Pure (R1). */
+  sample(T: number): Sample {
+    return this.#core.sample(checkTimeArg(T, 'sample'));
+  }
+
+  /**
+   * Markers in (t0, t1]; either bound may be ±Infinity, and the result is
+   * empty unless t0 < t1; pure (§5.8).
+   */
+  markersBetween(t0: number, t1: number): MarkerReport[] {
+    checkBound(t0, 'markersBetween: t0');
+    checkBound(t1, 'markersBetween: t1');
+    if (!(t0 < t1)) return [];
+    return this.#core.markers(t0, t1);
+  }
+
+  /** Writes sample(T) to the targets, diffed. */
+  write(T: number): void {
+    checkTimeArg(T, 'write');
+    this.#command(() => this.#write(T));
+  }
+
+  #write(T: number): void {
+    this.#core.writeTargets(T);
+    this.#lastWritten = T;
+    try {
+      this.#doDraw(T);
+    } finally {
+      this.#core.deliverWarnings();
+    }
+  }
+
+  #lastWritten = -Infinity;
+
+  /** Puts back every written channel's baseline and forgets what was written. */
+  restore(): void {
+    this.#command(() => this.#restore());
+  }
+
+  #restore(): void {
+    this.#core.writer.restoreAll();
+    this.#core.wake(null);
+    this.#doDraw(this.#lastWritten);
+  }
+
+  /** Owned channels whose value is not what the writer last wrote (§5.5 rule 3). */
+  check(): Violation[] {
+    return this.#core.check(this.#lastWritten);
+  }
+
+  /** The next write rewrites every channel of the target. */
+  invalidate(target: object): void {
+    this.#core.invalidate(target);
+  }
+}
+
+export function createProgram(options: ProgramOptions = {}): Program {
+  return new Program(options);
+}
+
+/**
+ * When a track plays, in one node's time, for idle work's order (§5.12),
+ * over the intervals it plays in: `last(c)` is the latest moment at or
+ * before `c` at which it is playing (the end of the last interval starting
+ * before `c`, cut at `c`), or -Infinity; `first(c)` is the earliest moment
+ * at or after `c` at which it is playing (the start of the first interval
+ * ending after `c`, from `c` on), or Infinity. Its span is
+ * `[first(-Infinity), last(Infinity)]`.
+ */
+interface Plays {
+  last(c: number): number;
+  first(c: number): number;
+}
+
+/** A track's `Plays` in its placement's time, and its span. */
+interface TrackSpan {
+  readonly plays: Plays;
+  readonly s: number;
+  readonly e: number;
+}
+
+function trackPlays(s: number, e: number): Plays {
+  return {
+    last: (c) => (s < c ? Math.min(e, c) : -Infinity),
+    first: (c) => (e > c ? Math.max(s, c) : Infinity),
+  };
+}
+
+const neverPlays: Plays = { last: () => -Infinity, first: () => Infinity };
+
+function shiftPlays(p: Plays, o: number): Plays {
+  return { last: (c) => p.last(c - o) + o, first: (c) => p.first(c - o) + o };
+}
+
+/** A child's `Plays` in its parent's time, through one node. */
+function liftPlays(
+  n: BAt | BSpeed | BReverse | BRepeat | BWarp,
+  p: Plays
+): Plays {
+  switch (n.kind) {
+    case 'at': {
+      // Before a start cut (offset < 0) nothing plays.
+      const o = n.offset;
+      return {
+        last: (c) => {
+          const r = p.last(c - o) + o;
+          return r > 0 ? r : -Infinity;
+        },
+        first: (c) => p.first(Math.max(c, 0) - o) + o,
+      };
+    }
+    case 'speed':
+      return {
+        last: (c) => p.last(c * n.f) / n.f,
+        first: (c) => p.first(c * n.f) / n.f,
+      };
+    case 'reverse':
+      return {
+        last: (c) => n.d - p.first(n.d - c),
+        first: (c) => n.d - p.last(n.d - c),
+      };
+    case 'warp':
+      return warpPlays(n, p);
+    case 'repeat':
+      return repeatPlays(n, p);
+  }
+}
+
+/**
+ * A child's `Plays` through a repeat (§5.4.2). Copy i starts at
+ * `i · (d + gap)` and plays backward under `yoyo` when i is odd; the last
+ * copy is cut at `(k − ⌈k⌉ + 1) · d` of its own playback, so an interval
+ * starting at or after the cut is not played and one across it stops
+ * there. A query looks in the copy its moment falls in, then in the copy
+ * next to it: every copy but the last is whole, and a whole copy plays the
+ * child's intervals (mirrored when backward), so if it has none, none has.
+ *
+ * Looking in the next copy queries the child again, so through nested
+ * repeats the queries would double per level. A child that never plays is
+ * `neverPlays` here, and each repeat keeps its answers (`remembered`): the
+ * second query per copy asks the child again at a moment it has already
+ * answered for. The early `neverPlays` keeps Astra's case (a track that
+ * never plays under twenty two-copy repeats) flat; the kept answers are a
+ * guard with no known case of their own, so the timing test fails only
+ * with both removed.
+ */
+function repeatPlays(n: BRepeat, p: Plays): Plays {
+  const d = n.child.d;
+  if (!(n.k > 0) || !(d > 0) || !Number.isFinite(d)) return p;
+  if (p.first(-Infinity) === Infinity) return neverPlays;
+  const period = d + n.gap;
+  const lastCopy = n.k === Infinity ? Infinity : Math.ceil(n.k) - 1;
+  // A loop has no last copy, so no cut.
+  const cut = lastCopy === Infinity ? d : (n.k - lastCopy) * d;
+  const back = (i: number) => n.yoyo && i % 2 === 1;
+  const end = (i: number) => (i === lastCopy ? cut : d);
+  // In copy i's own playback time.
+  const copyLast = (i: number, u: number): number => {
+    const v = Math.min(u, end(i));
+    return back(i) ? d - p.first(d - v) : p.last(v);
+  };
+  const copyFirst = (i: number, u: number): number => {
+    const L = end(i);
+    if (u >= L) return Infinity;
+    const r = back(i) ? d - p.last(d - u) : p.first(u);
+    return r < L ? r : Infinity;
+  };
+  return remembered({
+    last: (c) => {
+      // The child plays (checked above), so a loop plays to the end.
+      if (c === Infinity && lastCopy === Infinity) return Infinity;
+      const i = Math.min(Math.max(Math.floor(c / period), 0), lastCopy);
+      const r = copyLast(i, c - i * period);
+      if (r > -Infinity) return i * period + r;
+      if (i === 0) return -Infinity;
+      const q = copyLast(i - 1, Infinity);
+      return q > -Infinity ? (i - 1) * period + q : -Infinity;
+    },
+    first: (c) => {
+      if (c === Infinity) return Infinity;
+      const i = Math.max(Math.floor(c / period), 0);
+      if (i > lastCopy) return Infinity;
+      const r = copyFirst(i, c - i * period);
+      if (r < Infinity) return i * period + r;
+      if (i + 1 > lastCopy) return Infinity;
+      const q = copyFirst(i + 1, -Infinity);
+      return q < Infinity ? (i + 1) * period + q : Infinity;
+    },
+  });
+}
+
+/**
+ * A child's `Plays` through a warp (§5.2): the warp maps outer time onto
+ * the child's through a non-decreasing ease, so a moment the child plays at
+ * or after the mapped `c` is reached first at its earliest outer time
+ * (`warpInverse`), as markers in a warp are (§5.8). So a start cut over a
+ * warp leaves out what the ease has passed by the cut. Under a plateau at a
+ * track's start this is when the plateau begins, so it may be ordered
+ * early by up to the plateau's length, and a track inside a jump of the ease (a `linear()` with a
+ * repeated stop, or an author's own warpable function) is taken to play at
+ * the jump: both cost idle work's order or a pairing, never values.
+ */
+function warpPlays(n: BWarp, p: Plays): Plays {
+  if (p.first(-Infinity) === Infinity) return neverPlays;
+  const dc = n.child.d;
+  const fwd = (t: number) => warpForward(t, n.D, n.ease, dc);
+  const inv = (u: number) => warpInverse(u, n.D, n.ease, dc);
+  return {
+    last: (c) => {
+      const u = fwd(c);
+      const r = p.last(u);
+      if (r === -Infinity) return -Infinity;
+      return r >= u ? c : Math.min(inv(r), c);
+    },
+    first: (c) => {
+      const u = fwd(c);
+      const r = p.first(u);
+      if (r === Infinity) return Infinity;
+      return r <= u ? c : Math.max(inv(r), c);
+    },
+  };
+}
+
+/**
+ * Answers a `remembered` keeps for each of `last` and `first`, past which it
+ * starts again: idle work asks at a new moment each period, and the kept
+ * answers are needed only within one walk.
+ */
+const REMEMBERED_MAX = 1024;
+
+/** `p` with each answer kept by its moment, for a span walk's queries. */
+function remembered(p: Plays): Plays {
+  const lasts = new Map<number, number>();
+  const firsts = new Map<number, number>();
+  return {
+    last: (c) => {
+      let r = lasts.get(c);
+      if (r === undefined) {
+        if (lasts.size >= REMEMBERED_MAX) lasts.clear();
+        lasts.set(c, (r = p.last(c)));
+      }
+      return r;
+    },
+    first: (c) => {
+      let r = firsts.get(c);
+      if (r === undefined) {
+        if (firsts.size >= REMEMBERED_MAX) firsts.clear();
+        firsts.set(c, (r = p.first(c)));
+      }
+      return r;
+    },
+  };
+}

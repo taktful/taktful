@@ -1,0 +1,1888 @@
+import { defineGraphic, gdd } from '@taktful/schema';
+import { gsap } from 'gsap';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+  createGsapGraphic,
+  gsapElement,
+  gsapSetup,
+  timelineHandle,
+  timelineParts,
+} from '../src/gsap.ts';
+import { UnsupportedError, type ScheduledAction } from '@taktful/core';
+
+/**
+ * A GSAP graphic whose hooks tween a plain object instead of the DOM, so the
+ * timelines can be checked exactly: `v` is 0 off screen and 1 on, the take
+ * lasts 0.5 s and the takeout 0.4 s.
+ */
+function makeGraphic(
+  options: {
+    stepCount?: number;
+    paused?: boolean;
+    killed?: boolean;
+  } = {}
+) {
+  const descriptor = defineGraphic({
+    id: 'gsap-test',
+    name: 'GSAP test',
+    stepCount: options.stepCount ?? 1,
+    supportsNonRealTime: true,
+    schema: gdd.object({
+      text: gdd.singleLine({ default: 'Hello' }),
+      hold: gdd.durationMs({ default: 1000 }),
+    }),
+    customActions: [{ id: 'flash', name: 'Flash', schema: null }],
+  });
+  /**
+   * `x` rests at 0 but starts the take at 150, as content that slides in
+   * does, so a take's start state left in place shows.
+   */
+  const model = { v: 0, x: 0, flash: 0, text: '' };
+
+  const Element = gsapElement(descriptor, {
+    url: 'https://renderer.example/gsap-test.mjs',
+    setup: () => ({
+      render(data) {
+        model.text = data.text;
+      },
+      // No `as const`: the hooks are typed, so these are tuples.
+      rest: () => [[model, { v: 0, x: 0, flash: 0 }]],
+      take(_step, data) {
+        if (data.text === '') throw new UnsupportedError('No text to show');
+        const timeline = gsap
+          .timeline()
+          .fromTo(model, { v: 0 }, { v: 1, duration: 0.5, ease: 'none' })
+          .fromTo(model, { x: 150 }, { x: 0, duration: 0.5 }, 0);
+        if (options.paused) timeline.pause();
+        if (options.killed) timeline.kill();
+        return timeline;
+      },
+      takeout(data) {
+        if (data.text === 'stay') throw new UnsupportedError('Stays on');
+        return gsap.timeline().to(model, { v: 0, duration: 0.4, ease: 'none' });
+      },
+      hold: (data) => data.hold,
+      // In place, with nothing to animate: the data changes at once.
+      update: () => ({}),
+      actions: {
+        flash: () =>
+          gsap
+            .timeline()
+            .to(model, { flash: 1, duration: 0.2 })
+            .to(model, { flash: 0, duration: 0.2 }),
+      },
+    }),
+  });
+
+  const tag = `gsap-test-${Math.random().toString(36).slice(2)}`;
+  customElements.define(
+    tag,
+    class extends (Element as unknown as CustomElementConstructor) {}
+  );
+  const element = document.createElement(tag) as InstanceType<typeof Element>;
+  document.body.append(element);
+  return { element, model };
+}
+
+const play = (timestamp: number, params = {}): ScheduledAction => ({
+  timestamp,
+  action: { type: 'playAction', params },
+});
+const stop = (timestamp: number, params = {}): ScheduledAction => ({
+  timestamp,
+  action: { type: 'stopAction', params },
+});
+const update = (timestamp: number, data: object): ScheduledAction => ({
+  timestamp,
+  action: { type: 'updateAction', params: { data } },
+});
+const custom = (timestamp: number): ScheduledAction => ({
+  timestamp,
+  action: { type: 'customAction', params: { id: 'flash', payload: null } },
+});
+
+async function nonRealTime(
+  options: Parameters<typeof makeGraphic>[0],
+  schedule: ScheduledAction[]
+) {
+  const { element, model } = makeGraphic(options);
+  await element.load({ renderType: 'non-realtime', renderCharacteristics: {} });
+  await element.setActionsSchedule({ schedule });
+  const at = async (ms: number) => {
+    await element.goToTime({ timestamp: ms });
+    return { ...model };
+  };
+  return { element, model, at };
+}
+
+const close = (value: number, expected: number) =>
+  expect(value).toBeCloseTo(expected, 3);
+
+afterEach(() => document.body.replaceChildren());
+
+describe('gsapElement non-real-time', () => {
+  test('frames depend only on the time, with a second take after a takeout', async () => {
+    // Take at 200, out by itself at 1700 (take 0.5 s + hold 1 s), take again
+    // at 5000.
+    const { at } = await nonRealTime({ stepCount: 0 }, [play(200), play(5000)]);
+    const times = [0, 450, 1000, 1900, 2200, 4000, 5250, 6000, 7000];
+    const forward = [];
+    for (const t of times) forward.push(await at(t));
+    close(forward[2]!.v, 1);
+    // Before the first play, the rest state, not the take's first frame.
+    close(forward[0]!.x, 0);
+    close(forward[5]!.v, 0);
+    close(forward[5]!.x, 0);
+    close(forward[6]!.v, 0.5);
+    // Backwards and shuffled give the same frames.
+    for (const [i, t] of [...times.entries()].reverse()) {
+      expect(await at(t), `${t} ms backwards`).toEqual(forward[i]);
+    }
+    for (const i of [7, 1, 5, 3, 8, 0, 6, 2, 4]) {
+      expect(await at(times[i]!), `${times[i]} ms shuffled`).toEqual(
+        forward[i]
+      );
+    }
+  });
+
+  test('skipAnimation jumps to the end at once', async () => {
+    const { at } = await nonRealTime({}, [play(1000, { skipAnimation: true })]);
+    close((await at(999)).v, 0);
+    close((await at(1001)).v, 1);
+  });
+
+  test('an action during another one waits for it to end', async () => {
+    // The takeout runs 2000-2400; the play at 2100 starts at 2400.
+    const { at } = await nonRealTime({}, [play(0), stop(2000), play(2100)]);
+    close((await at(2200)).v, 0.5);
+    close((await at(2400)).v, 0);
+    close((await at(2650)).v, 0.5);
+    close((await at(3000)).v, 1);
+  });
+
+  test('a custom action or an update does not cancel the take-out of a stepCount 0 graphic', async () => {
+    // Out by itself at 1500 (take 0.5 + hold 1), done at 1900.
+    const { at } = await nonRealTime({ stepCount: 0 }, [
+      play(0),
+      custom(1000),
+      update(1200, { text: 'New' }),
+    ]);
+    close((await at(1450)).v, 1);
+    close((await at(1700)).v, 0.5);
+    close((await at(2000)).v, 0);
+    expect((await at(2000)).text).toBe('New');
+  });
+
+  test('a stop cancels the take-out, a play moves it', async () => {
+    const stopped = await nonRealTime({ stepCount: 0 }, [play(0), stop(800)]);
+    close((await stopped.at(1100)).v, 0.25);
+    close((await stopped.at(1500)).v, 0);
+    const replayed = await nonRealTime({ stepCount: 0 }, [play(0), play(1000)]);
+    // Played again at 1000: out 1000-1400, in 1400-1900, out at 2900.
+    close((await replayed.at(1650)).v, 0.5);
+    close((await replayed.at(2800)).v, 1);
+    close((await replayed.at(3400)).v, 0);
+  });
+
+  test('a new schedule redraws the frame at the time last sought', async () => {
+    const { element, model, at } = await nonRealTime({}, [play(200)]);
+    close((await at(1000)).v, 1);
+    await element.setActionsSchedule({ schedule: [] });
+    close(model.v, 0);
+  });
+
+  test('updates in the schedule show their data from their time on', async () => {
+    const { at } = await nonRealTime({}, [
+      play(0),
+      update(1000, { text: 'B' }),
+    ]);
+    expect((await at(900)).text).toBe('Hello');
+    expect((await at(1100)).text).toBe('B');
+    expect((await at(900)).text).toBe('Hello');
+  });
+
+  test('a takeout that refuses stays out of the schedule, on air', async () => {
+    const { at } = await nonRealTime({}, [
+      play(0),
+      update(1000, { text: 'stay' }),
+      stop(1100),
+      update(2000, { text: 'go' }),
+      stop(2100),
+    ]);
+    close((await at(1300)).v, 1);
+    close((await at(2300)).v, 0.5);
+    close((await at(3000)).v, 0);
+  });
+
+  test('a take that refuses stays out of the schedule', async () => {
+    // Refused at 0 (no text); the update at 1000 gives it text; the play at
+    // 2000 takes, and its takeout is not pushed back by the refused one.
+    const { at } = await nonRealTime({}, [
+      update(-1, { text: '' }),
+      play(0),
+      update(1000, { text: 'B' }),
+      play(2000),
+    ]);
+    close((await at(400)).v, 0);
+    close((await at(2250)).v, 0.5);
+    close((await at(3000)).v, 1);
+  });
+});
+
+describe('gsapElement real-time', () => {
+  const load = { renderType: 'realtime', renderCharacteristics: {} } as const;
+
+  test('a paused timeline from a builder is played', async () => {
+    const { element, model } = makeGraphic({ paused: true });
+    await element.load(load);
+    const result = await Promise.race([
+      element.playAction({}),
+      new Promise((resolve) => setTimeout(() => resolve('hung'), 2000)),
+    ]);
+    expect(result).toEqual({ statusCode: 200, currentStep: 0 });
+    close(model.v, 1);
+  });
+
+  test('a killed timeline from a builder counts as finished', async () => {
+    const { element } = makeGraphic({ killed: true });
+    await element.load(load);
+    const result = await Promise.race([
+      element.playAction({}),
+      new Promise((resolve) => setTimeout(() => resolve('hung'), 2000)),
+    ]);
+    expect(result).toEqual({ statusCode: 200, currentStep: 0 });
+  });
+});
+
+describe('gsapElement with from() takes', () => {
+  /**
+   * Takes written with from(), which animate to what is on screen: the rest
+   * state leaves `v` at its natural value and hides a container (`h`).
+   */
+  async function fromTakes(schedule: ScheduledAction[]) {
+    const descriptor = defineGraphic({
+      id: 'from-takes',
+      name: 'From takes',
+      schema: gdd.object({}),
+      supportsNonRealTime: true,
+    });
+    const model = { v: 1, h: 1 };
+    const Element = gsapElement(descriptor, {
+      url: 'https://x/f.mjs',
+      setup: () => ({
+        rest: () => [[model, { v: 1, h: 0 }]],
+        take: () =>
+          gsap
+            .timeline()
+            .set(model, { h: 1 })
+            .from(model, { v: 0, duration: 0.5, ease: 'none' }),
+        takeout: () =>
+          gsap.timeline().to(model, { v: 0, duration: 0.4, ease: 'none' }),
+      }),
+    });
+    const tag = `from-takes-${Math.random().toString(36).slice(2)}`;
+    customElements.define(
+      tag,
+      class extends (Element as unknown as CustomElementConstructor) {}
+    );
+    const element = document.createElement(tag) as InstanceType<typeof Element>;
+    document.body.append(element);
+    await element.load({
+      renderType: 'non-realtime',
+      renderCharacteristics: {},
+    });
+    await element.setActionsSchedule({ schedule });
+    return async (ms: number) => {
+      await element.goToTime({ timestamp: ms });
+      return { ...model };
+    };
+  }
+
+  test('every take in a schedule animates, not only the first', async () => {
+    const at = await fromTakes([play(0), stop(1000), play(2000)]);
+    close((await at(250)).v, 0.5);
+    expect((await at(1800)).h).toBe(0);
+    close((await at(2250)).v, 0.5);
+    close((await at(3000)).v, 1);
+    // And backwards.
+    close((await at(250)).v, 0.5);
+  });
+});
+
+describe('gsapSetup', () => {
+  test('types a setup on its own, for an element and a class of your own', async () => {
+    const descriptor = defineGraphic({
+      id: 'shared',
+      name: 'Shared',
+      supportsNonRealTime: true,
+      schema: gdd.object({ text: gdd.singleLine({ default: 'Hello' }) }),
+    });
+    const model = { v: 0, text: '' };
+    // Typed for the descriptor without making an element: data.text is a
+    // string here, and rest() takes tuples.
+    const setup = gsapSetup(descriptor, () => ({
+      render(data) {
+        model.text = data.text.toUpperCase();
+      },
+      rest: () => [[model, { v: 0 }]],
+      take: () => gsap.timeline().to(model, { v: 1, duration: 0.1 }),
+    }));
+
+    const Element = gsapElement(descriptor, { url: 'https://x/s.mjs', setup });
+    const tag = `gsap-setup-${Math.random().toString(36).slice(2)}`;
+    customElements.define(
+      tag,
+      class extends (Element as unknown as CustomElementConstructor) {}
+    );
+    const element = document.createElement(tag) as InstanceType<typeof Element>;
+    document.body.append(element);
+    const load = { renderType: 'realtime', renderCharacteristics: {} } as const;
+    expect((await element.load(load))?.statusCode).toBe(200);
+    expect(await element.playAction({ skipAnimation: true })).toMatchObject({
+      statusCode: 200,
+    });
+    expect(model).toMatchObject({ v: 1, text: 'HELLO' });
+
+    const controller = createGsapGraphic(
+      document.createElement('div'),
+      descriptor,
+      { url: 'https://x/s.mjs', setup }
+    );
+    expect((await controller.load(load)).statusCode).toBe(200);
+    await controller.updateAction({ data: { text: 'again' } });
+    expect(model.text).toBe('AGAIN');
+  });
+});
+
+describe('timelineHandle', () => {
+  const frames = (n: number) =>
+    new Promise((resolve) => setTimeout(resolve, n * 20));
+  const children = () =>
+    gsap.globalTimeline.getChildren(false, true, true).length;
+
+  /**
+   * GSAP's clock, as GSAP reads it: Date.now() in s since its start, which
+   * lag smoothing, turned off, leaves alone. A manual tick() first, so the
+   * last frame is now and what is made next starts at the root's time now.
+   * `seen` is what `read()` gives at every frame from here on, after GSAP
+   * renders, with the frame's time: a test that checks those, and where a
+   * timeline sits on the root, holds whenever the frames come, where one
+   * that waits for wall time and looks fails when a loaded machine runs a
+   * frame late.
+   */
+  function watch<T>(read: () => T) {
+    gsap.ticker.tick();
+    const tick = gsap.ticker.time;
+    const offset = Date.now() - tick * 1000;
+    const root = gsap.globalTimeline.time();
+    const seen: Array<[time: number, value: T]> = [];
+    const listener = (time: number) => void seen.push([time, read()]);
+    gsap.ticker.add(listener);
+    return {
+      seen,
+      /** GSAP's time now, between frames as well. */
+      now: () => (Date.now() - offset) / 1000,
+      /** The root timeline's time at GSAP's time `time`. */
+      rootAt: (time: number) =>
+        root + (time - tick) * gsap.globalTimeline.timeScale(),
+      stop: () => gsap.ticker.remove(listener),
+    };
+  }
+  /** From 0 at `from` to 1 at `from + length`, in s on GSAP's clock. */
+  const ramp = (from: number, length: number) => (time: number) =>
+    Math.min(1, Math.max(0, (time - from) / length));
+  /**
+   * How far off GSAP's clock a start or a frame may be, in s. The test and
+   * timelineHandle read Date.now() a few statements apart (when it was
+   * made, the clock's offset, and the time timelineHandle moves the start
+   * from, read again after the frame's), in whole ms, so up to 3 ms off;
+   * but a loaded machine can stop the process between two reads until its
+   * next turn, seen 6 to 10 ms with three processes to a core. 30 ms is
+   * room for three such waits; a fault is off by a stall, a delay, or a
+   * speed, 125 ms or more.
+   */
+  const slack = 0.03;
+  /** A start where it should be on the root, within `slack`. */
+  const expectNear = (actual: number, expected: number) =>
+    expect(
+      Math.abs(actual - expected),
+      `${actual} for ${expected}`
+    ).toBeLessThanOrEqual(slack);
+  /** Every frame showed `curve` at its time, within `slack`; GSAP rounds. */
+  const expectCurve = (
+    seen: Array<[number, number]>,
+    curve: (time: number) => number
+  ) => {
+    const rounding = 1e-6;
+    for (const [time, v] of seen) {
+      expect(v, `v at ${time}`).toBeGreaterThanOrEqual(
+        curve(time - slack) - rounding
+      );
+      expect(v, `v at ${time}`).toBeLessThanOrEqual(
+        curve(time + slack) + rounding
+      );
+    }
+  };
+
+  test('a timeline finished at once leaves nothing in GSAP', async () => {
+    await frames(2);
+    const before = children();
+    for (let i = 0; i < 50; i++) {
+      const timeline = gsap.timeline().to({ v: 0 }, { v: 1, duration: 1 });
+      timelineHandle(timeline).finish();
+    }
+    await frames(3);
+    expect(children()).toBe(before);
+  });
+
+  test('a timeline the graphic pauses stays paused', async () => {
+    const timeline = gsap.timeline().to({ v: 0 }, { v: 1, duration: 1 });
+    timelineHandle(timeline);
+    timeline.pause();
+    await frames(3);
+    expect(timeline.paused()).toBe(true);
+    timeline.kill();
+  });
+
+  test("a timeline's own delay is kept", async () => {
+    const model = { v: 0 };
+    const clock = watch(() => model.v);
+    const made = clock.now();
+    const timeline = gsap
+      .timeline({ delay: 0.3 })
+      .to(model, { v: 1, duration: 0.2, ease: 'none' });
+    try {
+      await timelineHandle(timeline).finished;
+    } finally {
+      clock.stop();
+    }
+    // Starts 0.3 s after it was made; 0 until then, 1 from 0.5 s.
+    expectNear(timeline.startTime(), clock.rootAt(made) + 0.3);
+    expectCurve(clock.seen, ramp(made + 0.3, 0.2));
+    expect(model.v).toBe(1);
+  });
+
+  test('a start the graphic moves after the handover stays moved', async () => {
+    const model = { v: 0 };
+    const clock = watch(() => model.v);
+    const made = clock.now();
+    const timeline = gsap
+      .timeline()
+      .to(model, { v: 1, duration: 0.1, ease: 'none' });
+    const handle = timelineHandle(timeline);
+    timeline.startTime(timeline.startTime() + 0.4);
+    // As GSAP keeps it, rounded.
+    const start = timeline.startTime();
+    try {
+      await handle.finished;
+    } finally {
+      clock.stop();
+    }
+    // Not moved again on the frame after: 0 until 0.4 s.
+    expect(timeline.startTime()).toBe(start);
+    expectCurve(clock.seen, ramp(made + 0.4, 0.1));
+  });
+
+  test("GSAP's own speed is kept", async () => {
+    const model = { v: 0 };
+    gsap.globalTimeline.timeScale(0.5);
+    // Settled first: GSAP realigns its root on the frame the speed changes.
+    await frames(3);
+    const clock = watch(() => model.v);
+    try {
+      const made = clock.now();
+      const timeline = gsap
+        .timeline()
+        .to(model, { v: 1, duration: 0.2, ease: 'none' });
+      await timelineHandle(timeline).finished;
+      // 0.2 s at half speed: 0.4 s on GSAP's clock.
+      expectCurve(clock.seen, ramp(made, 0.4));
+      // And seen on the way, which a frame every few ms in 0.4 s is.
+      expect(
+        clock.seen.some(([time]) => time > made + 0.01 && time < made + 0.39)
+      ).toBe(true);
+    } finally {
+      clock.stop();
+      gsap.globalTimeline.timeScale(1);
+    }
+  });
+
+  test('a handover from a ticker listener does not run it twice', async () => {
+    let calls = 0;
+    let first = true;
+    const listener = () => {
+      calls++;
+      if (!first) return;
+      first = false;
+      timelineHandle(gsap.timeline().to({ v: 0 }, { v: 1, duration: 0.1 }));
+    };
+    // Read first: adding to a sleeping ticker wakes it and ticks once.
+    const frame0 = gsap.ticker.frame;
+    gsap.ticker.add(listener);
+    await frames(5);
+    gsap.ticker.remove(listener);
+    expect(calls).toBe(gsap.ticker.frame - frame0);
+  });
+
+  describe('after a stall', () => {
+    // GSAP's ticker kept awake (a sleeping one wakes with a fresh clock),
+    // then the main thread blocked, as a busy renderer's can be, before the
+    // handover. Plain GSAP would cut the 250 ms from the timeline. The
+    // stall is real time, as it is the point; what follows is read from
+    // GSAP's clock (see watch()), as a frame a loaded machine runs late
+    // would push an end timed in wall time out of any window.
+    const stalled = async (
+      vars: gsap.TimelineVars,
+      duration: number,
+      stall: { before: number; after: number }
+    ) => {
+      const awake = gsap.to({ v: 0 }, { v: 1, duration: 100 });
+      await frames(5);
+      const model = { v: 0 };
+      const clock = watch(() => model.v);
+      const busy = (ms: number) => {
+        const until = Date.now() + ms;
+        while (Date.now() < until) {
+          // Busy.
+        }
+      };
+      busy(stall.before);
+      const made = clock.now();
+      const timeline = gsap
+        .timeline(vars)
+        .to(model, { v: 1, duration, ease: 'none' });
+      try {
+        const handle = timelineHandle(timeline);
+        busy(stall.after);
+        await handle.finished;
+      } finally {
+        awake.kill();
+        clock.stop();
+      }
+      return { made, timeline, clock };
+    };
+
+    test('the stall is not cut from the timeline', async () => {
+      const { made, timeline, clock } = await stalled({}, 0.3, {
+        before: 250,
+        after: 0,
+      });
+      // Starts when it was made, not at the frame 250 ms before.
+      expectNear(timeline.startTime(), clock.rootAt(made));
+      expectCurve(clock.seen, ramp(made, 0.3));
+    });
+
+    test('nor from its delay', async () => {
+      const { made, timeline, clock } = await stalled({ delay: 0.3 }, 0.2, {
+        before: 250,
+        after: 0,
+      });
+      expectNear(timeline.startTime(), clock.rootAt(made) + 0.3);
+      expectCurve(clock.seen, ramp(made + 0.3, 0.2));
+    });
+
+    test('a stall after the handover is not added', async () => {
+      // The correction counts from when the timeline was made, so time
+      // spent after it, before the next frame, is not added on top.
+      const { made, timeline, clock } = await stalled({}, 0.3, {
+        before: 0,
+        after: 300,
+      });
+      // With the stall added, it would start 0.3 s later.
+      expectNear(timeline.startTime(), clock.rootAt(made));
+      expectCurve(clock.seen, ramp(made, 0.3));
+    });
+
+    test('never moves a start earlier, with lag smoothing turned back on', async () => {
+      // With lag smoothing, GSAP's clock moves 33 ms after a long stall, so
+      // the difference goes below 0; clamped, the start stays.
+      const awake = gsap.to({ v: 0 }, { v: 1, duration: 100 });
+      gsap.ticker.lagSmoothing(500, 33);
+      try {
+        await frames(5);
+        const model = { v: 0 };
+        timelineHandle(
+          gsap.timeline().to(model, { v: 1, duration: 1, ease: 'none' })
+        );
+        await Promise.resolve();
+        const until = Date.now() + 700;
+        while (Date.now() < until) {
+          // Busy, past lag smoothing's threshold.
+        }
+        await frames(2);
+        expect(model.v).toBeLessThan(0.3);
+      } finally {
+        gsap.ticker.lagSmoothing(0);
+        awake.kill();
+      }
+    });
+
+    test('at the speed GSAP runs at', async () => {
+      gsap.globalTimeline.timeScale(0.5);
+      try {
+        await frames(3);
+        const { made, timeline, clock } = await stalled({}, 0.2, {
+          before: 250,
+          after: 0,
+        });
+        // The stall moved the start at the root's speed too: 0.2 s at half
+        // speed, from when it was made.
+        expectNear(timeline.startTime(), clock.rootAt(made));
+        expectCurve(clock.seen, ramp(made, 0.4));
+      } finally {
+        gsap.globalTimeline.timeScale(1);
+      }
+    });
+
+    test('none while GSAP is paused, whose clock stands still', async () => {
+      // gsap.globalTimeline.pause() leaves its timeScale() at 1: a stall
+      // added at that speed would start the timeline that much late once
+      // GSAP resumes. Its clock did not move, so it starts where it stood.
+      const awake = gsap.to({ v: 0 }, { v: 1, duration: 100 });
+      await frames(5);
+      const model = { v: 0 };
+      gsap.globalTimeline.pause();
+      try {
+        const until = Date.now() + 250;
+        while (Date.now() < until) {
+          // Busy.
+        }
+        const root = gsap.globalTimeline.time();
+        const timeline = gsap
+          .timeline()
+          .to(model, { v: 1, duration: 0.3, ease: 'none' });
+        timelineHandle(timeline);
+        await frames(3);
+        expectNear(timeline.startTime(), root);
+      } finally {
+        gsap.globalTimeline.resume();
+        awake.kill();
+      }
+    });
+  });
+
+  test('a cancelled timeline stays cancelled', async () => {
+    const model = { v: 0 };
+    const timeline = gsap.timeline().to(model, { v: 1, duration: 0.2 });
+    timelineHandle(timeline).cancel!();
+    await frames(5);
+    expect(timeline.parent).toBeFalsy();
+    expect(model.v).toBe(0);
+  });
+});
+
+describe('a reversed timeline', () => {
+  /** A take that plays `v` from 1 back to 0, as `reverse()` from its end. */
+  async function reversed(renderType: 'realtime' | 'non-realtime') {
+    const descriptor = defineGraphic({
+      id: 'gsap-reversed',
+      name: 'Reversed',
+      schema: gdd.object({}),
+      supportsNonRealTime: true,
+    });
+    const model = { v: 0.5 };
+    const Element = gsapElement(descriptor, {
+      url: 'https://x/r.mjs',
+      setup: () => ({
+        rest: () => [[model, { v: 0.5 }]],
+        take: () =>
+          gsap
+            .timeline({ paused: true })
+            .fromTo(model, { v: 0 }, { v: 1, duration: 0.4, ease: 'none' })
+            .reverse(0),
+      }),
+    });
+    const tag = `gsap-reversed-${Math.random().toString(36).slice(2)}`;
+    customElements.define(
+      tag,
+      class extends (Element as unknown as CustomElementConstructor) {}
+    );
+    const element = document.createElement(tag) as InstanceType<typeof Element>;
+    document.body.append(element);
+    await element.load({ renderType, renderCharacteristics: {} });
+    return { element, model };
+  }
+
+  test('skipAnimation ends it at its start, where it ends live', async () => {
+    const { element, model } = await reversed('realtime');
+    await element.playAction({ skipAnimation: true });
+    close(model.v, 0);
+  });
+
+  test('non-real time plays it back, for its length', async () => {
+    const { element, model } = await reversed('non-realtime');
+    await element.setActionsSchedule({ schedule: [play(0)] });
+    await element.goToTime({ timestamp: 100 });
+    close(model.v, 0.75);
+    await element.goToTime({ timestamp: 300 });
+    close(model.v, 0.25);
+    await element.goToTime({ timestamp: 1000 });
+    close(model.v, 0);
+  });
+});
+
+describe('the replay of a kept timeline of no length', () => {
+  test('returned paused again after a revert, it is not read as killed, and draws as before', () => {
+    const model = { v: 0 };
+    const kept = gsap.timeline({ paused: true }).set(model, { v: 1 });
+    expect(timelineParts.build(kept)).toBe(kept);
+    timelineParts.toEnd(kept);
+    expect(model.v).toBe(1);
+    // The planning pass ends: revert() kills it, and it leaves the root.
+    timelineParts.revert(kept);
+    expect(model.v).toBe(0);
+    expect(kept.parent).toBeNull();
+    // The next pass's hook returns it as it is: it stays paused, of no
+    // length, so off the root.
+    expect(timelineParts.build(kept)).toBe(kept);
+    timelineParts.toEnd(kept);
+    expect(model.v).toBe(1);
+    expect(kept.parent).toBeNull();
+    // A later part moves what it set; a later hook returns it again. It has
+    // ended, and the graphic did not kill it: the part itself, at once,
+    // drawing nothing more, as an empty timeline would.
+    model.v = 0.5;
+    expect(timelineParts.build(kept)).toBe(kept);
+    expect(timelineParts.length(kept)).toBe(0);
+    timelineParts.place(kept, 0);
+    timelineParts.toEnd(kept);
+    expect(model.v).toBe(0.5);
+  });
+});
+
+describe('gsapElement, the rest state at load', () => {
+  test.each(['realtime', 'non-realtime'] as const)(
+    'build() and prepare() see the elements at rest (%s)',
+    async (renderType) => {
+      const descriptor = defineGraphic({
+        id: 'gsap-rest',
+        name: 'GSAP rest',
+        supportsNonRealTime: true,
+        schema: gdd.object({}),
+      });
+      const seen: string[] = [];
+      const Element = gsapElement(descriptor, {
+        url: 'https://renderer.example/gsap-rest.mjs',
+        setup(graphic) {
+          // Shown, as the stylesheet would show it, until rest() applies.
+          const box = document.createElement('div');
+          box.style.opacity = '1';
+          graphic.stage.append(box);
+          return {
+            rest: () => [[box, { opacity: 0 }]],
+            build: () => void seen.push(`build ${box.style.opacity}`),
+            prepare: () => void seen.push(`prepare ${box.style.opacity}`),
+            take: () => gsap.timeline().to(box, { opacity: 1, duration: 0.5 }),
+          };
+        },
+      });
+      const tag = `gsap-rest-${Math.random().toString(36).slice(2)}`;
+      customElements.define(
+        tag,
+        class extends (Element as unknown as CustomElementConstructor) {}
+      );
+      const element = document.createElement(tag) as InstanceType<
+        typeof Element
+      >;
+      document.body.append(element);
+      try {
+        await element.load({ renderType, renderCharacteristics: {} });
+        expect(seen).toEqual(['build 0', 'prepare 0']);
+      } finally {
+        await element.dispose({});
+      }
+    }
+  );
+});
+
+describe('gsapElement, the rest state after an update off air', () => {
+  test.each(['realtime', 'non-realtime'] as const)(
+    'an element render() makes anew gets its rest styles (%s)',
+    async (renderType) => {
+      const descriptor = defineGraphic({
+        id: 'gsap-rest-update',
+        name: 'GSAP rest after an update',
+        supportsNonRealTime: true,
+        schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+      });
+      let stage!: HTMLElement;
+      const Element = gsapElement(descriptor, {
+        url: 'https://renderer.example/gsap-rest-update.mjs',
+        setup(graphic) {
+          stage = graphic.stage;
+          const dots = () => graphic.stage.querySelectorAll('.dot');
+          return {
+            rest: () => [[dots(), { opacity: 0 }]],
+            // A new element for every render.
+            render(data) {
+              graphic.stage.innerHTML = `<span class="dot">${data.text}</span>`;
+            },
+            take: () =>
+              gsap.timeline().to(dots(), { opacity: 1, duration: 0.5 }),
+          };
+        },
+      });
+      const tag = `gsap-rest-update-${Math.random().toString(36).slice(2)}`;
+      customElements.define(
+        tag,
+        class extends (Element as unknown as CustomElementConstructor) {}
+      );
+      const element = document.createElement(tag) as InstanceType<
+        typeof Element
+      >;
+      document.body.append(element);
+      const dot = () => stage.querySelector<HTMLElement>('.dot')!;
+      try {
+        await element.load({ renderType, renderCharacteristics: {} });
+        if (renderType === 'realtime') {
+          await element.updateAction({ data: { text: 'B' } });
+        } else {
+          await element.setActionsSchedule({
+            schedule: [update(1000, { text: 'B' })],
+          });
+          await element.goToTime({ timestamp: 1500 });
+        }
+        expect(dot().textContent).toBe('B');
+        expect(dot().style.opacity).toBe('0');
+      } finally {
+        await element.dispose({});
+      }
+    }
+  );
+});
+
+describe('gsapElement, rest() naming what render() makes', () => {
+  // rest() first runs right after setup(), before any render: what it names
+  // is not there yet, and is skipped without GSAP's warning.
+  test.each([
+    ['one element', (stage: HTMLElement) => stage.querySelector('.title')],
+    ['a list', (stage: HTMLElement) => stage.querySelectorAll('.title')],
+    ['an array', (stage: HTMLElement) => [stage.querySelector('.title')]],
+  ] as const)('%s: no warning at load', async (_name, pick) => {
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const descriptor = defineGraphic({
+      id: 'gsap-rest-later',
+      name: 'GSAP rest later',
+      schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+    });
+    let stage!: HTMLElement;
+    const Element = gsapElement(descriptor, {
+      url: 'https://renderer.example/gsap-rest-later.mjs',
+      setup: (g) => {
+        stage = g.stage;
+        return {
+          render(data) {
+            g.stage.innerHTML = `<p class="title">${data.text}</p>`;
+          },
+          rest: () => [[pick(g.stage), { opacity: 0 }]],
+        };
+      },
+    });
+    const tag = `gsap-rest-later-${Math.random().toString(36).slice(2)}`;
+    customElements.define(
+      tag,
+      class extends (Element as unknown as CustomElementConstructor) {}
+    );
+    const element = document.createElement(tag) as InstanceType<typeof Element>;
+    document.body.append(element);
+    try {
+      expect(
+        await element.load({
+          renderType: 'realtime',
+          renderCharacteristics: {},
+        })
+      ).toMatchObject({ statusCode: 200 });
+      expect(warnings).not.toHaveBeenCalled();
+      // At rest after the load's render, which made it.
+      expect(stage.querySelector<HTMLElement>('.title')!.style.opacity).toBe(
+        '0'
+      );
+    } finally {
+      await element.dispose({});
+      warnings.mockRestore();
+    }
+  });
+});
+
+describe('gsapElement, the rest state after an update off air, over a custom action', () => {
+  // The rest state writes over what an off-air custom action left on what
+  // it names (README, Animator.restAfterOffAirRender): off air is at rest.
+  for (const own of [false, true]) {
+    test.each(['realtime', 'non-realtime'] as const)(
+      `${own ? 'a reset() hook' : 'rest()'} writes over it (%s)`,
+      async (renderType) => {
+        const descriptor = defineGraphic({
+          id: 'gsap-rest-custom',
+          name: 'GSAP rest over a custom action',
+          supportsNonRealTime: true,
+          schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+          customActions: [{ id: 'glow', name: 'Glow', schema: null }],
+        });
+        const model = { glow: 0, text: '' };
+        const Element = gsapElement(descriptor, {
+          url: 'https://renderer.example/gsap-rest-custom.mjs',
+          setup: () => ({
+            render(data) {
+              model.text = data.text;
+            },
+            ...(own
+              ? { reset: () => void gsap.set(model, { glow: 0 }) }
+              : { rest: () => [[model, { glow: 0 }]] as const }),
+            actions: {
+              glow: () =>
+                gsap
+                  .timeline()
+                  .to(model, { glow: 1, duration: 0.2, ease: 'none' }),
+            },
+          }),
+        });
+        const tag = `gsap-rest-custom-${Math.random().toString(36).slice(2)}`;
+        customElements.define(
+          tag,
+          class extends (Element as unknown as CustomElementConstructor) {}
+        );
+        const element = document.createElement(tag) as InstanceType<
+          typeof Element
+        >;
+        document.body.append(element);
+        try {
+          await element.load({ renderType, renderCharacteristics: {} });
+          if (renderType === 'realtime') {
+            await element.customAction({
+              id: 'glow',
+              payload: null,
+              skipAnimation: true,
+            });
+            expect(model.glow).toBe(1);
+            await element.updateAction({ data: { text: 'B' } });
+          } else {
+            await element.setActionsSchedule({
+              schedule: [
+                {
+                  timestamp: 1000,
+                  action: {
+                    type: 'customAction',
+                    params: { id: 'glow', payload: null },
+                  },
+                },
+                update(2000, { text: 'B' }),
+              ],
+            });
+            await element.goToTime({ timestamp: 1500 });
+            expect(model.glow).toBe(1);
+            await element.goToTime({ timestamp: 2500 });
+          }
+          expect(model.text).toBe('B');
+          expect(model.glow).toBe(0);
+        } finally {
+          await element.dispose({});
+        }
+      }
+    );
+  }
+});
+
+describe('gsapElement, the cut after a refused retake', () => {
+  /**
+   * The `reset()` calls after the retake's takeout is built, in real time
+   * after an update whose take (or render) refuses `B`, in non-real time
+   * in a frame after it.
+   */
+  async function resetsAfterTakeout(
+    renderType: 'realtime' | 'non-realtime',
+    refuse: 'take' | 'render'
+  ) {
+    const descriptor = defineGraphic({
+      id: 'gsap-retake-cut',
+      name: 'GSAP retake cut',
+      supportsNonRealTime: true,
+      schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+    });
+    const model = { v: 0, text: '' };
+    let resets = 0;
+    const Element = gsapElement(descriptor, {
+      url: 'https://renderer.example/gsap-retake-cut.mjs',
+      setup: () => ({
+        render(data) {
+          if (refuse === 'render' && data.text === 'B')
+            throw new UnsupportedError('No B');
+          model.text = data.text;
+        },
+        reset() {
+          model.v = 0;
+          resets++;
+        },
+        take(_step, data) {
+          if (refuse === 'take' && data.text === 'B')
+            throw new UnsupportedError('No B');
+          return gsap.timeline().to(model, { v: 1, duration: 0.5 });
+        },
+        takeout() {
+          // Counted from the last takeout built: the replay's own.
+          resets = 0;
+          return gsap.timeline().to(model, { v: 0, duration: 0.4 });
+        },
+      }),
+    });
+    const tag = `gsap-retake-cut-${Math.random().toString(36).slice(2)}`;
+    customElements.define(
+      tag,
+      class extends (Element as unknown as CustomElementConstructor) {}
+    );
+    const element = document.createElement(tag) as InstanceType<typeof Element>;
+    document.body.append(element);
+    try {
+      await element.load({ renderType, renderCharacteristics: {} });
+      if (renderType === 'realtime') {
+        await element.playAction({ skipAnimation: true });
+        // Without update(): a retake.
+        expect(
+          await element.updateAction({
+            data: { text: 'B' },
+            skipAnimation: true,
+          })
+        ).toMatchObject({ statusCode: 400 });
+      } else {
+        await element.setActionsSchedule({
+          schedule: [play(0), update(1000, { text: 'B' })],
+        });
+        await element.goToTime({ timestamp: 3000 });
+      }
+      expect(model.text).toBe('A');
+      return resets;
+    } finally {
+      await element.dispose({});
+    }
+  }
+
+  test.each(['take', 'render'] as const)(
+    'resets before it renders the old data, as real time (%s refused)',
+    async (refuse) => {
+      // The retake's reset before the refused take's render, then the
+      // cut's own.
+      const live = await resetsAfterTakeout('realtime', refuse);
+      expect(live).toBe(2);
+      expect(await resetsAfterTakeout('non-realtime', refuse)).toBe(live);
+    }
+  );
+});
+
+describe('the replay of a timeline a hook kills after it drew', () => {
+  /**
+   * Take at 0 (0.5 s), the flash at 1000, out at 2000. `kept` is made once,
+   * paused, and tweens `y` 0 to 10 over 1 s; `y` and `z` are not in the
+   * rest state, so what a killed timeline drew and the replay did not
+   * revert shows in earlier frames, and adds up pass by pass.
+   */
+  type Model = { v: number; y: number; z: number };
+  type Hooks = (
+    model: Model,
+    kept: gsap.core.Timeline
+  ) => {
+    take?: () => gsap.core.Timeline;
+    flash?: () => gsap.core.Timeline;
+    takeout?: () => gsap.core.Timeline;
+  };
+
+  async function killing(hooksOf: Hooks) {
+    const descriptor = defineGraphic({
+      id: 'gsap-killing',
+      name: 'GSAP killing',
+      stepCount: 1,
+      supportsNonRealTime: true,
+      schema: gdd.object({ hold: gdd.durationMs({ default: 0 }) }),
+      customActions: [{ id: 'flash', name: 'Flash', schema: null }],
+    });
+    const model: Model = { v: 0, y: 0, z: 0 };
+    const kept = gsap
+      .timeline({ paused: true })
+      .to(model, { y: 10, duration: 1, ease: 'none' });
+    const hooks = hooksOf(model, kept);
+    const Element = gsapElement(descriptor, {
+      url: 'https://renderer.example/gsap-killing.mjs',
+      setup: () => ({
+        render() {},
+        rest: () => [[model, { v: 0 }]],
+        take: () =>
+          hooks.take?.() ??
+          gsap.timeline().to(model, { v: 1, duration: 0.5, ease: 'none' }),
+        takeout: () =>
+          hooks.takeout?.() ??
+          gsap.timeline().to(model, { v: 0, duration: 0.5, ease: 'none' }),
+        actions: {
+          flash: () => hooks.flash?.() ?? gsap.timeline(),
+        },
+      }),
+    });
+    const tag = `gsap-killing-${Math.random().toString(36).slice(2)}`;
+    customElements.define(
+      tag,
+      class extends (Element as unknown as CustomElementConstructor) {}
+    );
+    const element = document.createElement(tag) as InstanceType<typeof Element>;
+    document.body.append(element);
+    await element.load({
+      renderType: 'non-realtime',
+      renderCharacteristics: {},
+    });
+    await element.setActionsSchedule({
+      schedule: [play(0), custom(1000), stop(2000)],
+    });
+    return async (ms: number) => {
+      await element.goToTime({ timestamp: ms });
+      return { y: model.y, z: model.z };
+    };
+  }
+
+  /** Seeks back before the kill, across it, and from a fresh mount. */
+  const orders = [
+    [500],
+    [1500],
+    [1500, 500],
+    [2500, 500],
+    [2500, 1500, 500],
+    [1500, 2500, 1200, 900, 300, 1600],
+    [500, 1500, 500, 2500, 0],
+  ];
+
+  const cases: [string, Hooks, (ms: number) => { y: number; z: number }][] = [
+    [
+      'a tween moved part way, then killed',
+      (model) => ({
+        flash() {
+          const timeline = gsap
+            .timeline()
+            .to(model, { y: 10, duration: 1, ease: 'none' })
+            .progress(0.5);
+          timeline.kill();
+          return timeline;
+        },
+      }),
+      (ms) => ({ y: ms < 1000 ? 0 : 5, z: 0 }),
+    ],
+    [
+      'moved to its end, then killed',
+      (model) => ({
+        flash() {
+          const timeline = gsap
+            .timeline()
+            .to(model, { y: 10, duration: 1, ease: 'none' })
+            .progress(1);
+          timeline.kill();
+          return timeline;
+        },
+      }),
+      (ms) => ({ y: ms < 1000 ? 0 : 10, z: 0 }),
+    ],
+    [
+      'a set() at 0 rendered, then killed',
+      (model) => ({
+        flash() {
+          const timeline = gsap
+            .timeline()
+            .set(model, { y: 7 })
+            .to(model, { z: 1, duration: 1, ease: 'none' })
+            .progress(0.25);
+          timeline.kill();
+          return timeline;
+        },
+      }),
+      (ms) => (ms < 1000 ? { y: 0, z: 0 } : { y: 7, z: 0.25 }),
+    ],
+    [
+      'a from() rendered at once, then killed',
+      (model) => ({
+        flash() {
+          const timeline = gsap.timeline().from(model, { y: 4, duration: 1 });
+          timeline.kill();
+          return timeline;
+        },
+      }),
+      (ms) => ({ y: ms < 1000 ? 0 : 4, z: 0 }),
+    ],
+    [
+      'a kept timeline moved part way, then killed',
+      (_model, kept) => ({
+        flash() {
+          kept.progress(0.5);
+          kept.kill();
+          return kept;
+        },
+      }),
+      (ms) => ({ y: ms < 1000 ? 0 : 5, z: 0 }),
+    ],
+    [
+      'a kept timeline the take played, moved and killed by the flash',
+      (_model, kept) => ({
+        take: () => kept.restart(),
+        flash() {
+          kept.progress(0.3);
+          kept.kill();
+          return kept;
+        },
+      }),
+      (ms) => ({ y: ms < 1000 ? ms / 100 : 3, z: 0 }),
+    ],
+    [
+      'a kept timeline the take played, killed by the takeout',
+      (model, kept) => ({
+        take: () => kept.restart(),
+        takeout() {
+          kept.kill();
+          return gsap.timeline().to(model, { v: 0, duration: 0.5 });
+        },
+      }),
+      (ms) => ({ y: Math.min(10, ms / 100), z: 0 }),
+    ],
+    [
+      'killTweensOf() on a kept timeline the take played, after it ended',
+      (model, kept) => ({
+        take: () => kept.restart(),
+        flash() {
+          gsap.killTweensOf(model);
+          return gsap.timeline();
+        },
+      }),
+      (ms) => ({ y: Math.min(10, ms / 100), z: 0 }),
+    ],
+    [
+      // GSAP's actions queue: the flash waits for the take, until 2000.
+      'killTweensOf() on a kept timeline the take played, the flash queued behind it',
+      (model) => {
+        const slow = gsap
+          .timeline({ paused: true })
+          .to(model, { y: 10, duration: 2, ease: 'none' });
+        return {
+          take: () => slow.restart(),
+          flash() {
+            gsap.killTweensOf(model);
+            return gsap.timeline();
+          },
+        };
+      },
+      (ms) => ({ y: Math.min(10, ms / 200), z: 0 }),
+    ],
+    [
+      "a tween's own kill() in a kept timeline the take played",
+      (_model, kept) => ({
+        take: () => kept.restart(),
+        flash() {
+          kept.getChildren()[0]!.kill();
+          return gsap.timeline();
+        },
+      }),
+      (ms) => ({ y: Math.min(10, ms / 100), z: 0 }),
+    ],
+    [
+      'killTweensOf() of both targets of a tween in a kept timeline',
+      (model) => {
+        const other = { y: 0 };
+        const both = gsap
+          .timeline({ paused: true })
+          .to([model, other], { y: 10, duration: 1, ease: 'none' });
+        return {
+          take: () => both.restart(),
+          flash() {
+            gsap.killTweensOf([model, other]);
+            return gsap.timeline();
+          },
+        };
+      },
+      (ms) => ({ y: Math.min(10, ms / 100), z: 0 }),
+    ],
+    [
+      'killTweensOf() on a kept timeline the take played, by the takeout',
+      (model, kept) => ({
+        take: () => kept.restart(),
+        takeout() {
+          gsap.killTweensOf(model);
+          return gsap.timeline().to(model, { v: 0, duration: 0.5 });
+        },
+      }),
+      (ms) => ({ y: Math.min(10, ms / 100), z: 0 }),
+    ],
+    [
+      // The takeout's kill finds it killed already, as GSAP's own does.
+      'a tween in a kept timeline killed twice in one pass, by the flash and the takeout',
+      (model, kept) => {
+        const tween = kept.getChildren()[0]!;
+        return {
+          take: () => kept.restart(),
+          flash() {
+            tween.kill();
+            return gsap.timeline();
+          },
+          takeout() {
+            tween.kill();
+            return gsap.timeline().to(model, { v: 0, duration: 0.5 });
+          },
+        };
+      },
+      (ms) => ({ y: Math.min(10, ms / 100), z: 0 }),
+    ],
+    [
+      // Put back at its start: add() adds its delay to where it is put.
+      'a delayed tween in a kept timeline the take played, killed by the flash',
+      (model) => {
+        const delayed = gsap
+          .timeline({ paused: true })
+          .to(model, { y: 10, duration: 1, delay: 0.25, ease: 'none' }, 0);
+        return {
+          take: () => delayed.restart(),
+          flash() {
+            delayed.getChildren()[0]!.kill();
+            return gsap.timeline();
+          },
+        };
+      },
+      (ms) => ({ y: Math.min(10, Math.max(0, (ms - 250) / 100)), z: 0 }),
+    ],
+    [
+      // Put back before the tween that started with it, which wins.
+      'the first of two tweens of y that start together in a kept timeline, killed by the flash',
+      (model) => {
+        const both = gsap
+          .timeline({ paused: true })
+          .fromTo(
+            model,
+            { y: 0 },
+            { y: 10, duration: 1, ease: 'none', immediateRender: false },
+            0
+          )
+          .fromTo(
+            model,
+            { y: 0 },
+            { y: 20, duration: 1, ease: 'none', immediateRender: false },
+            0
+          );
+        return {
+          take: () => both.restart(),
+          flash() {
+            both.getChildren()[0]!.kill();
+            return gsap.timeline();
+          },
+        };
+      },
+      (ms) => ({ y: Math.min(20, ms / 50), z: 0 }),
+    ],
+  ];
+
+  test.each(cases)(
+    '%s: earlier frames do not show what it drew, as in real time',
+    async (_name, hooks, expected) => {
+      for (const order of orders) {
+        const at = await killing(hooks);
+        for (const ms of order) {
+          const { y, z } = await at(ms);
+          const want = expected(ms);
+          close(y, want.y);
+          close(z, want.z);
+        }
+      }
+    }
+  );
+
+  describe('a tween killed whole in a pass, put back by revert()', () => {
+    test('at its start, its delay added once', () => {
+      const model = { x: 0 };
+      const kept = gsap
+        .timeline({ paused: true })
+        .to(model, { x: 10, duration: 1, delay: 0.25, ease: 'none' }, 0);
+      const tween = kept.getChildren()[0]!;
+      for (let pass = 0; pass < 3; pass++) {
+        const part = timelineParts.build(kept.restart());
+        timelineParts.around!(() => {
+          timelineParts.toEnd(part);
+          tween.kill();
+        });
+        timelineParts.revert(part);
+        expect(tween.startTime()).toBe(0.25);
+        expect(kept.totalDuration()).toBe(1.25);
+      }
+      const part = timelineParts.build(kept.restart());
+      timelineParts.place(part, 750);
+      close(model.x, 5);
+      timelineParts.revert(part);
+    });
+
+    test('before the siblings that started with it, in their order', () => {
+      const model = { x: 0 };
+      const to = (x: number) =>
+        [
+          model,
+          { x: 0 },
+          { x, duration: 1, ease: 'none', immediateRender: false },
+          0,
+        ] as const;
+      const kept = gsap
+        .timeline({ paused: true })
+        .fromTo(...to(10))
+        .fromTo(...to(20))
+        .fromTo(...to(30))
+        .fromTo(...to(40));
+      const before = kept.getChildren();
+      const part = timelineParts.build(kept.restart());
+      timelineParts.around!(() => {
+        timelineParts.toEnd(part);
+        before[2]!.kill();
+        before[0]!.kill();
+      });
+      expect(kept.getChildren()).toEqual([before[1], before[3]]);
+      timelineParts.revert(part);
+      expect(kept.getChildren()).toEqual(before);
+      const again = timelineParts.build(kept.restart());
+      timelineParts.place(again, 500);
+      // The last one wins.
+      close(model.x, 20);
+      timelineParts.revert(again);
+    });
+
+    // recent() is the child added last, not the last by start: putting the
+    // siblings back must not make another one recent(), which a later hook
+    // may pick, or place after with '<' or '>'.
+    test('with recent() as before the kills', () => {
+      const model = { early: 0, late: 0, other: 0 };
+      const kept = gsap
+        .timeline({ paused: true })
+        .to(model, { late: 10, duration: 1, ease: 'none' }, 1)
+        .to(model, { other: 10, duration: 1, ease: 'none' }, 0.5)
+        .to(model, { early: 20, duration: 1, ease: 'none' }, 0);
+      const before = kept.getChildren();
+      const recent = kept.recent();
+      expect(recent).toBe(before[0]);
+      for (const kills of [[0], [1], [0, 2], [2, 0, 1]]) {
+        const part = timelineParts.build(kept.restart());
+        timelineParts.around!(() => {
+          timelineParts.toEnd(part);
+          for (const kill of kills) before[kill]!.kill();
+        });
+        timelineParts.revert(part);
+        expect(kept.getChildren()).toEqual(before);
+        expect(kept.recent()).toBe(recent);
+      }
+    });
+
+    // GSAP's private field behind recent(), which revert() sets back: a
+    // rename leaves it alone, and this fails, so an upgrade notices.
+    test("GSAP keeps recent() in a timeline's _recent", () => {
+      const kept = gsap
+        .timeline({ paused: true })
+        .to({ x: 0 }, { x: 1, duration: 1 }, 1)
+        .to({ x: 0 }, { x: 1, duration: 1 }, 0);
+      const fields = kept as unknown as { _recent?: unknown };
+      expect(Object.hasOwn(fields, '_recent')).toBe(true);
+      expect(fields._recent).toBe(kept.recent());
+      const first = kept.getChildren()[0];
+      fields._recent = first;
+      expect(kept.recent()).toBe(first);
+    });
+
+    test('a flash that kills the recent() tween of a kept timeline picks the same one live and in export', async () => {
+      const descriptor = defineGraphic({
+        id: 'gsap-recent',
+        name: 'GSAP recent',
+        stepCount: 1,
+        supportsNonRealTime: true,
+        schema: gdd.object({}),
+        customActions: [{ id: 'flash', name: 'Flash', schema: null }],
+      });
+      const draw = async (renderType: 'realtime' | 'non-realtime') => {
+        const model = { early: 0, late: 0, picked: 0 };
+        // Added last, starts first.
+        const kept = gsap
+          .timeline({ paused: true })
+          .to(model, { late: 10, duration: 1, ease: 'none' }, 1)
+          .to(model, { early: 10, duration: 1, ease: 'none' }, 0);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const graphic = createGsapGraphic(host, descriptor, {
+          url: 'https://renderer.example/gsap-recent.mjs',
+          setup: () => ({
+            render() {},
+            rest: () => [[model, { early: 0, late: 0, picked: 0 }]],
+            take: () => kept.restart(),
+            actions: {
+              flash() {
+                const tween = kept.recent() as gsap.core.Tween;
+                tween.kill();
+                const picked = Object.keys(tween.vars).includes('early')
+                  ? 1
+                  : 2;
+                return gsap.timeline().set(model, { picked });
+              },
+            },
+          }),
+        });
+        await graphic.load({ renderType, renderCharacteristics: {} });
+        if (renderType === 'realtime') {
+          await graphic.playAction({ skipAnimation: true });
+          await graphic.customAction({ id: 'flash', payload: null });
+        } else {
+          await graphic.setActionsSchedule({
+            schedule: [play(0), custom(2100)],
+          });
+          await graphic.goToTime({ timestamp: 2500 });
+        }
+        const { picked } = model;
+        await graphic.dispose();
+        host.remove();
+        return picked;
+      };
+      const live = await draw('realtime');
+      expect(live).toBe(1);
+      expect(await draw('non-realtime')).toBe(live);
+    });
+
+    test('before the timelines its tweens move are found, which are reverted', () => {
+      const model = { x: 100 };
+      const inner = gsap
+        .timeline({ paused: true })
+        .from(model, { x: 0, duration: 1, ease: 'none' });
+      const innerRevert = vi.spyOn(inner, 'revert');
+      const outer = gsap
+        .timeline({ paused: true })
+        .to(inner, { time: 1, duration: 1, ease: 'none' });
+      const ramp = outer.getChildren()[0]!;
+      const part = timelineParts.build(outer);
+      timelineParts.around!(() => {
+        timelineParts.toEnd(part);
+        ramp.kill();
+      });
+      timelineParts.revert(part);
+      expect(innerRevert).toHaveBeenCalled();
+      expect(model.x).toBe(100);
+      expect(inner.parent).not.toBe(gsap.globalTimeline);
+      expect(outer.getChildren()).toEqual([ramp]);
+    });
+
+    test('its onInterrupt called as GSAP calls it, when it had not ended', () => {
+      const interrupted: string[] = [];
+      const timeline = (name: string) =>
+        gsap.timeline({ paused: true }).to(
+          { x: 0 },
+          {
+            x: 10,
+            duration: 1,
+            ease: 'none',
+            onInterrupt: (n: string) => interrupted.push(n),
+            onInterruptParams: [name],
+          }
+        );
+      // GSAP's own kill, outside a pass.
+      const live = timeline('live part way').progress(0.5);
+      live.getChildren()[0]!.kill();
+      timeline('live ended').progress(1).getChildren()[0]!.kill();
+      for (const [name, at] of [
+        ['part way', 500],
+        ['ended', 1000],
+      ] as const) {
+        const kept = timeline(name);
+        const part = timelineParts.build(kept);
+        const tween = kept.getChildren()[0]!;
+        timelineParts.around!(() => {
+          timelineParts.place(part, at);
+          tween.kill();
+          // Killed already: not again.
+          tween.kill();
+        });
+        timelineParts.revert(part);
+      }
+      expect(interrupted).toEqual(['live part way', 'part way']);
+    });
+
+    // GSAP runs it with the gsap.context() the tween was made in current
+    // (its private _ctx), so what it makes is the context's; and only
+    // that one: one current around the kill does not take the tween's in.
+    test('its onInterrupt run in the context the tween was made in, as GSAP runs it', () => {
+      const made: Record<string, boolean[]> = {};
+      const run = (key: string) => {
+        const model = { x: 0, y: 0 };
+        made[key] = [];
+        const ctx = gsap.context(() => {});
+        const kept = ctx.add(() =>
+          gsap.timeline({ paused: true }).to(model, {
+            x: 10,
+            duration: 1,
+            ease: 'none',
+            onInterrupt() {
+              const tween = gsap.to(model, { y: 1, duration: 1, paused: true });
+              made[key]!.push(ctx.getTweens().includes(tween));
+            },
+          })
+        ) as unknown as gsap.core.Timeline;
+        // GSAP's private field: a rename would leave the wrapper's call
+        // outside the context.
+        expect(
+          (kept.getChildren()[0] as unknown as { _ctx: unknown })._ctx
+        ).toBe(ctx);
+        const outer = gsap.context(() => {});
+        return { kept, ctx, outer };
+      };
+      const live = run('live');
+      live.kept.progress(0.5);
+      live.outer.add(() => live.kept.getChildren()[0]!.kill());
+      const pass = run('pass');
+      const part = timelineParts.build(pass.kept);
+      pass.outer.add(() =>
+        timelineParts.around!(() => {
+          timelineParts.place(part, 500);
+          pass.kept.getChildren()[0]!.kill();
+        })
+      );
+      timelineParts.revert(part);
+      expect(made).toEqual({ live: [true], pass: [true] });
+      for (const { ctx, outer } of [live, pass]) {
+        expect(outer.data).not.toContain(ctx);
+      }
+    });
+
+    // As GSAP's own: a kill of a tween with no parent changes nothing.
+    test('a partial kill after the whole kill in one pass changes nothing', () => {
+      const model = { x: 0 };
+      const kept = gsap
+        .timeline({ paused: true })
+        .to(model, { x: 10, duration: 1, ease: 'none' });
+      const tween = kept.getChildren()[0]! as gsap.core.Tween;
+      for (const partial of [
+        () => tween.kill(model, 'x'),
+        () => tween.kill(model),
+      ]) {
+        const part = timelineParts.build(kept.restart());
+        timelineParts.around!(() => {
+          timelineParts.toEnd(part);
+          tween.kill();
+          partial();
+        });
+        timelineParts.revert(part);
+        expect(model.x).toBe(0);
+        const again = timelineParts.build(kept.restart());
+        timelineParts.place(again, 500);
+        close(model.x, 5);
+        timelineParts.revert(again);
+      }
+    });
+  });
+
+  // A kill of some of a tween's properties (or of some of its targets) is
+  // GSAP's own: it drops what the tween recorded for them, which GSAP's
+  // public API cannot put back, so the planning pass's kill stays, and
+  // seeking into the take shows y at 10. The README's GSAP section says so,
+  // with the way round it: kill the tween or its timeline whole.
+  test.fails(
+    "a tween's own kill() of one property, in a kept timeline the take played: a limit",
+    async () => {
+      const hooks: Hooks = (model, kept) => ({
+        take: () => kept.restart(),
+        flash() {
+          kept.getChildren()[0]!.kill(model, 'y');
+          return gsap.timeline();
+        },
+      });
+      for (const order of orders) {
+        const at = await killing(hooks);
+        for (const ms of order) close((await at(ms)).y, Math.min(10, ms / 100));
+      }
+    }
+  );
+
+  /**
+   * A graphic whose take plays `kept` (y 0 to 10 over 1 s) and whose
+   * takeout plays `out` (z 0 to 10 over 1 s), both made once, paused; y
+   * and z rest at 0, put back after the takeout; the flash runs `flash`
+   * with `out`. Gives y and z after `drive`. `outAsIs`: the takeout
+   * returns `out` as it is, not restarted.
+   */
+  async function keptPair(
+    renderType: 'realtime' | 'non-realtime',
+    flash: (model: Model, out: gsap.core.Timeline) => void,
+    drive: (
+      element: OgrafElement,
+      setSchedule: (schedule: ScheduledAction[], ms?: number) => Promise<void>
+    ) => Promise<void>,
+    outAsIs = false
+  ) {
+    const descriptor = defineGraphic({
+      id: 'gsap-kept-pair',
+      name: 'GSAP kept pair',
+      stepCount: 1,
+      supportsNonRealTime: true,
+      schema: gdd.object({ hold: gdd.durationMs({ default: 0 }) }),
+      customActions: [{ id: 'flash', name: 'Flash', schema: null }],
+    });
+    const model: Model = { v: 0, y: 0, z: 0 };
+    const kept = gsap
+      .timeline({ paused: true })
+      .to(model, { y: 10, duration: 1, ease: 'none' });
+    const out = gsap
+      .timeline({ paused: true })
+      .to(model, { z: 10, duration: 1, ease: 'none' });
+    const Element = gsapElement(descriptor, {
+      url: 'https://renderer.example/gsap-kept-pair.mjs',
+      setup: () => ({
+        render() {},
+        rest: () => [[model, { v: 0, y: 0, z: 0 }]],
+        take: () => kept.restart(),
+        takeout: () => (outAsIs ? out : out.restart()),
+        actions: {
+          flash() {
+            flash(model, out);
+            return gsap.timeline();
+          },
+        },
+      }),
+    });
+    const tag = `gsap-kept-pair-${Math.random().toString(36).slice(2)}`;
+    customElements.define(
+      tag,
+      class extends (Element as unknown as CustomElementConstructor) {}
+    );
+    const element = document.createElement(tag) as InstanceType<typeof Element>;
+    document.body.append(element);
+    await element.load({ renderType, renderCharacteristics: {} });
+    await drive(element, async (schedule, ms) => {
+      await element.setActionsSchedule({ schedule });
+      if (ms !== undefined) await element.goToTime({ timestamp: ms });
+    });
+    const { y, z } = model;
+    await element.dispose({});
+    return { y, z };
+  }
+  type OgrafElement = {
+    playAction(p: object): Promise<unknown>;
+    stopAction(p: object): Promise<unknown>;
+    customAction(p: object): Promise<unknown>;
+    goToTime(p: { timestamp: number }): Promise<unknown>;
+  };
+
+  // Real time has a timeline that ended off GSAP's root, so the kill does
+  // not find it, and the second take plays it as before.
+  test('killTweensOf() after a kept timeline ended, then a second take, as in real time', async () => {
+    const flash = (model: Model) => void gsap.killTweensOf(model);
+    const live = await keptPair('realtime', flash, async (element) => {
+      await element.playAction({ skipAnimation: true });
+      await element.customAction({ id: 'flash', payload: null });
+      await element.stopAction({ skipAnimation: true });
+      await element.playAction({ skipAnimation: true });
+    });
+    const exported = await keptPair('non-realtime', flash, (_, set) =>
+      set([play(0), custom(1500), stop(2000), play(4000)], 5500)
+    );
+    expect(live.y).toBe(10);
+    close(exported.y, live.y);
+  });
+
+  // A limit: the replay reverts a kept timeline off GSAP's root, where a
+  // graphic just loaded has it on the root, paused. So once a schedule has
+  // played the takeout's timeline, killTweensOf() in a later schedule's
+  // flash no longer finds it, and the takeout draws z where a fresh load
+  // draws nothing. Putting it back on the root would need to know it was
+  // made before the pass (a timeline a hook makes would pile up there).
+  // The README says so: kill the tween itself, which the replay finds.
+  test.fails(
+    'killTweensOf() of a kept timeline not played yet, after a schedule played it: a limit',
+    async () => {
+      const flashed = [play(0), custom(1000), stop(2000)];
+      const flash = (model: Model) => void gsap.killTweensOf(model);
+      const fresh = await keptPair('non-realtime', flash, (_, set) =>
+        set(flashed, 2250)
+      );
+      const after = await keptPair('non-realtime', flash, async (_, set) => {
+        await set([play(0), stop(2000)], 2250);
+        await set(flashed, 2250);
+      });
+      expect(fresh.z).toBe(0);
+      close(after.z, fresh.z);
+    }
+  );
+
+  test("a tween's own kill() of a kept timeline not played yet, after a schedule played it, as on a fresh load", async () => {
+    const flashed = [play(0), custom(1000), stop(2000)];
+    const flash = (_: Model, out: gsap.core.Timeline) =>
+      void out.getChildren()[0]!.kill();
+    const fresh = await keptPair('non-realtime', flash, (_, set) =>
+      set(flashed, 2250)
+    );
+    const after = await keptPair('non-realtime', flash, async (_, set) => {
+      await set([play(0), stop(2000)], 2250);
+      await set(flashed, 2250);
+    });
+    expect(fresh.z).toBe(0);
+    close(after.z, fresh.z);
+  });
+
+  // The flash's schedule never builds `out`, so no revert() of it puts back
+  // what the flash killed: the replay undoes the kills of its passes and
+  // frames when it undoes them, whatever they built.
+  const unplayedKills: [
+    string,
+    (model: Model, out: gsap.core.Timeline) => void,
+    boolean,
+  ][] = [
+    [
+      "a tween's own kill() in a kept timeline",
+      (_, out) => void out.getChildren()[0]!.kill(),
+      false,
+    ],
+    ['a kill() of a kept timeline', (_, out) => void out.kill(), true],
+  ];
+  test.each(unplayedKills)(
+    '%s, in a schedule that does not play it, leaves the next schedule as on a fresh load',
+    async (_name, flash, outAsIs) => {
+      const played = [play(0), stop(2000)];
+      const flashed = [play(0), custom(1000)];
+      const fresh = await keptPair(
+        'non-realtime',
+        flash,
+        (_, set) => set(played, 2500),
+        outAsIs
+      );
+      close(fresh.z, 5);
+      for (const seekFlashed of [1500, undefined]) {
+        const after = await keptPair(
+          'non-realtime',
+          flash,
+          async (_, set) => {
+            await set(played, 2500);
+            await set(flashed, seekFlashed);
+            await set(played, 2500);
+          },
+          outAsIs
+        );
+        close(after.z, fresh.z);
+      }
+    }
+  );
+
+  // Each replay undoes its own kills: another graphic's seeks and dispose
+  // leave what the flash killed taken off while this one's frames go on,
+  // where the next flash finds the timeline empty, as in real time.
+  test("another graphic's replay leaves a kill in a frame of this one", async () => {
+    const found: number[] = [];
+    const flash = (_: Model, out: gsap.core.Timeline) => {
+      found.push(out.getChildren().length);
+      out.getChildren()[0]?.kill();
+    };
+    const twice = [play(0), custom(1000), custom(1500), stop(2000)];
+    await keptPair('realtime', flash, async (element) => {
+      await element.playAction({ skipAnimation: true });
+      await element.customAction({ id: 'flash', payload: null });
+      await element.customAction({ id: 'flash', payload: null });
+    });
+    expect(found).toEqual([1, 0]);
+    await keptPair('non-realtime', flash, async (element, set) => {
+      await set([play(0), stop(2000)], 2500);
+      await set(twice, 1200);
+      await keptPair(
+        'non-realtime',
+        () => {},
+        async (_, other) => {
+          await other([play(0), stop(2000)], 2500);
+          await other([play(0), stop(2000)], 500);
+        }
+      );
+      found.length = 0;
+      await element.goToTime({ timestamp: 1700 });
+    });
+    expect(found).toEqual([0]);
+  });
+});

@@ -1,0 +1,27 @@
+{
+  "name": "@taktful/gsap-adapter",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@taktful/core": "workspace:*",
+    "@taktful/schema": "workspace:*",
+    "gsap": "^3.15.1"
+  },
+  "devDependencies": {
+    "@taktful/core": "workspace:*",
+    "@taktful/schema": "workspace:*",
+    "@taktful/tempo": "workspace:*",
+    "gsap": "3.15.1",
+    "happy-dom": "21.0.4",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  }
+}

@@ -1,0 +1,208 @@
+<h1>Introduction</h1>
+<p class="lede">
+  tempo is a seekable animation library for broadcast graphics. You write a
+  timeline once and run it live on air or render it frame by frame to video —
+  the two match frame for frame.
+</p>
+<p>
+  Every property at time <code>t</code> is a pure function of <code>t</code>.
+  There is no accumulated frame-to-frame state, so scrubbing backwards, jumping
+  straight to frame 412, or interrupting a live take-in with a take-out all
+  follow the same deterministic rules.
+</p>
+
+<div data-demo="intro-showcase" data-code="collapsed"></div>
+<p>
+  Scrub anywhere or hit Play. The entire sequence above — shaders, split text,
+  staggered grid, noise — is a single tempo timeline.
+</p>
+
+<section id="first-animation">
+  <h2>A first animation</h2>
+  <p>
+    Build a timeline with <code>to()</code>, <code>from()</code>,
+    <code>fromTo()</code>, and <code>set()</code>. All durations and offsets are
+    in milliseconds.
+  </p>
+  <div data-demo="intro-take"></div>
+  <p>
+    <code>within(stage)</code> comes from the sibling package
+    <code>@taktful/html</code>. It scopes DOM queries to the graphic's own root
+    so multiple graphics on the same page never collide (see
+    <a href="#/tweens/within">Finding targets</a>).
+  </p>
+</section>
+
+<section id="demos">
+  <h2>Running an animation</h2>
+  <p>
+    Most demos on this site return a single animation, which the page feeds to a
+    <a href="#/program">manual program</a> so you can scrub it directly. (Live
+    demos like <a href="#/introduction/live">Playing live</a> below manage their
+    own player and expose buttons instead.)
+  </p>
+  <p>
+    In a real graphic, you wrap the animation in a function that takes the
+    graphic's root element:
+  </p>
+  <pre><code>import { timeline } from '@taktful/tempo';
+import { within } from '@taktful/html';
+
+// .word needs display: inline-block in CSS so transforms apply.
+export function take(root: ParentNode) {
+  const $ = within(root);
+  return timeline({ defaults: { duration: 500, ease: 'outCubic' } })
+    .from($.one('.plate'), { x: -300, opacity: 0 })
+    .from($.all('.word'), { y: 30, opacity: 0, stagger: 80 }, '&lt;+=200')
+    .to($.one('.plate'), { backgroundColor: '#3ed6b5' }, '+=300');
+}</code></pre>
+  <p>
+    From there, the same <code>take(root)</code> runs in either mode. For live
+    playout, hand it to a player:
+  </p>
+  <pre><code>import { createPlayer } from '@taktful/tempo';
+
+const player = createPlayer();
+const { outcome } = await player.play(take(root)).finished; // 'ended'</code></pre>
+  <p>
+    For offline / NRT export, place it on a manual program and sample whatever
+    timestamps your renderer needs:
+  </p>
+  <pre><code>import { createProgram } from '@taktful/tempo';
+
+const program = createProgram();
+program.place(take(root), { at: 0 });
+program.write(1200); // writes the exact state at 1200 ms to the DOM</code></pre>
+  <p>
+    Both read the DOM's resting values when the animation is placed, so a fresh
+    program always expects clean initial markup.
+  </p>
+</section>
+
+<section id="model">
+  <h2>The mental model</h2>
+  <p>Three concepts hold the whole library together:</p>
+  <h3>1. Animations are immutable values</h3>
+  <p>
+    <code>timeline()</code>, <code>to()</code>, <code>seq()</code>, and other
+    builders only describe motion — building them never reads or touches the
+    DOM. An animation has no playhead, no <code>kill()</code>, and no
+    <code>reverse()</code> method (reversing is a combinator that returns a new
+    animation). A timeline stays mutable while you chain calls on it, then
+    freezes the moment it is placed, nested, or measured.
+    <code>duration(anim)</code> is always known up front, returning ms or
+    <code>Infinity</code>.
+  </p>
+  <h3>2. Programs place animations on a timeline</h3>
+  <p>
+    A <em>program</em> is the log of what was placed when, along with any
+    controls (finish, cancel, release) and resets. Placing an animation
+    <em>binds</em> it — the one moment tempo reads the DOM to record each
+    property's baseline and evaluate function-based values. After that,
+    <code>sample(t)</code> computes every property at <code>t</code> purely from
+    the program, with no DOM reads and no dependence on which frames were drawn
+    before.
+  </p>
+  <h3>3. Players and manual programs drive the same engine</h3>
+  <p>
+    A <a href="#/player">player</a> runs a program against a real-time clock:
+    commands like <code>play()</code> and <code>finish()</code> stamp themselves
+    at "now", and each animation frame writes the sample for that frame's
+    timestamp. A <a href="#/program">manual program</a> lets you supply
+    timestamps explicitly for video export. Your animation code does not change
+    between the two.
+  </p>
+</section>
+
+<section id="live">
+  <h2>Playing live</h2>
+  <p>
+    Live graphics get interrupted mid-flight. Below, the take-out tween omits
+    start values, so it captures whatever is on screen at the moment it is
+    placed. Try clicking <em>Take</em>, then <em>Take out</em> halfway through:
+    the plate picks up cleanly from its current position. Later placements take
+    precedence over earlier ones without killing them, and every playback's
+    <code>finished</code> promise resolves once with its outcome.
+  </p>
+  <div data-demo="intro-player"></div>
+</section>
+
+<section id="importing">
+  <h2>Entry points</h2>
+  <p>
+    Core animation lives in <code>@taktful/tempo</code>. Optional helpers are
+    split into subpath exports so a graphic only bundles what it actually uses:
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Entry point</th>
+        <th>Exports</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>@taktful/tempo</code></td>
+        <td>
+          Timelines, tweens, combinators, eases, player, program, utilities
+        </td>
+      </tr>
+      <tr>
+        <td><code>@taktful/tempo/ease</code></td>
+        <td><a href="#/easing">easeFromCss, customEase</a></td>
+      </tr>
+      <tr>
+        <td><code>@taktful/tempo/path</code></td>
+        <td>
+          <a href="#/paths">measurePath, motionPath, drawPath</a>,
+          <a href="#/morph">morph</a>
+        </td>
+      </tr>
+      <tr>
+        <td><code>@taktful/tempo/split</code></td>
+        <td><a href="#/text">split, lines, eachSegment</a></td>
+      </tr>
+      <tr>
+        <td><code>@taktful/tempo/text</code></td>
+        <td><a href="#/text">scramble, typewriter</a></td>
+      </tr>
+      <tr>
+        <td><code>@taktful/tempo/motion</code></td>
+        <td><a href="#/motion">wiggle, squash, noise, physics</a></td>
+      </tr>
+      <tr>
+        <td><code>@taktful/tempo/shader</code></td>
+        <td>
+          <a href="#/shader"
+            >createGlslShader, createWgslShader, shaderTime,
+            parseGlslUniforms</a
+          >
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    DOM helpers live in the sibling package <code>@taktful/html</code>:
+    <code>within</code>, <code>html`…`</code>, and <code>collectRefs</code> (<a
+      href="#/tweens/within"
+      >Finding targets</a
+    >).
+  </p>
+</section>
+
+<section id="not-in-tempo">
+  <h2>What tempo intentionally leaves out</h2>
+  <p>
+    Anything that cannot be evaluated at an arbitrary <code>t</code> is out of
+    scope: scroll-linked triggers, drag interactions, velocity-preserving
+    handovers between interrupting tweens, and open-ended physics simulations
+    (tempo's <a href="#/motion"><code>physics()</code></a> pre-bakes a
+    simulation into a lookup table at build time). Tempo also never reads layout
+    behind your back — if you need line-wrapped text, you call
+    <a href="#/text"><code>lines()</code></a> explicitly.
+  </p>
+  <p>
+    This site walks through every feature with live examples. For exact
+    edge-case rules, <code>packages/tempo/SPEC.md</code> is the reference.
+  </p>
+</section>

@@ -1,0 +1,42 @@
+.voting {
+  /* Off air: the take starts here. */
+  visibility: hidden;
+  position: absolute;
+  right: var(--safe-side);
+  bottom: var(--safe-bottom);
+  left: var(--safe-side);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  color: var(--paper);
+  text-align: center;
+  text-shadow: 0 4px 24px rgb(0 0 0 / 55%);
+}
+
+.detail {
+  font-size: 34px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+
+  &:empty {
+    display: none;
+  }
+}
+
+.message {
+  font-size: 128px;
+  font-weight: 850;
+  line-height: 1.05;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.line {
+  width: 640px;
+  height: 8px;
+  margin-top: 10px;
+  border-radius: 4px;
+  background: var(--gold);
+  box-shadow: 0 0 24px rgb(245 192 78 / 70%);
+}

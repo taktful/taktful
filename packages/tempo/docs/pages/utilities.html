@@ -1,0 +1,398 @@
+<h1>Utilities and errors</h1>
+<p class="lede">
+  The small exports of <code>@taktful/tempo</code>: durations, seeded random
+  values, reading sampled values, the four keys that let a plain object draw
+  itself or check its values, and the errors the library throws.
+</p>
+
+<section id="duration">
+  <h2>duration()</h2>
+  <p>
+    <code>duration(anim)</code> is an animation's length in ms, or
+    <code>Infinity</code> for one that never ends. It is known from the value
+    alone, without the page: timing may depend on the number of targets and
+    their index, never on what the page shows. Every animation also has it as a
+    property, <code>anim.duration</code>. Reading the duration of a timeline
+    does not freeze it.
+  </p>
+  <div data-demo="utilities-duration"></div>
+</section>
+
+<section id="hash">
+  <h2>hash()</h2>
+  <p>
+    <code>hash(seed, i = 0, j = 0)</code> is a seeded random number in
+    <code>[0, 1)</code>: the same arguments always give the same number. Use it
+    where you would use <code>Math.random()</code>, in a function value or a
+    <a href="#/value-maps">value map</a>, with the target's index as
+    <code>i</code>. Function values run at every bind, and a host such as
+    taktful binds a graphic more than once (live, and again for export), so
+    <code>Math.random()</code> would give other values each time.
+  </p>
+  <div data-demo="utilities-hash"></div>
+  <ul>
+    <li>
+      <code>seed</code> is taken as an unsigned 32-bit integer, and
+      <code>i</code> and <code>j</code> as signed 32-bit integers, so a fraction
+      is truncated: <code>hash(1, -0.5)</code> equals <code>hash(1, 0)</code>.
+      Use a different seed for each property, as the demo does.
+    </li>
+    <li>
+      It is Mulberry32 read at a position instead of in sequence.
+      <code>hash(seed, k)</code> is the <code>k</code>th number (from 0) that
+      <a href="#/stagger">stagger's</a> <code>from: 'random'</code> draws for
+      that <code>seed</code>.
+    </li>
+    <li>
+      A non-finite argument throws a <code>'build'</code> error at the call:
+      <code>hash: seed, i and j must be finite numbers, got NaN, 0 and 0</code>.
+      Called in a value map, that throw fails the sample; at a track's end it is
+      a bind error.
+    </li>
+  </ul>
+</section>
+
+<section id="format-value">
+  <h2>formatValue() and numberOf()</h2>
+  <p>
+    <code>program.sample(t)</code> (see <a href="#/program">Program</a>) gives,
+    for each target, a map from channel to a parsed <code>Value</code> or the
+    string <code>'baseline'</code>. Two functions read a <code>Value</code>:
+  </p>
+  <table>
+    <tbody>
+      <tr>
+        <td><code>formatValue(value)</code></td>
+        <td>
+          The value as the CSS or attribute string the writer writes:
+          <code>'150px'</code>, <code>'oklab(…)'</code>,
+          <code>'calc(5.625px + 21.875%)'</code>. A number with a
+          <code>format</code> (a <code>text</code> counter) is written through
+          it. Endpoints are written as they were given.
+        </td>
+      </tr>
+      <tr>
+        <td><code>numberOf(value)</code></td>
+        <td>
+          The plain number: a number's value, a length's number when it has one
+          unit (0 when it is zero), an angle in degrees. A colour, a structured
+          value, a length that mixes units and a discrete value give
+          <code>NaN</code>.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <div data-demo="utilities-values"></div>
+  <p>
+    In a sample, CSS properties are named in their hyphenated form
+    (<code>background-color</code>) and transform components by their own names
+    (<code>x</code>, <code>rotate</code>). These functions are for tests and for
+    drawing from samples; a graphic normally lets the writer write.
+  </p>
+</section>
+
+<section id="draw-target">
+  <h2>drawTarget and drawFailure</h2>
+  <p>
+    A plain object with a method under the <code>drawTarget</code> key draws
+    itself: the writer calls the method after each write that changed one of the
+    object's properties. It runs as part of the write, before the player's
+    <code>draw(time)</code> hook, so code that reads the canvas after a write
+    sees it drawn. A <a href="#/shader">shader</a> is such an object; so is any
+    canvas object that should not need the host's <code>draw</code> hook.
+  </p>
+  <div data-demo="utilities-draw-target"></div>
+  <p>The draw method has rules, so that it stays a function of the values:</p>
+  <ul>
+    <li>
+      It reads the object's own properties, all of them, and what was fixed when
+      it was made. It writes no target, itself included, and must not call the
+      player or the program.
+    </li>
+    <li>
+      A write that changed none of the object's properties does not call it. An
+      extra draw of the same values must change nothing.
+    </li>
+    <li>
+      Assigning a property directly (<code>meter.level = 1</code>) draws
+      nothing. Only the writer, or the object's own methods, assign.
+    </li>
+    <li>
+      A throw is a <a href="#/utilities/errors">draw error</a>, never a bind
+      error. Every changed target still draws when one throws.
+    </li>
+  </ul>
+  <h3>drawFailure</h3>
+  <p>
+    An object that can fail to draw may have a getter under the
+    <code>drawFailure</code> key. It gives the error that keeps the canvas from
+    showing the current properties (a draw that failed, a lost GPU context), or
+    <code>undefined</code>. While it gives an error, every write of a program
+    that binds the object draws it, whether or not the write changed it, so an
+    identical write after a passing fault draws again. It is read at every
+    write. The object may define the same getter on its canvas, so a host that
+    sees only the page can read it.
+  </p>
+  <pre><code>import { drawFailure, drawTarget } from '@taktful/tempo';
+
+const chart = {
+  value: 0,
+  failure: undefined as Error | undefined,
+  [drawTarget]() {
+    try {
+      render(this.value);
+      this.failure = undefined;
+    } catch (e) {
+      this.failure = e as Error;
+      throw e;
+    }
+  },
+  get [drawFailure]() {
+    return this.failure;
+  },
+};</code></pre>
+</section>
+
+<section id="draw-verdict">
+  <h2>drawVerdict</h2>
+  <p>
+    An object whose draw learns of some errors only after it returns (a
+    <a href="#/shader/wgsl">WebGPU shader</a>: its GPU reports a validation
+    error a moment later) has a method under the <code>drawVerdict</code> key,
+    on itself and on its canvas. A call captures the object's last draw and
+    returns a promise that resolves, and never rejects, with that draw's
+    verdict: the failure it had, a <code>TempoError</code>, once its errors are
+    in, or <code>undefined</code> when it succeeded.
+  </p>
+  <ul>
+    <li>
+      Every call that captures the same draw returns the same promise, so a host
+      that calls it again tells with <code>===</code> whether the object drew
+      meanwhile. Before the first draw every call returns one promise, resolved
+      with the failure outstanding when the object was made; once it is
+      disposed, one promise resolved with <code>undefined</code>.
+    </li>
+    <li>
+      A draw still pending when the object is disposed resolves with a failure,
+      since a host may have read its pixels already.
+    </li>
+    <li>
+      It only observes: a call draws nothing, so two calls with no draw between
+      give the same promise. The program and the player never call it.
+    </li>
+  </ul>
+  <p>
+    A host that must not miss a late error takes the verdict in the same turn as
+    what it checks (the pixels it read, a seek's last draw), then awaits it:
+    taktful's seek check and <code>frame()</code> do. An object whose draw finds
+    every error before it returns has no such method; its
+    <code>drawFailure</code>, read after the draw, is its verdict. A GLSL shader
+    is one.
+  </p>
+  <pre><code>import { drawVerdict } from '@taktful/tempo';
+
+shader.set({ glow: 0.8 });
+const verdict = shader.canvas[drawVerdict](); // this draw's
+const failure = await verdict; // undefined, or the draw's TempoError</code></pre>
+</section>
+
+<section id="discrete-props">
+  <h2>discreteProps</h2>
+  <p>
+    A plain object names properties that never interpolate in a set under the
+    <code>discreteProps</code> key. Every track on such a property is discrete:
+    it switches at eased progress 0.5 (or at the property's
+    <code>switch</code>), whatever the values are. Its values pass through
+    unchanged: a string is never trimmed or parsed as a number or a colour, and
+    a boolean is written as a boolean.
+  </p>
+  <div data-demo="utilities-discrete"></div>
+  <p>
+    Without it, a string that holds numbers interpolates as a structured value,
+    as in the upper row. A shader's texture sources are discrete for this
+    reason: the strings between two sources are sources nobody loaded. An
+    <code>add</code> track and a relative value (<code>'+=1'</code>) on a
+    discrete property are bind errors. The set is read at bind.
+  </p>
+</section>
+
+<section id="accepts-value">
+  <h2>acceptsValue</h2>
+  <p>
+    A method <code>(prop, value) =&gt; void</code> under the
+    <code>acceptsValue</code> key checks values when a tween on the object is
+    placed. It is called for every authored value of a track (every keyframe,
+    after function values and relative values are resolved) and for every
+    baseline read from the object. A throw is a bind error, with the thrown
+    error as <code>cause</code>, so <code>place()</code> refuses the animation,
+    live and in export alike.
+  </p>
+  <div data-demo="utilities-accepts"></div>
+  <p>
+    Interpolated values are not checked: one has the kind of the two values it
+    lies between, so a check of the ends is enough for the kind. A value may
+    still lie outside the ends (back, elastic and spring eases overshoot), so a
+    target that takes only some numbers checks again when it draws. A relative
+    value over a captured start, as
+    <code>'+=30'</code> above, is checked as resolved when it is placed. The
+    method is read at bind.
+  </p>
+</section>
+
+<section id="errors">
+  <h2>TempoError</h2>
+  <p>
+    Errors from building, placing, commands and writes are a
+    <code>TempoError</code> with a <code>code</code>, so a host can tell a build
+    error from a bind error without parsing the message. The message names the
+    call, the target and the property where there is one. Its
+    <code>name</code> is <code>'TempoError'</code>, or
+    <code>'TempoWindowError'</code> for the <code>'window'</code> code.
+  </p>
+  <p>
+    Two helpers that run outside any animation check their input with a native
+    error instead: <code>measurePath(…).at(u)</code> throws a
+    <code>RangeError</code> for a <code>u</code> that is not a finite number,
+    and <code>parseGlslUniforms</code> throws an <code>Error</code> for a
+    <code>@control</code> whose bounds are not finite and increasing, or whose
+    default lies outside them. Test <code>e instanceof TempoError</code> before
+    reading <code>e.code</code>.
+  </p>
+  <div data-demo="utilities-errors"></div>
+  <table>
+    <thead>
+      <tr>
+        <th>Code</th>
+        <th>Thrown</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>'build'</code></td>
+        <td>
+          When an animation or option is made: invalid timing or an invalid
+          combination (<code
+            >to: duration must be a finite number &gt;= 0, got -1</code
+          >), an unknown label, an unknown option of a helper such as
+          <code>repeat()</code> or <code>spring()</code>, a change to a frozen
+          timeline, bad ease parameters, an invalid <code>strict</code> to
+          <code>createPlayer()</code> or <code>createProgram()</code>,
+          <code>hash()</code> with a non-finite argument,
+          <code>createGlslShader()</code>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>'bind'</code></td>
+        <td>
+          When an animation is placed (<code>play()</code>,
+          <code>place()</code>): a missing target (<code
+            >null x: missing target</code
+          >), a property or value the page does not take (<code
+            >&lt;div.box&gt; nope: the page does not accept 100</code
+          >), ends that do not match, an object without the property, a refusal
+          by <code>acceptsValue</code>. Also a shader's <code>set()</code>
+          with a value it refuses.
+        </td>
+      </tr>
+      <tr>
+        <td><code>'time'</code></td>
+        <td>
+          An entry or command at a time the program does not allow: an
+          <code>at</code> that is not a finite number, or before the last
+          entry's (<code
+            >place: at 5 is before the last entry's at 10; entries are appended
+            in time order</code
+          >); on a player, an <code>at</code> before the last entry or the frame
+          being drawn, or after the command time.
+        </td>
+      </tr>
+      <tr>
+        <td><code>'window'</code></td>
+        <td>
+          A call not allowed inside a player's frame window, from the frame's
+          write until after the paint: <code>update()</code>, a late
+          <code>after()</code>. Call it through
+          <code>player.outside(fn)</code> (see <a href="#/player">Player</a>).
+        </td>
+      </tr>
+      <tr>
+        <td><code>'state'</code></td>
+        <td>
+          A call on a disposed player or shader (<code
+            >play: the player is disposed</code
+          >), or a program used wrongly: placing something that is not an
+          animation, a placement, reset or mark of another program, a rewind
+          past a truncate.
+        </td>
+      </tr>
+      <tr>
+        <td><code>'draw'</code></td>
+        <td>
+          A target's draw method, or the host's <code>draw(time)</code>, threw.
+          The thrown error is <code>cause</code> and its message is in the
+          message (<code>draw: the canvas is gone</code>). It is never a
+          refusal.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <h3>Build, bind and state errors</h3>
+  <p>
+    A <strong>build</strong> error is a mistake in the code: it is thrown at the
+    call that builds the animation, before anything reads the page, and the same
+    call always throws it. A call that throws changes nothing; a timeline it was
+    made on stays as it was and unfrozen.
+  </p>
+  <p>
+    A <strong>bind</strong> error depends on the page or the data: the same
+    animation can bind on one page and not on another. Placing is atomic: a
+    placement that does not bind appends nothing. It is the same live and in
+    export, so a host such as taktful turns a bind error into a refusal of the
+    data.
+  </p>
+  <p>
+    <strong>Time</strong>, <strong>window</strong> and
+    <strong>state</strong> errors are mistakes in how the program or player is
+    driven. They do not depend on the animation.
+  </p>
+  <h3>Draw errors</h3>
+  <p>
+    A draw error never changes what a command does: the command finishes every
+    step first (a <code>place()</code> binds and appends, a write finishes its
+    writes), and then the first draw error is thrown. One from
+    <code>place()</code> carries the committed placement as <code>placed</code>,
+    and one from <code>program.reset()</code> the reset as <code>reset</code>,
+    so the caller can still control them. A player's commands never throw
+    <code>'draw'</code>: each draw error goes to the player's
+    <code>'error'</code> event, or to <code>reportError</code>
+    without a listener, once per distinct error. When a command fails for its
+    own reason, that error is thrown and its draw errors go to
+    <code>reportError</code>.
+  </p>
+</section>
+
+<section id="check">
+  <h2>check() and Violation</h2>
+  <p>
+    The library owns the channels it writes, from their first bind until the
+    next reset, and the host must not write them.
+    <code>program.check()</code> and <code>player.check()</code> report, for
+    development, every owned channel whose value is not what the writer last
+    wrote, and every owned channel of a target that came back into the page
+    outside <code>update()</code>. Each is a <code>Violation</code>:
+  </p>
+  <pre><code>interface Violation {
+  readonly target: object;
+  readonly channel: string;  // 'translate', 'opacity', an attribute …
+  readonly expected: unknown;
+  readonly actual: unknown;
+  readonly message?: string; // why, when the channel alone does not say
+}</code></pre>
+  <div data-demo="utilities-check"></div>
+  <p>
+    A host that has to write an owned channel writes it and then calls
+    <code>invalidate(target)</code>, which makes the next write rewrite every
+    channel of that target. A shader's <code>set()</code> on a property the
+    program owns is reported the same way.
+  </p>
+</section>

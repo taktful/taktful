@@ -1,0 +1,458 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { PAGES } from '../src/nav.ts';
+
+// Every page in the nav exists, every demo on it mounts without an error,
+// every demo is on some page, and a scrubbed demo changes the stage when it
+// is moved to its end. ONLY=slug,slug limits the run to some pages.
+
+const only = process.env.ONLY?.split(',').filter(Boolean);
+const pages = only ? PAGES.filter((p) => only.includes(p.slug)) : PAGES;
+// Demos whose outcome the page teaches, checked beyond "it runs". A live
+// demo listed here is driven by its function instead of a press of each
+// button; a scrubbed one is checked at its end.
+const LIVE: Record<string, (demo: Locator, page: Page) => Promise<void>> = {
+  'intro-player': async (demo) => {
+    await demo.getByRole('button', { name: 'Take', exact: true }).click();
+    await demo.getByRole('button', { name: 'Finish' }).click();
+    await expect(demo.locator('.log li')).toHaveText(['take: finished']);
+  },
+  'program-live-export': async (demo, page) => {
+    await demo.getByRole('button', { name: 'Take', exact: true }).click();
+    await page.waitForTimeout(400);
+    await demo.getByRole('button', { name: 'Take out' }).click();
+    await page.waitForTimeout(400);
+    await demo.getByRole('button', { name: 'Export and compare' }).click();
+    await expect(demo.locator('.log li').last()).toHaveText(
+      /^[1-9]\d* live frames, 0 differ in export$/
+    );
+  },
+  'shader-load': async (demo) => {
+    const press = async (name: string) => {
+      await demo.getByRole('button', { name }).click();
+      await expect(demo).toHaveAttribute('data-pending', '0');
+    };
+    await press('set() before load()');
+    await press('load(), then set()');
+    await press('load() an animated SVG');
+    await expect(demo.locator('.log li.err')).toHaveCount(0);
+    const lines = await demo.locator('.log li').allTextContents();
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/^TempoError \w+: /);
+    expect(lines[1]).toMatch(/^drawn; draws: \d+$/);
+    expect(lines[2]).toMatch(/^load\(\) rejects: /);
+    // A load still pending when the demo is rebuilt writes nothing into the
+    // new instance's log.
+    // Both presses in one task, so the load is still pending at the rebuild.
+    await demo.evaluate((host) => {
+      const buttons = [
+        ...host.querySelectorAll<HTMLButtonElement>('.bar button'),
+      ];
+      buttons.find((b) => b.textContent === 'load(), then set()')!.click();
+      buttons.find((b) => b.textContent === 'Rebuild')!.click();
+    });
+    await demo.page().waitForTimeout(500);
+    await expect(demo).toHaveAttribute('data-pending', '0');
+    await expect(demo.locator('.log li')).toHaveCount(0);
+  },
+  'shader-wgsl': async (demo) => {
+    // Live only where there is no WebGPU (the chromium project has no
+    // flags): the demo says so in place of the canvas, naming the reason,
+    // and has no controls. Where load() succeeds the demo is scrubbed, and
+    // checked as every scrubbed demo is. Any other rejection of load() is
+    // shown as it is, and fails here. In the webgpu project no adapter fails
+    // the test, unless TAKTFUL_WEBGPU_SKIP=1, as in tempo's e2e, which
+    // skips it once the message is seen.
+    const webgpu = test.info().project.name === 'webgpu';
+    const skip = process.env.TAKTFUL_WEBGPU_SKIP === '1';
+    if (webgpu && !skip) {
+      const note = await demo.locator('.stage .note').textContent();
+      throw new Error(
+        `the WGSL demo did not run with the WebGPU flags: ${note}; set TAKTFUL_WEBGPU_SKIP=1 to skip it on a machine that cannot have WebGPU`
+      );
+    }
+    await expect(demo.locator('.stage .note')).toHaveText(
+      /^This demo needs WebGPU: (the browser gives no WebGPU adapter|this browser has no navigator\.gpu|the page is not a secure context)\.$/
+    );
+    await expect(demo.locator('canvas')).toHaveCount(0);
+    await expect(demo.locator('.bar button:not(.ghost)')).toHaveCount(0);
+    test.skip(
+      webgpu,
+      'no WebGPU adapter; skipped as TAKTFUL_WEBGPU_SKIP=1 asks'
+    );
+  },
+  'shader-errors': async (demo) => {
+    const buttons = demo.locator('.bar button:not(.ghost)');
+    const k = await buttons.count();
+    for (let j = 0; j < k; j++) await buttons.nth(j).click();
+    const lines = await demo.locator('.log li').allTextContents();
+    expect(lines).toHaveLength(k);
+    // Each attempt fails with its code; none logs "no error".
+    for (const line of lines) expect(line).toMatch(/^(build|bind): /);
+  },
+};
+// Checked on the first frame of a scrubbed demo.
+const AT_START: Record<string, (stage: Locator) => Promise<void>> = {};
+// A masked word is hidden when it lies wholly below its mask's clip edge,
+// which is the mask's bottom plus its overflow-clip-margin.
+const masksHidden = async (stage: Locator) => {
+  const showing = await stage.locator('.mask').evaluateAll((masks) =>
+    masks
+      .map((m) => {
+        const margin = parseFloat(getComputedStyle(m).overflowClipMargin) || 0;
+        const edge = m.getBoundingClientRect().bottom + margin;
+        const word = m.firstElementChild!.getBoundingClientRect();
+        return word.top < edge - 0.5 ? m.textContent : null;
+      })
+      .filter(Boolean)
+  );
+  expect(showing).toEqual([]);
+};
+AT_START['text-mask'] = masksHidden;
+AT_START['text-lines'] = masksHidden;
+
+/**
+ * How many of a grid of points on the stage's canvas are lit at time t:
+ * scrubs to t and reads the canvas back in the same task, before a WebGPU
+ * canvas is presented and reads back transparent.
+ */
+const litAt = (stage: Locator, t: number) =>
+  stage.evaluate((stage, t) => {
+    const range =
+      stage.parentElement!.querySelector<HTMLInputElement>('input.scrub')!;
+    range.value = String(t);
+    range.dispatchEvent(new Event('input'));
+    const gpu = stage.querySelector('canvas')!;
+    const c = document.createElement('canvas');
+    c.width = gpu.width;
+    c.height = gpu.height;
+    const ctx = c.getContext('2d')!;
+    ctx.drawImage(gpu, 0, 0);
+    const { data } = ctx.getImageData(0, 0, c.width, c.height);
+    let lit = 0;
+    for (const y of [0.25, 0.5, 0.75])
+      for (const x of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+        const i =
+          (Math.floor(c.height * y) * c.width + Math.floor(c.width * x)) * 4;
+        if (data[i + 3]! > 200) lit++;
+      }
+    return lit;
+  }, t);
+
+const AT_END: Record<string, (stage: Locator) => Promise<void>> = {
+  // The WGSL shader draws: no plate at the start, the whole plate at the end.
+  'shader-wgsl': async (stage) => {
+    await expect(stage.locator('canvas')).toHaveCount(1);
+    const end = Number(
+      await stage.locator('xpath=..').locator('input.scrub').getAttribute('max')
+    );
+    expect(await litAt(stage, 0)).toBe(0);
+    expect(await litAt(stage, end)).toBe(15);
+  },
+  // Every elastic ends at x 300, so the boxes end in one column: the labels
+  // of different lengths are aligned.
+  'easing-elastic': async (stage) => {
+    const lefts = await stage
+      .locator('.box')
+      .evaluateAll((boxes) =>
+        boxes.map((b) => Math.round(b.getBoundingClientRect().left))
+      );
+    expect(new Set(lefts).size).toBe(1);
+  },
+  'tweens-to': async (stage) => {
+    const box = stage.locator('.box');
+    // The end is on the stage, at any width.
+    const [b, st] = await Promise.all([box.boundingBox(), stage.boundingBox()]);
+    expect(b!.x + b!.width).toBeLessThanOrEqual(st!.x + st!.width);
+    expect(await box.evaluate((e) => e.style.translate)).toBe('400px');
+    expect(await box.evaluate((e) => e.style.rotate)).toBe('90deg');
+  },
+};
+
+const demosDir = new URL('../demos/', import.meta.url);
+const pagesDir = new URL('../pages/', import.meta.url);
+
+for (const { slug } of pages) {
+  test(slug, async ({ page }) => {
+    // Only the page with the WGSL demo may log Chromium's message for a
+    // requestAdapter() that gives null.
+    const wgsl = readFileSync(
+      new URL(`${slug}.html`, pagesDir),
+      'utf8'
+    ).includes('data-demo="shader-wgsl"');
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => {
+      // Headless Chromium's software GL logs a stall for a composited WebGL
+      // canvas; that is the browser, not a demo.
+      if (m.text().includes('GPU stall due to ReadPixels')) return;
+      // Chromium's own message when requestAdapter() gives null, as it does
+      // here with no WebGPU flags: the WGSL demo then shows its fallback.
+      if (wgsl && m.text() === 'No available adapters.') return;
+      if (m.type() === 'error' || m.type() === 'warning') errors.push(m.text());
+    });
+    await page.goto(`/#/${slug}`);
+    await expect(page.locator('#content h1')).toBeVisible();
+    await expect(page.locator('#content')).not.toContainText(
+      'This page is not written yet'
+    );
+
+    const demos = page.locator('[data-demo]');
+    const n = await demos.count();
+    for (let i = 0; i < n; i++) {
+      const demo = demos.nth(i);
+      const name = await demo.getAttribute('data-demo');
+      await demo.scrollIntoViewIfNeeded();
+      await expect(demo, `demo ${name}`).toHaveAttribute(
+        'data-state',
+        /playing|paused|live|idle/
+      );
+      await expect(demo.locator('.demo-error'), `demo ${name}`).toHaveCount(0);
+      const scrub = demo.locator('input.scrub');
+      if (await scrub.count()) {
+        const stage = demo.locator('.stage');
+        await expect(scrub).toHaveAttribute('aria-label', /^Animation time/);
+        const max = Number(await scrub.getAttribute('max'));
+        // Any input stops playback; a fill of the value already there
+        // fires none, so move off 0 first.
+        await scrub.fill(String(max / 2));
+        await scrub.fill('0');
+        const before = await stage.innerHTML();
+        await AT_START[name!]?.(stage);
+        // A loop's gap can match its start, so any of several times will do.
+        const frames: string[] = [];
+        for (const f of [0.25, 0.5, 0.6, 1]) {
+          await scrub.fill(String(max * f));
+          frames.push(await stage.innerHTML());
+        }
+        expect(
+          frames.some((f) => f !== before),
+          `demo ${name} changes the stage`
+        ).toBe(true);
+        await AT_END[name!]?.(stage);
+      } else if (LIVE[name!]) {
+        await LIVE[name!]!(demo, page);
+      } else {
+        // A live demo: press every control once.
+        const buttons = demo.locator('.bar button:not(.ghost)');
+        const k = await buttons.count();
+        for (let j = 0; j < k; j++) await buttons.nth(j).click();
+        await expect(demo, `demo ${name}`).toHaveAttribute('data-pending', '0');
+        await expect(demo.locator('.log li.err'), `demo ${name}`).toHaveCount(
+          0
+        );
+      }
+      await expect(demo.locator('.demo-error'), `demo ${name}`).toHaveCount(0);
+    }
+    // The webgpu project is for the WGSL demo: it ran here, and was scrubbed.
+    if (test.info().project.name === 'webgpu') {
+      await expect(
+        page.locator('[data-demo="shader-wgsl"] input.scrub')
+      ).toHaveCount(1);
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
+test("the WGSL examples are tests/examples' type-checked files, as written", () => {
+  const unescape = (html: string) =>
+    html
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, '&');
+  for (const [file, pageFile] of [
+    ['wgsl-shader.ts', 'shader.html'],
+    ['draw-verdict.ts', 'utilities.html'],
+  ] as const) {
+    const code = readFileSync(
+      new URL(`examples/${file}`, import.meta.url),
+      'utf8'
+    )
+      .split('// ---\n')[1]!
+      .trim();
+    const html = readFileSync(new URL(pageFile, pagesDir), 'utf8');
+    const blocks = [
+      ...html.matchAll(/<pre><code>([\s\S]*?)<\/code><\/pre>/g),
+    ].map((m) => unescape(m[1]!).trim());
+    expect(blocks, file).toContain(code);
+  }
+});
+
+test('every demo is used by a page', () => {
+  test.skip(!!only, 'only some pages');
+  const html = readdirSync(pagesDir)
+    .map((f) => readFileSync(new URL(f, pagesDir), 'utf8'))
+    .join('\n');
+  const unused = readdirSync(demosDir)
+    .map((f) => f.replace(/\.ts$/, ''))
+    .filter((d) => !html.includes(`"${d}"`));
+  expect(unused).toEqual([]);
+});
+
+test('narrow: no page is wider than a phone, and demos are not clipped', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  for (const { slug, title } of pages) {
+    await page.goto(`/#/${slug}`);
+    // This page, with every demo mounted, before measuring.
+    await expect(page).toHaveTitle(`${title} · tempo`);
+    await expect(page.locator('[data-demo]:not([data-state])')).toHaveCount(0);
+    const width = await page.evaluate(
+      () => document.documentElement.scrollWidth
+    );
+    expect(width, slug).toBeLessThanOrEqual(390);
+  }
+  await page.goto('/#/tweens/to');
+  await expect(page).toHaveTitle('Tweens and targets · tempo');
+  const demo = page.locator('[data-demo="tweens-to"]');
+  const scrub = demo.locator('input.scrub');
+  await scrub.fill(String(Number(await scrub.getAttribute('max'))));
+  const box = demo.locator('.box');
+  // At its end, and the end is on the stage.
+  expect(await box.evaluate((e) => e.style.translate)).toBe('400px');
+  const [b, stage] = await Promise.all([
+    box.boundingBox(),
+    demo.locator('.stage').boundingBox(),
+  ]);
+  expect(b!.x + b!.width).toBeLessThanOrEqual(stage!.x + stage!.width);
+});
+
+test('the showcase draws: the plate, letters burning as flames, then drops', async ({
+  page,
+}) => {
+  await page.goto('/#/introduction');
+  const demo = page.locator('[data-demo="intro-showcase"]');
+  await expect(demo).toHaveAttribute('data-state', /playing|paused|idle/);
+  const end = Number(await demo.locator('input.scrub').getAttribute('max'));
+  // Its code is folded away until asked for.
+  const fold = demo.locator('details.fold');
+  await expect(fold).not.toHaveAttribute('open');
+  await expect(demo.locator('pre.code')).toBeHidden();
+  await fold.locator('summary').click();
+  await expect(demo.locator('pre.code')).toBeVisible();
+  // Writes a time and reads both canvases back in the same task, before the
+  // drawing buffers are presented and cleared: for each, how lit a grid of
+  // points is (rows top to bottom, 8 columns).
+  const alphaAt = (t: number) =>
+    demo.evaluate((host, t) => {
+      const range = host.querySelector<HTMLInputElement>('input.scrub')!;
+      range.value = String(t);
+      range.dispatchEvent(new Event('input'));
+      return [...host.querySelectorAll('canvas')].map((gl) => {
+        const c = document.createElement('canvas');
+        c.width = gl.width;
+        c.height = gl.height;
+        const ctx = c.getContext('2d')!;
+        ctx.drawImage(gl, 0, 0);
+        const { data } = ctx.getImageData(0, 0, c.width, c.height);
+        // The brightest of a pixel's four channels: the fire is light added
+        // with little alpha, the plate and the drops are opaque.
+        return [0.08, 0.3, 0.5, 0.7, 0.92].map((y) =>
+          [0.05, 0.15, 0.25, 0.35, 0.5, 0.65, 0.8, 0.95].map((x) => {
+            const i =
+              (Math.floor(c.height * y) * c.width + Math.floor(c.width * x)) *
+              4;
+            return Math.max(data[i]!, data[i + 1]!, data[i + 2]!, data[i + 3]!);
+          })
+        );
+      });
+    }, t);
+  const all = (rows: number[][]) => rows.flat();
+
+  // Before: nothing on either canvas.
+  const [plate0, fx0] = await alphaAt(0);
+  expect(all(plate0!).every((a) => a === 0)).toBe(true);
+  expect(all(fx0!).every((a) => a === 0)).toBe(true);
+
+  // Fire: the plate is whole and the glass clear; the letters are the
+  // flames, each leaning and stretching on its own.
+  const [plateF, glass] = await alphaAt(2600);
+  expect(all(plateF!).every((a) => a > 250)).toBe(true);
+  expect(all(glass!).every((a) => a === 0)).toBe(true);
+  const leans = await demo.evaluate((host) =>
+    [
+      ...host.querySelectorAll<HTMLElement>('.headline span:not(:has(span))'),
+    ].map((e) => `${e.style.transform} ${e.style.scale}`)
+  );
+  expect(new Set(leans).size).toBe(leans.length);
+  expect(
+    leans.every(
+      (l) => /skewX\(-?[1-9]/.test(l) || /skewX\(-?0\.\d*[1-9]/.test(l)
+    )
+  ).toBe(true);
+
+  // Water: drops over the plate, here and there.
+  const [, water] = await alphaAt(5000);
+  const wet = all(water!).filter((a) => a > 0).length;
+  expect(wet).toBeGreaterThan(3);
+  expect(wet).toBeLessThan(40);
+
+  // After: nothing again.
+  const [plateE, fxE] = await alphaAt(end);
+  expect(all(plateE!).every((a) => a === 0)).toBe(true);
+  expect(all(fxE!).every((a) => a === 0)).toBe(true);
+
+  // And no element shows on the first or the last frame: each is hidden by
+  // its opacity or its scale.
+  const shown = (t: number) =>
+    demo.evaluate((host, t) => {
+      const range = host.querySelector<HTMLInputElement>('input.scrub')!;
+      range.value = String(t);
+      range.dispatchEvent(new Event('input'));
+      const parts = host.querySelectorAll<HTMLElement>(
+        // The letters are the innermost spans split() makes.
+        '.headline span:not(:has(span)), .word, .rule, .big, .box'
+      );
+      return [...parts]
+        .filter((e) => {
+          const style = getComputedStyle(e);
+          const flat = style.scale.split(' ').includes('0'); // scaleX: 0 too
+          return style.opacity !== '0' && !flat;
+        })
+        .map((e) => e.className || e.textContent);
+    }, t);
+  expect(await shown(0)).toEqual([]);
+  expect(await shown(end)).toEqual([]);
+});
+
+test('an unknown route shows the introduction', async ({ page }) => {
+  await page.goto('/#/constructor');
+  await expect(page).toHaveTitle('Introduction · tempo');
+  await expect(page.locator('#content h1')).toHaveText('Introduction');
+});
+
+test('leaving a page disconnects its demos’ resize observers', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const Native = window.ResizeObserver;
+    const w = window as unknown as { liveObservers: number };
+    w.liveObservers = 0;
+    window.ResizeObserver = class extends Native {
+      #live = false;
+      override observe(target: Element, options?: ResizeObserverOptions) {
+        if (!this.#live) w.liveObservers++;
+        this.#live = true;
+        super.observe(target, options);
+      }
+      override disconnect() {
+        if (this.#live) w.liveObservers--;
+        this.#live = false;
+        super.disconnect();
+      }
+    };
+  });
+  const live = () =>
+    page.evaluate(
+      () => (window as unknown as { liveObservers: number }).liveObservers
+    );
+  for (const slug of ['tweens', 'stagger', 'tweens', 'easing', 'tweens']) {
+    await page.goto(`/#/${slug}`);
+    await expect(page.locator('[data-demo]:not([data-state])')).toHaveCount(0);
+  }
+  // Only the demos on the page now are observed.
+  await page.waitForTimeout(200);
+  expect(await live()).toBe(await page.locator('[data-demo]').count());
+});

@@ -1,0 +1,422 @@
+<h1>Properties and values</h1>
+<p class="lede">
+  The keys of a tween's vars name what it animates: transform components, CSS
+  properties, attributes, custom properties, text, or a plain object's
+  properties. Each value is parsed when the tween is placed, and its type
+  decides how it interpolates.
+</p>
+
+<section id="transforms">
+  <h2>Transforms</h2>
+  <p>
+    Transforms are animated per component. Each component is its own channel, so
+    a tween on <code>x</code> and another on <code>rotate</code> never overwrite
+    each other.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Components</th>
+        <th>Written to</th>
+        <th>A bare number is</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>x</code>, <code>y</code>, <code>z</code></td>
+        <td><code>translate: x y z</code></td>
+        <td>px</td>
+      </tr>
+      <tr>
+        <td><code>rotate</code></td>
+        <td><code>rotate</code></td>
+        <td>deg</td>
+      </tr>
+      <tr>
+        <td>
+          <code>scaleX</code>, <code>scaleY</code> (<code>scale</code> writes
+          both)
+        </td>
+        <td><code>scale: sx sy</code></td>
+        <td>a factor</td>
+      </tr>
+      <tr>
+        <td>
+          <code>rotateX</code>, <code>rotateY</code>, <code>skewX</code>,
+          <code>skewY</code>
+        </td>
+        <td>appended to <code>transform</code></td>
+        <td>deg</td>
+      </tr>
+    </tbody>
+  </table>
+  <div data-demo="properties-transforms"></div>
+  <p>
+    A component's start is read from the computed <code>translate</code>,
+    <code>rotate</code> and <code>scale</code>, never from a decomposed matrix.
+    Components that no track writes stay at their baseline, so a stylesheet's
+    <code>translate: 20px 5px</code> keeps its <code>x</code> while a tween
+    moves <code>y</code>.
+  </p>
+  <p>
+    <code>translate</code> as a property is a bind error,
+    <code>&lt;div&gt; translate: use x, y and z instead of translate</code>.
+  </p>
+</section>
+
+<section id="transform-order">
+  <h2>How transforms compose</h2>
+  <p>
+    CSS applies <code>translate</code>, then <code>rotate</code>, then
+    <code>scale</code>, then <code>transform</code>. The order of the keys in
+    the vars changes nothing. A box that moves and spins travels in a straight
+    line and turns about its own centre.
+  </p>
+  <div data-demo="properties-order"></div>
+  <p>
+    Skews come after scale, since they go into <code>transform</code>, which CSS
+    applies last.
+  </p>
+  <h3>rotateX, rotateY, skewX and skewY</h3>
+  <p>
+    These four are appended to the element's own <code>transform</code>, so it
+    must be <code>none</code> or come from an inline
+    <code>style="transform: …"</code>. A <code>transform</code> from a
+    stylesheet is a bind error, since reading it back as a matrix would bake in
+    layout:
+  </p>
+  <pre><code>&lt;div.tr&gt; transform: rotateX, rotateY, skewX and skewY need the transform
+to be none or inline, but a stylesheet sets matrix(…)</code></pre>
+  <p>
+    A raw <code>transform</code> tween and one of these components on the same
+    target is also a bind error,
+    <code>&lt;div&gt; rotateX: a transform track and rotateX on one target</code
+    >. A raw <code>transform</code> on its own is a structured value (<a
+      href="#/properties/structured"
+      >below</a
+    >).
+  </p>
+</section>
+
+<section id="css">
+  <h2>CSS properties</h2>
+  <p>
+    Any CSS property the page accepts can be animated: tempo asks
+    <code>CSS.supports(property, value)</code> for every end. Write the name in
+    camelCase (<code>backgroundColor</code>) or kebab-case
+    (<code>'background-color'</code>); both name the same channel. Values are
+    written to the element's inline style.
+  </p>
+  <div data-demo="properties-css"></div>
+  <p>
+    A bare number is only accepted where CSS takes one, such as
+    <code>opacity</code> or <code>z-index</code>. On a length it is a bind
+    error, <code>&lt;div&gt; width: the bare number 50 needs a unit</code>. A
+    property that only takes whole numbers, such as <code>z-index</code>, is
+    rounded between integer ends.
+  </p>
+  <p>
+    <code>fill</code> and <code>gap</code> are tween options. To animate the CSS
+    properties of those names, write <code>attr:fill</code>, a custom property
+    the stylesheet reads, or <code>rowGap</code> and <code>columnGap</code>.
+    Inside an object keyframe they are properties (see
+    <a href="#/keyframes/keyframe-keys">Keyframes</a>).
+  </p>
+</section>
+
+<section id="shorthands">
+  <h2>Shorthands</h2>
+  <p>
+    A shorthand such as <code>padding</code>, <code>margin</code>,
+    <code>inset</code> or <code>border-radius</code> is expanded into its
+    longhands when the tween is placed, and each longhand is its own channel. A
+    tween on <code>margin</code> and one on <code>marginLeft</code> therefore
+    meet on one channel, where <a href="#/precedence">precedence</a> decides
+    between them.
+  </p>
+  <div data-demo="properties-shorthand"></div>
+  <p>
+    A relative value on a shorthand is a bind error,
+    <code
+      >&lt;div&gt; padding: relative values are not allowed on a shorthand</code
+    >; animate the longhands instead.
+  </p>
+</section>
+
+<section id="attributes">
+  <h2>Attributes</h2>
+  <p>
+    <code>'attr:name'</code> animates an attribute, which is how SVG geometry
+    such as <code>cx</code>, <code>r</code> or <code>width</code> is animated.
+    Numbers, lengths and colours interpolate as anywhere else.
+  </p>
+  <div data-demo="properties-attr"></div>
+  <p>
+    A <code>to</code> on an attribute the element does not have has nothing to
+    start from, and is a bind error:
+    <code
+      >&lt;circle&gt; attr:cy: there is no value to capture; give a from value
+      or set the property on the element</code
+    >. Use <code>fromTo</code>, or set the attribute in the markup.
+  </p>
+</section>
+
+<section id="custom-properties">
+  <h2>Custom properties</h2>
+  <p>
+    A key starting with <code>--</code> animates a CSS custom property. tempo
+    parses its value as it would any other: a number, a length, a colour or a
+    structured value. This is the way to animate something a stylesheet
+    computes, such as a hue inside <code>hsl()</code>.
+  </p>
+  <div data-demo="properties-custom"></div>
+  <p>
+    As with attributes, a <code>to</code> on a custom property that is not set
+    on the element is a bind error; give a from value. A quoted string such as
+    <code>'"100"'</code> is a string, which switches rather than counting; use
+    <a href="#/properties/text">text</a> for a counter.
+  </p>
+</section>
+
+<section id="colours">
+  <h2>Colours</h2>
+  <p>
+    Colours are read in every CSS Color 4 form: names, hex,
+    <code>rgb()</code>, <code>hsl()</code>, <code>hwb()</code>,
+    <code>lab()</code>, <code>lch()</code>, <code>oklab()</code>,
+    <code>oklch()</code> and <code>color()</code>. They interpolate in OKLab
+    with premultiplied alpha and are written as <code>oklab()</code>; the ends
+    are written as given. <code>currentColor</code> and <code>var()</code> are
+    resolved through computed style when the tween is placed.
+  </p>
+  <p>
+    The property option <code>space: 'srgb'</code> interpolates in sRGB instead.
+    OKLab, the default, keeps the brightness even between two colours; sRGB goes
+    through a darker, greyer middle.
+  </p>
+  <div data-demo="properties-colour"></div>
+  <p>
+    Colours inside structured values, such as a <code>box-shadow</code> or a
+    gradient, interpolate the same way.
+  </p>
+</section>
+
+<section id="text">
+  <h2>Text and counters</h2>
+  <p>
+    <code>text</code> writes the element's <code>textContent</code>. A string is
+    discrete: it switches when the eased progress reaches 0.5. A number counts:
+    it interpolates and is written through <code>format</code>, a property
+    option, default <code>Math.round</code>. Every number a counter shows goes
+    through <code>format</code>, its ends included.
+  </p>
+  <div data-demo="properties-text"></div>
+  <p>
+    A numeric <code>to</code> without a <code>from</code> parses the element's
+    current text. Text that is not a number cannot count:
+    <code>&lt;div&gt; text: the text is not a number, so it cannot count</code>.
+    <code>text</code> on an element with element children is a bind error, since
+    writing it would delete them; put the number in its own
+    <code>&lt;span&gt;</code>.
+  </p>
+</section>
+
+<section id="discrete">
+  <h2>Discrete values and switch</h2>
+  <p>
+    Values that cannot interpolate are discrete: keywords such as
+    <code>display: 'none'</code> or <code>border-style: 'dashed'</code>,
+    strings, booleans, and structured values given <code>switch</code>. A
+    discrete value switches from one end to the other when the eased progress
+    reaches 0.5.
+  </p>
+  <p>
+    The property option <code>switch</code> moves that point:
+    <code>switch: 0</code> shows the end from the tween's first frame,
+    <code>switch: 1</code> only at its end. Use <code>switch: 0</code> to show
+    an element as a fade-in starts, and <code>switch: 1</code> to hide it as a
+    fade-out ends.
+  </p>
+  <div data-demo="properties-discrete"></div>
+  <p>
+    <code>switch</code> also makes two values that would not match, such as
+    <code>inset(0 0 0 0)</code> and <code>circle(50%)</code>, discrete instead
+    of a bind error.
+  </p>
+  <h3>Plain objects</h3>
+  <p>
+    On a plain object, a string property with numbers in it interpolates them,
+    as on an element. Name a property in a set under the
+    <code>discreteProps</code> symbol to make every tween on it discrete; its
+    values are then kept exactly as written, never parsed. A boolean property
+    must be named there.
+  </p>
+  <pre><code>import { discreteProps, to } from '@taktful/tempo';
+
+const card = { label: 'Top 10', live: false, [discreteProps]: new Set(['label', 'live']) };
+to(card, { label: 'Top 20', live: true, duration: 400 }); // both switch at eased progress 0.5</code></pre>
+</section>
+
+<section id="units">
+  <h2>Units and mixed units</h2>
+  <p>
+    A length is a sum of terms, one per unit, and each term interpolates on its
+    own. Two ends in different units mix as
+    <code>calc(a * (1 - p) + b * p)</code>, so <code>width</code> from
+    <code>60px</code> to <code>'70%'</code> is written as
+    <code>calc(35% + 30px)</code> half way. No layout is read, and a captured
+    mix stays interpolable. <code>calc()</code> ends work the same way. Angles
+    interpolate in degrees: <code>'1turn'</code> is 360.
+  </p>
+  <div data-demo="properties-units"></div>
+  <p>
+    <code>x</code>, <code>y</code> and <code>z</code> take any length or a
+    percentage (of the element's own size, as <code>translate</code> takes it);
+    <code>z</code> takes no percentage. Rotations and skews take any angle unit.
+    The scales take a bare factor.
+  </p>
+</section>
+
+<section id="relative">
+  <h2>Relative values</h2>
+  <p>
+    <code>'+=100'</code> and <code>'-=100'</code> are the captured start plus or
+    minus 100. The sum is worked out once, when the tween is placed: it is an
+    ordinary absolute end, not additive composition (for that, see
+    <a href="#/tween-options/compose">compose: 'add'</a>). In
+    <code>from()</code>, a relative value is relative to the captured end.
+  </p>
+  <div data-demo="properties-relative"></div>
+  <p>
+    The amount must add to the start: <code>'+=2em'</code> on a px start gives
+    <code>calc()</code>, while <code>'+=50'</code> on a <code>width</code> of
+    <code>100px</code> is a bind error,
+    <code>&lt;div&gt; width: +=50 cannot be added to 100px</code>. Relative
+    values are not allowed on a shorthand, or on a
+    <code>compose: 'add'</code> track:
+    <code
+      >to x: '+=' and '-=' values are not allowed on compose: 'add' tracks</code
+    >. In keyframes they chain; see
+    <a href="#/keyframes/relative">Keyframes</a>.
+  </p>
+</section>
+
+<section id="function-values">
+  <h2>Function values</h2>
+  <p>
+    A value may be a function <code>(target, i, n)</code>: the target, its index
+    among the tween's targets, and their count. It is called once per target
+    when the tween is placed, never per frame, and must return a string, a
+    number or a boolean, which may be relative (<code>`+=${i * 10}`</code>).
+  </p>
+  <div data-demo="properties-function"></div>
+  <p>
+    Because it runs at placement, a function value may read the page (a data
+    attribute, a measured size). A value used by two keyframe segments, or an
+    animation that appears twice in one placement, sees one result. A function
+    that returns anything else is a bind error, as
+    <code>&lt;div&gt; x: a function value returned null</code>.
+  </p>
+  <p>
+    Timing options (<code>duration</code>, <code>delay</code>,
+    <code>stagger</code>) take a function of <code>(i, n)</code> only, never of
+    the target; see
+    <a href="#/tween-options/timing-functions">Timing functions</a>.
+  </p>
+</section>
+
+<section id="structured">
+  <h2>Strings with several numbers</h2>
+  <p>
+    A value with several numbers in it, such as a <code>clip-path</code>,
+    <code>filter</code>, <code>box-shadow</code>, gradient, raw
+    <code>transform</code> or SVG path, is a structured value. When both ends
+    have the same structure (the same functions, keywords and commas, and the
+    same count of numbers), each number interpolates on its own and each colour
+    as a colour.
+  </p>
+  <div data-demo="properties-structured"></div>
+  <p>
+    Give both ends the same number of values: <code>inset(0)</code> and
+    <code>inset(0 100% 0 0)</code> do not match, though they draw the same. A
+    captured start is read from computed style, which may spell the value
+    differently from your stylesheet: <code>box-shadow</code> comes back with
+    the colour first (<code>red 0px 0px 0px</code>), and an unset one as
+    <code>none</code>. Use <code>fromTo</code> for structured values unless you
+    know the computed form. A <code>url()</code> or a quoted string is never
+    tweened.
+  </p>
+  <p>
+    Two paths interpolate when their commands match; for any two paths, see
+    <a href="#/morph">Morph</a>.
+  </p>
+</section>
+
+<section id="what-tweens">
+  <h2>What tweens and what does not</h2>
+  <p>
+    Each value is parsed, when the tween is placed, into one of these types.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Type</th>
+        <th>Interpolation</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>number</td>
+        <td>linear</td>
+      </tr>
+      <tr>
+        <td>length</td>
+        <td>per unit; mixed units through <code>calc()</code></td>
+      </tr>
+      <tr>
+        <td>angle</td>
+        <td>linear, in degrees</td>
+      </tr>
+      <tr>
+        <td>colour</td>
+        <td>OKLab, or sRGB with <code>space: 'srgb'</code></td>
+      </tr>
+      <tr>
+        <td>structured</td>
+        <td>number by number, when the structures match</td>
+      </tr>
+      <tr>
+        <td>discrete</td>
+        <td>switches at 0.5, or at <code>switch</code></td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Ends that do not match are a bind error when the tween is placed, never a
+    jump on screen. The message names the target and the property, and says what
+    to do:
+  </p>
+  <pre><code>&lt;div&gt; clipPath: the endpoints do not match ("inset(0 0 0 0)" and "circle(50%)"); set switch to make it discrete
+&lt;div&gt; boxShadow: the captured value "none" does not match "0 0 20px blue"; set switch to make it discrete
+&lt;div&gt; width: the bare number 50 needs a unit
+&lt;div&gt; opacity: +=2px cannot be added to 0.5
+&lt;div&gt; opacity: true is not a CSS value
+object n: the object has no property n</code></pre>
+  <p>
+    A value that is not a string, a finite number, a boolean or a function is
+    refused when the tween is built, before anything is placed:
+    <code
+      >to x: null is not a value; give a string, number, boolean or
+      function</code
+    >. An array is <a href="#/keyframes">keyframes</a>, and an object is
+    <a href="#/tween-options/per-property">property options</a>.
+  </p>
+  <p>
+    Eases that overshoot, such as <code>outBack</code>, extrapolate numbers,
+    lengths, angles and transforms past their ends. Colours and discrete values
+    are clamped to the ends. Where the page refuses an overshot value (a
+    negative <code>width</code>), tempo writes the first form it accepts: the
+    value inside <code>calc()</code>, then with negative numbers made 0, then
+    the nearer end of the tween.
+  </p>
+</section>

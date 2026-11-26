@@ -1,21 +1,18 @@
 {
-  "name": "taktful",
-  "version": "0.0.0",
-  "description": "",
-  "main": "index.js",
+  "name": "taktful-workspace",
+  "private": true,
+  "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "pnpm -r --filter './examples/*' build",
+    "check": "pnpm -r check",
+    "test": "pnpm -r test",
+    "test:e2e": "pnpm -r --workspace-concurrency=1 test:e2e",
+    "soak": "pnpm -r --workspace-concurrency=1 soak",
+    "format": "prettier --write --ignore-unknown .",
+    "format:check": "prettier --check --ignore-unknown ."
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "devEngines": {
-    "packageManager": {
-      "name": "pnpm",
-      "version": "12.21.0",
-      "onFail": "download"
-    }
-  },
-  "packageManager": "pnpm@12.21.0",
-  "type": "module"
+  "packageManager": "pnpm@12.14.0",
+  "devDependencies": {
+    "prettier": "3.9.10"
+  }
 }

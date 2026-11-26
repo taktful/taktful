@@ -1,0 +1,217 @@
+<h1>Value maps</h1>
+<p class="lede">
+  A value map puts a function between the tweened number and the value written.
+  It snaps, wraps and shapes values: a pixel grid, an odometer digit, a ticker
+  that loops, an arc per target, as a property option.
+</p>
+
+<section id="map">
+  <h2>map</h2>
+  <p>
+    <code>x: { from, to, map }</code> interpolates a <em>parameter</em> from
+    <code>from</code> to <code>to</code> with the tween's ease, and writes
+    <code>map(v, i, n)</code>: <code>v</code> the parameter, <code>i</code> the
+    target's index among the tween's targets and <code>n</code> their count.
+    <code>map</code> returns a number.
+  </p>
+  <div data-demo="value-maps-snap"></div>
+  <p>
+    <code>map</code> must be pure. It is called at every frame with a number
+    that depends only on the time, and is never given the target, so the frame
+    at any time is the same however playback got there. Do not read the page or
+    keep state in it; anything that depends on the target belongs in a
+    <a href="#/properties/function-values">function value</a>, which runs once
+    at placement.
+  </p>
+</section>
+
+<section id="wrapping">
+  <h2>Wrapping and rolling</h2>
+  <p>
+    Since the map sees the parameter, not the value on the page, it can wrap a
+    value that a plain tween would only move. Here the parameter runs from 0 to
+    27 and <code>v % 10</code> rolls one digit column round almost three times,
+    as an odometer's units do.
+  </p>
+  <div data-demo="value-maps-wrap"></div>
+  <p>
+    A ticker that loops at constant speed is the same idea:
+    <code>x: { from: 0, to: 6000, map: (v) =&gt; -(v % width) }</code> with
+    <code>ease: 'linear'</code>.
+  </p>
+</section>
+
+<section id="index">
+  <h2>Per-target shapes</h2>
+  <p>
+    <code>i</code> and <code>n</code> are fixed when the tween is placed. They
+    give each target its own shape from one tween, without a function value per
+    target.
+  </p>
+  <div data-demo="value-maps-index"></div>
+</section>
+
+<section id="ends">
+  <h2>Ends</h2>
+  <p>
+    Both ends are numbers: written in the tween, a <code>fromTo</code> from
+    value, or the result of a function value. The parameter is never on the
+    page, so there is nothing to capture, and an end that is missing, relative
+    or not a finite number is an error. An end you write is checked when the
+    tween is built; a function value's result when it is placed.
+  </p>
+  <pre><code>to x: a value map needs from: both ends are numbers, never captured, since the parameter is never on the page
+to x: a value map's to "+=1" is relative; both ends are numbers, since the parameter is never on the page
+to x: a value map's to must be a finite number, got "1"
+&lt;div&gt; x: a value map's to must be a finite number, got "+=1"</code></pre>
+  <p>
+    A <code>set()</code> has no start, so it takes only <code>to</code> and
+    shows <code>map(to, i, n)</code> from its time on.
+  </p>
+  <h3>Ends and fills</h3>
+  <p>
+    At the track's start and end, and in its fills, tempo writes
+    <code>map(from, i, n)</code> and <code>map(to, i, n)</code>, worked out once
+    at placement. Played backwards (<code>reverse()</code>, a
+    <code>yoyo</code>), the parameter runs backwards; the map itself is not
+    mirrored. A fractional last repeat ends at the map of the parameter it
+    reaches, and its fill shows that.
+  </p>
+  <p>
+    A later tween that captures the property reads the map's output, the value
+    on the page, never the parameter.
+  </p>
+</section>
+
+<section id="unit">
+  <h2>unit</h2>
+  <p>
+    <code>unit</code> is the unit the map's number is written with:
+    <code>'%'</code> or a CSS length or angle unit (<code>px</code>,
+    <code>em</code>, <code>rem</code>, <code>vw</code>, <code>deg</code>,
+    <code>turn</code> and the rest; not container units). Case does not matter,
+    and it is written in lower case. The number is written with at most six
+    decimals.
+  </p>
+  <div data-demo="value-maps-unit"></div>
+  <p>
+    Without <code>unit</code>, the number is written as the channel takes a bare
+    number:
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Property</th>
+        <th>Without unit</th>
+        <th>unit may be</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>x</code>, <code>y</code>, <code>z</code></td>
+        <td>px</td>
+        <td>a length, or <code>%</code> except on <code>z</code></td>
+      </tr>
+      <tr>
+        <td>rotations and skews</td>
+        <td>deg</td>
+        <td>an angle</td>
+      </tr>
+      <tr>
+        <td>
+          <code>scale</code>, <code>scaleX</code>, <code>scaleY</code>, a plain
+          object's property
+        </td>
+        <td>a number</td>
+        <td>none: a build error</td>
+      </tr>
+      <tr>
+        <td>attributes and custom properties</td>
+        <td>a bare number</td>
+        <td>any; the result is checked as any written value</td>
+      </tr>
+      <tr>
+        <td>other CSS properties</td>
+        <td>a bare number, where CSS takes one (<code>opacity</code>)</td>
+        <td>any the property accepts</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    So a length property needs <code>unit</code>:
+    <code
+      >&lt;div&gt; width: the page takes no bare number on width; a bare number
+      there needs a unit: give unit</code
+    >. <code>unit</code> without <code>map</code> is a build error, since an
+    unmapped value carries its own unit.
+  </p>
+  <p>
+    Eases that overshoot, such as <code>outBack</code>, give the map parameters
+    outside its ends. On a CSS property, a mapped value the page refuses is
+    written in the first form it accepts, as an overshot value is (see
+    <a href="#/properties/what-tweens">What tweens</a>).
+  </p>
+</section>
+
+<section id="where">
+  <h2>Where map may go</h2>
+  <p>
+    <code>map</code> belongs on one property's options, with two number ends. It
+    does not go with:
+  </p>
+  <ul>
+    <li>
+      keyframes, array or object, or inside an object keyframe:
+      <code
+        >to x: map with array keyframes; put the shape into the map (map: (v)
+        =&gt; …) or into consecutive mapped tweens</code
+      >;
+    </li>
+    <li>
+      <code>switch</code>:
+      <code
+        >to x: map with switch; a value map gives numbers, which
+        interpolate</code
+      >;
+    </li>
+    <li>
+      an element's <code>text</code>, which has <code>format</code>:
+      <code>to text: map on text, which writes its number through format</code>;
+    </li>
+    <li>
+      a CSS shorthand, when the tween is placed:
+      <code
+        >&lt;div&gt; padding: map on the shorthand padding; map its
+        longhands</code
+      >;
+    </li>
+    <li>
+      a plain object's <a href="#/properties/discrete">discrete property</a>,
+      when the tween is placed;
+    </li>
+    <li><code>morph</code>.</li>
+  </ul>
+  <p>
+    A shape of several segments goes into the map itself, as one function over
+    the whole range, or into consecutive mapped tweens.
+  </p>
+</section>
+
+<section id="failing">
+  <h2>A failing map</h2>
+  <p>
+    A map that throws, or returns anything but a finite number, at one of its
+    ends is a bind error for that target, and the tween is not placed:
+  </p>
+  <pre><code>&lt;div&gt; x: the value map threw at its to 1: boom
+&lt;div&gt; x: the value map returns NaN at its to 1; a value map must return a finite number</code></pre>
+  <p>
+    Between the ends, tempo cannot check every value. Where the map fails at a
+    frame, the track is left out there, as if it were not present: a
+    <code>replace</code> track shows what is below it (the page's own value if
+    nothing is), and an <code>add</code> track adds nothing. The player reports
+    one warning per track. The demo's map returns <code>NaN</code> in the middle
+    third, where the box drops back to the slower tween below it.
+  </p>
+  <div data-demo="value-maps-failing"></div>
+</section>

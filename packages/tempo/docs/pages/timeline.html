@@ -1,0 +1,362 @@
+<h1>Timeline</h1>
+<p class="lede">
+  A timeline lays tweens and other animations out in time: each call appends one
+  at a position and returns the timeline. A timeline is an animation like any
+  other, so it can be placed, nested in another timeline or wrapped in a
+  <a href="#/combinators">combinator</a>.
+</p>
+
+<section id="timeline">
+  <h2>timeline()</h2>
+  <p>
+    <code>timeline()</code> makes an empty timeline. Its methods append to it in
+    call order:
+  </p>
+  <div data-demo="timeline-methods"></div>
+  <p>
+    A timeline's duration is the latest end of its entries, or
+    <code>Infinity</code> if one of them is endless.
+  </p>
+</section>
+
+<section id="methods">
+  <h2>Methods</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Method</th>
+        <th>What it does</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>.to(targets, vars, position?)</code></td>
+        <td>
+          A tween to the values in <code>vars</code>; starts are captured. See
+          <a href="#/tweens/to">to()</a>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>.from(targets, vars, position?)</code></td>
+        <td>
+          A tween from the values in <code>vars</code> to the value the property
+          would otherwise have. See <a href="#/tweens/from">from()</a>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>.fromTo(targets, fromVars, toVars, position?)</code></td>
+        <td>Both ends given. See <a href="#/tweens/fromto">fromTo()</a>.</td>
+      </tr>
+      <tr>
+        <td><code>.set(targets, vars, position?)</code></td>
+        <td>A zero-length tween. See <a href="#/tweens/set">set()</a>.</td>
+      </tr>
+      <tr>
+        <td><code>.add(anim, position?)</code></td>
+        <td>
+          Nests any animation: a free tween, a combinator, another timeline.
+        </td>
+      </tr>
+      <tr>
+        <td><code>.label(name, position?)</code></td>
+        <td>Names a time, for later positions to refer to.</td>
+      </tr>
+      <tr>
+        <td><code>.marker(name, data?, position?)</code></td>
+        <td>
+          A named point in time that playback reports as it passes. See
+          <a href="#/markers">Markers</a>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>.clone()</code></td>
+        <td>
+          A new, unfrozen timeline with the same entries, labels and defaults.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Every method but <code>clone()</code> appends and returns the same timeline,
+    so a chain and separate statements build the same thing, and
+    <code>if (x) tl.to(…)</code> keeps the tween. The tween methods take the
+    same arguments as the free functions on
+    <a href="#/tweens">Tweens and targets</a>, plus a position.
+  </p>
+</section>
+
+<section id="positions">
+  <h2>Positions</h2>
+  <p>
+    The last argument of each method is where the entry starts, in ms from the
+    timeline's start. Without one, it goes at the end of what is there so far.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Position</th>
+        <th>Starts at</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>omitted</td>
+        <td>the timeline's end so far</td>
+      </tr>
+      <tr>
+        <td><code>n</code></td>
+        <td><code>n</code> ms from the timeline's start</td>
+      </tr>
+      <tr>
+        <td><code>'+=n'</code>, <code>'-=n'</code></td>
+        <td>the end so far, plus or minus <code>n</code></td>
+      </tr>
+      <tr>
+        <td><code>'&lt;'</code>, <code>'>'</code></td>
+        <td>
+          the start or end of the last tween or animation added (labels and
+          markers do not count)
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <code>'&lt;+=n'</code>, <code>'&lt;-=n'</code>, <code>'>+=n'</code>,
+          <code>'>-=n'</code>
+        </td>
+        <td>those, plus or minus <code>n</code></td>
+      </tr>
+      <tr>
+        <td>
+          <code>'label'</code>, <code>'label+=n'</code>,
+          <code>'label-=n'</code>
+        </td>
+        <td>a label's time, plus or minus <code>n</code></td>
+      </tr>
+    </tbody>
+  </table>
+  <div data-demo="timeline-positions"></div>
+  <p>
+    A position is worked out when the call is made, from what the timeline holds
+    at that moment. Adding more later does not move it. The end so far is the
+    latest end of any entry, not the end of the last one added.
+  </p>
+  <p>Each of these is a build error at the call:</p>
+  <table>
+    <tbody>
+      <tr>
+        <td>a negative number</td>
+        <td><code>to: position -5 must be a finite number >= 0</code></td>
+      </tr>
+      <tr>
+        <td>a relative position that lands before 0</td>
+        <td><code>to: position "-=100" is before 0</code></td>
+      </tr>
+      <tr>
+        <td>an unknown label</td>
+        <td><code>to: unknown label "intro"</code></td>
+      </tr>
+      <tr>
+        <td>the end, after an endless entry (omitted or <code>'+='</code>)</td>
+        <td>
+          <code>to: a position after an endless entry is not allowed</code>
+        </td>
+      </tr>
+      <tr>
+        <td><code>'>'</code> after an endless entry</td>
+        <td><code>to: '>' after an endless entry is not allowed</code></td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    After an endless entry, such as a tween with
+    <code>iterations: Infinity</code>, give later entries a number, a label or
+    <code>'&lt;'</code>.
+  </p>
+</section>
+
+<section id="labels">
+  <h2>Labels</h2>
+  <p>
+    <code>.label(name, position?)</code> names a time. Later calls use the name
+    as a position, with or without an offset. A label takes a position like any
+    other entry, and takes no time, so it does not change the end or what
+    <code>'&lt;'</code> refers to.
+  </p>
+  <div data-demo="timeline-labels"></div>
+  <p>
+    A label is only known to calls after it. A name may not be empty, start with
+    <code>&lt;</code> or <code>></code>, or contain <code>+=</code> or
+    <code>-=</code>, since those would read as positions:
+    <code>label: "&lt;a" is not a usable label name</code>.
+  </p>
+</section>
+
+<section id="nesting">
+  <h2>Nesting with add()</h2>
+  <p>
+    <code>.add(anim, position?)</code> places any animation inside the timeline.
+    A part built by a function, nested once or several times, is the usual way
+    to compose a graphic out of pieces. The nested animation's own times are
+    kept; the position shifts all of them.
+  </p>
+  <div data-demo="timeline-nesting"></div>
+  <p>
+    A timeline given to <code>add()</code> is frozen (below). Adding a timeline
+    to itself is an error:
+    <code>add: a timeline cannot be added to itself; add a clone() of it</code>.
+  </p>
+</section>
+
+<section id="defaults">
+  <h2>Defaults</h2>
+  <p>
+    <code>timeline({ defaults })</code> sets tween options for every tween the
+    timeline's methods add. A tween's own option beats the default, and an
+    option given as <code>undefined</code> takes the default.
+  </p>
+  <div data-demo="timeline-defaults"></div>
+  <p>
+    Defaults hold tween options only: <code>duration</code>, <code>delay</code>,
+    <code>ease</code>, <code>iterations</code>, <code>yoyo</code>,
+    <code>gap</code>, <code>stagger</code>, <code>compose</code>,
+    <code>fill</code> and <code>optional</code> (see
+    <a href="#/tween-options">Tween options</a>). They are checked when the
+    timeline is made. A property name, a misspelt option or
+    <code>keyframes</code> is an error:
+  </p>
+  <pre><code>timeline({ defaults: { durration: 100 } });
+// timeline defaults: unknown option "durration"; it takes duration, delay,
+// ease, iterations, yoyo, gap, stagger, compose, fill, optional; defaults
+// hold tween options, not properties or keyframes</code></pre>
+  <p>Some defaults apply only where they can act:</p>
+  <ul>
+    <li>
+      A default <code>yoyo</code> or <code>gap</code> is used by tweens that
+      repeat and ignored by the rest, so
+      <code>defaults: { yoyo: true }</code> serves the tweens with
+      <code>iterations</code> and leaves the others alone.
+    </li>
+    <li>
+      A default <code>iterations</code> is not applied where repeating would be
+      an error, such as a <code>set()</code> with no gap.
+    </li>
+    <li>
+      A <code>set()</code> takes no default <code>duration</code> or
+      <code>ease</code>, and refuses its own.
+    </li>
+    <li>
+      A <a href="#/easing">spring</a> sets its own duration. It conflicts only
+      with a duration given on the tween or property itself, so a default
+      <code>duration</code> does not stop a tween from using a spring. A default
+      spring gives way to a tween's, property's or keyframe's own duration: that
+      track takes <code>'outQuad'</code>.
+    </li>
+    <li>
+      A default <code>fill</code> fills backwards only where
+      <code>'auto'</code> would, so <code>'both'</code> fills as
+      <code>'auto'</code>, and <code>'backwards'</code> lets go at the end and
+      fills backwards where the start is authored. A <code>set()</code> takes
+      the forward part: under <code>'none'</code> or <code>'backwards'</code> it
+      shows only at its time, unless it gives <code>fill: 'forwards'</code>.
+    </li>
+    <li>
+      A default <code>compose: 'add'</code> is <code>'replace'</code> where
+      adding cannot work: a relative value, a discrete property, a value that is
+      not a number, length or angle, a shorthand that fills in parts, a morph.
+    </li>
+  </ul>
+  <p>
+    A default <code>ease</code> is checked as a track's ease when the timeline
+    is made, so it must end at 1. An error a default causes says so:
+    <code
+      >to: keyframe durations exceed the tween's duration, 300 from the timeline
+      defaults</code
+    >.
+  </p>
+  <p>
+    Free tweens added with <code>add()</code> do not take the timeline's
+    defaults; they were complete when they were built.
+  </p>
+  <p>
+    The defaults object is copied when the timeline is made. Changing it
+    afterwards changes nothing.
+  </p>
+</section>
+
+<section id="freeze">
+  <h2>Builder, then frozen</h2>
+  <p>
+    A timeline can change until something else uses it. It freezes the first
+    time it is:
+  </p>
+  <ul>
+    <li>
+      placed, by <code>player.play()</code> or <code>program.place()</code>;
+    </li>
+    <li>added to another timeline with <code>add()</code>;</li>
+    <li>given to any <a href="#/combinators">combinator</a>.</li>
+  </ul>
+  <p>
+    After that, a call that would change it is a build error saying what froze
+    it:
+  </p>
+  <pre><code>const tl = timeline().to(box, { x: 100 });
+player.play(tl);
+tl.to(box, { y: 100 });
+// to: this timeline cannot change: placing it (play() or place()) froze it
+// (a timeline freezes when it is first used). Build the timeline in the hook
+// that returns it, or clone() it and change the clone.</code></pre>
+  <p>
+    The fix is to build the timeline where it is used, for example in a function
+    that returns a new one each time, or to change a
+    <code>clone()</code>. A call that throws (a bad position, bad vars) changes
+    nothing and freezes nothing.
+  </p>
+</section>
+
+<section id="clone">
+  <h2>clone()</h2>
+  <p>
+    <code>tl.clone()</code> returns a new timeline with the same entries, labels
+    and defaults. It is not frozen, whether the original is or not, and neither
+    sees what is added to the other. It shares the entries, which never change,
+    so it is cheap.
+  </p>
+  <pre><code>const base = timeline({ defaults: { duration: 400 } })
+  .from(plate, { x: -300 });
+
+const withTitle = base.clone().from(title, { opacity: 0 });
+const withScore = base.clone().from(score, { opacity: 0 });</code></pre>
+</section>
+
+<section id="hazard">
+  <h2>The one hazard: two calls on one unused timeline</h2>
+  <p>
+    Because each method appends and returns the same timeline, two branches from
+    one unused timeline are one timeline with both tweens:
+  </p>
+  <pre><code>const base = timeline().to(plate, { x: 0 });
+const a = base.to(title, { opacity: 1 });
+const b = base.to(score, { opacity: 1 });
+// a === b === base, holding all three tweens.</code></pre>
+  <p>
+    No error can catch this, since appending to an unfrozen timeline is allowed.
+    To branch, <code>clone()</code> the base first, as above.
+  </p>
+</section>
+
+<section id="duration">
+  <h2>duration(tl) and tl.duration</h2>
+  <p>
+    <code>duration(anim)</code> and the <code>duration</code> property give an
+    animation's length in ms, or <code>Infinity</code> for an endless one. The
+    value comes from the animation alone, without the page. Reading it does not
+    freeze a timeline, so you can check the length so far and keep building.
+  </p>
+  <pre><code>import { duration, timeline } from '@taktful/tempo';
+
+const tl = timeline().to(box, { x: 100, duration: 400 });
+duration(tl); // 400
+tl.to(box, { y: 100 }); // still allowed: 900
+tl.duration; // 900</code></pre>
+</section>

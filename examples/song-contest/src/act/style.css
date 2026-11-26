@@ -1,0 +1,90 @@
+.act {
+  /* Off air: the take starts here. */
+  visibility: hidden;
+  position: absolute;
+  right: var(--safe-side);
+  bottom: var(--safe-bottom);
+  left: var(--safe-side);
+  display: flex;
+  height: 132px;
+}
+
+/* The artist and the song, on a bar that fades in from the left. */
+.bar {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 48px;
+  background: linear-gradient(
+    90deg,
+    rgb(13 10 51 / 0%),
+    var(--night) 18%,
+    var(--night-raised)
+  );
+  color: var(--paper);
+}
+
+.credits {
+  text-align: right;
+  white-space: nowrap;
+
+  .artist {
+    font-size: 46px;
+    font-weight: 750;
+    line-height: 1.1;
+  }
+
+  .song {
+    font-size: 32px;
+    font-weight: 300;
+    letter-spacing: 0.01em;
+
+    &::before {
+      content: '\201C';
+    }
+
+    &::after {
+      content: '\201D';
+    }
+  }
+}
+
+/* The number in the running order, and the country. */
+.badge {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 330px;
+  padding: 0 36px;
+  box-sizing: border-box;
+  border-radius: 0 66px 66px 0;
+  background: var(--paper);
+  color: var(--ink);
+
+  .number {
+    font-size: 72px;
+    font-weight: 800;
+    line-height: 0.95;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .country {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .flag {
+    width: 56px;
+    height: 36px;
+    border-radius: 18px;
+    object-fit: cover;
+  }
+}

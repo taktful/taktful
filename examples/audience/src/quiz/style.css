@@ -1,0 +1,80 @@
+/* The audience set's slab, accent and safe area, see ../shared/tokens.css:
+   as wide as the chat message, above the band left for subtitles. This is
+   the state off air; tempo animates the card and the steps (setup.ts). */
+.quiz {
+  position: absolute;
+  right: var(--overlay-safe-horizontal);
+  bottom: var(--overlay-safe-bottom);
+  left: var(--overlay-safe-horizontal);
+  padding: 28px 36px 32px;
+  border-left: 10px solid var(--overlay-accent);
+  background: var(--overlay-slab);
+  color: var(--overlay-text);
+  opacity: 0;
+  translate: 0 40px;
+}
+
+.question {
+  margin: 0 0 24px;
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.alternatives {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.alternative {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  border: 3px solid rgb(255 255 255 / 20%);
+  font-size: 30px;
+  font-weight: 600;
+  overflow: hidden;
+  /* The bar's length, 0 to 1: the share of the votes at step 2. */
+  --share: 0;
+
+  .letter {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--overlay-text);
+    color: var(--overlay-slab);
+    font-size: 24px;
+  }
+
+  .text {
+    position: relative;
+    z-index: 1;
+    flex: 1;
+  }
+
+  .share {
+    position: relative;
+    z-index: 1;
+    font-variant-numeric: tabular-nums;
+    opacity: 0;
+  }
+
+  /* The bar for the votes, behind the text. */
+  .fill {
+    position: absolute;
+    inset: 0;
+    background: rgb(255 255 255 / 16%);
+    transform: scaleX(var(--share));
+    transform-origin: left;
+  }
+}

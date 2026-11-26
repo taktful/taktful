@@ -1,0 +1,431 @@
+/**
+ * A small checker for the part of JSON Schema that GDD allows (types, enum,
+ * string, number and array limits, nested objects), so graphics need not ship
+ * a general validator. Interpreted, so it works under a Content Security
+ * Policy that forbids `eval`.
+ */
+
+export interface JsonSchema {
+  type?: string | string[];
+  enum?: unknown[];
+  const?: unknown;
+  default?: unknown;
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+  minimum?: number;
+  maximum?: number;
+  exclusiveMinimum?: number;
+  exclusiveMaximum?: number;
+  multipleOf?: number;
+  items?: JsonSchema;
+  minItems?: number;
+  maxItems?: number;
+  uniqueItems?: boolean;
+  properties?: Record<string, JsonSchema>;
+  required?: string[];
+  minProperties?: number;
+  maxProperties?: number;
+  dependentRequired?: Record<string, string[]>;
+  additionalProperties?: boolean | JsonSchema;
+  anyOf?: JsonSchema[];
+  oneOf?: JsonSchema[];
+}
+
+const typeOf = (value: unknown): string =>
+  value === null
+    ? 'null'
+    : Array.isArray(value)
+      ? 'array'
+      : Number.isInteger(value)
+        ? 'integer'
+        : typeof value;
+
+const matchesType = (value: unknown, type: string): boolean => {
+  const actual = typeOf(value);
+  return actual === type || (type === 'number' && actual === 'integer');
+};
+
+const show = (value: unknown) => JSON.stringify(value);
+
+/** JSON with object keys sorted, so equal values compare equal. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, item: unknown) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.entries(item as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0
+          )
+        )
+      : item
+  );
+
+const isObject = (value: unknown): value is object =>
+  value !== null && typeof value === 'object';
+
+/**
+ * canonical() of a schema's own object or array entry (in `const` or
+ * `enum`), made once: a schema does not change after it is loaded.
+ */
+const canonicalForms = new WeakMap<object, string>();
+const canonicalOf = (entry: object): string => {
+  let form = canonicalForms.get(entry);
+  if (form === undefined) {
+    form = canonical(entry);
+    canonicalForms.set(entry, form);
+  }
+  return form;
+};
+
+/**
+ * Whether `value` is one of `entries` as JSON values: objects with the same
+ * members are equal, whatever the order of their keys. A primitive is
+ * compared with SameValueZero (0 and -0 are equal; NaN never gets here), so
+ * Infinity is not null, as matchesType says.
+ */
+const isOneOf = (entries: readonly unknown[], value: unknown): boolean => {
+  if (!isObject(value)) return entries.includes(value);
+  const form = canonical(value);
+  return entries.some(
+    (entry) => isObject(entry) && canonicalOf(entry) === form
+  );
+};
+
+/** The first reason `value` does not match `schema`, or undefined. */
+export function check(
+  schema: JsonSchema,
+  value: unknown,
+  path = ''
+): string | undefined {
+  const at = path || 'value';
+  if (schema.anyOf && !schema.anyOf.some((s) => !check(s, value, path))) {
+    return `${at} matches none of the alternatives`;
+  }
+  if (schema.oneOf) {
+    const matches = schema.oneOf.filter((s) => !check(s, value, path)).length;
+    if (matches !== 1) {
+      return matches === 0
+        ? `${at} matches none of the alternatives`
+        : `${at} matches more than one of the alternatives`;
+    }
+  }
+  // A number, but not one: NaN fails every comparison, so limits pass it.
+  if (typeof value === 'number' && Number.isNaN(value)) {
+    return `${at} must be a number`;
+  }
+  if (schema.type !== undefined) {
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (!types.some((t) => matchesType(value, t))) {
+      return `${at} must be ${types.join(' or ')}`;
+    }
+  }
+  if (schema.const !== undefined && !isOneOf([schema.const], value)) {
+    return `${at} must be ${show(schema.const)}`;
+  }
+  if (schema.enum && !isOneOf(schema.enum, value)) {
+    return `${at} must be one of ${schema.enum.map(show).join(', ')}`;
+  }
+
+  if (typeof value === 'string') {
+    // JSON Schema counts code points, not UTF-16 units.
+    const length = [...value].length;
+    if (schema.minLength !== undefined && length < schema.minLength) {
+      return `${at} must be at least ${schema.minLength} characters`;
+    }
+    if (schema.maxLength !== undefined && length > schema.maxLength) {
+      return `${at} must be at most ${schema.maxLength} characters`;
+    }
+    if (schema.pattern !== undefined) {
+      let pattern: RegExp;
+      try {
+        pattern = new RegExp(schema.pattern, 'u');
+      } catch {
+        return `${at} has a schema with an invalid pattern ${schema.pattern}`;
+      }
+      if (!pattern.test(value)) return `${at} must match ${schema.pattern}`;
+    }
+  }
+
+  if (typeof value === 'number') {
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      return `${at} must be >= ${schema.minimum}`;
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      return `${at} must be <= ${schema.maximum}`;
+    }
+    if (
+      schema.exclusiveMinimum !== undefined &&
+      value <= schema.exclusiveMinimum
+    ) {
+      return `${at} must be > ${schema.exclusiveMinimum}`;
+    }
+    if (
+      schema.exclusiveMaximum !== undefined &&
+      value >= schema.exclusiveMaximum
+    ) {
+      return `${at} must be < ${schema.exclusiveMaximum}`;
+    }
+    if (schema.multipleOf !== undefined) {
+      const ratio = value / schema.multipleOf;
+      if (Math.abs(ratio - Math.round(ratio)) > 1e-9) {
+        return `${at} must be a multiple of ${schema.multipleOf}`;
+      }
+    }
+  }
+
+  if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      return `${at} must have at least ${schema.minItems} items`;
+    }
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      return `${at} must have at most ${schema.maxItems} items`;
+    }
+    if (schema.uniqueItems) {
+      const seen = new Set(value.map(canonical));
+      if (seen.size !== value.length) return `${at} must have unique items`;
+    }
+    if (schema.items) {
+      for (const [i, item] of value.entries()) {
+        const problem = check(schema.items, item, `${path}[${i}]`);
+        if (problem) return problem;
+      }
+    }
+  }
+
+  if (typeOf(value) === 'object') {
+    const object = value as Record<string, unknown>;
+    const field = (key: string) => (path ? `${path}.${key}` : key);
+    for (const key of schema.required ?? []) {
+      if (!Object.hasOwn(object, key)) return `${field(key)} is required`;
+    }
+    const count = Object.keys(object).length;
+    if (schema.minProperties !== undefined && count < schema.minProperties) {
+      return `${at} must have at least ${schema.minProperties} properties`;
+    }
+    if (schema.maxProperties !== undefined && count > schema.maxProperties) {
+      return `${at} must have at most ${schema.maxProperties} properties`;
+    }
+    for (const [key, needs] of Object.entries(schema.dependentRequired ?? {})) {
+      if (!Object.hasOwn(object, key)) continue;
+      const missing = needs.find((need) => !Object.hasOwn(object, need));
+      if (missing !== undefined) {
+        return `${field(missing)} is required with ${field(key)}`;
+      }
+    }
+    for (const [key, item] of Object.entries(object)) {
+      // Own properties only: "constructor" is not a field.
+      const sub =
+        schema.properties && Object.hasOwn(schema.properties, key)
+          ? schema.properties[key]
+          : undefined;
+      const name = path ? `${path}.${key}` : key;
+      if (sub) {
+        const problem = check(sub, item, name);
+        if (problem) return problem;
+      } else if (schema.additionalProperties === false) {
+        return `${name} is not allowed`;
+      } else if (typeof schema.additionalProperties === 'object') {
+        const problem = check(schema.additionalProperties, item, name);
+        if (problem) return problem;
+      }
+    }
+  }
+  return undefined;
+}
+
+const firstType = (schema: JsonSchema) =>
+  Array.isArray(schema.type) ? schema.type[0] : schema.type;
+
+/** Keywords whose value is a schema, an array of them, or a map of them. */
+const subschemas = {
+  one: [
+    'items',
+    'additionalItems',
+    'additionalProperties',
+    'contains',
+    'not',
+    'if',
+    'then',
+    'else',
+    'propertyNames',
+    'unevaluatedItems',
+    'unevaluatedProperties',
+  ],
+  list: ['items', 'prefixItems', 'anyOf', 'oneOf', 'allOf'],
+  map: [
+    'properties',
+    'patternProperties',
+    'dependentSchemas',
+    '$defs',
+    'definitions',
+  ],
+};
+
+/**
+ * What `visit` returns for every schema in `schema`, itself included, each
+ * with where it is. Walks schema positions only: a field named `default`
+ * is a schema, a GDD label under a key named `pattern` is not.
+ */
+function walkSchemas(
+  schema: unknown,
+  at: string,
+  visit: (node: Record<string, unknown>, at: string) => string[]
+): string[] {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    return [];
+  }
+  const node = schema as Record<string, unknown>;
+  const found = visit(node, at);
+  const object = (value: unknown) =>
+    value !== null && typeof value === 'object' && !Array.isArray(value);
+  for (const key of subschemas.one) {
+    if (object(node[key])) {
+      found.push(...walkSchemas(node[key], `${at}.${key}`, visit));
+    }
+  }
+  for (const key of subschemas.list) {
+    const value = node[key];
+    if (Array.isArray(value)) {
+      value.forEach((item, i) =>
+        found.push(...walkSchemas(item, `${at}.${key}[${i}]`, visit))
+      );
+    }
+  }
+  for (const key of subschemas.map) {
+    const value = node[key];
+    if (object(value)) {
+      for (const [name, item] of Object.entries(value as object)) {
+        found.push(...walkSchemas(item, `${at}.${key}.${name}`, visit));
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * Patterns in `schema` that do not compile as check() does (with the `u`
+ * flag, as Ajv), each with where it is. check() reports such a pattern only
+ * when a value reaches it, which may be on air; a build can refuse it up
+ * front.
+ */
+export const invalidPatterns = (schema: unknown, at = 'schema'): string[] =>
+  walkSchemas(schema, at, (node, at) => {
+    if (typeof node.pattern !== 'string') return [];
+    try {
+      new RegExp(node.pattern, 'u');
+      return [];
+    } catch {
+      return [`${at}.pattern ${node.pattern} is not a valid pattern`];
+    }
+  });
+
+/**
+ * Validation keywords check() does not apply. A value they refuse passes
+ * here, though a server validating with Ajv refuses it.
+ */
+const IGNORED = [
+  'allOf',
+  'not',
+  'if',
+  'then',
+  'else',
+  'contains',
+  'minContains',
+  'maxContains',
+  'prefixItems',
+  'additionalItems',
+  'unevaluatedItems',
+  'unevaluatedProperties',
+  'propertyNames',
+  'patternProperties',
+  'dependentSchemas',
+  'dependencies',
+  '$ref',
+  '$dynamicRef',
+];
+
+/**
+ * Keywords in `schema` that check() ignores, each with where it is, so a
+ * build can warn about them. An `items` that is a list (the draft-7 tuple)
+ * counts too: check() reads `items` as one schema.
+ */
+export const ignoredKeywords = (schema: unknown, at = 'schema'): string[] =>
+  walkSchemas(schema, at, (node, at) => {
+    const found = IGNORED.filter((key) => Object.hasOwn(node, key)).map(
+      (key) => `${at}.${key}`
+    );
+    if (Array.isArray(node.items)) found.push(`${at}.items (a list)`);
+    return found;
+  });
+
+/**
+ * A value for `schema` made of its defaults: an object gets every property
+ * with a default and every required one, missing values filled with the
+ * empty value of their type.
+ */
+export function createDefault(schema: JsonSchema): unknown {
+  if (schema.default !== undefined) return structuredClone(schema.default);
+  if (schema.const !== undefined) return schema.const;
+  if (schema.enum?.length) return schema.enum[0];
+  switch (firstType(schema)) {
+    case 'string':
+      return '';
+    case 'number':
+    case 'integer':
+      return schema.minimum ?? 0;
+    case 'boolean':
+      return false;
+    case 'array':
+      return [];
+    case 'null':
+      return null;
+    case 'object': {
+      const required = new Set(schema.required ?? []);
+      // Built from entries: a field named "__proto__" is a field.
+      return Object.fromEntries(
+        Object.entries(schema.properties ?? {})
+          .filter(
+            ([key, sub]) => sub.default !== undefined || required.has(key)
+          )
+          .map(([key, sub]) => [key, createDefault(sub)])
+      );
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Set `object[key]` as an own data property, so a field named "__proto__"
+ * is a field rather than the object's prototype.
+ */
+export function setOwn(
+  object: Record<string, unknown>,
+  key: string,
+  value: unknown
+): void {
+  Object.defineProperty(object, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+/**
+ * Loosen what a GUI tends to send: numbers and booleans as strings. Anything
+ * else is returned as it is.
+ */
+export function convert(schema: JsonSchema, value: unknown): unknown {
+  const type = firstType(schema);
+  if (typeof value === 'string' && value.trim() !== '') {
+    if (type === 'number' || type === 'integer') {
+      const number = Number(value);
+      if (Number.isFinite(number)) return number;
+    }
+    if (type === 'boolean' && (value === 'true' || value === 'false')) {
+      return value === 'true';
+    }
+  }
+  return value;
+}

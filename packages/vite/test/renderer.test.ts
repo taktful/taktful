@@ -1,0 +1,388 @@
+import { describe, expect, it } from 'vitest';
+import { manualClock } from '../src/renderer.ts';
+
+// tempo's §6.21, taktful with a shader graphic: the manual clock's
+// advance() runs the afterFrame callbacks at their boundary, also when
+// painted throws, and awaits painted's promise after them, before the next
+// step (on main a throw in painted skipped afterFrame).
+
+describe('manualClock().advance()', () => {
+  it('runs painted after the frame callbacks and before afterFrame (a GLSL graphic)', async () => {
+    const clock = manualClock();
+    const log: string[] = [];
+    clock.frame((t) => {
+      log.push(`frame ${t}`);
+      clock.afterFrame(() => log.push(`afterFrame ${t}`));
+    });
+    await clock.advance(40, (t) => {
+      log.push(`painted ${t}`);
+    });
+    expect(log).toEqual([
+      'frame 20',
+      'painted 20',
+      'afterFrame 20',
+      'frame 40',
+      'painted 40',
+      'afterFrame 40',
+    ]);
+  });
+
+  it('does not await a painted that returns nothing: a timer a microtask of frame 20 sets runs after frame 40', async () => {
+    for (const painted of [() => {}, undefined]) {
+      const clock = manualClock();
+      let value = 'original';
+      const seen: string[] = [];
+      clock.frame((t) => {
+        seen.push(`${t}: ${value}`);
+        if (t === 20) {
+          queueMicrotask(() => setTimeout(() => (value = 'updated'), 0));
+        }
+      });
+      await clock.advance(40, painted);
+      expect(seen).toEqual(['20: original', '40: original']);
+    }
+  });
+
+  it('runs afterFrame also when painted throws, and rejects with the throw', async () => {
+    const clock = manualClock();
+    const log: string[] = [];
+    clock.frame((t) => clock.afterFrame(() => log.push(`afterFrame ${t}`)));
+    const thrown = new Error(
+      'frame(): a canvas does not show its current frame'
+    );
+    await expect(
+      clock.advance(40, () => {
+        throw thrown;
+      })
+    ).rejects.toBe(thrown);
+    expect(log).toEqual(['afterFrame 20']);
+  });
+
+  it("awaits painted's promise after afterFrame, before the next step; a rejection rejects advance()", async () => {
+    const clock = manualClock();
+    const log: string[] = [];
+    clock.frame((t) => {
+      log.push(`frame ${t}`);
+      clock.afterFrame(() => log.push(`afterFrame ${t}`));
+    });
+    let release!: () => void;
+    const advancing = clock.advance(40, (t) => {
+      log.push(`painted ${t}`);
+      if (t === 20) {
+        return new Promise<void>((resolve) => {
+          release = () => {
+            log.push('verdicts 20');
+            resolve();
+          };
+        });
+      }
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(log).toEqual(['frame 20', 'painted 20', 'afterFrame 20']);
+    release();
+    await advancing;
+    expect(log.slice(3)).toEqual([
+      'verdicts 20',
+      'frame 40',
+      'painted 40',
+      'afterFrame 40',
+    ]);
+
+    const late = new Error(
+      'frame(): a canvas does not show its current frame: late'
+    );
+    const other = manualClock();
+    await expect(other.advance(20, () => Promise.reject(late))).rejects.toBe(
+      late
+    );
+  });
+  describe('when an afterFrame callback throws', () => {
+    const watchUnhandled = () => {
+      const unhandled: unknown[] = [];
+      const listener = (reason: unknown) => unhandled.push(reason);
+      process.on('unhandledRejection', listener);
+      return {
+        unhandled,
+        stop: () => process.off('unhandledRejection', listener),
+      };
+    };
+    const thrower = (clock: ReturnType<typeof manualClock>) => {
+      const callbackError = new Error('afterFrame: the callback broke');
+      clock.frame(() =>
+        clock.afterFrame(() => {
+          throw callbackError;
+        })
+      );
+      return callbackError;
+    };
+
+    it("still observes painted's promise, and rejects with an AggregateError of the draw's failure and the callback's", async () => {
+      const watch = watchUnhandled();
+      try {
+        const clock = manualClock();
+        const callbackError = thrower(clock);
+        const drawError = new Error(
+          'frame(): a canvas does not show its current frame: late'
+        );
+        const e = await clock
+          .advance(20, () => Promise.reject(drawError))
+          .then(
+            () => null,
+            (x: unknown) => x as AggregateError
+          );
+        expect(e).toBeInstanceOf(AggregateError);
+        expect(e?.errors).toEqual([drawError, callbackError]);
+        expect(e?.message).toBe(
+          'frame(): a canvas does not show its current frame: late (an afterFrame callback threw as well: afterFrame: the callback broke)'
+        );
+        await new Promise((r) => setTimeout(r, 10));
+        expect(watch.unhandled).toEqual([]);
+      } finally {
+        watch.stop();
+      }
+    });
+
+    it('rejects with both also when painted threw, and with the callback alone when the draw succeeded', async () => {
+      const clock = manualClock();
+      const callbackError = thrower(clock);
+      const drawError = new Error('frame(): a canvas does not show its frame');
+      const e = await clock
+        .advance(20, () => {
+          throw drawError;
+        })
+        .then(
+          () => null,
+          (x: unknown) => x as AggregateError
+        );
+      expect(e?.errors).toEqual([drawError, callbackError]);
+
+      const other = manualClock();
+      const alone = thrower(other);
+      await expect(other.advance(20, () => Promise.resolve())).rejects.toBe(
+        alone
+      );
+      const plain = manualClock();
+      const nothing = thrower(plain);
+      await expect(plain.advance(20, () => {})).rejects.toBe(nothing);
+    });
+  });
+
+  it('treats only a promise as one: a painted that returns a number (a push) is not awaited, and a callback throw keeps its own error', async () => {
+    const clock = manualClock();
+    let value = 'original';
+    const seen: string[] = [];
+    const samples: number[] = [];
+    clock.frame((t) => {
+      seen.push(`${t}: ${value}`);
+      if (t === 20) {
+        queueMicrotask(() => setTimeout(() => (value = 'updated'), 0));
+      }
+    });
+    const painted: (t: number) => void = (t) => samples.push(t);
+    await clock.advance(40, painted);
+    expect(seen).toEqual(['20: original', '40: original']);
+
+    const throwing = manualClock();
+    const thrown = new Error('afterFrame');
+    throwing.frame(() =>
+      throwing.afterFrame(() => {
+        throw thrown;
+      })
+    );
+    await expect(throwing.advance(20, painted)).rejects.toBe(thrown);
+  });
+
+  it('runs every afterFrame callback when one throws, so a later one can settle the read, and rejects with the first throw', async () => {
+    const clock = manualClock();
+    const thrown = new Error('first callback');
+    let settle!: () => void;
+    const read = new Promise<void>((resolve) => (settle = resolve));
+    const log: string[] = [];
+    clock.frame(() => {
+      clock.afterFrame(() => {
+        log.push('first');
+        throw thrown;
+      });
+      clock.afterFrame(() => {
+        log.push('second');
+        settle();
+      });
+    });
+    await expect(clock.advance(20, () => read)).rejects.toBe(thrown);
+    expect(log).toEqual(['first', 'second']);
+  });
+
+  it("builds the combined message also when an error's message cannot be read", async () => {
+    const clock = manualClock();
+    const draw = new Error('draw');
+    Object.defineProperty(draw, 'message', {
+      get() {
+        throw new Error('no message');
+      },
+    });
+    const callback = new Error('callback');
+    clock.frame(() =>
+      clock.afterFrame(() => {
+        throw callback;
+      })
+    );
+    const rejected = await clock
+      .advance(20, () => {
+        throw draw;
+      })
+      .then(
+        () => undefined,
+        (e: unknown) => e
+      );
+    expect(rejected).toBeInstanceOf(AggregateError);
+    expect((rejected as AggregateError).errors).toEqual([draw, callback]);
+    expect((rejected as AggregateError).message).toBe(
+      'a thrown object whose message cannot be read (an afterFrame callback threw as well: callback)'
+    );
+  });
+
+  it('keeps the first afterFrame throw when two callbacks throw', async () => {
+    const clock = manualClock();
+    const first = new Error('first');
+    const second = new Error('second');
+    clock.frame(() => {
+      clock.afterFrame(() => {
+        throw first;
+      });
+      clock.afterFrame(() => {
+        throw second;
+      });
+    });
+    await expect(clock.advance(20)).rejects.toBe(first);
+  });
+
+  it("looks at painted's return only after the callbacks: a rejected promise whose then getter throws while the frame is open rejects with the draw's error, observed", async () => {
+    const clock = manualClock();
+    let open = false;
+    clock.frame(() => {
+      open = true;
+      clock.afterFrame(() => (open = false));
+    });
+    const drawError = new Error('draw');
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(
+        clock.advance(20, () => {
+          const read = Promise.reject(drawError);
+          Object.defineProperty(read, 'then', {
+            get() {
+              if (open) throw new Error('then read while the frame is open');
+              return Promise.prototype.then;
+            },
+          });
+          return read;
+        })
+      ).rejects.toBe(drawError);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('does not await a thenable that is not a promise: its then is never read', async () => {
+    const clock = manualClock();
+    let reads = 0;
+    const thenable = {
+      get then() {
+        reads++;
+        return () => {};
+      },
+    };
+    await clock.advance(40, () => thenable as unknown as Promise<void>);
+    expect(reads).toBe(0);
+  });
+
+  it("observes a rejected Promise subclass whose then getter throws through Promise.prototype.then: advance() rejects with the draw's error, also beside a callback throw, with no unhandled rejection", async () => {
+    class Read extends Promise<void> {}
+    const drawError = new Error('draw');
+    const callbackError = new Error('callback');
+    const make = () => {
+      const read = Read.reject(drawError) as Read;
+      Object.defineProperty(read, 'then', {
+        get() {
+          throw new Error('then read');
+        },
+      });
+      return read;
+    };
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(manualClock().advance(20, make)).rejects.toBe(drawError);
+      const clock = manualClock();
+      clock.frame(() =>
+        clock.afterFrame(() => {
+          throw callbackError;
+        })
+      );
+      const rejected = await clock.advance(20, make).then(
+        () => undefined,
+        (e: unknown) => e
+      );
+      expect((rejected as AggregateError).errors).toEqual([
+        drawError,
+        callbackError,
+      ]);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it("keeps a callback's throw when the promise check itself throws (a proxy whose getPrototypeOf throws)", async () => {
+    const clock = manualClock();
+    const callbackError = new Error('callback');
+    const trapError = new Error('trap');
+    clock.frame(() =>
+      clock.afterFrame(() => {
+        throw callbackError;
+      })
+    );
+    const proxy = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw trapError;
+        },
+      }
+    );
+    const rejected = await clock
+      .advance(20, () => proxy as unknown as Promise<void>)
+      .then(
+        () => undefined,
+        (e: unknown) => e
+      );
+    expect((rejected as AggregateError).errors).toEqual([
+      trapError,
+      callbackError,
+    ]);
+  });
+
+  it('awaits an ordinary promise as it is, with no microtask added: a timer an afterFrame callback sets one microtask deep runs after the next frame', async () => {
+    const clock = manualClock();
+    let value = 'original';
+    const seen: string[] = [];
+    clock.frame((t) => {
+      seen.push(`${t}: ${value}`);
+      if (t === 20) {
+        clock.afterFrame(() => {
+          void Promise.resolve()
+            .then(() => {})
+            .then(() => setTimeout(() => (value = 'updated'), 0));
+        });
+      }
+    });
+    await clock.advance(40, () => Promise.resolve());
+    expect(seen).toEqual(['20: original', '40: original']);
+  });
+});

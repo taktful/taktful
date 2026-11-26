@@ -1,0 +1,391 @@
+import type { DataOf, GraphicDescriptor } from '@taktful/schema';
+import type { AnimatorHost, GraphicHooks } from './controller.ts';
+import type { DataChange, Plan, PlannedSegment, Segment } from './plan.ts';
+import { assertNotPromise, handlerOf, UnsupportedError } from './protocol.ts';
+import type { PlanningPass } from './schedule.ts';
+
+/**
+ * What an animation library gives the replay: how to make a part of what a
+ * hook returned, and how to draw it. A part is placed only forwards within
+ * a replay; an earlier frame reverts every part and replays from the start.
+ */
+export interface ReplayParts<R, P> {
+  /**
+   * The part a hook's return makes, ready to be placed at its segment's
+   * start. Called right after the hook, from the state the parts before it
+   * left.
+   */
+  build(returned: R): P;
+  /** How long it plays, in ms, from its segment's start; Infinity, never ends. */
+  length(part: P): number;
+  /** Drawn as it is `elapsed` ms after its segment's start (before its end). */
+  place(part: P, elapsed: number): void;
+  /** Drawn as it is once ended, as a newer action leaves it in real time. */
+  toEnd(part: P): void;
+  /** Undo what it drew and how it was handed over; newest first. */
+  revert(part: P): void;
+  /**
+   * After the reverts that undo a pass or a frame: undo what its hooks did
+   * to the parts it did not build (built in an earlier pass, and kept).
+   */
+  revertUnbuilt?(): void;
+  /** Around every synchronous step of a pass or a frame. */
+  around?<T>(run: () => T): T;
+}
+
+/** Run a hook that may refuse; null when it did. */
+const unlessRefused = <T>(build: () => T): T | null => {
+  try {
+    return build();
+  } catch (error) {
+    if (error instanceof UnsupportedError) return null;
+    throw error;
+  }
+};
+
+/**
+ * Non-real-time frames from the hooks an animator plays in real time, by
+ * replaying the schedule up to the frame's time, as real time would have
+ * played it: from the rest state, every animation that has started by then,
+ * in order, each built after its own data is rendered, the finished ones
+ * run to their end and the running one to its place.
+ *
+ * - A hook builds its animation from what is on screen when it is called,
+ *   as in real time, so animations "from where it is" work.
+ * - An update's halves are built from one `update()` call, with the new
+ *   data rendered between them.
+ * - A frame later than the last one builds only what started since; an
+ *   earlier one replays from the start.
+ * - A part that refuses (throws an UnsupportedError) stays out of the
+ *   schedule, as it would in real time.
+ */
+export function replay<D extends GraphicDescriptor, R, P>(
+  graphic: AnimatorHost<D, R>,
+  parts: ReplayParts<R, P>
+): { seek(ms: number): Promise<void>; teardown(): void } {
+  type Planned = PlannedSegment<DataOf<D>>;
+  // Read when needed: the hooks exist once setup() has run, in load().
+  const hooks = () => graphic.hooks as GraphicHooks<D, R>;
+  const around = <T>(run: () => T): T =>
+    parts.around ? parts.around(run) : run();
+
+  /** The segment's part; undefined for none, null if refused. */
+  const build = (segment: Segment<DataOf<D>>): P | undefined | null => {
+    const { data } = segment;
+    // The first half of an update (its out, or a retake's takeout) is built
+    // with `graphic.data` already the new data, as in real time; the old
+    // data stays rendered.
+    const firstHalf =
+      segment.update &&
+      (segment.kind === 'updateOut' || segment.kind === 'takeout');
+    const hook = () =>
+      unlessRefused((): R | undefined => {
+        switch (segment.kind) {
+          case 'take':
+            return hooks().take?.(segment.step ?? 0, data);
+          case 'takeout':
+            return hooks().takeout?.(data);
+          case 'step':
+            return hooks().step?.(segment.step ?? 0, segment.from ?? 0, data);
+          case 'custom':
+            return handlerOf<(p: unknown, d: DataOf<D>) => R | undefined>(
+              hooks().actions,
+              segment.id ?? ''
+            )?.(segment.payload, data);
+          case 'updateOut':
+          case 'updateIn': {
+            const update = updateOf(segment.update!);
+            return segment.kind === 'updateOut'
+              ? update?.out?.()
+              : update?.in?.();
+          }
+          case 'cut':
+            return undefined;
+        }
+      });
+    const returned = firstHalf
+      ? graphic.withData(segment.update!.next, hook)
+      : hook();
+    if (returned === null) return null;
+    assertNotPromise(
+      returned,
+      `The ${segment.kind} hook of "${graphic.descriptor.id}"`
+    );
+    return returned === undefined ? undefined : parts.build(returned);
+  };
+
+  /**
+   * One `update()` call per update in a pass, shared by its two halves (the
+   * planner gives both the same `update` object), against the DOM of that
+   * pass: render() may have replaced what an earlier pass, or an earlier
+   * update with the same data, animated.
+   */
+  let updates = new Map<
+    object,
+    ReturnType<NonNullable<GraphicHooks<D, R>['update']>>
+  >();
+  const updateOf = (update: { prev: DataOf<D>; next: DataOf<D> }) => {
+    // First asked when the first half is built, with `graphic.data` the
+    // new data then (see build()), as in real time.
+    if (!updates.has(update)) {
+      updates.set(update, hooks().update?.(update.prev, update.next));
+    }
+    return updates.get(update);
+  };
+
+  /** The data rendered now, as JSON; undefined after a revert. */
+  let shown: string | undefined;
+  /** `data` rendered, unless it is shown; `again`, even then. */
+  const show = (data: DataOf<D>, again = false, resetFollows = false) => {
+    const key = JSON.stringify(data);
+    if (key === shown && !again) return;
+    // Forgotten first: a render() that refuses may have written half of
+    // its data, so the data before is rendered again, not skipped.
+    shown = undefined;
+    graphic.showFrame(data, resetFollows);
+    shown = key;
+  };
+
+  /**
+   * The data changes that render the data shown again (`again`: after an
+   * update off air whose render refused, and the play or custom action
+   * after it or a cut that prepares it again), rendered at their own
+   * times, in the state the plan has then, as real time renders them: the
+   * other data changes off air show with the next segment or the frame.
+   * `next` is the first change not looked at yet. A planning pass passes
+   * the plan so far, whose last change (an update's own, never `again`)
+   * the planner may take back: `next` then steps back to its end.
+   */
+  let next = 0;
+  const renderAgain = (
+    plan: Plan<DataOf<D>>,
+    before: (change: DataChange<DataOf<D>>) => boolean
+  ) => {
+    const changes = plan.dataChanges;
+    next = Math.min(next, changes.length);
+    for (; next < changes.length && before(changes[next]!); next++) {
+      const change = changes[next]!;
+      if (!change.again) continue;
+      graphic.setFrameState(change.onAir, change.step);
+      try {
+        show(change.next, true);
+      } catch (error) {
+        // As real time, where a refusal there leaves the data as it is.
+        if (!(error instanceof UnsupportedError)) throw error;
+      }
+    }
+  };
+
+  /** The update whose retake enter() reset for, in the segment just entered. */
+  let retakeReset: { prev: DataOf<D>; next: DataOf<D> } | undefined;
+
+  /**
+   * A cut renders the old data in the off-air state, even when it is the
+   * data shown, then resets (leave()), as real time's #offAir: no rest
+   * state between.
+   *
+   * The rest state where real time applies it: after the load data is
+   * rendered (the start of a replay or a planning pass), after a takeout or
+   * a cut (leave()), and in a retake between its takeout and the new data
+   * (enter() of its take), never between a render and a take. A retake's
+   * takeout the planner drops (nothing played, the data refused) so leaves
+   * no rest state behind.
+   *
+   * A cut after a retake's take, or its render, refused (`afterReset`):
+   * real time reset before that render, so the cut resets first, as
+   * tempo's export does (§7). A planning pass, which entered the refused
+   * take and made its reset there, does not reset again; a replay, whose
+   * plan leaves the take out, does.
+   */
+  const enter = (segment: Segment<DataOf<D>>) => {
+    const resetBefore = retakeReset;
+    retakeReset = undefined;
+    graphic.setFrameState(segment.onAirBefore, segment.stepBefore);
+    if (segment.kind === 'take' && segment.update) {
+      graphic.reset();
+      retakeReset = segment.update;
+    }
+    if (
+      segment.kind === 'cut' &&
+      segment.afterReset &&
+      resetBefore !== segment.update
+    ) {
+      graphic.reset();
+    }
+    if (segment.kind === 'cut') {
+      graphic.setFrameState(false, undefined);
+      show(segment.data, true, true);
+    } else show(segment.data);
+  };
+  /** After a segment has ended: see enter(). */
+  const leave = (segment: Segment<DataOf<D>>) => {
+    if (
+      segment.kind === 'cut' ||
+      (segment.kind === 'takeout' && !segment.update)
+    ) {
+      graphic.reset();
+    }
+  };
+
+  /**
+   * The plan, with each segment's length from its part, built in order
+   * from the state the ones before leave, as replay builds it.
+   */
+  const planPass: PlanningPass<DataOf<D>> = (initial, plan) => {
+    // Measuring starts from a clean page: what the last plan built goes.
+    // (The schedule runs a pass only when its plan is out of date.)
+    revertAll();
+    const built: P[] = [];
+    shown = undefined;
+    retakeReset = undefined;
+    updates = new Map();
+    try {
+      return around(() => {
+        // From the start, as replay: the load data at rest.
+        graphic.setFrameState(false, undefined);
+        show(initial);
+        graphic.reset();
+        return plan(
+          (segment, planned) => {
+            try {
+              // The data rendered again before the segment, as the replay
+              // renders it (seek()), so the hook is built from the same page.
+              renderAgain(planned, (c) => c.at <= segment.start);
+              enter(segment);
+            } catch (error) {
+              // render() refusing the segment's data refuses the segment.
+              if (error instanceof UnsupportedError) return null;
+              throw error;
+            }
+            const part = build(segment);
+            if (part === null) return null;
+            if (part !== undefined) {
+              built.push(part);
+              parts.toEnd(part);
+            }
+            leave(segment);
+            return part === undefined ? undefined : parts.length(part);
+          },
+          undefined,
+          // Before the planner asks hold() or update(): the page at `at`, as
+          // real time has it then, the data rendered again there first (the
+          // data shown prepared again after a cut, before the play's
+          // hold()), and the data in effect in its state. A render() that
+          // refuses there is recorded by the schedule, which plans again.
+          (at, data, state, planned) => {
+            renderAgain(planned, (c) => c.at <= at);
+            graphic.setFrameState(state.onAir, state.step);
+            show(data);
+          }
+        );
+      });
+    } finally {
+      for (const part of built.reverse()) parts.revert(part);
+      parts.revertUnbuilt?.();
+      next = 0;
+      shown = undefined;
+      updates = new Map();
+      graphic.setFrameState(false, undefined);
+    }
+  };
+
+  /** The parts built for the frame on screen, in order. */
+  let live: { segment: Planned; part: P | undefined; ended: boolean }[] = [];
+  /** The plan `live` was built from, as the schedule last measured it. */
+  let current: Plan<DataOf<D>> | undefined;
+  let lastMs = -Infinity;
+
+  function revertAll() {
+    const reverting = [...live].reverse();
+    live = [];
+    next = 0;
+    shown = undefined;
+    retakeReset = undefined;
+    updates = new Map();
+    for (const { part } of reverting) {
+      if (part !== undefined) parts.revert(part);
+    }
+    parts.revertUnbuilt?.();
+  }
+
+  /** Run a built part to where it is at `ms`. */
+  const place = (entry: (typeof live)[number], ms: number) => {
+    if (entry.ended) return;
+    const { segment, part } = entry;
+    if (segment.skip || ms >= segment.start + segment.duration) {
+      if (part !== undefined) parts.toEnd(part);
+      entry.ended = true;
+      leave(segment);
+      return;
+    }
+    if (part !== undefined) parts.place(part, ms - segment.start);
+  };
+
+  return {
+    async seek(ms) {
+      // The schedule caches the plan until it changes: a new plan object
+      // is a changed schedule, and the replay starts over.
+      const planned = await graphic.measuredPlan(planPass);
+      if (planned !== current) {
+        revertAll();
+        current = planned;
+        lastMs = -Infinity;
+      }
+      if (ms < lastMs) revertAll();
+      try {
+        // Every render, reset and hook of a frame inside around().
+        around(() => {
+          if (live.length === 0) {
+            // From the start: the load data at rest.
+            // Off air, as at load, whatever the last frame was.
+            graphic.setFrameState(false, undefined);
+            show(planned.dataAt(-Infinity));
+            graphic.reset();
+          }
+          const { segments } = planned;
+          // Only the last part built can still be running.
+          const last = live.at(-1);
+          if (last) place(last, ms);
+          while (
+            live.length < segments.length &&
+            segments[live.length]!.start <= ms
+          ) {
+            const segment = segments[live.length]!;
+            renderAgain(
+              planned,
+              (c) =>
+                c.at < segment.start ||
+                (c.at === segment.start && c.seq < segment.seq)
+            );
+            enter(segment);
+            const entry = {
+              segment,
+              part: build(segment) ?? undefined,
+              ended: false,
+            };
+            live.push(entry);
+            place(entry, ms);
+          }
+          // The state at this frame, for whoever reads it, render() included:
+          // data that changed with nothing to animate (off air) shows from its
+          // time on, in the state at that time, as render() was checked in it.
+          // Inside a segment the data is the segment's already.
+          renderAgain(planned, (c) => c.at <= ms);
+          const state = planned.stateAt(ms);
+          graphic.setFrameState(state.onAir, state.step);
+          show(planned.dataAt(ms));
+        });
+      } catch (error) {
+        // What was built is thrown away: the next seek replays from the start.
+        revertAll();
+        lastMs = -Infinity;
+        throw error;
+      }
+      lastMs = ms;
+    },
+    teardown() {
+      revertAll();
+      current = undefined;
+    },
+  };
+}

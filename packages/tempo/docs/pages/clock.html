@@ -1,0 +1,226 @@
+<h1>Clocks and time</h1>
+<p class="lede">
+  A player takes its time from one clock, which the caller owns. tempo has no
+  global ticker, no lag smoothing and no pausing when the tab is hidden: a frame
+  shows the state for its time, and a stalled frame never shifts later timings.
+</p>
+
+<section id="clock-interface">
+  <h2>The Clock interface</h2>
+  <p>
+    A clock is an object with three required methods and three optional ones.
+    All times are milliseconds on one absolute, monotonic scale.
+  </p>
+  <table>
+    <tbody>
+      <tr>
+        <td><code>now()</code></td>
+        <td>The current time. It must never go back.</td>
+      </tr>
+      <tr>
+        <td><code>frame(cb)</code></td>
+        <td>
+          Calls <code>cb(time)</code> once per frame, until the returned
+          function unsubscribes it.
+        </td>
+      </tr>
+      <tr>
+        <td><code>timeout(at, cb)</code></td>
+        <td>
+          Calls <code>cb</code> at <code>at</code>, and returns a cancel
+          function. It must not run between a frame callback and its paint. The
+          player uses it to settle playbacks and run <code>after</code>
+          callbacks when no frames come, as in a hidden tab.
+        </td>
+      </tr>
+      <tr>
+        <td><code>next(t)</code></td>
+        <td>
+          Optional. The first time after <code>t</code> a command may take after
+          a frame at <code>t</code>. Default: the next double,
+          <code>nextUp(t)</code>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>afterFrame(cb)</code></td>
+        <td>
+          Optional. Calls <code>cb</code> after the paint, ahead of waiting
+          timers and messages; it ends the
+          <a href="#/player/frame-window">frame window</a>. Default: a
+          <code>user-blocking</code> <code>scheduler.postTask</code> task, or a
+          <code>MessageChannel</code> message where that is missing.
+        </td>
+      </tr>
+      <tr>
+        <td><code>idle(cb)</code></td>
+        <td>
+          Optional. Calls <code>cb(remaining)</code> in an idle period, and
+          returns a cancel function. Used only for work that gives the same
+          values whether it is done or not (pairing a
+          <a href="#/morph">morph</a> ahead of time). A clock without it gets no
+          idle work.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <pre><code>import type { Clock, Ms } from '@taktful/tempo';</code></pre>
+</section>
+
+<section id="default-clock">
+  <h2>defaultClock()</h2>
+  <p>
+    <code>defaultClock()</code> is what <code>createPlayer()</code> uses when
+    given no clock: <code>performance.now()</code> for <code>now()</code>,
+    <code>requestAnimationFrame</code> for frames, <code>setTimeout</code> for
+    timeouts, and <code>requestIdleCallback</code> for idle work where it
+    exists. Each call returns a new clock; nothing is shared between graphics
+    except how frames are timed (below).
+  </p>
+  <p>
+    A frame's time is the <code>requestAnimationFrame</code> timestamp, with
+    these corrections:
+  </p>
+  <ul>
+    <li>
+      After a main-thread block, the first callback's timestamp is from early in
+      the block. When a stamp is more than two frames older than
+      <code>performance.now()</code>, the clock uses a time one frame before now
+      instead (or the last time handed out, if that is later), so a stall does
+      not show one stale frame. A frame here is the median of the last eight
+      intervals between rising stamps (of those there are, and 20 ms before the
+      first), kept between a 240 Hz frame and 20 ms.
+    </li>
+    <li>
+      Otherwise, a new stamp at or below the last time handed out gets
+      <code>performance.now()</code> instead, or the last time if that is later,
+      so the time never goes below the last one handed out.
+    </li>
+    <li>
+      The one exception: a stamp below the previous stamp, which a browser never
+      gives but a test's fake rAF can when it starts again, starts the measuring
+      over and clears the last time, so the time can then go below it.
+    </li>
+  </ul>
+  <p>
+    Every default clock in one copy of tempo shares the measuring and one
+    decision per stamp, so two players on one page get the same time in a frame,
+    with two exceptions. When the same stamp is seen again (another player's
+    callback in the frame, or a stamp the browser hands twice), it is judged
+    again if more than two frames have passed since it was judged, or if its
+    time is more than three frames old. So callbacks that together take more
+    than two frames, or a later player called when the stamp is more than three
+    frames old, give the later players a later time, nearer the one they are
+    painted at, and no player is handed a time more than three frames old.
+  </p>
+  <pre><code>import { createPlayer, defaultClock } from '@taktful/tempo';
+
+const player = createPlayer({ clock: defaultClock() }); // the same as createPlayer()</code></pre>
+</section>
+
+<section id="command-time">
+  <h2>Time never goes back</h2>
+  <p>
+    Every command on a player takes the
+    <a href="#/player/command-time">command time</a>: the latest of the clock's
+    time, the first time allowed after the last frame (<code
+      >clock.next(F)</code
+    >
+    after a frame at <code>F</code>), and the latest entry's time. So a command
+    is never placed at or before a frame already drawn, and never before another
+    write. An explicit <code>at</code> must keep to the same rules:
+  </p>
+  <pre><code>player.play(take, { at: performance.now() - 50 });
+// play: at 2989.2 is not allowed; it must be at or after 3016.3 and at most the command time 3039.6
+// (the times are this page's; yours differ)</code></pre>
+  <p>
+    The player's own time can only rise too: a frame writes the state at the
+    later of its stamp and the latest time written, so frames never go back
+    either. Nothing accumulates between frames; each one is computed from its
+    time alone.
+  </p>
+</section>
+
+<section id="next-up">
+  <h2>nextUp()</h2>
+  <p>
+    <code>nextUp(t)</code> returns the next representable double after
+    <code>t</code>. It is the default <code>clock.next</code>: a command right
+    after a frame at <code>F</code> lands at <code>nextUp(F)</code>, the
+    smallest time that is after the frame. It is exported for clocks and tests
+    that need the same step.
+  </p>
+  <pre><code>import { nextUp } from '@taktful/tempo';
+
+nextUp(1000) - 1000; // 1.1368683772161603e-13
+nextUp(0); // Number.MIN_VALUE</code></pre>
+</section>
+
+<section id="quantize">
+  <h2>quantize()</h2>
+  <p>
+    <code>quantize(clock, { rate, origin = 0 })</code> snaps a clock to a frame
+    grid. <code>rate</code> is frames per second as a rational, such as
+    <code>[50, 1]</code> or <code>[30000, 1001]</code> for 29.97. Frame
+    callbacks get grid times, <code>now()</code> is rounded down to the grid,
+    and <code>next(t)</code> is the next grid time, so every command lands on a
+    frame of the output. Use it when live output must match a video export frame
+    for frame, at the broadcast rate.
+  </p>
+  <div data-demo="clock-quantize"></div>
+  <p>
+    A rate that is not two finite numbers above 0 is an error:
+    <code>quantize: rate must be two finite numbers > 0</code>.
+  </p>
+</section>
+
+<section id="supplied-clock">
+  <h2>Supplying your own clock</h2>
+  <p>
+    Any object with the interface above can drive a player. A clock driven by
+    hand makes playback deterministic, which is how tempo's own tests run. The
+    clock below moves only when you press a button: press
+    <em>Play at 0</em>, then step it.
+  </p>
+  <div data-demo="clock-manual"></div>
+  <p>
+    A station clock works the same way: its <code>now()</code> is the house
+    time, and frames come from <code>requestAnimationFrame</code> converted to
+    it. It must never go back, so correct drift by slewing, not by jumping
+    backwards.
+  </p>
+  <pre><code>import { defaultClock, type Clock } from '@taktful/tempo';
+
+function stationClock(offset: () => number): Clock {
+  const base = defaultClock();
+  return {
+    now: () => base.now() + offset(),
+    frame: (cb) => base.frame((t) => cb(t + offset())),
+    timeout: (at, cb) => base.timeout(at - offset(), cb),
+  };
+}</code></pre>
+</section>
+
+<section id="strict">
+  <h2>Strict mode</h2>
+  <p>
+    A <code>to()</code> captures its start from what the property shows. Where
+    no animation covers the property, that is its baseline, and for an element
+    with no inline value the baseline falls back to computed style, which
+    depends on layout and the stylesheet. <code>strict: true</code> on
+    <code>createPlayer()</code> or <code>createProgram()</code> rules that out
+    when the animation is placed: every property with a capturing track needs an
+    inline style, an attribute or an object property as its baseline, whether or
+    not something covers it at the time. It is for graphics that must not depend
+    on layout at all.
+  </p>
+  <div data-demo="clock-strict"></div>
+  <p>
+    The refusal is a bind error naming the target and the property:
+    <code
+      >&lt;div.box.teal.b&gt; opacity: strict: a captured track needs an inline,
+      attribute or property baseline</code
+    >. Nothing is placed. <code>strict</code> is <code>true</code> or
+    <code>false</code>; absent is <code>false</code>, and anything else is an
+    error: <code>createProgram: strict must be true or false, got null</code>.
+  </p>
+</section>

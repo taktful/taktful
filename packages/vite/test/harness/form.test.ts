@@ -1,0 +1,180 @@
+// @vitest-environment happy-dom
+import { gdd, Type } from '@taktful/schema';
+import { describe, expect, it, vi } from 'vitest';
+import { buildForm, type ObjectSchema } from '../../src/harness/form.ts';
+
+const form = (
+  schema: unknown,
+  values: Record<string, unknown> = {},
+  onChange = () => {},
+  idPrefix?: string
+) => {
+  const built = buildForm(schema as ObjectSchema, values, onChange, idPrefix);
+  document.body.replaceChildren(built.element);
+  return built;
+};
+const control = <T extends HTMLElement>(
+  key: string,
+  selector = 'input, select, textarea'
+) =>
+  [...document.querySelectorAll<HTMLElement>('.field')]
+    .find((row) => row.dataset.key === key)!
+    .querySelector<T>(selector)!;
+const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+  el.value = value;
+  el.dispatchEvent(new Event('input'));
+};
+
+const schema = gdd.object({
+  name: gdd.singleLine({ label: 'Name', default: 'Sam', order: 2 }),
+  bio: gdd.multiLine({ default: '' }),
+  size: gdd.integer({ label: 'Size', default: 32, order: 1 }),
+  share: gdd.percentage({ default: 0.5 }),
+  on: gdd.boolean({ default: false }),
+  color: gdd.colorRRGGBB({ default: '#2dd17d' }),
+  side: gdd.select(['left', 'right'], {
+    default: 'left',
+    labels: { left: 'Left side', right: 'Right side' },
+  }),
+  level: gdd.select([1, 2, 3], { default: 1 }),
+  rows: Type.Array(Type.String(), { default: ['a'] }),
+});
+const values = {
+  name: 'Sam',
+  bio: 'Line one\nLine two',
+  size: 32,
+  share: 0.5,
+  on: true,
+  color: '#2dd17d',
+  side: 'right',
+  level: 2,
+  rows: ['a', 'b'],
+};
+
+describe('buildForm', () => {
+  it('has a field per property, in order, labelled', () => {
+    form(schema, values);
+    const rows = [...document.querySelectorAll<HTMLElement>('.field')];
+    // With an order first, by order; the rest as declared.
+    expect(rows.map((row) => row.dataset.key)).toEqual([
+      'size',
+      'name',
+      'bio',
+      'share',
+      'on',
+      'color',
+      'side',
+      'level',
+      'rows',
+    ]);
+    const label = (key: string) =>
+      rows.find((r) => r.dataset.key === key)!.querySelector('label')!;
+    expect(label('name').textContent).toContain('Name');
+    expect(label('bio').textContent).toContain('bio');
+    expect(label('bio').querySelector('.hint')!.textContent).toBe('multi-line');
+  });
+
+  it('shows the values and reads them back typed', () => {
+    const { read } = form(schema, values);
+    expect(read()).toEqual(values);
+    expect(
+      control<HTMLSelectElement>('side').selectedOptions[0]!.textContent!.trim()
+    ).toBe('Right side');
+    expect(control('bio').tagName).toBe('TEXTAREA');
+    expect(control('color', 'input[type="color"]')).toBeTruthy();
+  });
+
+  it('reads what is typed, and calls onChange', () => {
+    const onChange = vi.fn();
+    const { read } = form(schema, values, onChange);
+    type(control('name'), 'Kim');
+    type(control('size'), '40');
+    type(control('rows'), '["x"]');
+    const level = control<HTMLSelectElement>('level');
+    level.value = '3';
+    level.dispatchEvent(new Event('change'));
+    expect(read()).toMatchObject({
+      name: 'Kim',
+      size: 40,
+      rows: ['x'],
+      level: 3,
+    });
+    expect(onChange).toHaveBeenCalledTimes(4);
+  });
+
+  it('leaves out and marks a field that does not parse, until it does', () => {
+    const { read } = form(schema, values);
+    type(control('size'), '');
+    type(control('rows'), '[oops');
+    const data = read();
+    expect(data).not.toHaveProperty('size');
+    expect(data).not.toHaveProperty('rows');
+    const row = (key: string) => control(key).closest('.field')!;
+    expect(row('size').classList.contains('invalid')).toBe(true);
+    expect(row('rows').classList.contains('invalid')).toBe(true);
+    type(control('rows'), '[]');
+    expect(read().rows).toEqual([]);
+    expect(row('rows').classList.contains('invalid')).toBe(false);
+  });
+
+  it('takes any field name, those named like Object members included', () => {
+    const odd = gdd.object({
+      ['__proto__']: gdd.singleLine({ default: '' }),
+      constructor: gdd.singleLine({ default: '' }),
+      'a"b': gdd.singleLine({ default: '' }),
+      toString: gdd.select(['constructor', 'x'], { default: 'x' }),
+    });
+    // As parsed from JSON, where "__proto__" is a key.
+    const given = JSON.parse(
+      '{"__proto__":"p","constructor":"c","a\\"b":"q","toString":"constructor"}'
+    ) as Record<string, unknown>;
+    const { read } = form(odd, given);
+    const data = read();
+    expect(Object.getPrototypeOf(data)).toBe(Object.prototype);
+    expect(Object.keys(data).sort()).toEqual(
+      ['__proto__', 'a"b', 'constructor', 'toString'].sort()
+    );
+    expect(JSON.stringify(data)).toBe(
+      '{"__proto__":"p","constructor":"c","a\\"b":"q","toString":"constructor"}'
+    );
+    // No labels given: an option named "constructor" shows its value.
+    expect(
+      control<HTMLSelectElement>(
+        'toString'
+      ).selectedOptions[0]!.textContent!.trim()
+    ).toBe('constructor');
+  });
+
+  it('shows the value of an option without a label, even one named like an Object member', () => {
+    // Written by hand: labels for some options only.
+    form({
+      properties: {
+        mode: {
+          type: 'string',
+          enum: ['constructor', 'x'],
+          gddOptions: { labels: { x: 'Ex' } },
+        },
+      },
+    });
+    const options = [...control<HTMLSelectElement>('mode').options];
+    expect(options.map((o) => o.textContent!.trim())).toEqual([
+      'constructor',
+      'Ex',
+    ]);
+  });
+
+  it('starts empty for a field without a value, not with an inherited one', () => {
+    const { read } = form(gdd.object({ constructor: gdd.singleLine({}) }), {});
+    expect(read()).toEqual({ constructor: '' });
+  });
+
+  it('keeps the ids of two forms on a page apart', () => {
+    const a = buildForm(schema as ObjectSchema, values, () => {}, 'data');
+    const b = buildForm(schema as ObjectSchema, values, () => {}, 'action-x');
+    document.body.replaceChildren(a.element, b.element);
+    const ids = [...document.querySelectorAll('[id]')].map((el) => el.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain('data-name');
+    expect(ids).toContain('action-x-name');
+  });
+});

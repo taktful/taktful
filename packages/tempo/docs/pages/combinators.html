@@ -1,0 +1,286 @@
+<h1>Combinators</h1>
+<p class="lede">
+  Combinators are functions that take animations and return a new one: in
+  sequence, together, shifted, repeated, reversed, sped up or warped. A
+  <a href="#/timeline">timeline</a> compiles to them, and they are public for
+  the animations a timeline does not express well.
+</p>
+
+<section id="overview">
+  <h2>Overview</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Combinator</th>
+        <th>What it gives</th>
+        <th>Duration</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>seq(...anims)</code></td>
+        <td>One after another</td>
+        <td>the sum</td>
+      </tr>
+      <tr>
+        <td><code>par(...anims)</code></td>
+        <td>All at once</td>
+        <td>the longest</td>
+      </tr>
+      <tr>
+        <td><code>at(offset, anim)</code></td>
+        <td>Shifted later, or with its start cut off</td>
+        <td>
+          <code>offset + d</code>, or <code>max(0, d + offset)</code> when
+          negative
+        </td>
+      </tr>
+      <tr>
+        <td><code>delay(anim, ms)</code></td>
+        <td>Shifted later, starting at <code>ms</code> for precedence</td>
+        <td><code>ms + d</code></td>
+      </tr>
+      <tr>
+        <td><code>hold(ms)</code></td>
+        <td>Nothing, for a length of time</td>
+        <td><code>ms</code></td>
+      </tr>
+      <tr>
+        <td><code>repeat(anim, { iterations, yoyo?, gap? })</code></td>
+        <td>Played <code>iterations</code> times</td>
+        <td><code>k · d + (ceil(k) − 1) · gap</code></td>
+      </tr>
+      <tr>
+        <td><code>loop(anim, { yoyo?, gap? })</code></td>
+        <td>Played for ever</td>
+        <td><code>Infinity</code></td>
+      </tr>
+      <tr>
+        <td><code>reverse(anim)</code></td>
+        <td>Played backwards</td>
+        <td><code>d</code></td>
+      </tr>
+      <tr>
+        <td><code>speed(anim, factor)</code></td>
+        <td>Played faster or slower</td>
+        <td><code>d / factor</code></td>
+      </tr>
+      <tr>
+        <td><code>warp(anim, duration, ease)</code></td>
+        <td>Fitted into <code>duration</code>, its time run through an ease</td>
+        <td><code>duration</code></td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Every combinator returns a new, immutable animation and changes nothing it
+    is given, with one effect: a timeline passed to one is frozen (see
+    <a href="#/timeline/freeze">Builder, then frozen</a>). Invalid arguments are
+    an error when the combinator is called, and then nothing is frozen.
+  </p>
+</section>
+
+<section id="seq">
+  <h2>seq()</h2>
+  <p>
+    <code>seq(a, b, c)</code> plays its animations one after another: each
+    starts when the one before it ends. A <code>to</code> in a sequence starts
+    from the value the one before left, since starts are
+    <a href="#/precedence/capture">captured</a> when each tween starts.
+  </p>
+  <div data-demo="combinators-seq"></div>
+  <p>
+    An endless animation is allowed only last, since nothing could follow it:
+    <code>seq: an endless animation is only allowed last</code>.
+  </p>
+</section>
+
+<section id="par">
+  <h2>par()</h2>
+  <p>
+    <code>par(a, b)</code> starts its animations together. It lasts as long as
+    the longest. Where two that start together write the same property, the one
+    declared later wins (see <a href="#/precedence/inside">precedence</a>).
+  </p>
+  <div data-demo="combinators-par"></div>
+</section>
+
+<section id="at">
+  <h2>at()</h2>
+  <p>
+    <code>at(offset, anim)</code> shifts an animation by <code>offset</code> ms.
+    A positive offset starts it later, as a timeline position does. A negative
+    offset cuts the start off: the animation starts part way through, as if it
+    had been running for <code>-offset</code> ms already.
+  </p>
+  <div data-demo="combinators-at"></div>
+  <p>
+    A tween whose start is captured captures it at the cut, not before: it
+    starts from whatever was there when the cut animation begins, part way
+    along. Placed later in a timeline, before its own start a cut animation
+    shows only what fills backwards (authored starts), frozen at the cut. A cut
+    longer than the animation gives a zero-length animation.
+  </p>
+</section>
+
+<section id="delay">
+  <h2>delay()</h2>
+  <p>
+    <code>delay(anim, ms)</code> plays <code>anim</code> starting
+    <code>ms</code> later. The animation comes first, then the wait.
+  </p>
+  <div data-demo="combinators-delay"></div>
+  <h3>Why not seq(hold(ms), anim)?</h3>
+  <p>
+    On its own, <code>seq(hold(500), anim)</code> plays the same. The two differ
+    when the animation competes with another one for the same property. Then the
+    one that starts later wins (see
+    <a href="#/precedence/inside">precedence</a>), and the two count their start
+    differently: a <code>delay</code> starts when it starts moving, a
+    <code>seq</code> starts at 0, where its <code>hold</code> starts.
+  </p>
+  <p>
+    Below, each box starts a slow slide to the right, and half a second in, a
+    second animation sends it back to the start. With <code>delay</code>, the
+    move back starts later than the slide, so it wins and the box turns back.
+    With <code>seq(hold())</code>, it counts as starting at 0, together with the
+    slide; the slide is listed after it, so the slide wins and the box never
+    turns back.
+  </p>
+  <div data-demo="combinators-delay-rank"></div>
+  <p>
+    So use <code>delay</code>, or a timeline position, for something that should
+    take over when it starts.
+  </p>
+</section>
+
+<section id="hold">
+  <h2>hold()</h2>
+  <p>
+    <code>hold(ms)</code> is an animation that does nothing for <code>ms</code>.
+    Use it for a pause in a <code>seq</code>, or to make a <code>par</code> last
+    at least a given time.
+  </p>
+  <div data-demo="combinators-hold"></div>
+</section>
+
+<section id="repeat">
+  <h2>repeat()</h2>
+  <p>
+    <code>repeat(anim, { iterations, yoyo?, gap? })</code> plays
+    <code>anim</code> <code>iterations</code> times in a row.
+  </p>
+  <ul>
+    <li>
+      <code>iterations</code> is required: a finite number &gt; 0. A fraction
+      stops the last play part way. For an endless repeat use
+      <code>loop()</code>; <code>iterations: Infinity</code> is
+      <code>repeat: iterations must be finite; use loop()</code>.
+    </li>
+    <li>
+      <code>yoyo</code> (default <code>false</code>) plays every second copy
+      backwards, so with an even count it ends where it started.
+    </li>
+    <li><code>gap</code> (default 0) is the time between plays, in ms.</li>
+  </ul>
+  <div data-demo="combinators-repeat"></div>
+  <p>
+    Copies never add up: each play shows the same values, and captured starts
+    are resolved once and reused by every copy. A zero-length animation, such as
+    a <code>set()</code>, needs a gap:
+    <code>repeat: the animation is zero-length, so it needs a gap > 0</code>.
+    The animation must be finite. <code>repeat(a, { iterations: 1 })</code> is
+    <code>a</code> itself.
+  </p>
+  <p>
+    A tween's own <code>iterations</code>, <code>yoyo</code> and
+    <code>gap</code> (on <a href="#/tween-options">Tween options</a>) do the
+    same for one tween.
+  </p>
+</section>
+
+<section id="loop">
+  <h2>loop()</h2>
+  <p>
+    <code>loop(anim, { yoyo?, gap? })</code> repeats <code>anim</code> for ever.
+    Its duration is <code>Infinity</code>, so it can only be last in a
+    <code>seq</code>, and timeline positions after it must not refer to the end.
+    A loop hours into playback is still exact to the ms.
+  </p>
+  <div data-demo="combinators-loop"></div>
+  <p>
+    An endless animation cannot finish: <code>finish()</code> on it freezes the
+    loop where it is and settles <code>'cancelled'</code>. To replace a loop
+    without the next animation capturing a frozen in-between value,
+    <code>release()</code> it (see <a href="#/player">Player</a>).
+  </p>
+</section>
+
+<section id="reverse">
+  <h2>reverse()</h2>
+  <p>
+    <code>reverse(anim)</code> plays <code>anim</code> backwards: at time
+    <code>t</code> it shows <code>anim</code> at <code>duration − t</code>.
+    Eases come out mirrored, so an <code>outCubic</code> take reversed leaves
+    with an <code>inCubic</code>
+    feel. The animation must be finite.
+  </p>
+  <div data-demo="combinators-reverse"></div>
+  <p>
+    Precedence and fills follow from the same rule: what fills forwards in
+    <code>anim</code> fills backwards in its reverse. Captured starts inside a
+    reverse are worked out once, when the reverse starts, by running the inner
+    animation forwards from the values below it at that moment.
+  </p>
+</section>
+
+<section id="speed">
+  <h2>speed()</h2>
+  <p>
+    <code>speed(anim, factor)</code> plays <code>anim</code> at a constant rate:
+    2 is twice as fast and half as long, 0.5 half as fast. The factor is a
+    finite number &gt; 0. It works on endless animations too.
+  </p>
+  <div data-demo="combinators-speed"></div>
+</section>
+
+<section id="warp">
+  <h2>warp()</h2>
+  <p>
+    <code>warp(anim, duration, ease)</code> fits <code>anim</code> into
+    <code>duration</code> ms and runs its time through <code>ease</code>: at
+    outer time <code>t</code> it shows <code>anim</code> at
+    <code>ease(t / duration) · d</code>. This is a speed ramp, the way to tween
+    a whole timeline's playhead: <code>'inOutCubic'</code> starts slow, speeds
+    up through the middle and slows to a stop.
+  </p>
+  <div data-demo="combinators-warp"></div>
+  <p>
+    Time can only move forwards through a warp, so the ease must be
+    <em>warpable</em>: never decreasing, with <code>ease(0) = 0</code> and
+    <code>ease(1) = 1</code>. These qualify:
+  </p>
+  <ul>
+    <li>
+      the named eases except the <code>Back</code>, <code>Elastic</code> and
+      <code>Bounce</code> families;
+    </li>
+    <li>
+      <code>cubicBezier(x1, y1, x2, y2)</code> with 0 &lt;= y1 &lt;= y2 &lt;= 1;
+    </li>
+    <li>
+      <code>easeFromCss</code> and <code>customEase</code> of such a curve (see
+      <a href="#/easing">Easing</a>);
+    </li>
+    <li>your own ease function with <code>warpable: true</code> set on it.</li>
+  </ul>
+  <p>Anything else is an error when <code>warp()</code> is called:</p>
+  <pre><code>warp(tl, 1000, 'outBack');
+// warp: the ease must be non-decreasing with ease(0) = 0 and ease(1) = 1,
+// and marked warpable: a named ease that qualifies, cubicBezier with
+// 0 &lt;= y1 &lt;= y2 &lt;= 1, easeFromCss or customEase of such a curve, or a
+// function with warpable: true</code></pre>
+  <p>
+    The duration is a finite number &gt; 0, and the animation must be finite.
+  </p>
+</section>

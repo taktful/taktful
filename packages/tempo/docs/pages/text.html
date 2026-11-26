@@ -1,0 +1,349 @@
+<h1>Text</h1>
+<p class="lede">
+  Per-character and per-word entrances, masked reveals, lines, typewriters and
+  scrambled text. Splitting lives in <code>@taktful/tempo/split</code> and the
+  two text effects in <code>@taktful/tempo/text</code>.
+</p>
+
+<section id="import">
+  <h2>Importing</h2>
+  <pre><code>import { split, lines } from '@taktful/tempo/split';
+import { scramble, typewriter } from '@taktful/tempo/text';</code></pre>
+  <p>
+    <code>split()</code> and <code>lines()</code> change or read the page, so a
+    graphic calls them in its <code>render()</code> or a hook, never while
+    building an animation. <code>scramble()</code> and
+    <code>typewriter()</code> read nothing.
+  </p>
+</section>
+
+<section id="split">
+  <h2>split()</h2>
+  <p>
+    <code>split(el, options)</code> replaces an element's text with one span per
+    character and returns the spans as an array, ready to be a tween's targets.
+    Characters are graphemes from <code>Intl.Segmenter</code>, so an accented
+    letter, an emoji or a flag is one span. White space stays plain text between
+    the spans.
+  </p>
+  <div data-demo="text-chars"></div>
+  <p>
+    Each span gets <code>display: inline-block</code> inline, so <code>x</code>,
+    <code>y</code>, <code>rotate</code> and <code>scale</code> move it with no
+    stylesheet, and <code>y: '100%'</code> moves it by its own height. The spans
+    of each word go in a span with <code>white-space: nowrap</code> and no
+    class, so the lines break where the unsplit text's did. A span's siblings
+    are therefore the other letters of its word:
+    <code>.char:last-child</code> is each word's last letter.
+  </p>
+  <p>
+    <code>split()</code> is idempotent: called again on the same element with
+    the same text and options, as a re-render does, it returns the same span
+    elements and puts back any a render removed. A different text or other
+    options make new spans.
+  </p>
+  <p>
+    It splits text only. An element with element children it did not make is an
+    error, so titles with markup are not covered:
+    <code>split: the element has element children; split text only</code>.
+  </p>
+</section>
+
+<section id="by-words">
+  <h2>By words</h2>
+  <p>
+    <code>{ by: 'words' }</code> makes one span per word, each with
+    <code>white-space: nowrap</code> as well. A word keeps the punctuation next
+    to it (<code>bridge,</code>, <code>"hi"</code>, <code>19:30</code>), and
+    inside a run without spaces it ends where Chromium may break a line, as
+    after the dash in <code>Brann-Molde</code>. Words joined by a no-break space
+    stay separate spans but are held on one line, as in
+    <code>1&nbsp;000&nbsp;kr</code>.
+  </p>
+  <div data-demo="text-words"></div>
+</section>
+
+<section id="options">
+  <h2>split() options</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th>Default</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>by</code></td>
+        <td><code>'chars'</code></td>
+        <td><code>'chars'</code> or <code>'words'</code>.</td>
+      </tr>
+      <tr>
+        <td><code>className</code></td>
+        <td><code>'char'</code> or <code>'word'</code></td>
+        <td>The class of each span.</td>
+      </tr>
+      <tr>
+        <td><code>mask</code></td>
+        <td><code>false</code></td>
+        <td>Wrap each span in a clipping mask (below).</td>
+      </tr>
+      <tr>
+        <td><code>maskClassName</code></td>
+        <td><code>'mask'</code></td>
+        <td>The class of each mask. Only with <code>mask: true</code>.</td>
+      </tr>
+      <tr>
+        <td><code>maskMargin</code></td>
+        <td><code>'0.25em'</code></td>
+        <td>
+          How far the mask's clip reaches past its box, one CSS length such as
+          <code>'0.25em'</code> or <code>'2px'</code>. Only with
+          <code>mask: true</code>.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    A bad option throws a <code>TempoError</code> with code
+    <code>'state'</code>, as <code>split: by must be 'chars' or 'words'</code>.
+    <code>className</code> and <code>maskClassName</code> must be non-empty
+    strings. <code>maskMargin</code> must be a single length with a unit: no
+    keyword, no <code>calc()</code> or <code>var()</code>, and
+    <code>'0px'</code> rather than <code>0</code>.
+  </p>
+</section>
+
+<section id="mask">
+  <h2>Masked reveals</h2>
+  <p>
+    "Slide up from behind a mask" is the common lower-third entrance. With
+    <code>mask: true</code>, each span is wrapped in a span of class
+    <code>mask</code> with <code>display: inline-block</code>,
+    <code>overflow: clip</code> and an <code>overflow-clip-margin</code>, and
+    <code>split()</code> returns the inner spans. Move them down past the mask,
+    as <code>y: '130%'</code> does, and each rises out of its own mask.
+  </p>
+  <div data-demo="text-mask"></div>
+  <p>
+    The mask clips 0.25em outside its box, so accents, the ring of Å and
+    descenders are not cut at rest. That margin is why the words start at
+    <code>y: '130%'</code>, not <code>'100%'</code>: a word one line down still
+    shows its top 0.25em, the dot of an i or the top of an S. Start further
+    down, or set <code>maskMargin: '0px'</code> and pad the line instead. The
+    mask styles are inline, so a stylesheet overrides them only with
+    <code>!important</code>, as in
+    <code>.mask { overflow-clip-margin: var(--m) !important }</code>.
+  </p>
+</section>
+
+<section id="one-line">
+  <h2>One line, one clip</h2>
+  <p>
+    For a single line there is no need for a mask per span: a clip on the
+    element masks everything inside it. <code>inset(0)</code> would cut accents
+    and descenders at rest, so open the clip on every side but the one the
+    characters come in from.
+  </p>
+  <div data-demo="text-clip-line"></div>
+</section>
+
+<section id="lines">
+  <h2>lines()</h2>
+  <p>
+    <code>lines(spans)</code> groups spans into lines by where the page has laid
+    them out, and returns an array of lines, each an array of spans. A span
+    starts a new line when its <code>offsetTop</code> is at or below the
+    previous span's top plus half its height. Use it for a per-line entrance.
+  </p>
+  <div data-demo="text-lines"></div>
+  <p>
+    It reads <code>offsetTop</code>, which transforms do not change, so it
+    groups the same while an entrance is still moving the spans. Masked spans
+    are measured by their masks. It reads layout, so call it in
+    <code>render()</code> or a hook. Which words fall on which line depends on
+    the renderer's fonts, so the animation's structure can differ between two
+    Chromium versions.
+  </p>
+  <p>
+    The spans must share an offset parent, as the children of one block do. A
+    span with none, one that is <code>display: none</code>, inside such an
+    element or not in the document, is an error:
+    <code
+      >lines: a span has no offset parent: it is position: fixed, display: none
+      (or inside such an element), or not in the document</code
+    >.
+  </p>
+</section>
+
+<section id="layout">
+  <h2>What splitting changes</h2>
+  <p>
+    For text separated by spaces, a split text breaks lines where the unsplit
+    text does. A few things do change:
+  </p>
+  <ul>
+    <li>
+      <strong>Words never wrap inside.</strong> A word wider than its line
+      overflows it, and hyphenation, <code>overflow-wrap</code> and
+      <code>word-break</code> do not reach inside a split word. CJK text, which
+      may break between any two characters, breaks elsewhere than unsplit.
+    </li>
+    <li>
+      <strong>Kerning and ligatures</strong> stop at each span's edge, so a text
+      split by characters can be a little wider than the unsplit one. Leave a
+      pixel or two of slack in a box measured from unsplit text.
+    </li>
+    <li>
+      <strong>Decorations</strong> set on the element, such as
+      <code>text-decoration: underline</code>, do not reach into the spans; set
+      them on <code>.char</code> or <code>.word</code> too.
+    </li>
+    <li>
+      <strong>Right-to-left, cursive and conjunct text</strong> (Hebrew, Arabic,
+      some Indic scripts) and text in an <code>rtl</code> element keep plain
+      inline spans, so the letters keep their order and joining. <code>x</code>,
+      <code>y</code> and <code>rotate</code> do not move inline spans: animate
+      <code>opacity</code> or colour on such text. Masked text gets masks
+      whatever its script, and can show out of order.
+    </li>
+  </ul>
+  <p>
+    For an entrance that moves nothing, such as an opacity stagger,
+    <code>.char, .word { display: inline !important }</code> makes the spans
+    inline again and gives back kerning and decorations.
+  </p>
+</section>
+
+<section id="typewriter">
+  <h2>typewriter()</h2>
+  <p>
+    <code>typewriter(spans, { each })</code> returns a tween that hides every
+    span at its start and shows span <code>i</code> from
+    <code>i · each</code> ms on. It switches <code>visibility</code>, so each
+    hidden span keeps its box: a centred or right-aligned line does not move as
+    it types. It lasts <code>(n − 1) · each</code> ms for <code>n</code> spans.
+  </p>
+  <div data-demo="text-typewriter"></div>
+  <p>It is the same as writing:</p>
+  <pre><code>fromTo(spans, { visibility: 'hidden' }, { visibility: 'inherit', duration: 0, stagger: each });</code></pre>
+  <p>
+    A shown span gets <code>inherit</code>, not <code>visible</code>, so an out
+    that hides an ancestor also hides the typed text. Spans show in the list's
+    order, which for <code>split()</code> is reading order.
+  </p>
+  <p>
+    <code>each</code> is required, a finite number of at least 0.
+    <code>spans</code> is an array, a <code>NodeList</code> or an
+    <code>HTMLCollection</code>; a single element is an error, and so is passing
+    <code>lines()</code>' result:
+    <code
+      >typewriter: span 0 is an array, as lines() returns: pass
+      lines(spans).flat(), or give each line its own typewriter</code
+    >.
+  </p>
+</section>
+
+<section id="scramble">
+  <h2>scramble()</h2>
+  <p>
+    <code>scramble(text, options)</code> returns options for the
+    <code>text</code> property: a counter from 0 to 1 with its own linear ease,
+    whose <code>format</code> shows the first part of <code>text</code> as
+    written and fills the rest with random characters. The characters revealed
+    grow with the progress, and at the end the text is whole. Put it in a
+    <code>to()</code> with a duration.
+  </p>
+  <div data-demo="text-scramble"></div>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th>Default</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>seed</code></td>
+        <td>required</td>
+        <td>
+          The seed of the fill, a finite number. The fill is drawn from
+          <code>hash(seed, …)</code>, not <code>Math.random()</code>, so every
+          frame is a function of the time.
+        </td>
+      </tr>
+      <tr>
+        <td><code>chars</code></td>
+        <td>A to Z and 0 to 9</td>
+        <td>The characters the fill is drawn from, a non-empty string.</td>
+      </tr>
+      <tr>
+        <td><code>flicker</code></td>
+        <td><code>3</code></td>
+        <td>
+          How often the fill changes: about this many times for each character
+          revealed. 0 never changes it.
+        </td>
+      </tr>
+      <tr>
+        <td><code>revealDelay</code></td>
+        <td><code>0</code></td>
+        <td>
+          The fraction of the duration, in <code>[0, 1)</code>, before the first
+          character is revealed. The fill flickers meanwhile.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Spaces, line breaks and invisible format characters (bidi marks, soft
+    hyphens, zero-width spaces) are shown as written, never filled, so the line
+    does not widen or reorder while it scrambles. Punctuation is filled like
+    letters. Characters are graphemes, in <code>text</code> and in
+    <code>chars</code>, so an emoji is revealed or drawn whole.
+  </p>
+  <p>
+    The text changes at every step, so in a proportional font a centred line
+    reflows. Use a monospaced font, <code>tabular-nums</code> for digits, a
+    fixed width, or the typewriter where the line must not move.
+  </p>
+  <p>
+    Its start is an authored value, which fills backwards, so a scramble placed
+    later in a timeline shows its first scrambled frame from the timeline's
+    start. Give the tween <code>fill: 'forwards'</code> to keep the old text
+    until it starts. An unknown option, or a missing or bad value, is a build
+    error:
+    <code
+      >scramble: unknown option "flick"; it takes seed, chars, flicker,
+      revealDelay</code
+    >.
+  </p>
+  <p>
+    For other text effects, the <code>text</code> property is a counter with any
+    <code>format</code> you write; see
+    <a href="#/properties">Properties and values</a>.
+  </p>
+</section>
+
+<section id="each-segment">
+  <h2>eachSegment()</h2>
+  <p>
+    <code>eachSegment(segmenter, text, each)</code> calls
+    <code>each(segment, isWordLike)</code> for every segment an
+    <code>Intl.Segmenter</code> finds in <code>text</code>, in order. It is the
+    loop <code>split()</code> uses, exported for tempo's tests. The difference
+    from <code>segmenter.segment(text)</code> is speed: Chromium 115's segmenter
+    takes time in proportion to the whole input for each segment, so a long run
+    without spaces, such as a URL, is segmented in windows that give the same
+    segments as the whole text.
+  </p>
+  <pre><code>import { eachSegment } from '@taktful/tempo/split';
+
+const words: string[] = [];
+const seg = new Intl.Segmenter(undefined, { granularity: 'word' });
+eachSegment(seg, longText, (segment, isWordLike) => {
+  if (isWordLike) words.push(segment);
+});</code></pre>
+</section>

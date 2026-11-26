@@ -1,0 +1,58 @@
+.ticker {
+  position: absolute;
+  right: 0;
+  bottom: var(--safe-bottom);
+  left: 0;
+  display: flex;
+  height: 64px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 28px;
+  overflow: hidden;
+  /* Off air, with the label below: the take starts here. */
+  clip-path: inset(0% 100% 0% 0%);
+}
+
+.label {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 0 28px 0 var(--safe-side);
+  background: var(--accent);
+  color: var(--paper);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0;
+  translate: -60px 0;
+}
+
+.window {
+  flex: 1;
+  overflow: hidden;
+}
+
+.track {
+  /* The crawl moves this every frame on the main thread. Its own layer is
+     painted once and only moved; without it Chromium repaints the whole
+     strip each frame, which drops frames on a 2x screen (a MacBook Air). */
+  will-change: translate;
+  display: flex;
+  width: max-content;
+  height: 100%;
+  align-items: center;
+  font-weight: 500;
+  white-space: nowrap;
+
+  span {
+    padding: 0 28px;
+  }
+
+  span + span::before {
+    content: '•';
+    margin-right: 56px;
+    margin-left: -28px;
+    color: var(--accent);
+  }
+}

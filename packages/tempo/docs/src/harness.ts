@@ -1,0 +1,429 @@
+import {
+  Animation,
+  createProgram,
+  duration,
+  type Program,
+} from '@taktful/tempo';
+import { highlight } from './highlight.ts';
+
+/**
+ * What a demo gets besides its stage: a log under the stage, for markers,
+ * outcomes and values a demo wants to show.
+ */
+export interface DemoContext {
+  log(text: string): void;
+}
+
+/**
+ * A demo that runs its own player (or anything else) instead of handing the
+ * harness an animation to scrub. Each control becomes a button.
+ */
+export interface Live {
+  /** A control may return a promise; a rejection is logged as an error. */
+  controls?: Record<string, () => unknown>;
+  dispose?(): void;
+}
+
+export type DemoFn = (stage: HTMLElement, ctx: DemoContext) => Animation | Live;
+
+export interface DemoModule {
+  default: DemoFn;
+  /** The stage's markup, set before the demo runs. */
+  html?: string;
+  /** How much of an endless animation the scrubber shows, in ms. */
+  span?: number;
+}
+
+const demos = import.meta.glob<DemoModule>('../demos/*.ts');
+const sources = import.meta.glob<string>('../demos/*.ts', {
+  query: '?raw',
+  import: 'default',
+});
+
+export function demoNames(): string[] {
+  return Object.keys(demos).map((k) => k.slice('../demos/'.length, -3));
+}
+
+const DEFAULT_SPAN = 4000;
+
+/**
+ * The width the demos are laid out for. Demos move things by fixed pixel
+ * distances, so on a narrower column the stage keeps this width and is
+ * zoomed down to fit, rather than clipping what moves.
+ */
+const STAGE_WIDTH = 760;
+
+/** Fits the stage to its host as the host resizes; returns the cleanup. */
+function fitStage(host: HTMLElement, stage: HTMLElement): () => void {
+  const fit = () => {
+    const room = host.clientWidth;
+    if (room >= STAGE_WIDTH || room === 0) {
+      stage.style.removeProperty('width');
+      stage.style.removeProperty('zoom');
+    } else {
+      stage.style.width = `${STAGE_WIDTH}px`;
+      stage.style.zoom = String(room / STAGE_WIDTH);
+    }
+  };
+  const observer = new ResizeObserver(fit);
+  observer.observe(host);
+  fit();
+  return () => observer.disconnect();
+}
+
+/**
+ * Rows of a stage start their boxes after a label; labels of different
+ * lengths would start them, and so end them, at different places. Each label
+ * in a set of rows gets the widest one's width. Layout widths, so a zoomed
+ * stage measures the same.
+ */
+function alignLabels(stage: HTMLElement) {
+  for (const rows of stage.querySelectorAll('.rows')) {
+    const labels = [
+      ...rows.querySelectorAll<HTMLElement>(':scope > .row > .label'),
+    ];
+    const widest = Math.max(0, ...labels.map((l) => l.offsetWidth));
+    for (const l of labels) l.style.minWidth = `${widest}px`;
+  }
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  cls?: string,
+  text?: string
+): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function timecode(ms: number): string {
+  if (!Number.isFinite(ms)) return '∞';
+  const s = Math.floor(ms / 1000);
+  const rest = Math.floor(ms % 1000);
+  return `${String(s).padStart(2, '0')}.${String(rest).padStart(3, '0')}`;
+}
+
+/** Shows the demo's source; for a page that wants the code without a stage. */
+export async function mountSource(host: HTMLElement, name: string) {
+  const load = sources[`../demos/${name}.ts`];
+  if (!load) throw new Error(`no demo named ${name}`);
+  const pre = el('pre', 'code');
+  const code = el('code');
+  code.innerHTML = highlight(trimSource(await load()));
+  pre.append(code);
+  host.append(pre);
+}
+
+/** Drops the demo's own scaffolding comments; everything else is shown. */
+function trimSource(src: string): string {
+  return src.replace(/\n+$/, '');
+}
+
+export interface Mounted {
+  dispose(): void;
+}
+
+export async function mountDemo(
+  host: HTMLElement,
+  name: string
+): Promise<Mounted> {
+  const loadMod = demos[`../demos/${name}.ts`];
+  const loadSrc = sources[`../demos/${name}.ts`];
+  if (!loadMod || !loadSrc) throw new Error(`no demo named ${name}`);
+  const [mod, src] = await Promise.all([loadMod(), loadSrc()]);
+  // The page changed while the demo loaded: build nothing.
+  if (!host.isConnected) return { dispose() {} };
+
+  host.classList.add('demo');
+  host.dataset.state = 'idle';
+  const stage = el('div', 'stage');
+  const bar = el('div', 'bar');
+  const logBox = el('ol', 'log');
+  const pre = el('pre', 'code');
+  const code = el('code');
+  code.innerHTML = highlight(trimSource(src));
+  pre.append(code);
+  // data-code="collapsed" folds the code behind a toggle, for a demo whose
+  // source is long next to what the page says about it.
+  let source: HTMLElement = pre;
+  if (host.dataset.code === 'collapsed') {
+    const fold = el('details', 'fold');
+    fold.append(el('summary', undefined, 'Show the code'), pre);
+    source = fold;
+  }
+  host.append(stage, bar, logBox, source);
+  const unfit = fitStage(host, stage);
+
+  const log = (text: string) => {
+    const li = el('li', undefined, text);
+    logBox.append(li);
+    logBox.classList.add('has');
+    while (logBox.children.length > 30) logBox.firstElementChild?.remove();
+    logBox.scrollTop = logBox.scrollHeight;
+  };
+  const fail = (e: unknown) => {
+    host.dataset.state = 'error';
+    const box = el('div', 'demo-error', String((e as Error)?.message ?? e));
+    stage.replaceChildren(box);
+    console.error(e);
+  };
+
+  // Each build logs only while it is the current one, so a promise of an
+  // instance that Rebuild or Restart replaced cannot write into the next.
+  let builds = 0;
+  const build = (): Animation | Live | null => {
+    stage.innerHTML = mod.html ?? '';
+    const mine = ++builds;
+    const scoped = (text: string) => {
+      if (mine === builds) log(text);
+    };
+    try {
+      const made = mod.default(stage, { log: scoped });
+      alignLabels(stage);
+      return made;
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  };
+
+  const first = build();
+  const scrub = (anim: Animation) =>
+    scrubbed(host, bar, anim, build, mod, log, fail);
+  // A live demo whose Rebuild gives an animation (the WGSL demo, once a late
+  // GPU answer has come) is scrubbed from then on.
+  let inner: Mounted = !first
+    ? { dispose() {} }
+    : first instanceof Animation
+      ? scrub(first)
+      : live(host, bar, first, build, logBox, (anim) => {
+          bar.replaceChildren();
+          host.dataset.state = 'idle';
+          inner = scrub(anim);
+        });
+  return {
+    dispose() {
+      unfit();
+      inner.dispose();
+    },
+  };
+}
+
+function live(
+  host: HTMLElement,
+  bar: HTMLElement,
+  first: Live,
+  build: () => Animation | Live | null,
+  logBox: HTMLElement,
+  toScrubbed: (anim: Animation) => void
+): Mounted {
+  let current: Live = first;
+  let round = 0;
+  host.dataset.state = 'live';
+  host.dataset.pending = '0';
+  const pending = (d: number) =>
+    (host.dataset.pending = String(Number(host.dataset.pending) + d));
+  const failed = (e: unknown) => {
+    const li = el('li', 'err', String((e as Error)?.message ?? e));
+    logBox.append(li);
+    logBox.classList.add('has');
+  };
+  const render = () => {
+    bar.replaceChildren();
+    for (const [label, fn] of Object.entries(current.controls ?? {})) {
+      const b = el('button', 'btn', label);
+      b.addEventListener('click', () => {
+        try {
+          const result = fn();
+          if (result instanceof Promise) {
+            // The page test waits for data-pending to be 0. A result that
+            // settles after a rebuild belongs to the old instance.
+            const mine = round;
+            pending(1);
+            result
+              .catch((e) => mine === round && failed(e))
+              .finally(() => mine === round && pending(-1));
+          }
+        } catch (e) {
+          failed(e);
+        }
+      });
+      bar.append(b);
+    }
+    const again = el('button', 'btn ghost', 'Rebuild');
+    again.title = 'Run the demo again from scratch';
+    again.addEventListener('click', () => {
+      round++;
+      host.dataset.pending = '0';
+      current.dispose?.();
+      logBox.replaceChildren();
+      logBox.classList.remove('has');
+      const next = build();
+      if (next instanceof Animation) {
+        delete host.dataset.pending;
+        toScrubbed(next);
+      } else if (next) {
+        current = next;
+        render();
+      }
+    });
+    bar.append(again);
+  };
+  render();
+  return { dispose: () => current.dispose?.() };
+}
+
+function scrubbed(
+  host: HTMLElement,
+  bar: HTMLElement,
+  first: Animation,
+  build: () => Animation | Live | null,
+  mod: DemoModule,
+  log: (text: string) => void,
+  fail: (e: unknown) => void
+): Mounted {
+  let program: Program | null = null;
+  let anim = first;
+  let total = duration(anim);
+  let span = Number.isFinite(total) ? total : (mod.span ?? DEFAULT_SPAN);
+  let t = 0;
+  let playing = false;
+  let last = 0;
+  let raf = 0;
+  let visible = false;
+  let played = false;
+
+  const play = el('button', 'btn play', 'Play');
+  const restart = el('button', 'btn ghost', 'Restart');
+  const range = el('input', 'scrub');
+  range.type = 'range';
+  // Named for a screen reader by the section the demo is in.
+  const section = host.closest('section')?.querySelector('h2')
+    ?.firstChild?.textContent;
+  range.setAttribute(
+    'aria-label',
+    section ? `Animation time: ${section}` : 'Animation time'
+  );
+  range.min = '0';
+  range.step = 'any';
+  const clock = el('span', 'timecode');
+  bar.append(play, restart, range, clock);
+
+  const place = () => {
+    try {
+      program = createProgram({ onWarning: (m) => log(`warning: ${m}`) });
+      program.place(anim, { at: 0 });
+    } catch (e) {
+      program = null;
+      fail(e);
+    }
+  };
+
+  /** Writes a time; false if there is no program or the write threw. */
+  const show = (next: number): boolean => {
+    if (!program) return false;
+    const prev = t;
+    t = next;
+    try {
+      if (t > prev) {
+        for (const m of program.markersBetween(prev, t)) {
+          const data = m.data === undefined ? '' : ` ${JSON.stringify(m.data)}`;
+          log(`marker ${m.name}${data} at ${Math.round(m.time)} ms`);
+        }
+      }
+      program.write(t);
+    } catch (e) {
+      stop();
+      fail(e);
+      return false;
+    }
+    range.max = String(span);
+    range.value = String(Math.min(t, span));
+    clock.textContent = `${timecode(t)} / ${timecode(total)}`;
+    return true;
+  };
+
+  const frame = (now: number) => {
+    if (!playing) return;
+    const dt = now - last;
+    last = now;
+    let next = t + dt;
+    if (Number.isFinite(total) && next >= total) {
+      show(total);
+      stop();
+      return;
+    }
+    show(next);
+    raf = requestAnimationFrame(frame);
+  };
+
+  const start = () => {
+    if (!program) return;
+    if (Number.isFinite(total) && t >= total) show(0);
+    playing = true;
+    played = true;
+    host.dataset.state = 'playing';
+    play.textContent = 'Pause';
+    last = performance.now();
+    raf = requestAnimationFrame(frame);
+  };
+  function stop() {
+    playing = false;
+    cancelAnimationFrame(raf);
+    if (host.dataset.state === 'playing') host.dataset.state = 'paused';
+    play.textContent = 'Play';
+  }
+
+  play.addEventListener('click', () => (playing ? stop() : start()));
+  restart.addEventListener('click', () => {
+    stop();
+    // A fresh build and bind, so captured starts are read again. A restore
+    // can throw (a shader whose device is lost): the fresh build goes ahead,
+    // and its first write shows the error if it is still there.
+    try {
+      program?.restore();
+    } catch {
+      // Shown by show(0) below, if it lasts.
+    }
+    const next = build();
+    if (!(next instanceof Animation)) return;
+    anim = next;
+    total = duration(anim);
+    span = Number.isFinite(total) ? total : (mod.span ?? DEFAULT_SPAN);
+    t = 0;
+    place();
+    // A write that throws shows its error, and nothing plays.
+    if (show(0)) start();
+  });
+  range.addEventListener('input', () => {
+    stop();
+    // Scrubbing backwards reports no markers; a seek is not playback.
+    const next = Number(range.value);
+    if (next < t) t = next;
+    show(next);
+  });
+
+  place();
+  show(0);
+
+  const io = new IntersectionObserver((entries) => {
+    visible = entries.some((e) => e.isIntersecting);
+    if (visible && !played) start();
+    else if (!visible && playing && !Number.isFinite(total)) stop();
+  });
+  io.observe(host);
+
+  return {
+    dispose() {
+      stop();
+      io.disconnect();
+      try {
+        program?.restore();
+      } catch {
+        // The page is going away anyway.
+      }
+    },
+  };
+}

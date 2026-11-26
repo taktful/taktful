@@ -1,0 +1,224 @@
+/** What `within()` rejects with when its time runs out. */
+const TIMED_OUT = Symbol('timed out');
+
+/** `promise`, rejected if it takes longer than `ms` or `signal` aborts. */
+function within(
+  promise: Promise<void>,
+  ms: number,
+  signal?: AbortSignal
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      // Its rejection handled, though no one waits for it.
+      promise.catch(() => {});
+      return reject(new Error('aborted'));
+    }
+    const timer = setTimeout(() => settle(TIMED_OUT), ms);
+    const abort = () => settle(new Error('aborted'));
+    signal?.addEventListener('abort', abort, { once: true });
+    promise.then(() => settle(), settle);
+    function settle(error?: unknown) {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      if (error === undefined) resolve();
+      else reject(error);
+    }
+  });
+}
+
+/**
+ * One deadline for the loads of a graphic's `load()`: the fonts of `build()`
+ * and the images of the `prepare()` that `load()` runs. It bounds their
+ * total wait, where each load's own timeout would add up when they run one
+ * after another. The controller makes one when `load()` starts and ends it
+ * when `load()` resolves; hooks read it as `graphic.loadBudget`.
+ */
+export interface LoadBudget {
+  /** The budget, in ms from when it was made. */
+  readonly ms: number;
+  /**
+   * Ms left: 0 once spent, Infinity once ended (or for a budget of
+   * Infinity). A load given the budget waits at most this long.
+   */
+  remaining(): number;
+}
+
+/** A LoadBudget and the means to end it, for whoever made it. */
+export interface LoadBudgetControl extends LoadBudget {
+  /**
+   * The loads it bounds are over: loads given the budget from now on wait
+   * their own timeouts. A second call does nothing.
+   */
+  end(): void;
+}
+
+/**
+ * A budget of `ms` (default 2500) from now, for `loadFont()` and
+ * `preloadImage()` outside a graphic. A graphic does not make its own: the
+ * controller makes one for each `load()`, with the graphic's `loadBudgetMs`,
+ * and ends it when `load()` resolves (`graphic.loadBudget`).
+ *
+ * A load given it waits until the budget is spent, or its own `timeoutMs` if
+ * that is given and shorter; loads that finish in time count, those still
+ * running when it is spent are given up with a warning. After `end()`, loads
+ * wait their own timeouts again.
+ *
+ * @example
+ * const budget = loadBudget(2500);
+ * await loadFont({ ...font, budget });
+ * const ready = await preloadImage(url, { budget });
+ * budget.end();
+ */
+export function loadBudget(ms = 2500): LoadBudgetControl {
+  const deadline = performance.now() + ms;
+  let ended = false;
+  return {
+    ms,
+    remaining: () =>
+      ended ? Infinity : Math.max(0, deadline - performance.now()),
+    end() {
+      ended = true;
+    },
+  };
+}
+
+/**
+ * How long a load waits: its own timeout (`own`, else `fallback`), or what
+ * is left of `budget` if that is open and sooner. `byBudget` says which.
+ */
+function allowance(
+  own: number | undefined,
+  fallback: number,
+  budget: LoadBudget | undefined
+): { ms: number; byBudget: boolean } {
+  const left = budget?.remaining() ?? Infinity;
+  if (left === Infinity) return { ms: own ?? fallback, byBudget: false };
+  if (own !== undefined && own < left) return { ms: own, byBudget: false };
+  return { ms: left, byBudget: true };
+}
+
+/** The warning for a load that `budget` gave up. */
+const overBudget = (what: string, budget: LoadBudget) =>
+  `${what} not loaded within the load budget of ${budget.ms} ms`;
+
+/**
+ * Load and decode one image, at most `timeoutMs` (default 3000) and no longer
+ * than `signal` allows. Resolves to whether it is ready to show; never
+ * rejects. Useful in `prepare()`, so a take never shows a half-loaded image.
+ *
+ * Given an open `budget`, it waits until the budget is spent instead (or
+ * `timeoutMs`, if given and sooner), and warns if the budget gives it up.
+ */
+export async function preloadImage(
+  url: string,
+  {
+    timeoutMs,
+    signal,
+    budget,
+  }: { timeoutMs?: number; signal?: AbortSignal; budget?: LoadBudget } = {}
+): Promise<boolean> {
+  if (!url) return false;
+  const image = new Image();
+  image.src = url;
+  const wait = allowance(timeoutMs, 3000, budget);
+  try {
+    await within(image.decode(), wait.ms, signal);
+    return true;
+  } catch (error) {
+    if (error === TIMED_OUT && wait.byBudget) {
+      console.warn(overBudget(`Image ${url}`, budget!));
+    }
+    return false;
+  }
+}
+
+export interface FontSource {
+  /**
+   * Family name to use in CSS. `document.fonts` is shared by every graphic
+   * on the page, so prefix it with something of your own.
+   */
+  family: string;
+  /** URL of the font file, usually `new URL('./font.woff2', import.meta.url)`. */
+  url: string | URL;
+  descriptors?: FontFaceDescriptors;
+  /**
+   * How long to wait, in ms. A renderer waits for `load()`, and DevTool's
+   * check gives it 3 s in all. Default 2000, or the rest of `budget`.
+   */
+  timeoutMs?: number;
+  /**
+   * A load budget, in a graphic `graphic.loadBudget`: while it is open,
+   * wait until it is spent rather than 2000 ms (or `timeoutMs`, if given
+   * and sooner).
+   */
+  budget?: LoadBudget;
+}
+
+/**
+ * Faces registered by any copy of this module on the page, by family, URL
+ * and descriptors. Renderers import a graphic's module again for every
+ * instance (DevTool adds `?componentId=N`), so module state would not be
+ * shared between them; the window is.
+ */
+const registry = (): Map<string, FontFace> => {
+  const key = Symbol.for('taktful.fonts');
+  const holder = globalThis as unknown as Record<symbol, Map<string, FontFace>>;
+  return (holder[key] ??= new Map());
+};
+
+/**
+ * Register a font on `document.fonts` and wait for it to load, at most
+ * `timeoutMs` or until `budget` is spent. Fonts declared with `@font-face` inside a shadow root are
+ * ignored by browsers, so a graphic registers its fonts on the document.
+ *
+ * Never rejects: a font that fails or is slow must not keep a graphic off
+ * air, so the text falls back to the next family in the CSS until the font
+ * arrives. Resolves to the face once it has loaded, or undefined. A face that
+ * failed is dropped, so the next instance tries again.
+ */
+export async function loadFont({
+  family,
+  url,
+  descriptors = {},
+  timeoutMs,
+  budget,
+}: FontSource): Promise<FontFace | undefined> {
+  const faces = registry();
+  const key = JSON.stringify([family, String(url), descriptors]);
+  let face = faces.get(key);
+  if (face?.status === 'error') {
+    document.fonts.delete(face);
+    faces.delete(key);
+    face = undefined;
+  }
+  if (!face) {
+    face = new FontFace(family, `url("${String(url)}")`, descriptors);
+    faces.set(key, face);
+    document.fonts.add(face);
+  }
+  // Loaded already, by an earlier instance: no wait, even with a budget
+  // that is spent.
+  if (face.status === 'loaded') return face;
+  const wait = allowance(timeoutMs, 2000, budget);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), wait.ms);
+  });
+  try {
+    const result = await Promise.race([face.load(), timeout]);
+    if (result === 'timeout') {
+      console.warn(
+        wait.byBudget
+          ? overBudget(`Font ${family}`, budget!)
+          : `Font ${family} not loaded within ${wait.ms} ms`
+      );
+      return undefined;
+    }
+    return face;
+  } catch (error) {
+    console.warn(`Font ${family} failed to load from ${String(url)}`, error);
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}

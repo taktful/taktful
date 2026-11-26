@@ -1,0 +1,177 @@
+import type { CustomActionDefinition } from '@taktful/schema';
+import type { Static, TObject } from 'typebox';
+import {
+  check,
+  convert,
+  createDefault,
+  setOwn,
+  type JsonSchema,
+} from './check.ts';
+import { UnsupportedError } from './protocol.ts';
+
+const allowsNull = (schema: JsonSchema): boolean =>
+  schema.type === 'null' ||
+  schema.const === null ||
+  (Array.isArray(schema.type) && schema.type.includes('null')) ||
+  (schema.enum?.includes(null) ?? false) ||
+  [...(schema.anyOf ?? []), ...(schema.oneOf ?? [])].some(allowsNull);
+
+export interface MergeResult<T> {
+  data: T;
+  /** One line per field that was ignored, for `statusMessage`. */
+  problems: string[];
+}
+
+/**
+ * The graphic's state: the schema defaults, then the `load()` data, then
+ * each `updateAction()` data merged on top, field by field.
+ *
+ * - A field set to `null` goes back to its default (an optional field
+ *   without one is cleared), unless its schema allows `null` (`type:
+ *   ["string", "null"]`, which the GDD text describes for optional fields;
+ *   the GDD schema itself allows one `type` only, so no manifest built
+ *   here has one): then `null` is the value.
+ * - A field that does not match its schema, after converting what can be
+ *   converted ("5" to 5), keeps its previous value and is reported. On air,
+ *   the last good value is better than nothing.
+ * - Fields the schema does not know are ignored and reported, except vendor
+ *   fields (`v_`), which are ignored silently.
+ */
+export class GraphicData<S extends TObject> {
+  readonly #defaults: Static<S>;
+  private readonly properties: Record<string, JsonSchema>;
+  private readonly schema: JsonSchema;
+
+  constructor(schema: S) {
+    const json = schema as unknown as JsonSchema;
+    this.schema = json;
+    this.properties = json.properties ?? {};
+    this.#defaults = createDefault(json) as Static<S>;
+  }
+
+  /**
+   * The schema defaults, a new copy each time: a hook that changes an array
+   * in its data must not change the defaults a later reset gives.
+   */
+  get defaults(): Static<S> {
+    return structuredClone(this.#defaults);
+  }
+
+  merge(current: Static<S>, patch: unknown): MergeResult<Static<S>> {
+    const problems: string[] = [];
+    if (patch === undefined || patch === null) {
+      return { data: current, problems };
+    }
+    if (typeof patch !== 'object' || Array.isArray(patch)) {
+      return { data: current, problems: ['data is not an object, ignored'] };
+    }
+    const data: Record<string, unknown> = { ...current };
+    for (const [key, raw] of Object.entries(patch)) {
+      // Own properties only: "constructor" or "__proto__" is not a field.
+      const schema = Object.hasOwn(this.properties, key)
+        ? this.properties[key]
+        : undefined;
+      if (!schema) {
+        if (!key.startsWith('v_')) problems.push(`${key}: unknown, ignored`);
+        continue;
+      }
+      // Undefined is absent, as it is once the data is sent as JSON.
+      if (raw === undefined) continue;
+      if (raw === null && !allowsNull(schema)) {
+        const defaults = this.#defaults as Record<string, unknown>;
+        const fallback = Object.hasOwn(defaults, key)
+          ? structuredClone(defaults[key])
+          : undefined;
+        // An optional field without a default is cleared.
+        if (fallback === undefined) delete data[key];
+        else setOwn(data, key, fallback);
+        continue;
+      }
+      const kept = () =>
+        JSON.stringify(Object.hasOwn(data, key) ? data[key] : undefined);
+      // Copied as JSON, so the caller cannot change it later and the data is
+      // what a renderer sending JSON would give: a value JSON cannot carry
+      // (a BigInt, a cycle, a function as the field's value) is refused, and
+      // one it changes (Infinity, a Date, a function under a key) is checked
+      // as it arrives over JSON.
+      let value: unknown;
+      try {
+        const text = JSON.stringify(convert(schema, raw));
+        if (text === undefined) throw new TypeError('not JSON');
+        value = JSON.parse(text);
+      } catch {
+        problems.push(`${key} is not JSON, kept ${kept()}`);
+        continue;
+      }
+      const problem = check(schema, value, key);
+      if (problem) problems.push(`${problem}, kept ${kept()}`);
+      else setOwn(data, key, value);
+    }
+    // The whole, too: an object schema may limit the fields together
+    // (maxProperties, dependentRequired), which fields alone pass.
+    const whole = check(this.schema, data);
+    if (whole) {
+      problems.push(`${whole}, kept the data before`);
+      return { data: current, problems };
+    }
+    return { data: data as Static<S>, problems };
+  }
+}
+
+/**
+ * The custom actions' payloads, checked against each action's schema with
+ * its defaults filled in, so the handler gets a complete, valid one.
+ */
+export class PayloadChecker {
+  readonly #actions: readonly CustomActionDefinition[];
+
+  constructor(actions: readonly CustomActionDefinition[]) {
+    this.#actions = actions;
+  }
+
+  /**
+   * Action `id`'s payload, checked and filled in. Throws an UnsupportedError
+   * for an unknown action or an invalid payload.
+   */
+  check(id: string, payload: unknown): unknown {
+    const action = this.#actions.find((a) => a.id === id);
+    if (!action) throw new UnsupportedError(`No custom action "${String(id)}"`);
+    if (!action.schema) return payload;
+    // Missing (undefined or null) gets the defaults; anything else that is
+    // not an object is refused rather than replaced.
+    if (
+      payload !== undefined &&
+      payload !== null &&
+      (typeof payload !== 'object' || Array.isArray(payload))
+    ) {
+      throw new UnsupportedError('payload must be an object');
+    }
+    const schema = action.schema as unknown as JsonSchema;
+    const given = Object.entries(payload ?? {}).filter(
+      // Undefined is absent, as it is once the payload is sent as JSON.
+      ([, value]) => value !== undefined
+    );
+    const filled: Record<string, unknown> = {
+      ...(createDefault(schema) as object),
+      ...Object.fromEntries(given),
+    };
+    // Converted as data fields are ("5" to 5), since GUIs send strings.
+    for (const [key, value] of Object.entries(filled)) {
+      const field = schema.properties;
+      if (field && Object.hasOwn(field, key)) {
+        setOwn(filled, key, convert(field[key]!, value));
+      }
+    }
+    // Copied as JSON, as data is: what a renderer sending JSON would give,
+    // and not changed by the caller while the action waits.
+    let copy: unknown;
+    try {
+      copy = JSON.parse(JSON.stringify(filled));
+    } catch {
+      throw new UnsupportedError('payload is not JSON');
+    }
+    const problem = check(schema, copy, 'payload');
+    if (problem) throw new UnsupportedError(problem);
+    return copy;
+  }
+}

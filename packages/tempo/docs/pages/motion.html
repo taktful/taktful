@@ -1,0 +1,371 @@
+<h1>Wiggle, noise and physics</h1>
+<p class="lede">
+  <code>@taktful/tempo/motion</code> has shakes, squashes, endless drift and
+  thrown objects. Each is a formula of its parameter, given as a
+  <a href="#/value-maps">value map</a>, so any frame can be drawn at any time
+  for the same cost, and live equals export.
+</p>
+
+<section id="import">
+  <h2>Importing</h2>
+  <pre><code>import { wiggle, squash, noise, physics } from '@taktful/tempo/motion';</code></pre>
+  <p>
+    An oscillation cannot be an ease: an ease that starts and ends at 0 would
+    jump at the track's end, where the track shows its <code>to</code> value. So
+    these helpers return value maps. <code>wiggle</code>,
+    <code>squash</code> and <code>physics</code> return property options with
+    the map, a linear ease and <code>compose: 'add'</code> already set;
+    <code>noise</code> returns the map alone.
+  </p>
+  <p>
+    Their options are objects. An unknown key is a build error that lists the
+    keys the helper takes (<code
+      >wiggle: unknown option "sed"; it takes amplitude, wiggles, type,
+      seed</code
+    >), and only <code>undefined</code> leaves an option at its default:
+    <code>null</code> is an error.
+  </p>
+</section>
+
+<section id="wiggle">
+  <h2>wiggle()</h2>
+  <p>
+    <code>wiggle(options)</code> returns property options for a shake that
+    starts and ends at 0. It is added to what is below, so the target shakes
+    about where it is. Use it on <code>x</code>, <code>y</code>,
+    <code>rotate</code> or a plain object's number.
+  </p>
+  <div data-demo="motion-wiggle"></div>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th>Default</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>amplitude</code></td>
+        <td>required</td>
+        <td>
+          The largest offset, in the channel's unit (px on <code>x</code>,
+          degrees on <code>rotate</code>). A finite number.
+        </td>
+      </tr>
+      <tr>
+        <td><code>wiggles</code></td>
+        <td><code>10</code></td>
+        <td>The number of half-waves, a whole number of at least 1.</td>
+      </tr>
+      <tr>
+        <td><code>type</code></td>
+        <td><code>'easeOut'</code></td>
+        <td>The shape over time (below).</td>
+      </tr>
+      <tr>
+        <td><code>seed</code></td>
+        <td></td>
+        <td>
+          Required with <code>type: 'random'</code>, and an error with any other
+          type.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    The value is exactly 0 at the start and the end, never leaves
+    <code>±amplitude</code>, and moves smoothly throughout.
+  </p>
+</section>
+
+<section id="wiggle-types">
+  <h2>Wiggle types</h2>
+  <table>
+    <tbody>
+      <tr>
+        <td><code>'uniform'</code></td>
+        <td>Every half-wave at full height.</td>
+      </tr>
+      <tr>
+        <td><code>'easeOut'</code></td>
+        <td>Starts at full height and dies away, as a hit does.</td>
+      </tr>
+      <tr>
+        <td><code>'easeInOut'</code></td>
+        <td>
+          Starts from rest, grows to full height in the middle, dies away.
+        </td>
+      </tr>
+      <tr>
+        <td><code>'anticipate'</code></td>
+        <td>
+          Dies away like <code>'easeOut'</code>, with the half-waves bunched
+          early and the first swing the other way.
+        </td>
+      </tr>
+      <tr>
+        <td><code>'random'</code></td>
+        <td>
+          Each half-wave's height drawn from half to full height by
+          <code>hash(seed, …)</code>; the timing stays even.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <div data-demo="motion-wiggle-types"></div>
+</section>
+
+<section id="offsets-factors">
+  <h2>Offsets and factors</h2>
+  <p>
+    With <code>compose: 'add'</code>, most channels add, but an element's
+    <code>scale</code>, <code>scaleX</code> and <code>scaleY</code> multiply. A
+    wiggle is an offset, 0 at rest, so on a scale it would multiply the element
+    by 0 at both ends. Wrap the map about 1. Wrapping the map is also how to
+    vary a wiggle by target, since the map gets the target's index
+    <code>i</code> and the count <code>n</code>:
+  </p>
+  <div data-demo="motion-wiggle-scale"></div>
+  <p>
+    <code>noise</code> is an offset too: wrap it as
+    <code>(s, i, n) =&gt; 1 + m(s, i, n)</code> for a scale.
+    <code>squash</code> (below) is the other way round: it gives factors, 1 at
+    rest, for an element's scale. On a plain object's <code>scaleX</code>, which
+    is a number that adds, take each of its options <code>o</code> as an offset:
+    <code>{ ...o, map: (p, i, n) =&gt; o.map(p, i, n) - 1 }</code>.
+  </p>
+</section>
+
+<section id="squash">
+  <h2>squash()</h2>
+  <p>
+    <code>squash(options)</code> returns <code>scaleX</code> and
+    <code>scaleY</code> options that pulse at the first three impacts of the
+    <code>outBounce</code> ease, each by the height of the fall before it:
+    <code>scaleY</code> drops and <code>scaleX</code> grows. Spread it into the
+    tween whose <code>y</code> bounces.
+  </p>
+  <div data-demo="motion-squash"></div>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th>Default</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>amount</code></td>
+        <td>required</td>
+        <td>
+          How far <code>scaleY</code> drops at the first impact, in
+          <code>[0, 1)</code>: 0.3 squashes to 70%.
+        </td>
+      </tr>
+      <tr>
+        <td><code>width</code></td>
+        <td><code>0.04</code></td>
+        <td>
+          Each pulse's half-width, as a fraction of the tween's duration, above
+          0 and at most <code>0.25 / 2.75</code>.
+        </td>
+      </tr>
+      <tr>
+        <td><code>axis</code></td>
+        <td><code>'both'</code></td>
+        <td>
+          <code>'both'</code> gives <code>scaleX</code> and <code>scaleY</code>;
+          <code>'x'</code> or <code>'y'</code> gives one.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    The pulses fall on the bounce only when the squash and the
+    <code>outBounce</code> track have the same duration, so give the duration on
+    the tween, as the demo does. Set <code>transform-origin</code> at the ground
+    (<code>50% 100%</code> for a ball), or the ball lifts off as it squashes.
+  </p>
+</section>
+
+<section id="noise">
+  <h2>noise()</h2>
+  <p>
+    <code>noise(options)</code> returns a map for smooth random drift:
+    one-dimensional gradient noise. Its parameter is meant to be seconds, so
+    give the property <code>from: 0</code>, <code>to</code> the duration in
+    seconds, a linear ease and <code>compose: 'add'</code>. It is 0 at
+    <code>s = 0</code>, so the drift starts where the element is.
+  </p>
+  <div data-demo="motion-noise"></div>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>seed</code></td>
+        <td>Required. The seed of the hash, a finite number.</td>
+      </tr>
+      <tr>
+        <td><code>amplitude</code></td>
+        <td>
+          Required. The bound: the value stays within
+          <code>±amplitude</code>, and is rarely near it.
+        </td>
+      </tr>
+      <tr>
+        <td><code>frequency</code></td>
+        <td>
+          Required, above 0. The noise is 0 at every multiple of
+          <code>1 / frequency</code> seconds and varies smoothly between, so
+          higher is faster.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Every sample is computed from its own time, never accumulated, so a frame an
+    hour in is as exact as one a second in, and the values are identical on
+    every engine. Two axes with the same <code>frequency</code> pass 0 together;
+    give them different ones. There are no octave, phase or period options. An
+    hour of drift on a background:
+  </p>
+  <pre><code>tl.to(bg, {
+  x: {
+    from: 0,
+    to: 3600, // an hour of seconds
+    map: noise({ seed: 5, amplitude: 8, frequency: 0.4 }),
+    ease: 'linear',
+    compose: 'add',
+  },
+  duration: 3_600_000,
+});</code></pre>
+</section>
+
+<section id="physics">
+  <h2>physics()</h2>
+  <p>
+    <code>physics(options)</code> returns <code>x</code> and
+    <code>y</code> options for a thrown object: a launch velocity, gravity,
+    another acceleration and drag. The parameter is the time in seconds since
+    launch, the motion is added to what is below so a particle starts where it
+    is, and the options carry their own <code>duration</code>, so the tween
+    needs none. Speeds and directions may be functions of the target's index, so
+    one tween throws every particle:
+  </p>
+  <div data-demo="motion-physics"></div>
+  <p>
+    The <code>opacity</code> in the demo has its own duration, to match the
+    physics tracks' 1200 ms; the tween's default would be 500 ms.
+  </p>
+</section>
+
+<section id="physics-options">
+  <h2>physics() options</h2>
+  <p>
+    Units are px and seconds; angles are in degrees with 0 along +x and 90 along
+    +y, which is down the screen.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th>Default</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>velocity</code></td>
+        <td><code>0</code></td>
+        <td>The launch speed, px/s.</td>
+      </tr>
+      <tr>
+        <td><code>angle</code></td>
+        <td><code>0</code></td>
+        <td>The launch direction: <code>-90</code> is straight up.</td>
+      </tr>
+      <tr>
+        <td><code>gravity</code></td>
+        <td><code>0</code></td>
+        <td>px/s² downwards (at 90°).</td>
+      </tr>
+      <tr>
+        <td><code>acceleration</code></td>
+        <td><code>0</code></td>
+        <td>px/s² at <code>accelerationAngle</code>, added to gravity.</td>
+      </tr>
+      <tr>
+        <td><code>accelerationAngle</code></td>
+        <td><code>0</code></td>
+        <td>The direction of <code>acceleration</code>.</td>
+      </tr>
+      <tr>
+        <td><code>drag</code></td>
+        <td><code>0</code></td>
+        <td>
+          Continuous drag, per second, from 0 to 1e100. One number for all
+          targets: a function is refused.
+        </td>
+      </tr>
+      <tr>
+        <td><code>duration</code></td>
+        <td>required</td>
+        <td>ms, above 0 and at most 1e13.</td>
+      </tr>
+    </tbody>
+  </table>
+  <div data-demo="motion-physics-drag"></div>
+  <p>
+    <code>velocity</code>, <code>angle</code>, <code>gravity</code>,
+    <code>acceleration</code> and <code>accelerationAngle</code> are finite
+    numbers or pure functions <code>(i, n) =&gt; number</code> of the target's
+    index and count. A function is called when a frame is drawn, so it must give
+    the same answer every time; draw randomness from <code>hash()</code>, not
+    <code>Math.random()</code>. Speeds and accelerations must lie within ±1e100:
+    beyond it is a build error,
+    <code
+      >physics: velocity must be within ±1e100, the supported range, got
+      1e+101</code
+    >, or for a function's result an error when the tween is placed.
+  </p>
+  <p>
+    Without drag the motion is the familiar
+    <code>v₀·t + a·t²/2</code>. A friction <code>f</code> applied 30 times a
+    second, as a stepped simulation would, is close to
+    <code>drag: -30 * Math.log(1 - f)</code>.
+  </p>
+  <h3>Before launch</h3>
+  <p>
+    An ease that dips below 0, such as <code>inBack</code>, asks for a time
+    before launch. There the motion is the one after launch mirrored through the
+    launch point, which is what a dipping ease does to any linear tween: a ball
+    dropped from rest first rises a little, an anticipation against its travel.
+  </p>
+</section>
+
+<section id="table">
+  <h2>Physics without a closed form</h2>
+  <p>
+    Collisions, a floor or drag that grows with speed have no formula of time,
+    so tempo has no helper for them. Step the simulation once, when the
+    animation is built, at a fixed rate from the start, into a table, and sample
+    the table in a value map with linear interpolation. The steps are fixed by
+    the build, not by the frames drawn, so each frame is still a pure function
+    of the time.
+  </p>
+  <div data-demo="motion-table"></div>
+  <p>
+    The cost is memory in proportion to the duration and the rate (2,001 numbers
+    here) and the stepping, paid once per build. A step that uses
+    <code>Math.exp</code> or another transcendental function can round
+    differently on another Chromium version, and in a table each row builds on
+    the last, so such a difference carries into every later row.
+  </p>
+</section>

@@ -1,0 +1,617 @@
+import { createDefault, type JsonSchema } from '@taktful/core/check';
+import type { Expect, Page, TestType } from '@playwright/test';
+import { OGRAF_SPEC_NAME } from '@taktful/schema/spec-revision';
+import { validateManifest } from '@taktful/schema/validate';
+import { payloadProblems } from './payload.ts';
+import { playDurations } from './play-durations.ts';
+import { disposeDuringLoad, mount, readManifest } from './testing.ts';
+import { describeTimings, measure } from './timing.ts';
+
+export interface ConformanceOptions {
+  /** The output folder of `vite build`. Default `dist`. */
+  outDir?: string;
+  /** Data for `load()`. Defaults to the schema defaults. */
+  data?: unknown;
+  /**
+   * How far a measured animation may be from `actionDurations`, in ms.
+   * Default 250. A measurement that misses while the page stalled (frames
+   * more than 50 ms apart) is taken again on a fresh mount, up to three
+   * times; one that misses while frames kept coming fails at once.
+   */
+  durationTolerance?: number;
+  /**
+   * Data for an `updateAction()` that changes what is on screen. With it,
+   * the declared `updateAction` duration is measured too.
+   */
+  updateData?: unknown;
+  /**
+   * Payloads for custom actions, by id, where the defaults of the action's
+   * schema are not a good one. Default: those defaults, or `null` for an
+   * action without a schema. Used for every call the suite makes, and to
+   * measure a custom action's declared duration.
+   */
+  customPayloads?: Record<string, unknown>;
+  /**
+   * Updates and how long each takes, in ms, measured on air. For a graphic
+   * whose update takes different times for different data (declared `-1`,
+   * unknown), where the manifest gives the suite nothing to check against.
+   * An entry must agree with a fixed declared duration. Refused for a
+   * graphic without real time, where nothing is measured on air.
+   */
+  updateDurations?: { data: unknown; duration: number }[];
+  /**
+   * The groups of checks to declare, by where their expectations come from
+   * (see ConformanceProfile). Default all of them. Each test is tagged with
+   * its group, as `@spec`, `@devtool` or `@library`.
+   */
+  profiles?: readonly ConformanceProfile[];
+}
+
+/**
+ * Where a check's expectation comes from: `spec`, the OGraf spec at the
+ * revision the suite names; `devtool`, what OGraf DevTool needs beyond the
+ * spec; `library`, this library's own rules and measurements (declared
+ * durations measured, refusals with its status codes, its stage emptied).
+ */
+export type ConformanceProfile = 'spec' | 'devtool' | 'library';
+
+/** Every profile, the default. */
+export const conformanceProfiles: readonly ConformanceProfile[] = [
+  'spec',
+  'devtool',
+  'library',
+];
+
+type Test = TestType<any, any>;
+
+/**
+ * A successful result: `undefined`, which the spec allows from the actions,
+ * `load`, `goToTime` and `setActionsSchedule`, or a payload with a 2xx
+ * `statusCode` and any allowed keys besides. `dispose` is held to a payload
+ * (see expectDisposed), as the spec text types it.
+ */
+const succeeded = (result: unknown) => {
+  if (result === undefined) return true;
+  const code = (result as { statusCode?: unknown } | null)?.statusCode;
+  return typeof code === 'number' && code >= 200 && code < 300;
+};
+
+/**
+ * Playwright tests that check a built graphic against the OGraf spec, the
+ * way DevTool loads it, and against what DevTool and this library ask
+ * beyond it (see `profiles`). Call inside a test file, once per manifest:
+ *
+ *   ografConformance(test, expect, 'chat-message');
+ */
+export function ografConformance(
+  test: Test,
+  expect: Expect,
+  id: string,
+  {
+    outDir = 'dist',
+    data,
+    durationTolerance = 250,
+    updateData,
+    customPayloads = {},
+    updateDurations = [],
+    profiles = conformanceProfiles,
+  }: ConformanceOptions = {}
+): void {
+  for (const profile of profiles) {
+    if (!conformanceProfiles.includes(profile)) {
+      throw new Error(
+        `ografConformance: unknown profile "${profile}"; the profiles are ${conformanceProfiles.join(', ')}`
+      );
+    }
+  }
+  if (profiles.length === 0) {
+    throw new Error(
+      `ografConformance: profiles is empty, so "${id}" would have no checks`
+    );
+  }
+  /**
+   * Declares a test of one profile, tagged with it, when that profile is
+   * selected.
+   */
+  const declare =
+    (profile: ConformanceProfile) =>
+    (
+      title: string,
+      body: (fixtures: { page: Page }) => Promise<void> | void
+    ) => {
+      if (profiles.includes(profile)) {
+        test(title, { tag: `@${profile}` }, body);
+      }
+    };
+  const spec = declare('spec');
+  const devtool = declare('devtool');
+  const library = declare('library');
+  const manifest = readManifest(id, outDir);
+  const { stepCount = 1 } = manifest;
+  /**
+   * Within the tolerance of `expected`; for 0, at once (under 100 ms, as
+   * skipAnimation), since a tolerance would pass a short animation.
+   */
+  const near = (expected: number) => (ms: number) =>
+    expected === 0 ? ms < 100 : Math.abs(ms - expected) < durationTolerance;
+  // Before any test is declared, so a mistake throws where it is written.
+  const declaredUpdate = manifest.actionDurations?.find(
+    (d) => d.type === 'updateAction'
+  )?.duration;
+  // The updates are timed on air, which a graphic without real time does
+  // not have, so they would never run.
+  if (updateDurations.length > 0 && !manifest.supportsRealTime) {
+    throw new Error(
+      `ografConformance: "${id}" does not support real time, so its updateDurations would never be measured`
+    );
+  }
+  for (const { data, duration } of updateDurations) {
+    if (
+      declaredUpdate !== undefined &&
+      declaredUpdate >= 0 &&
+      duration !== declaredUpdate
+    ) {
+      throw new Error(
+        `ografConformance: "${id}" declares updateAction ${declaredUpdate} ms, but updateDurations gives ${duration} ms for ${JSON.stringify(data)}`
+      );
+    }
+  }
+  /**
+   * A custom action's payload: the one given, or its schema's defaults. Not
+   * `null` for an action with a schema: that a missing payload gets the
+   * defaults is this library's rule, not the spec's.
+   */
+  const payloadOf = (id: string): unknown => {
+    if (Object.hasOwn(customPayloads, id)) return customPayloads[id];
+    const schema = manifest.customActions?.find((a) => a.id === id)?.schema;
+    return schema ? createDefault(schema as JsonSchema) : null;
+  };
+  const open = (page: Page, options: Parameters<typeof mount>[2] = {}) =>
+    mount(page, id, { outDir, data, ...options });
+  /** The types in a result, whatever its status: see payloadProblems(). */
+  const expectTypes = (result: unknown, what: string) =>
+    expect(payloadProblems(result, { stepCount }), `${what} types`).toEqual([]);
+  /**
+   * A play's result: a success, with `currentStep` at `step`. The spec's
+   * general rule lets every action resolve `undefined`; its `playAction()`
+   * section says it "MUST resolve to a ReturnPayload object with an
+   * additional currentStep field", and the types agree, so this suite
+   * takes the specific rule. With `keys` (read in the page, where an
+   * undefined value is not dropped), the key must be there too.
+   */
+  const expectPlay = (
+    result: unknown,
+    step: number | undefined,
+    keys?: string[]
+  ) => {
+    expectTypes(result, 'playAction');
+    expect(succeeded(result), JSON.stringify(result)).toBe(true);
+    expect(typeof result, 'playAction resolves to an object').toBe('object');
+    expect((result as { currentStep?: number }).currentStep).toBe(step);
+    if (keys) expect(keys, 'playAction result keys').toContain('currentStep');
+  };
+  const expectFirstPlay = (result: unknown, keys?: string[]) =>
+    expectPlay(result, stepCount === 0 ? undefined : 0, keys);
+  /**
+   * `setActionsSchedule()`'s result: the spec's empty payload, `undefined`
+   * or an object with vendor keys only.
+   */
+  const expectEmpty = (result: unknown) =>
+    expect(
+      result === undefined ||
+        (typeof result === 'object' &&
+          result !== null &&
+          Object.keys(result).every((key) => key.startsWith('v_'))),
+      `setActionsSchedule ${JSON.stringify(result)}`
+    ).toBe(true);
+  const expectOk = (result: unknown, what = '') => {
+    expectTypes(result, what);
+    expect(succeeded(result), `${what} ${JSON.stringify(result)}`).toBe(true);
+  };
+  /** `dispose()` resolves a ReturnPayload, never `undefined`. */
+  const expectDisposed = (result: unknown) => {
+    expect(typeof result, 'dispose resolves to a payload').toBe('object');
+    expectOk(result, 'dispose');
+  };
+
+  // Named with the spec revision its expectations follow.
+  test.describe(`${id}: conformance to ${OGRAF_SPEC_NAME}`, () => {
+    // As built, or as edited by hand since: the build validates its own.
+    spec(
+      'the manifest in the folder is valid against the official schema',
+      () => {
+        expect(validateManifest(manifest)).toEqual([]);
+      }
+    );
+
+    if (manifest.supportsRealTime) {
+      // The spec says nothing of where a renderer mounts the element: shadow
+      // mode none is a plain page, open and closed are DevTool's layers.
+      for (const shadowMode of ['none', 'open', 'closed'] as const) {
+        const check = shadowMode === 'none' ? spec : devtool;
+        check(
+          `loads, plays and stops with shadow mode ${shadowMode}`,
+          async ({ page }) => {
+            const errors: string[] = [];
+            page.on('pageerror', (e: Error) => errors.push(e.message));
+            const g = await open(page, { shadowMode });
+            expectOk(g.loadResult, 'load');
+            expectFirstPlay(await g.play());
+            expectOk(await g.stop(), 'stop');
+            expectDisposed(await g.dispose());
+            expect(errors).toEqual([]);
+          }
+        );
+      }
+
+      devtool(
+        'leaves defining its element to the renderer (DevTool)',
+        async ({ page }) => {
+          // DevTool defines the class under a tag of its own; the spec only
+          // asks for a default export.
+          const g = await open(page);
+          expect(g.selfDefined).toEqual([]);
+        }
+      );
+
+      devtool(
+        'has an open shadow root, so renderers do not wrap it (DevTool)',
+        async ({ page }) => {
+          const g = await open(page);
+          // Read on the element, so any graphic passes, not only this
+          // library's (whose stage is .ograf-stage).
+          expect(await g.host((el) => el.shadowRoot?.mode)).toBe('open');
+        }
+      );
+
+      spec(
+        'playAction without goto or delta, and past the last step',
+        async ({ page }) => {
+          const g = await open(page);
+          const first = await g.keys('playAction', { skipAnimation: true });
+          expectFirstPlay(first.result, first.keys);
+          if (stepCount > 0) {
+            // At the end there is no step: currentStep is undefined, and there.
+            const end = await g.keys('playAction', { goto: stepCount });
+            expectPlay(end.result, undefined, end.keys);
+          }
+        }
+      );
+
+      spec('skipAnimation resolves at once', async ({ page }) => {
+        // Measured again on a fresh mount after a miss during a stall, see
+        // measure().
+        const atOnce = (ms: number) => ms < 100;
+        const play = await measure(async () => {
+          const g = await open(page);
+          const timed = await g.timed('playAction', { skipAnimation: true });
+          expectOk(timed.result, 'play');
+          return timed;
+        }, atOnce);
+        expect(play.passed, describeTimings(play.timings)).toBe(true);
+        const stop = await measure(async () => {
+          const g = await open(page);
+          await g.play({ skipAnimation: true });
+          const timed = await g.timed('stopAction', { skipAnimation: true });
+          expectOk(timed.result, 'stop');
+          return timed;
+        }, atOnce);
+        expect(stop.passed, describeTimings(stop.timings)).toBe(true);
+      });
+
+      spec(
+        'action payloads have only the keys the spec allows',
+        async ({ page }) => {
+          // statusCode, statusMessage, result, currentStep from a play only,
+          // and vendor keys; a result survives JSON, as a renderer passes it
+          // on.
+          const g = await open(page);
+          const calls: [string, unknown][] = [
+            ['playAction', { skipAnimation: true }],
+            ['updateAction', { data: updateData ?? {}, skipAnimation: true }],
+            ...(manifest.customActions ?? []).map((a): [string, unknown] => [
+              'customAction',
+              { id: a.id, payload: payloadOf(a.id), skipAnimation: true },
+            ]),
+            ['stopAction', { skipAnimation: true }],
+          ];
+          for (const [method, params] of calls) {
+            const allowed = ['statusCode', 'statusMessage', 'result'];
+            if (method === 'playAction') allowed.push('currentStep');
+            const { result, keys } = await g.keys(method, params);
+            expectTypes(result, method);
+            if (result === undefined) continue;
+            expect(
+              keys.filter((k) => !allowed.includes(k) && !k.startsWith('v_')),
+              method
+            ).toEqual([]);
+            const value = (result as { result?: unknown }).result;
+            if (value !== undefined) {
+              expect(
+                JSON.parse(JSON.stringify(value)),
+                `${method} result`
+              ).toEqual(value);
+            }
+          }
+        }
+      );
+
+      spec(
+        'overlapping calls all resolve and end where they would one by one',
+        async ({ page }) => {
+          const reference = await open(page);
+          await reference.play({ skipAnimation: true });
+          await reference.stop({ skipAnimation: true });
+          const expected = await reference.frame();
+
+          const g = await open(page);
+          const results = await g.together([
+            ['playAction'],
+            ['updateAction', { data: {} }],
+            ['stopAction'],
+            ['playAction'],
+            ['stopAction'],
+          ]);
+          for (const result of results) expectOk(result, 'overlapping call');
+          expect(await g.frame()).toBe(expected);
+        }
+      );
+
+      // Disposing while load() runs, a renderer the spec does not describe,
+      // and the checks after it are this library's.
+      library('dispose() during load() wins', async ({ page }) => {
+        const result = await disposeDuringLoad(page, id, outDir);
+        expectDisposed(result.disposeResult);
+        expectTypes(result.playResult, 'play after dispose');
+        // Disposed: a play does nothing. (The status is this library's.)
+        expect(
+          succeeded(result.playResult) && result.playResult !== undefined
+        ).toBe(false);
+        expect(
+          result.stageChildren,
+          'the stage (.ograf-stage) is emptied (this library)'
+        ).toBe(0);
+      });
+
+      library(
+        'dispose() while load() waits for fonts and images wins',
+        async ({ page }) => {
+          const result = await disposeDuringLoad(page, id, outDir, 500);
+          expectDisposed(result.disposeResult);
+          expectTypes(result.playResult, 'play after dispose');
+          // Disposed: a play does nothing. (The status is this library's.)
+          expect(
+            succeeded(result.playResult) && result.playResult !== undefined
+          ).toBe(false);
+          expect(
+            result.stageChildren,
+            'the stage (.ograf-stage) is emptied (this library)'
+          ).toBe(0);
+        }
+      );
+
+      library(
+        'an unknown custom action is refused (this library)',
+        async ({ page }) => {
+          // The spec puts the MUST on the caller; refusing with a 4xx is this
+          // library's answer.
+          const g = await open(page);
+          const result = (await g.custom('no-such-action')) as
+            { statusCode?: number } | undefined;
+          expectTypes(result, 'refused customAction');
+          expect(result?.statusCode).toBeGreaterThanOrEqual(400);
+          expect(result?.statusCode).toBeLessThan(500);
+        }
+      );
+
+      // The declared durations measured: the spec has actionDurations
+      // predict how long an action takes, and measuring them, within a
+      // tolerance, is this library's.
+      const durations = manifest.actionDurations ?? [];
+      // Each play with a declared duration, by target step (see
+      // playDurations()): to step n from step n - 1, reached with
+      // skipAnimation. The step is in the title when there is more than one.
+      for (const { step, duration: declared } of playDurations(manifest)) {
+        const to = stepCount === 0 || stepCount === 1 ? '' : ` to step ${step}`;
+        library(
+          `playAction${to} takes the declared ${declared} ms`,
+          async ({ page }) => {
+            const { passed, timings } = await measure(async () => {
+              const g = await open(page);
+              if (step) {
+                expectPlay(
+                  await g.play({ goto: step - 1, skipAnimation: true }),
+                  step - 1
+                );
+              }
+              const timed = await g.timed('playAction');
+              expectPlay(timed.result, step);
+              return timed;
+            }, near(declared));
+            expect(
+              passed,
+              `declared ${declared} ms, ±${durationTolerance}: ${describeTimings(timings)}`
+            ).toBe(true);
+          }
+        );
+      }
+
+      for (const type of ['stopAction', 'updateAction'] as const) {
+        const declared = durations.find((d) => d.type === type)?.duration;
+        if (declared === undefined || declared < 0) continue;
+        if (type === 'updateAction' && updateData === undefined) continue;
+        library(
+          `${type} takes the declared ${declared} ms`,
+          async ({ page }) => {
+            const params = type === 'updateAction' ? { data: updateData } : {};
+            const { passed, timings } = await measure(async () => {
+              const g = await open(page);
+              await g.play({ skipAnimation: true });
+              const timed = await g.timed(type, params);
+              expectOk(timed.result, type);
+              return timed;
+            }, near(declared));
+            expect(
+              passed,
+              `declared ${declared} ms, ±${durationTolerance}: ${describeTimings(timings)}`
+            ).toBe(true);
+          }
+        );
+      }
+
+      // Updates with the durations the test gives, for one declared -1.
+      // Two equal entries get their places in the list, so the titles
+      // differ.
+      const updateTitles = updateDurations.map(
+        ({ data, duration }) =>
+          `updateAction with ${JSON.stringify(data)} takes ${duration} ms`
+      );
+      for (const [i, { data, duration }] of updateDurations.entries()) {
+        const title = updateTitles[i]!;
+        const repeated =
+          updateTitles.indexOf(title) !== updateTitles.lastIndexOf(title);
+        library(
+          repeated ? `${title} (entry ${i + 1})` : title,
+          async ({ page }) => {
+            const { passed, timings } = await measure(async () => {
+              const g = await open(page);
+              await g.play({ skipAnimation: true });
+              const timed = await g.timed('updateAction', { data });
+              expectOk(timed.result, 'update');
+              return timed;
+            }, near(duration));
+            expect(
+              passed,
+              `expected ${duration} ms, ±${durationTolerance}: ${describeTimings(timings)}`
+            ).toBe(true);
+          }
+        );
+      }
+
+      // Each custom action with a declared duration, from on air.
+      for (const entry of durations) {
+        if (!('customActionId' in entry) || entry.duration < 0) continue;
+        const { customActionId: actionId, duration: declared } = entry;
+        library(
+          `customAction ${actionId} takes the declared ${declared} ms`,
+          async ({ page }) => {
+            const { passed, timings } = await measure(async () => {
+              const g = await open(page);
+              await g.play({ skipAnimation: true });
+              const timed = await g.timed('customAction', {
+                id: actionId,
+                payload: payloadOf(actionId),
+              });
+              expectOk(timed.result, `customAction ${actionId}`);
+              return timed;
+            }, near(declared));
+            expect(
+              passed,
+              `declared ${declared} ms, ±${durationTolerance}: ${describeTimings(timings)}`
+            ).toBe(true);
+          }
+        );
+      }
+    }
+
+    if (manifest.supportsNonRealTime) {
+      const action = (type: string, params = {}) => ({ type, params });
+      const play = action('playAction');
+      const skip = { skipAnimation: true };
+      // A take, actions during other actions' animations, a second take
+      // after a takeout, and skipped animations.
+      const schedule =
+        stepCount === 0
+          ? [
+              { timestamp: 200, action: play },
+              { timestamp: 300, action: play },
+              { timestamp: 30_000, action: play },
+              { timestamp: 40_000, action: action('playAction', skip) },
+            ]
+          : [
+              { timestamp: 200, action: play },
+              { timestamp: 2000, action: action('stopAction') },
+              { timestamp: 2100, action: play },
+              { timestamp: 5000, action: action('stopAction', skip) },
+              { timestamp: 6000, action: action('playAction', skip) },
+              { timestamp: 8000, action: action('stopAction') },
+            ];
+      // An update on air, which animates as in real time.
+      if (updateData !== undefined) {
+        schedule.push({
+          timestamp: 1000,
+          action: action('updateAction', { data: updateData }),
+        });
+      }
+
+      spec('non-real-time frames depend only on the time', async ({ page }) => {
+        const g = await open(page, { renderType: 'non-realtime' });
+        expectOk(g.loadResult, 'load');
+        expectEmpty(await g.schedule(schedule));
+        const frame = async (timestamp: number) => {
+          expectOk(await g.goToTime(timestamp), 'goToTime');
+          return g.frame();
+        };
+        const times =
+          stepCount === 0
+            ? [
+                0, 250, 400, 1500, 25_000, 30_300, 35_000, 40_000, 40_010,
+                60_000,
+              ]
+            : [
+                0, 300, 1500, 2050, 2300, 2700, 4000, 5010, 5500, 6010, 8100,
+                20_000,
+              ];
+        const forward: string[] = [];
+        for (const t of times) forward.push(await frame(t));
+        // On screen after the take (1500 ms), not at 0, for a graphic with
+        // steps, which nothing takes out by itself. A stepCount 0 graphic's
+        // take and hold may be over between any two sampled times.
+        if (stepCount !== 0) {
+          expect(forward[times.indexOf(1500)]).not.toBe(forward[0]);
+        }
+        for (const [i, t] of [...times.entries()].reverse()) {
+          expect(await frame(t), `frame at ${t} ms sought backwards`).toBe(
+            forward[i]
+          );
+        }
+        const shuffled = [...times.keys()].sort(
+          (a, b) => ((a * 7919) % 13) - ((b * 7919) % 13)
+        );
+        for (const i of shuffled) {
+          expect(
+            await frame(times[i]!),
+            `frame at ${times[i]} ms shuffled`
+          ).toBe(forward[i]);
+        }
+      });
+
+      devtool(
+        'a new schedule redraws the frame at the time last sought (DevTool)',
+        async ({ page }) => {
+          // DevTool does not seek to the time it last sought again, so the
+          // frame must change with the schedule. The spec only asks
+          // goToTime() to render.
+          const g = await open(page, { renderType: 'non-realtime' });
+          expectOk(g.loadResult, 'load');
+          expectEmpty(await g.schedule(schedule));
+          expectOk(await g.goToTime(0), 'goToTime');
+          const before = await g.frame();
+          expectOk(await g.goToTime(1500), 'goToTime');
+          expectEmpty(await g.schedule([]));
+          expect(await g.frame()).toBe(before);
+        }
+      );
+
+      library(
+        'actions are refused while rendering non-real-time (this library)',
+        async ({ page }) => {
+          const g = await open(page, { renderType: 'non-realtime' });
+          const refused = await g.play();
+          expectTypes(refused, 'refused playAction');
+          expect(refused).toMatchObject({ statusCode: 409 });
+        }
+      );
+    }
+  });
+}

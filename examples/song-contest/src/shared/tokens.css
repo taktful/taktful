@@ -1,0 +1,75 @@
+:host {
+  /* EBU graphics safe, 5% of the 1920x1080 stage. */
+  --safe-top: 54px;
+  --safe-side: 96px;
+  --safe-bottom: 54px;
+
+  /* Night blue, white pills and gold, the show's colours. */
+  --night: #0d0a33;
+  --night-raised: #221b6b;
+  --paper: #ffffff;
+  --ink: #120f38;
+  --gold: #f5c04e;
+  /* Points shown and not added yet. */
+  --violet: #6b5bff;
+  /* A row whose televote is in. */
+  --lilac: #d6d0ff;
+
+  font-family: 'taktful Outfit', system-ui, sans-serif;
+  font-size: 16px;
+}
+
+/* A country: its flag, then its name on white. The pill itself has no
+   background: the rounded clip blends the edge pixels of the flag (and the
+   scoreboard's total) with what is behind them, and white behind them
+   shows as a light fringe. Only the name is white. */
+.pill {
+  --pill-height: 56px;
+  display: flex;
+  align-items: stretch;
+  height: var(--pill-height);
+  overflow: hidden;
+  border-radius: calc(var(--pill-height) / 2);
+  color: var(--ink);
+
+  .flag {
+    flex-shrink: 0;
+    width: 80px;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .name {
+    flex: 1;
+    min-width: 0;
+    padding: 0 18px;
+    overflow: hidden;
+    background: var(--paper);
+    line-height: var(--pill-height);
+    font-size: 27px;
+    font-weight: 750;
+    letter-spacing: 0.02em;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+}
+
+/* The full-screen boards' background, behind the running order and the
+   scoreboard: night blue with a gold glow coming in from the left. */
+.backdrop {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      ellipse 60% 22% at 25% 64%,
+      rgb(245 192 78 / 22%),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 50% 40% at 85% 20%,
+      rgb(107 91 255 / 30%),
+      transparent 70%
+    ),
+    linear-gradient(170deg, #07051f, var(--night) 45%, #120d47);
+}

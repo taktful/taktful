@@ -1,0 +1,358 @@
+<h1>Stagger</h1>
+<p class="lede">
+  A tween on several targets runs one tween per target. <code>stagger</code>
+  offsets their starts, so they follow each other instead of moving together.
+  Offsets come from each target's index, never from the page, so a staggered
+  tween's duration is known before it is placed.
+</p>
+
+<section id="each">
+  <h2>stagger: n</h2>
+  <p>
+    A number is the time between one target's start and the next:
+    <code>stagger: 100</code> starts target <code>i</code> at
+    <code>100 · i</code> ms. It is short for
+    <code>stagger: { each: 100 }</code>. Targets are taken in the order the
+    <a href="#/tweens/targets">targets</a> list gives them.
+  </p>
+  <div data-demo="stagger-each"></div>
+  <p>
+    The tween's duration includes the offsets: seven targets 100 ms apart, each
+    600 ms long, make a tween of 1200 ms. <code>'&lt;'</code> and
+    <code>'>'</code> in a <a href="#/timeline/positions">timeline</a> refer to
+    the whole staggered tween.
+  </p>
+</section>
+
+<section id="function">
+  <h2>A function of the index</h2>
+  <p>
+    <code>stagger: (i, n) => ms</code> gives each target's offset directly, from
+    its index <code>i</code> and the target count <code>n</code>. It runs when
+    the tween is built, and must return a finite number &gt;= 0. It is not given
+    the target: timing never depends on the page.
+  </p>
+  <div data-demo="stagger-function"></div>
+</section>
+
+<section id="object-form">
+  <h2>The object form</h2>
+  <p>
+    <code>stagger: { … }</code> takes these options. Every option is optional,
+    but some need another to have any effect (see
+    <a href="#/stagger/rules">the rules</a>).
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Option</th>
+        <th>Meaning</th>
+        <th>Default</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>each</code></td>
+        <td>Time between one step of distance and the next, in ms.</td>
+        <td>0</td>
+      </tr>
+      <tr>
+        <td><code>amount</code></td>
+        <td>
+          The whole spread, first start to last start, in ms, shared out over
+          the targets. Instead of <code>each</code>.
+        </td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><code>from</code></td>
+        <td>
+          Where the stagger starts: <code>'start'</code>, <code>'center'</code>,
+          <code>'end'</code>, <code>'edges'</code>, <code>'random'</code> or a
+          target index.
+        </td>
+        <td><code>'start'</code></td>
+      </tr>
+      <tr>
+        <td><code>grid</code></td>
+        <td>
+          <code>[rows, cols]</code>: lay the targets out in a grid, row by row,
+          and measure distance in two dimensions.
+        </td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><code>axis</code></td>
+        <td>
+          <code>'x'</code> or <code>'y'</code>: on a grid, count only the column
+          or only the row distance.
+        </td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><code>ease</code></td>
+        <td>Shares the spread out unevenly, along an ease.</td>
+        <td>none (even)</td>
+      </tr>
+      <tr>
+        <td><code>seed</code></td>
+        <td>A finite number that fixes the order of <code>'random'</code>.</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><code>iterations</code></td>
+        <td>Repeats each target's tween: a wave.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td><code>yoyo</code></td>
+        <td>Every other repeat of each target runs backwards.</td>
+        <td><code>false</code></td>
+      </tr>
+      <tr>
+        <td><code>gap</code></td>
+        <td>Ms between each target's repeats.</td>
+        <td>0</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Each target gets a <em>distance</em> from the <code>from</code> point. The
+    target nearest to it starts at 0, and the rest start at
+    <code>each · (distance − smallest distance)</code>.
+  </p>
+</section>
+
+<section id="amount">
+  <h2>amount</h2>
+  <p>
+    <code>amount</code> fixes the total spread instead of the step. With
+    <code>amount: 600</code> the last target starts 600 ms after the first,
+    whether there are four targets or nine. Use it when a list's length varies
+    and the animation should take the same time. Give <code>each</code> or
+    <code>amount</code>, not both.
+  </p>
+  <div data-demo="stagger-amount"></div>
+</section>
+
+<section id="from">
+  <h2>from</h2>
+  <p>
+    <code>from</code> picks where the stagger starts. For <code>n</code>
+    targets in a row:
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th><code>from</code></th>
+        <th>Target <code>i</code>'s distance</th>
+        <th>Who starts first</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>'start'</code></td>
+        <td><code>i</code></td>
+        <td>the first target</td>
+      </tr>
+      <tr>
+        <td><code>'end'</code></td>
+        <td><code>n − 1 − i</code></td>
+        <td>the last target</td>
+      </tr>
+      <tr>
+        <td><code>'center'</code></td>
+        <td><code>|i − (n − 1)/2|</code></td>
+        <td>the middle (both middle targets when <code>n</code> is even)</td>
+      </tr>
+      <tr>
+        <td><code>'edges'</code></td>
+        <td><code>(n − 1)/2 − |i − (n − 1)/2|</code></td>
+        <td>both ends, moving inwards</td>
+      </tr>
+      <tr>
+        <td>an index <code>k</code></td>
+        <td><code>|i − k|</code></td>
+        <td>target <code>k</code>, spreading both ways</td>
+      </tr>
+    </tbody>
+  </table>
+  <div data-demo="stagger-from"></div>
+  <p>
+    An index is a whole number &gt;= 0. It may be past the last target, which
+    puts the start point beyond the end of the row.
+  </p>
+</section>
+
+<section id="random">
+  <h2>from: 'random'</h2>
+  <p>
+    <code>'random'</code> starts the targets in a shuffled order. It needs a
+    <code>seed</code>: the order is a fixed shuffle for that seed, so every
+    bind, every frame and every export gives the same order. Change the seed for
+    another order. With a <code>grid</code> the shuffle does not use the grid.
+  </p>
+  <div data-demo="stagger-random"></div>
+</section>
+
+<section id="grid">
+  <h2>grid</h2>
+  <p>
+    <code>grid: [rows, cols]</code> places target <code>i</code> in row
+    <code>floor(i / cols)</code>, column <code>i mod cols</code>, and measures
+    the straight-line distance from the <code>from</code> cell: the top-left
+    cell for <code>'start'</code>, bottom-right for <code>'end'</code>, the
+    middle for <code>'center'</code>, target <code>k</code>'s cell for an index.
+    <code>'edges'</code> is the distance to the nearest border, so the outer
+    ring starts first.
+  </p>
+  <div data-demo="stagger-grid"></div>
+  <p>
+    The grid is given, never measured: tempo does not read the layout. Both
+    numbers are whole numbers &gt;= 1. Pass the same columns your CSS uses.
+  </p>
+</section>
+
+<section id="axis">
+  <h2>axis</h2>
+  <p>
+    On a grid, <code>axis: 'x'</code> keeps only the column distance and
+    <code>axis: 'y'</code> only the row distance, so whole columns or whole rows
+    move together.
+  </p>
+  <div data-demo="stagger-axis"></div>
+</section>
+
+<section id="ease">
+  <h2>ease</h2>
+  <p>
+    Without an <code>ease</code>, offsets are evenly spaced. With one, the
+    target's place in the spread (0 for the first, 1 for the last) goes through
+    the ease, and the result is scaled by the spread: <code>amount</code>, or
+    <code>each</code> times the distance from first to last.
+    <code>'inQuad'</code> starts close together and spreads out; an
+    <code>out</code> ease does the opposite. Any
+    <a href="#/easing">ease</a> works here.
+  </p>
+  <div data-demo="stagger-ease"></div>
+</section>
+
+<section id="wave">
+  <h2>Repeating: the stagger's or the tween's</h2>
+  <p>A staggered tween can repeat in two ways, and they look different:</p>
+  <ul>
+    <li>
+      The stagger's own <code>iterations</code>, <code>yoyo</code> and
+      <code>gap</code> repeat <em>each target's</em> tween. Each target starts
+      its repeats from its own offset, so the offsets keep showing: a continuous
+      wave.
+    </li>
+    <li>
+      The tween's <code>iterations</code>, <code>yoyo</code> and
+      <code>gap</code> (see <a href="#/tween-options">Tween options</a>) repeat
+      <em>the whole group</em>. One repeat runs from the first target's start to
+      the last target's end, so the first targets wait for the last.
+    </li>
+  </ul>
+  <div data-demo="stagger-wave"></div>
+  <p>
+    Both can be used together: the stagger's repeats make one group, and the
+    tween's repeat that group. <code>stagger: { iterations: 3 }</code> without
+    <code>each</code> or <code>amount</code> is allowed: it repeats each target
+    with every offset 0.
+  </p>
+</section>
+
+<section id="rules">
+  <h2>The option rules</h2>
+  <p>
+    An option that could have no effect is a build error, with the message
+    below. The rule goes by which keys are given, not their values, so a
+    computed <code>from</code> or <code>iterations</code> builds whatever it
+    turns out to be. An option given as <code>undefined</code> counts as not
+    given.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Given</th>
+        <th>Error</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>each</code> and <code>amount</code></td>
+        <td><code>stagger: give each or amount, not both</code></td>
+      </tr>
+      <tr>
+        <td><code>axis</code> without <code>grid</code></td>
+        <td><code>stagger: axis needs grid</code></td>
+      </tr>
+      <tr>
+        <td><code>seed</code> without <code>from</code></td>
+        <td><code>stagger: seed needs from</code></td>
+      </tr>
+      <tr>
+        <td><code>from: 'random'</code> without <code>seed</code></td>
+        <td><code>stagger: from: 'random' needs a seed</code></td>
+      </tr>
+      <tr>
+        <td>
+          <code>yoyo</code> or <code>gap</code> without the stagger's own
+          <code>iterations</code>
+        </td>
+        <td>
+          <code>stagger: yoyo needs the stagger's iterations</code> (a tween's
+          <code>iterations</code> does not count)
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <code>from</code>, <code>grid</code> or <code>ease</code> without
+          <code>each</code> or <code>amount</code>
+        </td>
+        <td>
+          <code>stagger: from needs each or amount</code>, naming the first of
+          <code>from</code>, <code>grid</code> and <code>ease</code> given
+        </td>
+      </tr>
+      <tr>
+        <td>a misspelt key</td>
+        <td>
+          <code
+            >stagger: unknown option "form"; it takes each, amount, from, grid,
+            axis, ease, seed, iterations, yoyo, gap</code
+          >
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Some combinations are allowed and simply do nothing: a
+    <code>seed</code> beside a <code>from</code> other than
+    <code>'random'</code>, and <code>yoyo</code> or <code>gap</code> beside
+    <code>iterations: 1</code>. An <code>each</code> or <code>amount</code> of 0
+    is given, so it satisfies the rules. These checks run even on a tween with
+    no targets.
+  </p>
+  <div class="note">
+    The TypeScript types do not encode which option needs which: a spread or a
+    value that may be <code>undefined</code> would make a required key optional.
+    The build checks the rules instead.
+  </div>
+</section>
+
+<section id="defaults">
+  <h2>A stagger in timeline defaults</h2>
+  <p>
+    <code>stagger</code> is a tween option, so a timeline's
+    <code>defaults</code> may hold one, and every tween in that timeline that
+    does not give its own uses it. Its options are checked when the timeline is
+    made, and their errors say so:
+    <code>timeline defaults: stagger: from needs each or amount</code>.
+  </p>
+  <pre><code>const tl = timeline({ defaults: { duration: 400, stagger: 60 } })
+  .from($.all('.word'), { y: 20, opacity: 0 })
+  // A tween on one target has nothing to offset.
+  .to($.one('.plate'), { opacity: 1 });</code></pre>
+</section>

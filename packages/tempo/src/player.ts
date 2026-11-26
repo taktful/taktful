@@ -1,0 +1,1109 @@
+import { checkFlag, type Animation } from './anim.ts';
+import {
+  defaultClock,
+  nextUp,
+  postFirst,
+  type Clock,
+  type Ms,
+} from './clock.ts';
+import { TempoError, drawError, messageOf, report } from './errors.ts';
+import { effectiveQuiet, letGoSwitches } from './evaluate.ts';
+import { drawFailure } from './keys.ts';
+import type { MarkerReport } from './markers.ts';
+import type { Control, Placement, Reset } from './model.ts';
+import {
+  Core,
+  unindex,
+  type CoreSnapshot,
+  type UpdateResult,
+} from './program.ts';
+import type { Violation } from './writer.ts';
+
+/**
+ * The live player (§5.7). Every command appends to one program, so real time
+ * and export use one model; frames write `sample(F)` and nothing
+ * accumulates between them.
+ *
+ * Memory: the player drops the entries before its last reset, a released
+ * placement once its release time is closed, and a placement that can show
+ * nothing more once it has written a time after it is spent: its playback
+ * has ended and every track has let go (`fill: 'none'` or `'backwards'`, no
+ * loop), or a finish (or a cancel after its tracks let go) settled it. What
+ * can still show is kept until the next reset: a forward fill, a loop, a
+ * cancel that froze a value.
+ */
+
+export type Outcome = 'ended' | 'finished' | 'cancelled';
+export type PlaybackState = 'running' | Outcome;
+
+export interface PlayerOptions {
+  clock?: Clock;
+  strict?: boolean;
+  draw?: (time: Ms) => void;
+}
+
+export interface FrameEvent {
+  readonly time: Ms;
+  /** Time since the previous frame callback's stamp; 0 for the first. */
+  readonly gap: Ms;
+}
+
+type Events = {
+  marker: MarkerReport;
+  frame: FrameEvent;
+  error: unknown;
+  warning: string;
+};
+
+type DeliveryKind = 'settle' | 'promise' | 'marker' | 'frame' | 'error';
+
+interface Delivery {
+  readonly kind: DeliveryKind;
+  readonly run: () => void;
+}
+
+interface PendingAfter {
+  readonly seq: number;
+  readonly playback: Playback | null;
+  readonly at: Ms | null;
+  readonly fn: (t: Ms) => unknown;
+  readonly resolve: (v: unknown) => void;
+  readonly reject: (e: unknown) => void;
+  cancelTimer: (() => void) | null;
+}
+
+interface FrameWindow {
+  readonly F: Ms;
+  readonly snapshot: CoreSnapshot;
+  readonly outside: {
+    fn: () => unknown;
+    resolve: (v: unknown) => void;
+    reject: (e: unknown) => void;
+  }[];
+}
+
+/** The host's `draw(time)`, as a source of draw errors (§5.7). */
+const HOST_DRAW = {};
+
+function windowError(what: string): TempoError {
+  return new TempoError(
+    'window',
+    `${what} is not allowed inside the frame window, because a host render cannot be rewritten after the paint; call it through player.outside()`
+  );
+}
+
+/** A placed animation on a live player. Not thenable (R8). */
+export class Playback {
+  readonly #player: Player;
+  /** @internal */
+  readonly placement: Placement;
+  #state: PlaybackState = 'running';
+  #resolve!: (v: { outcome: Outcome }) => void;
+  /** Resolves once, never rejects, on every path (R8). */
+  readonly finished: Promise<{ outcome: Outcome }>;
+  /** @internal */ released = false;
+  /** @internal */ cutAt: Ms | null = null;
+  /** @internal */ dropped = false;
+  /**
+   * @internal Dropped as spent before any control (§5.7): its first control
+   * appends nothing but drains and writes as on the kept placement, and
+   * clears this, so later ones do nothing.
+   */
+  spentUncontrolled = false;
+  /** @internal */ cancelTimer: (() => void) | null = null;
+
+  /** @internal */
+  constructor(player: Player, placement: Placement) {
+    this.#player = player;
+    this.placement = placement;
+    this.finished = new Promise((r) => (this.#resolve = r));
+  }
+
+  get state(): PlaybackState {
+    return this.#state;
+  }
+
+  /** The placement's start. */
+  get at(): Ms {
+    return this.placement.at;
+  }
+
+  get duration(): Ms {
+    return this.placement.duration;
+  }
+
+  /** The effective end: start + duration, a control's time, a reset's time, or Infinity. */
+  get end(): Ms {
+    const natural = this.placement.at + this.placement.duration;
+    let end = natural;
+    const c = this.placement.control;
+    if (c && c.at < end) end = c.at;
+    if (this.cutAt !== null && this.cutAt < end) end = this.cutAt;
+    return end;
+  }
+
+  /** @internal Settles once; returns whether it did. */
+  settle(outcome: Outcome): boolean {
+    if (this.#state !== 'running') return false;
+    this.#state = outcome;
+    this.cancelTimer?.();
+    this.cancelTimer = null;
+    const resolve = this.#resolve;
+    this.#player.deliver('settle', () => resolve({ outcome }));
+    return true;
+  }
+
+  /**
+   * Jumps to the end of the whole animation, repeats included (§5.4.4).
+   *
+   * On a playback that has ended, its state and outcome stay `'ended'`. A
+   * release still lets go of what it fills forwards; once every track has
+   * let go, a control changes nothing shown. The first control still writes
+   * at its time, as every command does, so other playbacks' markers and
+   * settlements due by then are delivered, whether or not the player has
+   * dropped the placement (§5.7). Only the first control counts: a release
+   * after a cancel leaves `released` false.
+   */
+  finish(options: { at?: Ms } = {}): void {
+    this.#player.control(this, 'finish', options.at);
+  }
+
+  /** Freezes it at the command time. On an ended playback, see `finish`. */
+  cancel(options: { at?: Ms } = {}): void {
+    this.#player.control(this, 'cancel', options.at);
+  }
+
+  /**
+   * Lets go of its channels, so what is below shows. On an ended playback,
+   * see `finish`.
+   */
+  release(options: { at?: Ms } = {}): void {
+    this.#player.control(this, 'release', options.at);
+  }
+}
+
+export class Player {
+  readonly #core: Core;
+  readonly #clock: Clock;
+  readonly #draw: ((t: Ms) => void) | undefined;
+  readonly #listeners: { [K in keyof Events]: Set<(e: Events[K]) => void> } = {
+    marker: new Set(),
+    frame: new Set(),
+    error: new Set(),
+    warning: new Set(),
+  };
+  #disposed = false;
+  #latestWritten = -Infinity;
+  #lastFrame = -Infinity;
+  /**
+   * The first time the command time may take; it only rises (§5.7). After a
+   * frame at F it is `clock.next(F)`, the next grid time on a quantized clock.
+   */
+  #allowed = -Infinity;
+  /**
+   * The append floor itself: after a frame at F an entry must be after F,
+   * after another write at w at or after w. An explicit `at` is checked
+   * against it, so a time pinned between F and `clock.next(F)` is allowed.
+   */
+  #floor = -Infinity;
+  #markerTime = -Infinity;
+  readonly #written = new WeakSet<Placement>();
+  /** Placements with markers that can still report (§5.8). */
+  #reporting: Placement[] = [];
+  /** Finishes whose skipped markers a write has reported. */
+  readonly #finishReported = new WeakSet<Control>();
+  #pinned: Ms | undefined;
+  #inAfter = false;
+  #afters: PendingAfter[] = [];
+  #seq = 0;
+  #window: FrameWindow | null = null;
+  #held: Delivery[] | null = null;
+  #prevStamp: Ms | undefined;
+  readonly #playbacks = new Set<Playback>();
+  /** Released placements not yet dropped (§5.7 memory). */
+  readonly #released = new Set<Placement>();
+  /**
+   * Placements that can be spent, with the time `E` they are spent at,
+   * computed at `play` and again on a control (§5.7). `#spentMin` is at
+   * most the least `E`, so a write before it looks at none of them.
+   */
+  readonly #spendable = new Map<Placement, Ms>();
+  #spentMin = Infinity;
+
+  /** @internal Tests: the placements with a spent-time record. */
+  get spentRecords(): Placement[] {
+    return [...this.#spendable.keys()];
+  }
+  readonly #byPlacement = new WeakMap<Placement, Playback>();
+  readonly #unsubscribe: () => void;
+  /** The idle period requested for morph pairings, or null (§5.12). */
+  #idleCancel: (() => void) | null = null;
+
+  constructor(options: PlayerOptions = {}) {
+    this.#core = new Core(checkFlag(options.strict, 'createPlayer: strict'));
+    this.#clock = options.clock ?? defaultClock();
+    this.#draw = options.draw;
+    this.#core.onWarning = (message) =>
+      this.deliver('error', () => this.#emit('warning', message));
+    this.#unsubscribe = this.#clock.frame((stamp) => this.#onFrame(stamp));
+  }
+
+  /** @internal The program this player appends to. */
+  get core(): Core {
+    return this.#core;
+  }
+
+  // Time.
+
+  #next(t: Ms): Ms {
+    return this.#clock.next ? this.#clock.next(t) : nextUp(t);
+  }
+
+  /** The command time (§5.7). */
+  #commandTime(): Ms {
+    if (this.#pinned !== undefined) return this.#pinned;
+    if (this.#window)
+      return Math.max(nextUp(this.#window.F), this.#core.lastAt);
+    return Math.max(this.#clock.now(), this.#allowed, this.#core.lastAt);
+  }
+
+  #commandAt(at: Ms | undefined, what: string): Ms {
+    const ct = this.#commandTime();
+    if (at === undefined) return ct;
+    if (typeof at !== 'number' || !Number.isFinite(at)) {
+      throw new TempoError('time', `${what}: at must be a finite number`);
+    }
+    const lo = this.#window ? nextUp(this.#window.F) : this.#floor;
+    if (at < lo || at < this.#core.lastAt || at > ct) {
+      throw new TempoError(
+        'time',
+        `${what}: at ${at} is not allowed; it must be at or after ${Math.max(lo, this.#core.lastAt)} and at most the command time ${ct}`
+      );
+    }
+    return at;
+  }
+
+  #guard(what: string): void {
+    if (this.#disposed)
+      throw new TempoError('state', `${what}: the player is disposed`);
+  }
+
+  // Deliveries.
+
+  /** @internal Runs `run` after the write: at the window's end, or in a microtask. */
+  deliver(kind: DeliveryKind, run: () => void): void {
+    if (this.#held) {
+      this.#held.push({ kind, run });
+      return;
+    }
+    queueMicrotask(() => {
+      try {
+        run();
+      } catch (e) {
+        report(e);
+      }
+    });
+  }
+
+  #emit<K extends keyof Events>(event: K, value: Events[K]): void {
+    const set = this.#listeners[event];
+    if (set.size === 0) {
+      if (event === 'error') report(value);
+      else if (event === 'warning') console.warn(value);
+      return;
+    }
+    for (const fn of [...set]) {
+      try {
+        fn(value);
+      } catch (e) {
+        report(e);
+      }
+    }
+  }
+
+  on<K extends keyof Events>(
+    event: K,
+    handler: (value: Events[K]) => void
+  ): () => void {
+    const set = this.#listeners[event] as Set<(value: Events[K]) => void>;
+    set.add(handler);
+    return () => set.delete(handler);
+  }
+
+  // Writes.
+
+  /**
+   * Targets that draw themselves, then the host's `draw(time)`: every one
+   * runs, and a draw error goes to `'error'`, never out of a command (§5.7).
+   */
+  #safeDraw(t: Ms): void {
+    this.#core.drawTargets(
+      (source, e, failed) => this.#drawn(source, e, failed),
+      (t) => this.#beforeDraw(t)
+    );
+    if (!this.#draw) return;
+    try {
+      this.#draw(t);
+    } catch (e) {
+      this.#drawn(HOST_DRAW, e, true);
+      return;
+    }
+    this.#drawn(HOST_DRAW, undefined, false);
+  }
+
+  /**
+   * The error each source (a target, or the host's draw) last reported,
+   * until one of its draws succeeds: the same error again is not reported
+   * (§5.7).
+   */
+  readonly #reported = new WeakMap<
+    object,
+    { name: string; message: string; failure: unknown }
+  >();
+
+  /**
+   * A draw the player did not make (a shader's `set()`, a restore's) since
+   * the error it reported: the target's `drawFailure` no longer gives the
+   * failure it gave then (undefined after a success, or another object
+   * after a success and a new failure), so the same error is reported
+   * again (§5.7). A target that keeps its failure gives the same object
+   * while it stands (§5.3.1).
+   */
+  #beforeDraw(t: object): void {
+    const last = this.#reported.get(t);
+    if (last === undefined || !(drawFailure in t)) return;
+    const failure = this.#failureOf(t);
+    if (failure !== last.failure) this.#reported.delete(t);
+  }
+
+  #failureOf(t: object): unknown {
+    if (!(drawFailure in t)) return undefined;
+    try {
+      return (t as { [drawFailure]?: unknown })[drawFailure];
+    } catch {
+      return undefined;
+    }
+  }
+
+  #drawn(source: object, e: unknown, failed: boolean): void {
+    if (!failed) {
+      this.#reported.delete(source);
+      return;
+    }
+    const name = e instanceof Error ? e.name : typeof e;
+    const message = messageOf(e);
+    const last = this.#reported.get(source);
+    if (last && last.name === name && last.message === message) return;
+    this.#reported.set(source, {
+      name,
+      message,
+      failure: this.#failureOf(source),
+    });
+    const error = drawError(e);
+    this.deliver('error', () => this.#emit('error', error));
+  }
+
+  /** Writes sample(w), reports markers and settles what ended (§5.7, §5.8). */
+  #write(w: Ms, frame: boolean): void {
+    if (this.#disposed) return;
+    const core = this.#core;
+    core.writeTargets(w);
+    core.deliverWarnings();
+    const prev = this.#markerTime;
+    if (w > this.#latestWritten) this.#latestWritten = w;
+    // After a frame at F no entry may be at or before F; after another write
+    // at w none may be before w. The floor never goes down.
+    const allowed = frame ? this.#next(w) : w;
+    if (allowed > this.#allowed) this.#allowed = allowed;
+    const floor = frame ? nextUp(w) : w;
+    if (floor > this.#floor) this.#floor = floor;
+    // Settlements first, then markers.
+    this.#settleEnded(w);
+    const due: Control[] = [];
+    const reports = core.markers(prev, w, {
+      placements: this.#reporting,
+      lo: (P) =>
+        this.#written.has(P)
+          ? { lo: prev, included: false }
+          : { lo: P.at, included: true },
+      finishDue: (c) => {
+        if (this.#finishReported.has(c) || c.at > w) return false;
+        due.push(c);
+        return true;
+      },
+    });
+    for (const c of due) this.#finishReported.add(c);
+    this.#pruneReporting(w);
+    this.#markerTime = Math.max(prev, w);
+    for (const r of reports)
+      this.deliver('marker', () => this.#emit('marker', r));
+    this.#safeDraw(w);
+    this.#compact();
+    core.pruneStored(this.#floor);
+  }
+
+  /** Settles 'ended' every running playback whose natural end is at or before w. */
+  #settleEnded(w: Ms): void {
+    for (const pb of [...this.#playbacks]) {
+      if (
+        pb.state === 'running' &&
+        pb.placement.control === null &&
+        pb.at + pb.duration <= w
+      ) {
+        pb.settle('ended');
+        this.#playbacks.delete(pb);
+      }
+    }
+  }
+
+  /**
+   * Marks placements written, and drops those that can report nothing more:
+   * past their end, a control or a reset that cuts them off (§5.8).
+   */
+  #pruneReporting(w: Ms): void {
+    const core = this.#core;
+    this.#reporting = this.#reporting.filter((P) => {
+      if (P.at <= w) this.#written.add(P);
+      if (core.entries[P.index] !== P) return false;
+      if (P.at > w) return true;
+      if (P.at + P.duration <= w) return false;
+      if (P.control && P.control.at <= w) return false;
+      const resetAt = core.resetAfter(P.period);
+      return resetAt === null || resetAt > w;
+    });
+  }
+
+  // After callbacks.
+
+  #afterTime(a: PendingAfter): Ms {
+    return a.playback ? a.playback.end : a.at!;
+  }
+
+  /**
+   * Whether a playback's `after` callbacks are dropped: released, cut off
+   * by a reset, or dropped before its natural end (§5.7). One that ended
+   * first keeps them.
+   */
+  #dropsAfters(pb: Playback): boolean {
+    return (
+      pb.state !== 'ended' && (pb.released || pb.cutAt !== null || pb.dropped)
+    );
+  }
+
+  #isDropped(a: PendingAfter): boolean {
+    return !!a.playback && this.#dropsAfters(a.playback);
+  }
+
+  #dropAfters(): void {
+    this.#afters = this.#afters.filter((a) => {
+      if (!this.#isDropped(a)) return true;
+      a.cancelTimer?.();
+      this.deliver('promise', () => a.resolve(undefined));
+      return false;
+    });
+  }
+
+  /** Runs pending callbacks due by `upTo`, one at a time (no nesting). */
+  #drain(upTo: Ms): void {
+    if (this.#inAfter) return;
+    for (;;) {
+      this.#dropAfters();
+      let best: PendingAfter | null = null;
+      for (const a of this.#afters) {
+        const t = this.#afterTime(a);
+        if (t > upTo) continue;
+        if (
+          !best ||
+          t < this.#afterTime(best) ||
+          (t === this.#afterTime(best) && a.seq < best.seq)
+        )
+          best = a;
+      }
+      if (!best) return;
+      this.#afters.splice(this.#afters.indexOf(best), 1);
+      best.cancelTimer?.();
+      this.#runAfter(
+        best,
+        Math.max(this.#afterTime(best), this.#latestWritten)
+      );
+    }
+  }
+
+  #runAfter(a: PendingAfter, T: Ms): void {
+    this.#inAfter = true;
+    this.#pinned = T;
+    try {
+      this.#write(T, false);
+      let result: unknown;
+      try {
+        result = a.fn(T);
+      } catch (e) {
+        this.deliver('promise', () => a.reject(e));
+        return;
+      }
+      this.deliver('promise', () => a.resolve(result));
+    } finally {
+      this.#inAfter = false;
+      this.#pinned = undefined;
+    }
+  }
+
+  // Frames and the window.
+
+  #onFrame(stamp: Ms): void {
+    if (this.#disposed) return;
+    if (this.#window) this.#endWindow();
+    this.#held = [];
+    const F = Math.max(stamp, this.#latestWritten);
+    const gap = this.#prevStamp === undefined ? 0 : stamp - this.#prevStamp;
+    this.#prevStamp = stamp;
+    try {
+      this.#drain(F);
+      if (this.#disposed) return;
+      this.#write(F, true);
+      this.#lastFrame = F;
+      this.#compact();
+      const event: FrameEvent = { time: F, gap };
+      this.deliver('frame', () => this.#emit('frame', event));
+    } finally {
+      // A dispose inside the drain opens no window.
+      if (!this.#disposed) this.#openWindow(F);
+    }
+  }
+
+  /** The frame write opens the window, with a snapshot to put back (§5.7). */
+  #openWindow(F: Ms): void {
+    const win: FrameWindow = {
+      F,
+      snapshot: this.#core.snapshot(),
+      outside: [],
+    };
+    this.#window = win;
+    const end = () => {
+      if (this.#window === win) this.#endWindow();
+    };
+    // The window ends in a task after the paint that runs ahead of waiting
+    // timers and messages (input events can still come first, §5.7). An
+    // afterFrame that throws is reported and the default ends the window,
+    // so no path leaves it open.
+    const clock = this.#clock;
+    if (!clock.afterFrame) return postFirst(end);
+    try {
+      clock.afterFrame(end);
+    } catch (e) {
+      report(e);
+      postFirst(end);
+    }
+  }
+
+  #endWindow(): void {
+    const win = this.#window;
+    if (!win) return;
+    this.#window = null;
+    this.#core.dropSnapshot();
+    const held = this.#held ?? [];
+    this.#held = null;
+    // A handler may dispose the player: settlements are still delivered,
+    // the other notifications and the outside functions are dropped.
+    for (const d of held) {
+      if (this.#disposed && d.kind !== 'settle' && d.kind !== 'promise')
+        continue;
+      try {
+        d.run();
+      } catch (e) {
+        report(e);
+      }
+    }
+    for (const o of win.outside) {
+      if (this.#disposed) {
+        o.resolve(undefined);
+        continue;
+      }
+      try {
+        o.resolve(o.fn());
+      } catch (e) {
+        o.reject(e);
+      }
+    }
+  }
+
+  #onTimer(at: Ms): void {
+    if (this.#disposed) return;
+    if (this.#window) this.#endWindow();
+    const w = Math.max(at, this.#latestWritten);
+    const due =
+      this.#afters.some((a) => this.#afterTime(a) <= w) ||
+      [...this.#playbacks].some(
+        (pb) =>
+          pb.state === 'running' &&
+          pb.placement.control === null &&
+          pb.at + pb.duration <= w
+      );
+    if (!due && w <= this.#latestWritten) return;
+    this.#drain(w);
+    if (this.#disposed) return;
+    this.#write(w, false);
+  }
+
+  /** Runs a command inside the frame window, then puts the painted frame back (§5.7). */
+  #inWindow<T>(what: string, run: () => T, reaches: (at: Ms) => boolean): T {
+    const win = this.#window!;
+    const at = Math.max(nextUp(win.F), this.#core.lastAt);
+    if (
+      reaches(at) ||
+      this.#afters.some((a) => !this.#isDropped(a) && this.#afterTime(a) <= at)
+    ) {
+      throw windowError(`${what} reaching a pending after`);
+    }
+    try {
+      return run();
+    } finally {
+      this.#core.putBack(win.snapshot);
+      this.#safeDraw(win.F);
+    }
+  }
+
+  #closed(m: Ms): boolean {
+    return this.#lastFrame >= m || this.#latestWritten > m;
+  }
+
+  /**
+   * Memory (§5.7): drops released placements once their release time is
+   * closed, and spent placements once a time after `E` is written, after
+   * storing every capture with a moment up to then.
+   */
+  #compact(): void {
+    if (this.#released.size === 0 && this.#spendable.size === 0) return;
+    const core = this.#core;
+    const period = core.period;
+    const released = [...this.#released].filter(
+      (P) => P.period === period && this.#closed(P.control!.at)
+    );
+    for (const P of this.#released) {
+      if (P.period !== period) this.#released.delete(P);
+    }
+    let c = -Infinity;
+    for (const P of released) c = Math.max(c, P.control!.at);
+    // A spent placement can still show its end values at E itself, and the
+    // next frame can be drawn at the latest written time again: so it goes
+    // once a time after E is written, not at a frame at E.
+    const spent: Placement[] = [];
+    if (this.#latestWritten > this.#spentMin) {
+      let min = Infinity;
+      for (const [P, E] of this.#spendable) {
+        // An earlier period's go with it, in #dropBefore.
+        if (P.period !== period) continue;
+        if (this.#latestWritten > E) {
+          spent.push(P);
+          this.#spendable.delete(P);
+          c = Math.max(c, E);
+        } else if (E < min) min = E;
+      }
+      this.#spentMin = min;
+    }
+    if (released.length === 0 && spent.length === 0) return;
+    const drop = [...released, ...spent];
+    core.storeCapturesUpTo(period, c, new Set(drop));
+    for (const P of drop) {
+      core.countStale(P);
+      unindex(P, true);
+      core.forget(P);
+      const i = core.entries.indexOf(P);
+      if (i >= 0) core.entries.splice(i, 1);
+      if (P.control) {
+        const j = core.entries.indexOf(P.control);
+        if (j >= 0) core.entries.splice(j, 1);
+      }
+      const pb = this.#byPlacement.get(P);
+      if (this.#released.delete(P)) {
+        if (pb) pb.dropped = true;
+      } else if (pb && P.control === null) {
+        // Not "dropped": its playback has ended, so its `after` callbacks
+        // still run, late.
+        pb.spentUncontrolled = true;
+      }
+    }
+    core.entries.forEach((e, i) => (e.index = i));
+    core.sweepUnstored(period);
+  }
+
+  /**
+   * Caches when P is spent (§5.7), at `play` and after a control: the later
+   * of its playback's end and every effective quiet time, when that is
+   * finite. A released placement follows the release rule instead.
+   */
+  #spendableUpdate(P: Placement): void {
+    if (!letGoSwitches.drop) return;
+    const c = P.control;
+    let E = P.at + P.duration;
+    if (c !== null && c.at < E) E = c.at;
+    for (const chan of P.chans) E = Math.max(E, effectiveQuiet(P, chan));
+    if (c?.kind === 'release' || !Number.isFinite(E)) {
+      this.#spendable.delete(P);
+      return;
+    }
+    this.#spendable.set(P, E);
+    if (E < this.#spentMin) this.#spentMin = E;
+  }
+
+  /**
+   * Drops the entries before a reset; they can never show again (§5.7).
+   * Playbacks the reset cut off already have their `cutAt`; the others ended
+   * at or before it, so their `after` callbacks still run.
+   */
+  #dropBefore(r: Reset): void {
+    this.#core.dropBefore(r);
+    // The spent-time records go with their placements, so one still running
+    // at the reset does not keep its period until its E passes. Released
+    // ones went in the reset's own write (#compact).
+    let min = Infinity;
+    for (const [P, E] of this.#spendable) {
+      if (P.period !== r.period) this.#spendable.delete(P);
+      else if (E < min) min = E;
+    }
+    this.#spentMin = min;
+  }
+
+  // Idle work (§5.12).
+
+  /**
+   * Requests one idle period when a morph of a placement with no control
+   * yet is not paired and its ends are known: authored, or captures already
+   * stored. Only a clock with `idle` gets idle work, so a supplied clock
+   * without it stays deterministic in time.
+   */
+  #requestIdle(): void {
+    const clock = this.#clock;
+    if (this.#disposed || this.#idleCancel || !clock.idle) return;
+    if (!this.#core.idleMorph(this.#latestWritten, null)) return;
+    this.#askIdle();
+  }
+
+  #askIdle(): void {
+    this.#idleCancel = this.#clock.idle!((remaining) => {
+      this.#idleCancel = null;
+      this.#onIdle(remaining);
+    });
+  }
+
+  /**
+   * Pairs one morph ahead: the one that plays next whose estimate of 0.025
+   * ms per written segment fits the time left. A miss counts only in a
+   * period of `IDLE_SHORT_MS` or more. Asks for the next idle period while
+   * one is left. It computes no capture, never warns and writes nothing.
+   */
+  #onIdle(remaining: () => Ms): void {
+    if (this.#disposed) return;
+    const left = this.#core.idleMorph(
+      this.#latestWritten,
+      (segments) => remaining() >= IDLE_MS_PER_SEGMENT * segments,
+      IDLE_SHORT_MS / IDLE_MS_PER_SEGMENT
+    );
+    if (left) this.#askIdle();
+  }
+
+  // Commands.
+
+  /** Places an animation at the command time, or at an allowed `at`. */
+  play(anim: Animation, options: { at?: Ms } = {}): Playback {
+    this.#guard('play');
+    const run = (at: Ms): Playback => {
+      const P = this.#core.place(anim, at, (t) => this.#write(t, false));
+      const pb = new Playback(this, P);
+      this.#byPlacement.set(P, pb);
+      this.#spendableUpdate(P);
+      this.#playbacks.add(pb);
+      if (P.hasMarkers) this.#reporting.push(P);
+      this.#write(at, false);
+      const end = P.at + P.duration;
+      if (pb.state === 'running' && Number.isFinite(end)) {
+        pb.cancelTimer = this.#clock.timeout(end, () => this.#onTimer(end));
+      }
+      this.#requestIdle();
+      return pb;
+    };
+    if (this.#window) {
+      return this.#inWindow(
+        'play',
+        () => run(this.#commandAt(options.at, 'play')),
+        () => false
+      );
+    }
+    const at = this.#commandAt(options.at, 'play');
+    this.#drain(at);
+    this.#guard('play'); // an after in the drain may have disposed
+    return run(at);
+  }
+
+  /** @internal */
+  control(
+    pb: Playback,
+    kind: 'finish' | 'cancel' | 'release',
+    at: Ms | undefined
+  ): void {
+    this.#guard(kind);
+    // Dropped as spent with no control, in the current period: what the
+    // control would append shows nothing, so it appends nothing, but it
+    // drains and writes as on the kept placement (§5.7).
+    const spent = () =>
+      pb.spentUncontrolled && pb.placement.period === this.#core.period;
+    // Dropped, cut off by a reset, or already controlled: nothing to do.
+    const gone = () =>
+      !spent() &&
+      (pb.dropped ||
+        pb.cutAt !== null ||
+        pb.placement.control !== null ||
+        this.#core.entries.indexOf(pb.placement) < 0);
+    if (gone()) return;
+    const run = (t: Ms, drainAfter: boolean) => {
+      // The command's write is the first at or after an end it passes, so
+      // those playbacks end before the control settles anything (§5.7).
+      this.#settleEnded(t);
+      if (spent()) {
+        // It counts as the playback's control, as on the kept placement:
+        // cleared before the drain, so a control from an `after` in it, and
+        // every later one, does nothing. Its playback has ended already.
+        pb.spentUncontrolled = false;
+        if (kind === 'release') pb.released = true;
+      } else {
+        const c = this.#core.control(pb.placement, kind, t);
+        if (!c) return;
+        if (kind === 'release') {
+          pb.released = true;
+          this.#released.add(pb.placement);
+        }
+        this.#spendableUpdate(pb.placement);
+        const endless = pb.duration === Infinity;
+        if (
+          pb.settle(kind === 'finish' && !endless ? 'finished' : 'cancelled')
+        ) {
+          this.#playbacks.delete(pb);
+        }
+      }
+      if (drainAfter) this.#drain(t);
+      this.#write(t, false);
+      this.#requestIdle();
+    };
+    if (this.#window) {
+      const hasAfter = this.#afters.some((a) => a.playback === pb);
+      this.#inWindow(
+        kind,
+        () => run(this.#commandAt(at, kind), false),
+        () => hasAfter && kind !== 'release'
+      );
+      return;
+    }
+    const t = this.#commandAt(at, kind);
+    this.#drain(t);
+    this.#guard(kind);
+    // The drain may have reset the player or controlled the playback.
+    if (gone()) return;
+    run(t, true);
+  }
+
+  /** Appends a reset: earlier placements show nothing, and their channels go back to their baselines. */
+  reset(options: { at?: Ms } = {}): void {
+    this.#guard('reset');
+    const run = (at: Ms) => {
+      this.#settleEnded(at);
+      const r = this.#core.reset(at);
+      for (const pb of [...this.#playbacks]) {
+        if (pb.placement.index < r.index) {
+          if (pb.end > at) pb.cutAt = at;
+          if (pb.settle('cancelled')) this.#playbacks.delete(pb);
+        }
+      }
+      this.#write(at, false);
+      this.#dropBefore(r);
+      this.#dropAfters();
+      this.#requestIdle();
+    };
+    if (this.#window) {
+      this.#inWindow(
+        'reset',
+        () => run(this.#commandAt(options.at, 'reset')),
+        () => false
+      );
+      return;
+    }
+    const at = this.#commandAt(options.at, 'reset');
+    this.#drain(at);
+    this.#guard('reset');
+    run(at);
+  }
+
+  /**
+   * Runs `fn` at a playback's effective end, or at a time, with the player's
+   * time pinned there (§5.7). Returns a promise of its result.
+   */
+  after<T>(previous: Playback | Ms, fn: (t: Ms) => T): Promise<T | undefined> {
+    let resolve!: (v: unknown) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<T | undefined>((res, rej) => {
+      resolve = res as (v: unknown) => void;
+      reject = rej;
+    });
+    if (this.#disposed) {
+      resolve(undefined);
+      return promise;
+    }
+    const pb = previous instanceof Playback ? previous : null;
+    // One that ended first runs late, below.
+    if (pb && this.#dropsAfters(pb)) {
+      resolve(undefined);
+      return promise;
+    }
+    if (!pb && (typeof previous !== 'number' || Number.isNaN(previous))) {
+      throw new TempoError('state', 'after: expects a playback or a time');
+    }
+    const time = pb ? pb.end : (previous as Ms);
+    // A time is late when no entry may be appended there: at or before the
+    // last frame, or before another write. Like an explicit `at`, it is
+    // checked against the floor itself, not the next grid time (§5.7).
+    const late = pb ? pb.state !== 'running' : time < this.#floor;
+    const entry: PendingAfter = {
+      seq: this.#seq++,
+      playback: late ? null : pb,
+      at: late ? null : pb ? null : time,
+      fn: fn as (t: Ms) => unknown,
+      resolve,
+      reject,
+      cancelTimer: null,
+    };
+    if (late) {
+      if (this.#window) throw windowError('a late after registration');
+      const T = this.#commandTime();
+      (entry as { at: Ms | null }).at = T;
+      if (this.#inAfter) {
+        this.#afters.push(entry);
+        return promise;
+      }
+      this.#drain(T);
+      if (this.#disposed) {
+        resolve(undefined);
+        return promise;
+      }
+      this.#afters.push(entry);
+      this.#drain(T);
+      return promise;
+    }
+    this.#afters.push(entry);
+    if (!pb && Number.isFinite(time)) {
+      entry.cancelTimer = this.#clock.timeout(time, () => this.#onTimer(time));
+    }
+    return promise;
+  }
+
+  /**
+   * The host-render transaction at the command time (§5.6). A player has no
+   * `inPage` (nor `mark()`, `rewind()`, `targets()` or `dropBefore()`): those
+   * are for export checkpoints, on a manual program (§5.7).
+   */
+  update(render?: () => void): UpdateResult {
+    if (arguments.length > 1) {
+      throw new TempoError(
+        'state',
+        'update: a player takes only a render; inPage is for a manual program (§5.7)'
+      );
+    }
+    this.#guard('update');
+    if (this.#window) throw windowError('update');
+    const t = this.#commandTime();
+    this.#drain(t);
+    this.#guard('update');
+    const result = this.#core.update(t, render, (time) =>
+      this.#write(time, false)
+    );
+    this.#requestIdle();
+    return result;
+  }
+
+  /** Runs `fn` now, or at the end of the frame window; returns a promise of its result. */
+  outside<T>(fn: () => T): Promise<T | undefined> {
+    if (this.#window) {
+      return new Promise<T | undefined>((resolve, reject) => {
+        this.#window!.outside.push({
+          fn,
+          resolve: resolve as (v: unknown) => void,
+          reject,
+        });
+      });
+    }
+    try {
+      return Promise.resolve(fn());
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+
+  /** Writes the sample at the command time; returns that time. */
+  write(): Ms {
+    this.#guard('write');
+    const t = this.#commandTime();
+    if (this.#window) return t;
+    this.#drain(t);
+    this.#guard('write');
+    this.#write(t, false);
+    return t;
+  }
+
+  check(): Violation[] {
+    return this.#core.check(this.#latestWritten);
+  }
+
+  invalidate(target: object): void {
+    this.#core.invalidate(target);
+  }
+
+  /** Settles every playback as cancelled, drops pending callbacks, stops writing. */
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    this.#unsubscribe();
+    this.#idleCancel?.();
+    this.#idleCancel = null;
+    for (const pb of this.#playbacks) pb.settle('cancelled');
+    this.#playbacks.clear();
+    for (const a of this.#afters) {
+      a.cancelTimer?.();
+      this.deliver('promise', () => a.resolve(undefined));
+    }
+    this.#afters = [];
+    this.#reporting = [];
+    // Held deliveries, in a window or in a frame callback's drain: the
+    // settlements are delivered, markers and 'frame' events dropped.
+    const held = this.#held ?? [];
+    this.#held = null;
+    for (const d of held) {
+      if (d.kind === 'settle' || d.kind === 'promise') {
+        try {
+          d.run();
+        } catch (e) {
+          report(e);
+        }
+      }
+    }
+    const win = this.#window;
+    if (win) {
+      this.#window = null;
+      for (const o of win.outside) o.resolve(undefined);
+    }
+  }
+}
+
+/**
+ * Idle work's estimate of a pairing's cost (§5.12): the slowest named case
+ * at the cap, 25 ms for 1,000 segments, on the development machine.
+ */
+const IDLE_MS_PER_SEGMENT = 0.025;
+
+/**
+ * The idle period, in ms, a morph's miss needs to count (§5.12): a period
+ * on a busy page too short for most pairings is not held against a part.
+ * Passed to the scan as written segments at `IDLE_MS_PER_SEGMENT`.
+ */
+const IDLE_SHORT_MS = 5;
+
+export function createPlayer(options: PlayerOptions = {}): Player {
+  return new Player(options);
+}

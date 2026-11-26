@@ -1,0 +1,433 @@
+// Filter primitives (fe…) and animation elements (animate…) by pattern.
+const svgTags = new Set([
+  'svg',
+  'path',
+  'rect',
+  'circle',
+  'line',
+  'polyline',
+  'polygon',
+  'ellipse',
+  'text',
+  'tspan',
+  'g',
+  'defs',
+  'mask',
+  'clipPath',
+  'linearGradient',
+  'radialGradient',
+  'stop',
+  'use',
+  'image',
+  'symbol',
+  'pattern',
+  'marker',
+  'textPath',
+  'foreignObject',
+  'title',
+  'desc',
+  'filter',
+]);
+
+/** Whether `type` is made in the SVG namespace. */
+const isSvg = (type: string) =>
+  svgTags.has(type) || /^(fe[A-Z]|animate)[A-Za-z]*$/.test(type);
+
+function h(
+  type: string,
+  props: Record<string, unknown> | null,
+  ...children: unknown[]
+): Element {
+  const element = isSvg(type)
+    ? document.createElementNS('http://www.w3.org/2000/svg', type)
+    : document.createElement(type);
+
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (key === 'class' || key === 'className') {
+      element.setAttribute('class', String(value));
+    } else if (key === 'style' && typeof value === 'object' && value) {
+      Object.assign((element as HTMLElement).style, value);
+    } else if (key.startsWith('on') && typeof value === 'function') {
+      element.addEventListener(
+        key.slice(2).toLowerCase(),
+        value as EventListener
+      );
+    } else if (value != null && value !== false) {
+      element.setAttribute(key, value === true ? '' : String(value));
+    }
+  }
+
+  for (const child of children.flat()) {
+    // Booleans render nothing, as in JSX, so `${cond && html`…`}` leaves the
+    // element out when cond is false.
+    if (child == null || typeof child === 'boolean') continue;
+    element.append(child instanceof Node ? child : String(child));
+  }
+  return element;
+}
+
+/** An element whose closing tag the parser has not reached yet. */
+interface Open {
+  tag: string;
+  props: Record<string, unknown>;
+  children: unknown[];
+}
+
+type Mode =
+  | 'text'
+  | 'comment'
+  | 'tag' // the name after `<`
+  | 'close' // the name after `</`
+  | 'attrs' // between attributes
+  | 'name' // an attribute's name
+  | 'value' // just after `=`
+  | 'quoted'
+  | 'bare'
+  | 'after' // after a value given as name=${…}
+  | 'slash'; // after the `/` of `/>`
+
+// The whitespace that separates attributes, as htm has it: a no-break space
+// is part of a bare value, not a separator.
+const space = /[ \t\n\r]/;
+
+/**
+ * Text between tags and values, without whitespace that has a line break
+ * in it at either end, as JSX does: the indentation of a template is not
+ * text. Text that is only such whitespace is dropped.
+ */
+const trimText = (text: string) => text.replace(/^\s*\n\s*|\s*\n\s*$/g, '');
+
+/**
+ * Parse a template into the `h()` calls it makes and return the top-level
+ * children. A value is a child (text position) or a whole attribute value
+ * (`name=${…}` or `name="${…}"`); anywhere else it throws, as do unclosed
+ * and mismatched tags, so a broken template fails when it is first built.
+ * Values in comments are ignored.
+ */
+function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
+  const root: Open = { tag: '', props: {}, children: [] };
+  const stack = [root];
+  let mode: Mode = 'text';
+  let buffer = '';
+  let attr = '';
+  let quote = '';
+  let element = root;
+  // A value given in quotes, as name="${…}", waiting for its closing quote.
+  let pending: { value: unknown } | undefined;
+
+  const fail = (message: string): never => {
+    throw new Error(`html: ${message}`);
+  };
+  const where = () => (element === root ? '' : ` in <${element.tag}>`);
+  const top = () => stack[stack.length - 1]!;
+  const flushText = () => {
+    const text = trimText(buffer);
+    if (text) top().children.push(text);
+    buffer = '';
+  };
+  const finish = (open: Open) =>
+    top().children.push(h(open.tag, open.props, ...open.children));
+  const openTag = () => {
+    stack.push(element);
+    mode = 'text';
+  };
+  const selfClose = () => {
+    finish(element);
+    element = root;
+    mode = 'text';
+  };
+  const setAttr = (value: unknown) => {
+    element.props[attr] = value;
+  };
+  const mixed = () =>
+    fail(
+      `${attr}= mixes text and a value${where()}; give the whole value as ${attr}=\${…}`
+    );
+
+  for (let i = 0; i < strings.length; i++) {
+    const s = strings[i]!;
+    for (let j = 0; j < s.length; j++) {
+      const char = s[j]!;
+      switch (mode) {
+        case 'text':
+          if (char === '<') {
+            flushText();
+            element = root;
+            mode = 'tag';
+          } else {
+            buffer += char;
+          }
+          break;
+
+        case 'comment':
+          if (char === '>' && buffer === '--') {
+            mode = 'text';
+            buffer = '';
+          } else {
+            buffer = (buffer + char).slice(-2);
+          }
+          break;
+
+        case 'tag':
+          if (char === '/' && buffer === '') {
+            mode = 'close';
+          } else if (space.test(char) || char === '>' || char === '/') {
+            if (!buffer) fail(`"<" without a tag name`);
+            element = { tag: buffer, props: {}, children: [] };
+            buffer = '';
+            if (char === '>') openTag();
+            else mode = char === '/' ? 'slash' : 'attrs';
+          } else {
+            buffer += char;
+            if (buffer === '!--') {
+              mode = 'comment';
+              buffer = '';
+            }
+          }
+          break;
+
+        case 'close':
+          if (char === '>') {
+            const name = buffer.trim();
+            buffer = '';
+            const open = top();
+            if (open === root) fail(`</${name}> closes no element`);
+            // HTML tag names are case-insensitive, SVG ones are not.
+            const same = isSvg(open.tag)
+              ? open.tag === name
+              : open.tag.toLowerCase() === name.toLowerCase();
+            if (!same) fail(`<${open.tag}> is closed by </${name}>`);
+            stack.pop();
+            finish(open);
+            element = root;
+            mode = 'text';
+          } else {
+            buffer += char;
+          }
+          break;
+
+        case 'attrs':
+          if (char === '>') openTag();
+          else if (char === '/') mode = 'slash';
+          else if (char === '=' || char === '"' || char === "'") {
+            fail(`unexpected ${char}${where()}`);
+          } else if (!space.test(char)) {
+            buffer = char;
+            mode = 'name';
+          }
+          break;
+
+        case 'name':
+          if (char === '=') {
+            attr = buffer;
+            buffer = '';
+            mode = 'value';
+          } else if (space.test(char) || char === '>' || char === '/') {
+            attr = buffer;
+            buffer = '';
+            setAttr(true);
+            if (char === '>') openTag();
+            else mode = char === '/' ? 'slash' : 'attrs';
+          } else if (char === '"' || char === "'") {
+            fail(`unexpected ${char}${where()}`);
+          } else {
+            buffer += char;
+          }
+          break;
+
+        case 'value':
+          if (char === '"' || char === "'") {
+            quote = char;
+            mode = 'quoted';
+          } else if (space.test(char) || char === '>') {
+            fail(`${attr}= has no value${where()}`);
+          } else {
+            buffer = char;
+            mode = 'bare';
+          }
+          break;
+
+        case 'quoted':
+          if (char === quote) {
+            setAttr(pending ? pending.value : buffer);
+            pending = undefined;
+            buffer = '';
+            mode = 'attrs';
+          } else if (pending) {
+            mixed();
+          } else {
+            buffer += char;
+          }
+          break;
+
+        case 'bare':
+          if (
+            space.test(char) ||
+            char === '>' ||
+            (char === '/' && s[j + 1] === '>')
+          ) {
+            setAttr(buffer);
+            buffer = '';
+            if (char === '>') openTag();
+            else mode = char === '/' ? 'slash' : 'attrs';
+          } else {
+            buffer += char;
+          }
+          break;
+
+        case 'after':
+          if (char === '>') openTag();
+          else if (char === '/') mode = 'slash';
+          else if (space.test(char)) mode = 'attrs';
+          else mixed();
+          break;
+
+        case 'slash':
+          if (char !== '>') fail(`expected > after /${where()}`);
+          selfClose();
+          break;
+      }
+    }
+
+    if (i === strings.length - 1) break;
+    const value = values[i];
+    switch (mode) {
+      case 'text':
+        flushText();
+        top().children.push(value);
+        break;
+      case 'comment':
+        // Dashes on either side of a value are not adjacent.
+        buffer = '';
+        break;
+      case 'value':
+        setAttr(value);
+        mode = 'after';
+        break;
+      case 'quoted':
+        if (buffer || pending) mixed();
+        pending = { value };
+        break;
+      case 'bare':
+      case 'after':
+        mixed();
+        break;
+      case 'tag':
+        if (!buffer)
+          fail('a tag or component from a value (<${…}>) is not supported');
+        fail(`a value in the tag name <${buffer}…> is not supported`);
+        break;
+      case 'name':
+        if (buffer === '...')
+          fail(`spread attributes (...\${…}) are not supported${where()}`);
+        fail(
+          `a value in the attribute name ${buffer}…${where()} is not supported`
+        );
+        break;
+      case 'close':
+        fail(`a value in a closing tag </${buffer}…> is not supported`);
+        break;
+      default:
+        fail(
+          `a value${where()} must be a whole attribute value, as name=\${…}`
+        );
+    }
+  }
+
+  if (mode === 'comment') fail('a comment is not closed');
+  if (mode === 'tag') fail(`the template ends inside <${buffer}`);
+  if (mode === 'close') fail(`the template ends inside </${buffer}`);
+  if (mode !== 'text') fail(`the template ends inside a tag${where()}`);
+  flushText();
+  if (stack.length > 1) fail(`<${top().tag}> is not closed`);
+  return root.children;
+}
+
+/**
+ * Tagged template that builds DOM elements with JSX-like syntax: style
+ * objects, event handlers, SVG. The template must have one root element,
+ * which it returns. Interpolated strings are text, never markup.
+ *
+ * It parses on every call, so two calls never share nodes. A value is a
+ * child or a whole attribute value; components, spread attributes and
+ * attribute values that mix text with a value are not supported. Tags must
+ * be closed (`<img />`), and an unclosed or mismatched tag throws.
+ *
+ * @example
+ * html`<div style=${{ color: 'red' }}>${name}</div>`
+ */
+export function html(
+  strings: TemplateStringsArray,
+  ...values: unknown[]
+): HTMLElement {
+  const children = parse(strings, values);
+  const [root] = children;
+  if (children.length !== 1 || !(root instanceof Element)) {
+    throw new Error('html: the template must have one root element');
+  }
+  return root as HTMLElement;
+}
+
+/** The element type of each ref, by its name in `data-ref`. */
+type RefTypes = Record<string, abstract new () => Element>;
+
+type Refs<T extends RefTypes> = { [K in keyof T]: InstanceType<T[K]> };
+
+/**
+ * The elements in `root` marked with `data-ref`, `root` included, by name.
+ * Throws unless each name in `types` marks exactly one element, of that type,
+ * so a misspelt or misplaced ref fails when the element is built rather than
+ * when it is first animated.
+ *
+ * @example
+ * const refs = collectRefs(
+ *   html`<div data-ref="box"><span data-ref="text"></span></div>`,
+ *   { box: HTMLDivElement, text: HTMLSpanElement }
+ * );
+ */
+export function collectRefs<T extends RefTypes>(
+  root: Element,
+  types: T
+): Refs<T> {
+  const marked = [root, ...root.querySelectorAll('[data-ref]')];
+  const refs: Record<string, Element> = {};
+  for (const [name, type] of Object.entries(types)) {
+    const found = marked.filter((el) => el.getAttribute('data-ref') === name);
+    const [element] = found;
+    if (found.length !== 1 || !(element instanceof type)) {
+      const what = found.map((el) => el.constructor.name).join(', ');
+      throw new Error(
+        `collectRefs: expected one ${type.name} with data-ref="${name}", found ${what || 'none'}`
+      );
+    }
+    refs[name] = element;
+  }
+  return refs as Refs<T>;
+}
+
+/** Queries under one root; see `within()`. */
+export interface Within {
+  /** Every element under the root matching the selector, now. */
+  all(selector: string): Element[];
+  /** The first element under the root matching the selector, or null. */
+  one(selector: string): Element | null;
+}
+
+/**
+ * Selectors scoped to one root: a graphic's element or shadow root. Each
+ * call queries when it is made and returns elements, so an animation built
+ * from them holds element references. Results are descendants of the root
+ * only; a light-DOM root also matches inside a graphic nested in it, while
+ * a graphic's own shadow root keeps its elements out of other graphics'
+ * queries.
+ *
+ * @example
+ * const $ = within(shadowRoot);
+ * timeline().from($.all('.word'), { opacity: 0, stagger: 50 });
+ */
+export function within(root: ParentNode): Within {
+  return {
+    all: (selector) => Array.from(root.querySelectorAll(selector)),
+    one: (selector) => root.querySelector(selector),
+  };
+}

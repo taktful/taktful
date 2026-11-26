@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>tempo</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%23ff4136'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <header class="top">
+      <button id="menu" class="menu" aria-expanded="false" aria-controls="side">
+        Menu
+      </button>
+      <a class="brand" href="#/introduction"
+        ><span class="tally"></span>tempo<small
+          >seekable animation for broadcast graphics</small
+        ></a
+      >
+    </header>
+    <div class="layout">
+      <aside class="side" id="side">
+        <input
+          id="filter"
+          type="search"
+          placeholder="Filter"
+          aria-label="Filter pages"
+        />
+        <nav id="nav"></nav>
+      </aside>
+      <main id="content"></main>
+      <aside id="toc"></aside>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,171 @@
+<h1>Tweens and targets</h1>
+<p class="lede">
+  A tween animates properties of one or more targets over a duration. There are
+  four kinds, each a free function and a timeline method with the same
+  arguments.
+</p>
+
+<section id="to">
+  <h2>to()</h2>
+  <p>
+    <code>to(targets, vars)</code> animates each property in
+    <code>vars</code> from its current value to the value given. The start is
+    not read when the tween is built; it is <em>captured</em> from the program
+    when the tween starts, so a <code>to</code> placed while another animation
+    is moving the same property starts where that one is (see
+    <a href="#/precedence">Capture and precedence</a>).
+  </p>
+  <div data-demo="tweens-to"></div>
+  <p>
+    Defaults: <code>duration</code> 500 ms, <code>ease</code>
+    <code>'outQuad'</code>. Every option is listed on
+    <a href="#/tween-options">Tween options</a>.
+  </p>
+</section>
+
+<section id="from">
+  <h2>from()</h2>
+  <p>
+    <code>from(targets, vars)</code> animates from the values given to the value
+    the property would otherwise have: the page's own value (its baseline), or
+    what an earlier animation leaves there.
+  </p>
+  <div data-demo="tweens-from"></div>
+</section>
+
+<section id="fromto">
+  <h2>fromTo()</h2>
+  <p>
+    <code>fromTo(targets, fromVars, toVars)</code> gives both ends. Options such
+    as <code>duration</code> go in <code>toVars</code>. A from key needs a
+    matching to value; a from value for a property nothing animates is an error.
+  </p>
+  <div data-demo="tweens-fromto"></div>
+</section>
+
+<section id="set">
+  <h2>set()</h2>
+  <p>
+    <code>set(targets, vars)</code> is a zero-length tween: from its time on,
+    its values show. It has no start value, so it captures nothing, and before
+    its time the property keeps the value it would have without the set. It
+    takes no <code>duration</code> or <code>ease</code>; either, on the set or a
+    property, is an error,
+    <code>set: duration on a set, which is zero-length</code>.
+  </p>
+  <div data-demo="tweens-set"></div>
+</section>
+
+<section id="free-or-timeline">
+  <h2>Free functions and timeline methods</h2>
+  <p>
+    The free functions <code>to</code>, <code>from</code>,
+    <code>fromTo</code> and <code>set</code> return a one-tween animation. It is
+    immutable from the start and can be placed, nested in a timeline with
+    <code>add()</code>, or wrapped in a <a href="#/combinators">combinator</a>.
+    The timeline methods take the same arguments plus a
+    <a href="#/timeline">position</a>, append the tween, and return the
+    timeline.
+  </p>
+  <pre><code>import { timeline, to, seq } from '@taktful/tempo';
+
+// The same animation, three ways.
+const a = timeline().to(box, { x: 100 }).to(box, { y: 100 });
+const b = timeline().add(to(box, { x: 100 })).add(to(box, { y: 100 }));
+const c = seq(to(box, { x: 100 }), to(box, { y: 100 }));</code></pre>
+</section>
+
+<section id="targets">
+  <h2>Targets</h2>
+  <p>
+    <code>targets</code> is one target, an array, a <code>NodeList</code> or an
+    <code>HTMLCollection</code>. Anything else, a <code>Set</code> or another
+    iterable included, is one target. A tween on n targets is n tweens, which a
+    <a href="#/stagger">stagger</a> can offset.
+  </p>
+  <div data-demo="tweens-targets"></div>
+  <p>
+    Targets are read once, when the tween is built. A list that changes later
+    does not change the tween.
+  </p>
+</section>
+
+<section id="objects">
+  <h2>Plain objects</h2>
+  <p>
+    A target that is not an element is a plain object: its properties are
+    written as JavaScript properties. This is how you drive a canvas, a WebGL
+    uniform or a number you render yourself. The player's
+    <code>draw(time)</code> option runs after each frame's writes, the place to
+    render from the object.
+  </p>
+  <div data-demo="tweens-object"></div>
+  <p>
+    An object's property must exist when the tween is placed; animating a
+    property the object does not have is an error that names it, as
+    <code>object opacity: the object has no property opacity</code>.
+  </p>
+</section>
+
+<section id="within">
+  <h2>Finding targets</h2>
+  <p>
+    tempo has no selector strings: its targets are element references, and the
+    graphic finds them. The sibling package <code>@taktful/html</code> has two
+    ways to do that.
+  </p>
+  <h3>within()</h3>
+  <p>
+    <code>within(root)</code> scopes queries to one root and returns two
+    methods:
+  </p>
+  <table>
+    <tbody>
+      <tr>
+        <td><code>within(root).all(selector)</code></td>
+        <td>
+          Every element under <code>root</code> matching the selector, as an
+          array, queried now.
+        </td>
+      </tr>
+      <tr>
+        <td><code>within(root).one(selector)</code></td>
+        <td>The first match, or <code>null</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    <code>root</code> is any <code>ParentNode</code>: a graphic's element, its
+    shadow root, a document fragment. Two graphics on one page each query their
+    own root.
+  </p>
+  <div data-demo="tweens-within"></div>
+  <h3>html`…` and collectRefs()</h3>
+  <p>
+    Where the graphic builds its own markup, <code>html`…`</code> makes the
+    elements from a template and returns its one root element, and
+    <code>collectRefs(root, types)</code> returns the elements marked
+    <code>data-ref</code>, by name. It throws unless each name marks exactly one
+    element of the type given, so a misspelt ref fails when the markup is built,
+    not when the tween is placed. Values in a template are text or whole
+    attribute values; an element given as a value is placed as it is, which the
+    <a href="#/tweens/fromto">fromTo()</a> and
+    <a href="#/tweens/set">set()</a> demos above use.
+  </p>
+  <div data-demo="tweens-refs"></div>
+</section>
+
+<section id="missing">
+  <h2>Missing targets</h2>
+  <p>
+    A missing target, such as <code>within(root).one('.nope')</code> giving
+    <code>null</code>, is an error when the tween is placed, naming the
+    property: <code>null x: missing target</code>. Nothing is dropped silently.
+    For a target that may legitimately be absent, pass
+    <code>optional: true</code> and the tween skips it.
+  </p>
+  <pre><code>timeline()
+  .to($.one('.title'), { opacity: 1 })
+  // The subtitle is only there on some rundowns.
+  .to($.one('.subtitle'), { opacity: 1, optional: true }, '&lt;');</code></pre>
+</section>

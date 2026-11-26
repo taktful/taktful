@@ -1,0 +1,860 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Page } from '@playwright/test';
+import { Window } from 'happy-dom';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from 'vitest';
+import { createWgslShader } from '../../tempo/src/shader.ts';
+import {
+  GPUValidationError,
+  taggedCanvas,
+} from '../../tempo/test/support/fake-gpu.ts';
+import {
+  flush,
+  gpuTexture,
+  ready,
+  setUp,
+  tearDown,
+  type Env,
+} from '../../tempo/test/support/wgsl-harness.ts';
+import { outputName } from '../src/output-name.ts';
+import {
+  checkCanvases,
+  exportFrameAt,
+  frameOf,
+  recheckCanvases,
+  renderThumbnail,
+  type TempoProbeRecord,
+} from '../src/testing.ts';
+
+/** A graphic mounted for export, as exportFrameAt() reads it. */
+const mounted = (
+  status: number,
+  frame: string,
+  drops: TempoProbeRecord['drops'] = []
+) => ({
+  id: 'counter',
+  goToTime: async () => ({ statusCode: status }),
+  frame: async () => frame,
+  tempoProbe: async (): Promise<TempoProbeRecord> => ({ candidates: 2, drops }),
+});
+
+describe('exportFrameAt', () => {
+  const drop = { at: 500, error: 'Error: skipped Seed', loadThrew: false };
+
+  it('fails on a drop at the seek before the frame is compared, though the seek answered 200', async () => {
+    await expect(
+      exportFrameAt(
+        mounted(200, 'a frame unlike live', [drop]),
+        500,
+        'at 500 ms'
+      )
+    ).rejects.toThrow(
+      '"counter": export dropped its checkpoints at 500 ms: Error: skipped Seed'
+    );
+  });
+
+  it('fails on a drop at the seek that failed, with the drop', async () => {
+    await expect(
+      exportFrameAt(mounted(500, '', [drop]), 500, 'at 500 ms')
+    ).rejects.toThrow('export dropped its checkpoints at 500 ms');
+  });
+
+  it('fails on a status other than 200 with no drop', async () => {
+    await expect(
+      exportFrameAt(mounted(500, ''), 500, 'at 500 ms')
+    ).rejects.toThrow('at 500 ms: goToTime answered {"statusCode":500}');
+  });
+
+  it('gives the frame and the candidates; a drop at another seek is not this one', async () => {
+    await expect(
+      exportFrameAt(mounted(200, 'f', [drop]), 600, 'at 600 ms')
+    ).resolves.toEqual({ frame: 'f', candidates: 2 });
+  });
+});
+
+// tempo's §6.21, taktful with a shader graphic, "In packages/vite": with
+// canvases whose drawVerdict the test resolves (no WebGPU), frame()'s read
+// and the thumbnail's checks. The page functions run here, on a happy-dom
+// window whose globals the tests install (the file stays in Node: in the
+// happy-dom environment Vite transforms testing.ts as page code).
+
+const DOM_GLOBALS = [
+  'window',
+  'document',
+  'HTMLCanvasElement',
+  'KeyframeEffect',
+  'getComputedStyle',
+] as const;
+const saved = new Map<string, PropertyDescriptor | undefined>();
+let dom: Window;
+beforeAll(() => {
+  dom = new Window({ url: 'http://localhost/' });
+  for (const name of DOM_GLOBALS) {
+    saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, {
+      value:
+        name === 'window'
+          ? dom
+          : name === 'getComputedStyle'
+            ? dom.getComputedStyle.bind(dom)
+            : dom[name],
+      configurable: true,
+      writable: true,
+    });
+  }
+});
+afterAll(async () => {
+  for (const name of DOM_GLOBALS) {
+    const before = saved.get(name);
+    if (before) Object.defineProperty(globalThis, name, before);
+    else delete (globalThis as Record<string, unknown>)[name];
+  }
+  await dom.happyDOM.close();
+});
+
+const VERDICT = Symbol.for('tempo.drawVerdict');
+const FAILURE = Symbol.for('tempo.drawFailure');
+
+/** A keyed canvas's stand-in: a draw is a new verdict, pending until settled. */
+function keyedCanvas(pixels = 'keyed') {
+  const canvas = document.createElement('canvas');
+  const disposed = Promise.resolve(undefined);
+  let verdict: Promise<unknown> = Promise.resolve(undefined);
+  const k = {
+    canvas,
+    failure: undefined as unknown,
+    pixels,
+    calls: 0,
+    /** Reads of the method under the key. */
+    lookups: 0,
+    /** Calls of toDataURL(). */
+    reads: 0,
+    /** Runs inside each call of the method, before it answers (a hook that draws). */
+    onCall: undefined as (() => void) | undefined,
+    /** Runs inside each toDataURL(), before it answers (a hook that draws). */
+    onRead: undefined as (() => void) | undefined,
+    draw() {
+      let settle!: (f: unknown) => void;
+      verdict = new Promise((resolve) => (settle = resolve));
+      return settle;
+    },
+    drawn(f: unknown = undefined) {
+      verdict = Promise.resolve(f);
+    },
+    dispose() {
+      verdict = disposed;
+      k.failure = undefined;
+    },
+  };
+  const method = () => {
+    k.calls++;
+    k.onCall?.();
+    return verdict;
+  };
+  Object.defineProperty(canvas, VERDICT, {
+    get: () => {
+      k.lookups++;
+      return method;
+    },
+  });
+  Object.defineProperty(canvas, FAILURE, { get: () => k.failure });
+  canvas.toDataURL = () => {
+    k.reads++;
+    k.onRead?.();
+    return `data:${k.pixels}`;
+  };
+  return k;
+}
+
+/** A canvas without the key (GLSL-like). */
+function plainCanvas(pixels = 'plain') {
+  const canvas = document.createElement('canvas');
+  const p = { canvas, failure: undefined as unknown, reads: 0, pixels };
+  Object.defineProperty(canvas, FAILURE, {
+    get: () => {
+      p.reads++;
+      return typeof p.failure === 'function'
+        ? (p.failure as () => unknown)()
+        : p.failure;
+    },
+  });
+  canvas.toDataURL = () => `data:${p.pixels}`;
+  return p;
+}
+
+/** A graphic element with an open shadow root holding the canvases. */
+function graphicWith(...canvases: { canvas: HTMLCanvasElement }[]) {
+  const el = document.createElement('div');
+  const root = el.attachShadow({ mode: 'open' });
+  // happy-dom's shadow root may lack getAnimations(); frame() reads none.
+  if (typeof root.getAnimations !== 'function') {
+    (root as unknown as { getAnimations(): Animation[] }).getAnimations =
+      () => [];
+  }
+  for (const c of canvases) root.append(c.canvas);
+  document.body.append(el);
+  return el;
+}
+
+const failure = (message: string) =>
+  Object.assign(new Error(message), { name: 'TempoError', code: 'draw' });
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+afterEach(() => {
+  document.body.replaceChildren();
+});
+
+describe('frame() with keyed canvases (§7, "Export")', () => {
+  it('reads canvases without the key synchronously, with no verdict taken', () => {
+    const p = plainCanvas();
+    const frame = frameOf(graphicWith(p));
+    expect(typeof frame).toBe('string');
+    expect(frame).toContain('data:plain');
+    expect(p.reads).toBe(1);
+  });
+
+  it('gives a promise with a keyed canvas, the pixels read in the same turn as the verdicts, and passes once they succeed', async () => {
+    const k = keyedCanvas();
+    const settle = k.draw();
+    const frame = frameOf(graphicWith(k));
+    expect(frame).toBeInstanceOf(Promise);
+    // Read in the call: a later change of pixels is not in the frame.
+    k.pixels = 'later';
+    settle(undefined);
+    await expect(frame).resolves.toContain('data:keyed');
+    // Taken before the pixels and after them, the method looked up in each.
+    expect([k.calls, k.lookups]).toEqual([2, 2]);
+  });
+
+  it('throws for a captured draw whose verdict is a failure, also when a later draw has ended the failure before the verdict came (two canvases, the second late)', async () => {
+    const a = keyedCanvas('a');
+    const b = keyedCanvas('b');
+    const settleA = a.draw();
+    const settleB = b.draw();
+    const frame = frameOf(graphicWith(a, b)) as Promise<string>;
+    const f = failure('shader: the upload failed');
+    // A draws again and succeeds; its failure has ended.
+    a.drawn();
+    settleA(f);
+    await tick();
+    settleB(undefined);
+    const e = await frame.then(
+      () => null,
+      (x: unknown) => x as Error
+    );
+    expect(e?.message).toBe(
+      'frame(): a canvas does not show its current frame: shader: the upload failed'
+    );
+    expect(e?.cause).toBe(f);
+  });
+
+  it('with a failed GLSL-like canvas and a tainted canvas, throws the failure, not a SecurityError', () => {
+    const tainted = plainCanvas();
+    tainted.canvas.toDataURL = () => {
+      throw new DOMException('tainted', 'SecurityError');
+    };
+    const glsl = plainCanvas();
+    const f = failure('shader: INVALID_OPERATION after the draw');
+    glsl.failure = f;
+    let thrown: unknown;
+    try {
+      frameOf(graphicWith(tainted, glsl));
+    } catch (e) {
+      thrown = e;
+    }
+    expect((thrown as Error).cause).toBe(f);
+  });
+
+  it('right after a draw that recovers from a failure, throws that failure while the draw is unsettled, and passes once it has settled', async () => {
+    const k = keyedCanvas();
+    const f = failure('shader: the earlier draw failed');
+    k.failure = f;
+    const settle = k.draw();
+    const g = graphicWith(k);
+    expect(() => frameOf(g)).toThrow(
+      'frame(): a canvas does not show its current frame: shader: the earlier draw failed'
+    );
+    settle(undefined);
+    k.failure = undefined;
+    await expect(frameOf(g)).resolves.toContain('data:keyed');
+  });
+
+  it('reads again when a hook drew during the read, and throws after three reads with draws during each', async () => {
+    const k = keyedCanvas();
+    let reads = 0;
+    k.onRead = () => {
+      if (++reads === 1) k.drawn();
+    };
+    const g = graphicWith(k);
+    await expect(frameOf(g)).resolves.toContain('data:keyed');
+    expect(reads).toBe(2);
+    expect(k.lookups).toBe(4);
+
+    k.onRead = () => k.drawn();
+    k.lookups = 0;
+    expect(() => frameOf(g)).toThrow(
+      'frame(): a canvas kept drawing while it was read'
+    );
+    expect(k.lookups).toBe(6);
+  });
+
+  it('looks the method up in each capture and calls it on the canvas: one a draw during the pixel read installs gives the verdict taken after it', async () => {
+    const canvas = document.createElement('canvas');
+    const receivers: unknown[] = [];
+    const settled: Promise<unknown> = Promise.resolve(undefined);
+    let method = function (this: unknown): Promise<unknown> {
+      receivers.push(this);
+      return settled;
+    };
+    let lookups = 0;
+    Object.defineProperty(canvas, VERDICT, {
+      get: () => {
+        lookups++;
+        return method;
+      },
+    });
+    const f = failure('shader: the draw during the read failed');
+    let pixels = 'old';
+    let reads = 0;
+    canvas.toDataURL = () => {
+      if (++reads === 1) {
+        // A hook draws: new pixels, and a new method with the new verdict.
+        pixels = 'new';
+        const fresh = Promise.resolve(f);
+        method = function (this: unknown) {
+          receivers.push(this);
+          return fresh;
+        };
+      }
+      return `data:${pixels}`;
+    };
+    const frame = frameOf(graphicWith({ canvas })) as Promise<string>;
+    await expect(frame).rejects.toThrow(
+      'frame(): a canvas does not show its current frame: shader: the draw during the read failed'
+    );
+    // Read again, as the verdict taken after the first read changed.
+    expect([reads, lookups]).toEqual([2, 4]);
+    expect(receivers.every((r) => r === canvas)).toBe(true);
+  });
+
+  it('collects the animations for each read: a read again after a hook drew holds what that read showed', async () => {
+    const k = keyedCanvas();
+    const g = graphicWith(k);
+    const label = document.createElement('span');
+    label.textContent = 'label';
+    g.shadowRoot!.append(label);
+    const animations: unknown[] = [];
+    (g.shadowRoot as unknown as { getAnimations(): unknown[] }).getAnimations =
+      () => animations;
+    let reads = 0;
+    k.onRead = () => {
+      if (++reads > 1) return;
+      // The redraw adds a paused animation of the label's opacity.
+      k.drawn();
+      animations.push({
+        playState: 'paused',
+        effect: new KeyframeEffect(label, [{ opacity: 0 }, { opacity: 1 }]),
+      });
+    };
+    const retried = await frameOf(g);
+    expect(reads).toBe(2);
+    expect(retried).toContain('{opacity:');
+    expect(retried).toBe(await frameOf(g));
+  });
+
+  it("collects the animations before reading drawFailure, as on main: a failure that reading an effect's keyframes records fails a frame without keyed canvases", () => {
+    const p = plainCanvas();
+    const g = graphicWith(p);
+    const label = document.createElement('span');
+    g.shadowRoot!.append(label);
+    const effect = new KeyframeEffect(label, [{ opacity: 0 }, { opacity: 1 }]);
+    const keyframes = effect.getKeyframes.bind(effect);
+    effect.getKeyframes = () => {
+      p.failure = failure('upload failed');
+      return keyframes();
+    };
+    (g.shadowRoot as unknown as { getAnimations(): unknown[] }).getAnimations =
+      () => [{ playState: 'paused', effect }];
+    expect(() => frameOf(g)).toThrow('upload failed');
+  });
+
+  it('a verdict method that draws once on a keyed canvas listed after it: the frame holds the new pixels with the new verdict, read once', async () => {
+    const a = keyedCanvas('a');
+    const b = keyedCanvas('b');
+    const f = failure('shader: the draw the verdict made failed');
+    a.onCall = () => {
+      if (a.calls > 1) return;
+      b.pixels = 'b-new';
+      b.drawn();
+    };
+    await expect(frameOf(graphicWith(a, b))).resolves.toContain('data:b-new');
+    expect([a.reads, b.reads]).toEqual([1, 1]);
+
+    // The verdict is the new draw's: a failing one fails the frame.
+    const c = keyedCanvas('c');
+    const d = keyedCanvas('d');
+    c.onCall = () => {
+      if (c.calls === 1) d.drawn(f);
+    };
+    await expect(frameOf(graphicWith(c, d))).rejects.toThrow(
+      'shader: the draw the verdict made failed'
+    );
+    expect(d.reads).toBe(1);
+  });
+
+  it('a verdict method that draws on a keyed canvas listed after it at every call: frame() throws as kept drawing', () => {
+    const a = keyedCanvas('a');
+    const b = keyedCanvas('b');
+    a.onCall = () => b.drawn();
+    expect(() => frameOf(graphicWith(a, b))).toThrow(
+      'frame(): a canvas kept drawing while it was read'
+    );
+    expect(b.reads).toBe(3);
+  });
+
+  for (const keyed of [false, true]) {
+    it(`a failure whose message cannot be read still fails it, with the failure as cause (${keyed ? 'a verdict' : 'a getter'})`, async () => {
+      const f = Object.create(null) as object;
+      const k = keyedCanvas();
+      const p = plainCanvas();
+      if (keyed) k.drawn(f);
+      else p.failure = f;
+      const g = graphicWith(keyed ? k : p);
+      const e = await Promise.resolve()
+        .then(() => frameOf(g))
+        .then(
+          () => null,
+          (x: unknown) => x as Error
+        );
+      expect(e?.message).toContain(
+        'a thrown object whose message cannot be read'
+      );
+      expect(e?.cause).toBe(f);
+    });
+  }
+});
+
+describe('frame() with a WGSL shader on the fake WebGPU (tempo §6.21)', () => {
+  let env: Env;
+  beforeEach(() => {
+    env = setUp({ timers: false });
+  });
+  afterEach(() => tearDown());
+
+  /** A WGSL shader whose canvas's pixels name the frames the fake drew. */
+  async function wgsl(tex = gpuTexture()) {
+    const canvas = document.createElement('canvas');
+    canvas.toDataURL = () => `data:wgsl-${env.fake.frames.length}`;
+    const shader = createWgslShader({
+      canvas,
+      width: 4,
+      height: 4,
+      fragment:
+        'struct Uniforms { glow: f32 }\n@fragment fn f(@location(0) uv: vec2f) -> @location(0) vec4f { return textureSampleLevel(tex, smp, uv, 0.0) * u.glow; }',
+      uniforms: { glow: 1 },
+      textures: { tex: { texture: tex, source: 'A' } },
+      onError: () => {},
+    });
+    await ready(shader);
+    return { canvas, shader, tex };
+  }
+
+  it('a verdict promise given an own then by a test is refused (frozen), and frame() sees the failure', async () => {
+    const w = await wgsl();
+    env.fake.hold = (p) => p.label === 'draw';
+    w.shader.set({ glow: 0.5 });
+    const frame = frameOf(graphicWith(w)) as Promise<string>;
+    const verdict = (w.canvas as unknown as Record<symbol, () => unknown>)[
+      VERDICT
+    ]!();
+    const then = (resolve: (v: unknown) => void) => resolve(undefined);
+    expect(() =>
+      Object.defineProperty(verdict, 'then', { value: then })
+    ).toThrow(TypeError);
+    env.fake.hold = () => false;
+    for (const set of env.fake.pending('draw')) {
+      set.resolve(new GPUValidationError('late'));
+    }
+    await flush();
+    await expect(frame).rejects.toThrow(
+      'frame(): a canvas does not show its current frame: shader: GPU validation error: late'
+    );
+  });
+
+  it("a custom keyed canvas whose drawVerdict draws on a WGSL canvas listed after it: once, the frame holds the WGSL canvas's new pixels and that draw's verdict; at every capture, frame() throws as kept drawing", async () => {
+    const w = await wgsl();
+    const a = keyedCanvas('a');
+    a.onCall = () => {
+      if (a.calls === 1) w.shader.set({ glow: 0.25 });
+    };
+    const drawn = env.fake.frames.length;
+    const frame = await frameOf(graphicWith(a, w));
+    expect(frame).toContain(`data:wgsl-${drawn + 1}`);
+    expect(env.fake.frames.length).toBe(drawn + 1);
+
+    // The new draw fails late: the frame fails with it.
+    const b = keyedCanvas('b');
+    b.onCall = () => {
+      if (b.calls !== 1) return;
+      env.fake.device.failNext('writeBuffer', {
+        kind: 'validation',
+        message: 'the draw the verdict made',
+      });
+      w.shader.set({ glow: 0.5 });
+    };
+    await expect(frameOf(graphicWith(b, w))).rejects.toThrow(
+      'shader: GPU validation error: the draw the verdict made'
+    );
+
+    // A draw that succeeds ends the failure.
+    w.shader.set({ glow: 1 });
+    await flush();
+    const c = keyedCanvas('c');
+    c.onCall = () => w.shader.set({ glow: 0.75 });
+    expect(() => frameOf(graphicWith(c, w))).toThrow(
+      'frame(): a canvas kept drawing while it was read'
+    );
+  });
+
+  it("a texture's refused canvas (webgl2) fails frame() at once, by drawFailure; an upload that fails late for two draws fails the frame of the second", async () => {
+    const w = await wgsl();
+    w.tex.hook = (s) => (s === 'gl' ? taggedCanvas('gl', 'webgl2') : undefined);
+    w.shader.set({ tex: 'gl' });
+    expect(() => frameOf(graphicWith(w))).toThrow('whose context is not 2D');
+    w.tex.hook = undefined;
+    w.shader.set({ tex: 'A' });
+    await flush();
+    env.fake.hold = (pop) => pop.label === 'upload';
+    w.shader.set({ tex: 'B' });
+    w.shader.set({ glow: 0.5 });
+    const frame = frameOf(graphicWith(w)) as Promise<string>;
+    env.fake.hold = () => false;
+    for (const set of env.fake.pending('upload')) {
+      set.resolve(new GPUValidationError('upload failed'));
+    }
+    await flush();
+    await expect(frame).rejects.toThrow('GPU validation error: upload failed');
+  });
+});
+
+describe('renderThumbnail() checks what it captures (§7, "Thumbnails and capture")', () => {
+  const outDir = mkdtempSync(join(tmpdir(), 'taktful-thumb-'));
+  const id = 'thumb';
+  writeFileSync(
+    join(outDir, `${outputName(id)}.ograf.json`),
+    JSON.stringify({ main: `${outputName(id)}.mjs` })
+  );
+  afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+
+  interface Setup {
+    canvases?: { canvas: HTMLCanvasElement }[];
+    load?: number;
+    play?: number;
+    goToTime?: number;
+    /** Runs in the graphic's play or goToTime. */
+    onShow?: () => void;
+    /** Runs inside the screenshot. */
+    onShot?: () => void;
+  }
+
+  /**
+   * A Page whose evaluate() runs the page functions here: the mount's gives
+   * the graphic, the scaling's a fixed PNG; the screenshot runs onShot.
+   */
+  const pageFor = (setup: Setup) => {
+    const graphic = graphicWith(
+      ...(setup.canvases ?? [])
+    ) as unknown as HTMLElement &
+      Record<string, (p: unknown) => Promise<unknown>>;
+    const answer = (statusCode = 200) => {
+      setup.onShow?.();
+      return Promise.resolve({ statusCode });
+    };
+    graphic.playAction = () => answer(setup.play);
+    graphic.goToTime = () => answer(setup.goToTime);
+    graphic.setActionsSchedule = async () => undefined;
+    const win = window as unknown as { __graphics?: unknown[] };
+    const page = {
+      goto: async () => null,
+      evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
+        if (arg && typeof arg === 'object' && 'main' in arg) {
+          win.__graphics = [graphic];
+          return {
+            index: 0,
+            loadResult: { statusCode: setup.load ?? 200 },
+            selfDefined: [],
+          };
+        }
+        if (arg && typeof arg === 'object' && 'shot' in arg) return 'AAAA';
+        return fn(arg);
+      },
+      locator: () => ({
+        screenshot: async () => {
+          setup.onShot?.();
+          return Buffer.from('');
+        },
+      }),
+    };
+    return page as unknown as Page;
+  };
+  const thumbnail = (
+    setup: Setup,
+    options: Parameters<typeof renderThumbnail>[2] = {}
+  ) =>
+    renderThumbnail(pageFor(setup), id, { outDir, ...options }).then(
+      () => 'passed',
+      (e: unknown) => (e as Error).message
+    );
+  const modes = ['realtime', 'non-realtime'] as const;
+
+  it('passes a graphic whose canvases are well, in both modes', async () => {
+    for (const renderType of modes) {
+      const k = keyedCanvas();
+      const p = plainCanvas();
+      const settle = k.draw();
+      expect(
+        await thumbnail(
+          {
+            canvases: [k, p],
+            onShow: () => setTimeout(() => settle(undefined), 0),
+          },
+          { renderType }
+        ),
+        renderType
+      ).toBe('passed');
+    }
+  });
+
+  it('fails a mount whose load() answers other than 200, a default play() other than 200, and a goToTime(0) that answers 500', async () => {
+    expect(await thumbnail({ load: 500 })).toBe(
+      'renderThumbnail: "thumb": load() answered {"statusCode":500}'
+    );
+    expect(await thumbnail({ play: 400 })).toBe(
+      'renderThumbnail: "thumb": play() answered {"statusCode":400}'
+    );
+    expect(
+      await thumbnail({ goToTime: 500 }, { renderType: 'non-realtime' })
+    ).toBe('renderThumbnail: "thumb": goToTime(0) answered {"statusCode":500}');
+  });
+
+  it('fails for a late failure during show, in real time and in non-real time', async () => {
+    for (const renderType of modes) {
+      const k = keyedCanvas();
+      const f = failure('shader: a late GPU error');
+      expect(
+        await thumbnail(
+          {
+            canvases: [k],
+            onShow: () => {
+              const settle = k.draw();
+              setTimeout(() => settle(f), 0);
+            },
+          },
+          { renderType }
+        ),
+        renderType
+      ).toBe(
+        'renderThumbnail: a canvas of "thumb" does not show its current frame: shader: a late GPU error'
+      );
+    }
+  });
+
+  it('fails a GLSL-like canvas with a failure after show, which passed on main', async () => {
+    const p = plainCanvas();
+    expect(
+      await thumbnail({
+        canvases: [p],
+        onShow: () =>
+          (p.failure = failure('shader: the WebGL context is lost')),
+      })
+    ).toContain(
+      'does not show its current frame: shader: the WebGL context is lost'
+    );
+  });
+
+  describe('after a custom show', () => {
+    it('that drops a seek’s 500: a canvas whose verdict fails fails it', async () => {
+      const k = keyedCanvas();
+      const settle = k.draw();
+      const result = await thumbnail(
+        { canvases: [k], goToTime: 500 },
+        {
+          renderType: 'non-realtime',
+          show: async (g) => {
+            await g.goToTime(100); // its 500 dropped
+            settle(failure('shader: the seek’s draw failed'));
+          },
+        }
+      );
+      expect(result).toContain('shader: the seek’s draw failed');
+    });
+
+    it('that draws after its last seek: the draw’s failing verdict fails it', async () => {
+      const k = keyedCanvas();
+      const result = await thumbnail(
+        { canvases: [k] },
+        {
+          renderType: 'non-realtime',
+          show: async (g) => {
+            await g.goToTime(100);
+            const settle = k.draw();
+            setTimeout(
+              () => settle(failure('shader: drawn after the seek')),
+              0
+            );
+          },
+        }
+      );
+      expect(result).toContain('shader: drawn after the seek');
+    });
+
+    it('that does not seek at all: a canvas with a failure fails it', async () => {
+      const p = plainCanvas();
+      p.failure = failure('shader: never drawn well');
+      const result = await thumbnail(
+        { canvases: [p] },
+        { renderType: 'non-realtime', show: async () => {} }
+      );
+      expect(result).toContain('shader: never drawn well');
+    });
+  });
+
+  it('fails, in both modes, for a draw made between the check and the screenshot whose verdict fails after the screenshot, also when the canvas leaves the stage after it', async () => {
+    for (const renderType of modes) {
+      for (const leaves of [false, true]) {
+        const k = keyedCanvas();
+        const f = failure('shader: drawn inside the screenshot');
+        const result = await thumbnail(
+          {
+            canvases: [k],
+            onShot: () => {
+              const settle = k.draw();
+              if (leaves) k.canvas.remove();
+              setTimeout(() => settle(f), 0);
+            },
+          },
+          { renderType }
+        );
+        expect(result, `${renderType}, leaves ${leaves}`).toBe(
+          'renderThumbnail: a canvas of "thumb" does not show its captured frame: shader: drawn inside the screenshot'
+        );
+      }
+    }
+  });
+
+  it('the check waits on a canvas swapped in during it, and bounds a canvas that keeps drawing at three waits', async () => {
+    const a = keyedCanvas();
+    const b = keyedCanvas();
+    const g = graphicWith(a);
+    const settleA = a.draw();
+    const settleB = b.draw();
+    const checking = checkCanvases(g, 'swap').then(
+      () => 'passed',
+      (e: unknown) => (e as Error).message
+    );
+    a.canvas.replaceWith(b.canvas);
+    settleA(undefined);
+    await tick();
+    settleB(failure('shader: B failed'));
+    expect(await checking).toContain('shader: B failed');
+
+    // A new promise at every call: a canvas that draws at every task.
+    const busy = document.createElement('canvas');
+    Object.defineProperty(busy, VERDICT, {
+      value: () => Promise.resolve(undefined),
+    });
+    const h = graphicWith({ canvas: busy });
+    await expect(checkCanvases(h, 'busy')).rejects.toThrow(
+      'renderThumbnail: a canvas of "busy" kept drawing during the check'
+    );
+  });
+
+  it('after a wait, the check sweeps also when the last keyed canvas has left: a failed canvas without the key swapped in for it fails it, also when it leaves before the screenshot', async () => {
+    const a = keyedCanvas();
+    const p = plainCanvas();
+    const f = failure('shader: the swapped canvas failed');
+    p.failure = f;
+    const g = graphicWith(a);
+    const settle = a.draw();
+    const checking = checkCanvases(g, 'swap');
+    a.canvas.replaceWith(p.canvas);
+    settle(undefined);
+    await expect(checking).rejects.toThrow(
+      'renderThumbnail: a canvas of "swap" does not show its current frame: shader: the swapped canvas failed'
+    );
+
+    for (const renderType of modes) {
+      const b = keyedCanvas();
+      const q = plainCanvas();
+      q.failure = f;
+      expect(
+        await thumbnail(
+          {
+            canvases: [b],
+            onShow: () => {
+              const settleB = b.draw();
+              setTimeout(() => {
+                b.canvas.replaceWith(q.canvas);
+                settleB(undefined);
+              }, 0);
+            },
+            onShot: () => q.canvas.remove(),
+          },
+          { renderType }
+        ),
+        renderType
+      ).toBe(
+        'renderThumbnail: a canvas of "thumb" does not show its current frame: shader: the swapped canvas failed'
+      );
+    }
+  });
+
+  it('the check takes the verdicts again after the final sweep: a getter that starts a draw on a keyed canvas that passed is waited on, and its failing verdict fails it', async () => {
+    const a = keyedCanvas();
+    const p = plainCanvas();
+    const g = graphicWith(a, p);
+    const late = failure('shader: the getter started a draw');
+    let started = false;
+    // The sweep is the second read of the getter in the check.
+    p.failure = () => {
+      if (p.reads === 2 && !started) {
+        started = true;
+        const settle = a.draw();
+        setTimeout(() => settle(late), 0);
+      }
+      return undefined;
+    };
+    await expect(checkCanvases(g, 'sweep')).rejects.toThrow(
+      'renderThumbnail: a canvas of "sweep" does not show its current frame: shader: the getter started a draw'
+    );
+    expect(started).toBe(true);
+  });
+
+  it('the recheck awaits only a verdict that changed since the check', async () => {
+    const k = keyedCanvas();
+    const g = graphicWith(k);
+    await checkCanvases(g, 'same');
+    k.draw(); // pending for good, but taken after the check: a change
+    const pending = recheckCanvases(g, 'same');
+    const raced = await Promise.race([
+      pending.then(() => 'settled'),
+      new Promise((r) => setTimeout(() => r('waiting'), 20)),
+    ]);
+    expect(raced).toBe('waiting');
+    const j = keyedCanvas();
+    const h = graphicWith(j);
+    const settle = j.draw();
+    setTimeout(() => settle(undefined), 0);
+    await checkCanvases(h, 'same'); // ends with j's settled verdict
+    await expect(recheckCanvases(h, 'same')).resolves.toBeUndefined();
+  });
+});

@@ -1,0 +1,213 @@
+import { html } from '@taktful/core';
+
+/** The parts of a GDD property schema the form reads. */
+interface PropertySchema {
+  type?: string;
+  gddType?: string;
+  gddOptions?: { labels?: Record<string, string> };
+  enum?: (string | number)[];
+  label?: string;
+  title?: string;
+  description?: string;
+  order?: number;
+  minimum?: number;
+  maximum?: number;
+  maxLength?: number;
+  default?: unknown;
+}
+
+export interface ObjectSchema {
+  properties?: Record<string, PropertySchema>;
+}
+
+interface Field {
+  key: string;
+  read(): { value: unknown } | { error: string };
+}
+
+export interface DataForm {
+  element: HTMLElement;
+  /** The form's values; fields that do not parse are left out and marked. */
+  read(): Record<string, unknown>;
+}
+
+const ordered = (schema: ObjectSchema) =>
+  Object.entries(schema.properties ?? {}).sort(
+    ([, a], [, b]) =>
+      (a.order ?? Number.POSITIVE_INFINITY) -
+      (b.order ?? Number.POSITIVE_INFINITY)
+  );
+
+function input(
+  id: string,
+  key: string,
+  prop: PropertySchema,
+  value: unknown,
+  onChange: () => void
+): { control: HTMLElement; field: Field } {
+  const { type, gddType } = prop;
+
+  if (prop.enum) {
+    const labels = prop.gddOptions?.labels ?? {};
+    const select = html`<select id=${id}>
+      ${prop.enum.map(
+        (v) =>
+          html`<option value=${String(v)} selected=${v === value}>
+            ${(Object.hasOwn(labels, String(v)) ? labels[String(v)] : undefined) ?? String(v)}
+          </option>`
+      )}
+    </select>` as HTMLSelectElement;
+    select.addEventListener('change', onChange);
+    return {
+      control: select,
+      field: {
+        key,
+        read: () => ({
+          value: type === 'string' ? select.value : Number(select.value),
+        }),
+      },
+    };
+  }
+
+  if (type === 'boolean') {
+    const box = html`<input id=${id} type="checkbox" />` as HTMLInputElement;
+    box.checked = value === true;
+    box.addEventListener('change', onChange);
+    return {
+      control: box,
+      field: { key, read: () => ({ value: box.checked }) },
+    };
+  }
+
+  if (type === 'number' || type === 'integer') {
+    const number = html`<input
+      id=${id}
+      type="number"
+      min=${prop.minimum}
+      max=${prop.maximum}
+      step=${type === 'integer' ? 1 : gddType === 'percentage' ? 0.01 : 'any'}
+    />` as HTMLInputElement;
+    number.value = String(value ?? '');
+    number.addEventListener('input', onChange);
+    return {
+      control: number,
+      field: {
+        key,
+        read: () =>
+          number.value === '' || !Number.isFinite(number.valueAsNumber)
+            ? { error: 'not a number' }
+            : { value: number.valueAsNumber },
+      },
+    };
+  }
+
+  if (type === 'string' && gddType?.startsWith('color-rrggbb')) {
+    const alpha = gddType === 'color-rrggbbaa';
+    const text = html`<input
+      id=${id}
+      type="text"
+      spellcheck="false"
+    />` as HTMLInputElement;
+    const picker = html`<input
+      type="color"
+      aria-label="Pick"
+    />` as HTMLInputElement;
+    text.value = String(value ?? '');
+    picker.value = text.value.slice(0, 7);
+    picker.addEventListener('input', () => {
+      text.value = picker.value + (alpha ? text.value.slice(7, 9) || 'ff' : '');
+      onChange();
+    });
+    text.addEventListener('input', () => {
+      if (/^#[0-9a-f]{6}/i.test(text.value))
+        picker.value = text.value.slice(0, 7);
+      onChange();
+    });
+    return {
+      control: html`<div class="color">${picker}${text}</div>`,
+      field: { key, read: () => ({ value: text.value }) },
+    };
+  }
+
+  if (type === 'string') {
+    const multi = gddType?.startsWith('multi-line');
+    const text = (
+      multi
+        ? html`<textarea id=${id} rows="3"></textarea>`
+        : html`<input id=${id} type="text" />`
+    ) as HTMLInputElement | HTMLTextAreaElement;
+    text.value = String(value ?? '');
+    if (prop.maxLength !== undefined) text.maxLength = prop.maxLength;
+    text.addEventListener('input', onChange);
+    return {
+      control: text,
+      field: { key, read: () => ({ value: text.value }) },
+    };
+  }
+
+  // Arrays and objects: JSON.
+  const json = html`<textarea
+    id=${id}
+    class="json"
+    rows="6"
+    spellcheck="false"
+  ></textarea>` as HTMLTextAreaElement;
+  json.value = JSON.stringify(value ?? prop.default ?? null, null, 2);
+  json.addEventListener('input', onChange);
+  return {
+    control: json,
+    field: {
+      key,
+      read: () => {
+        try {
+          return { value: JSON.parse(json.value) as unknown };
+        } catch {
+          return { error: 'not valid JSON' };
+        }
+      },
+    },
+  };
+}
+
+/** A form for the top-level properties of a GDD schema. */
+export function buildForm(
+  schema: ObjectSchema,
+  values: Record<string, unknown>,
+  onChange: () => void,
+  /** Keeps the ids of several forms on one page apart. */
+  idPrefix = 'field'
+): DataForm {
+  // Each field with its row, kept rather than looked up by key: a key may
+  // be any string ('a"b' would break a selector).
+  const fields: { field: Field; row: HTMLElement }[] = [];
+  const rows = ordered(schema).map(([key, prop]) => {
+    const id = `${idPrefix}-${key}`;
+    const value = Object.hasOwn(values, key) ? values[key] : undefined;
+    const { control, field } = input(id, key, prop, value, onChange);
+    const row = html`<div class="field" data-key=${key}>
+      <label for=${id}>
+        ${prop.label ?? prop.title ?? key}
+        ${prop.gddType && html`<span class="hint">${prop.gddType}</span>`}
+      </label>
+      ${control}
+      ${prop.description && html`<p class="hint">${prop.description}</p>`}
+    </div>` as HTMLElement;
+    fields.push({ field, row });
+    return row;
+  });
+  const element = html`<div class="form">${rows}</div>`;
+
+  return {
+    element,
+    read() {
+      const entries: [string, unknown][] = [];
+      for (const { field, row } of fields) {
+        const result = field.read();
+        row.classList.toggle('invalid', 'error' in result);
+        if ('value' in result) entries.push([field.key, result.value]);
+      }
+      // From entries: a field named "__proto__" is a field.
+      return Object.fromEntries(entries);
+    },
+  };
+}

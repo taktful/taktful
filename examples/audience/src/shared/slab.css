@@ -1,0 +1,15 @@
+/* The slab off air, in the chat message and the poll tags: the take starts
+   here, and a reset puts it back. */
+.box {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.main-slab,
+.content {
+  clip-path: inset(0% 100% 0% 0%);
+}
+
+.lead-slab {
+  clip-path: inset(0% 0% 0% 100%);
+}

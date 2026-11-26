@@ -1,0 +1,180 @@
+.poll-notification {
+  /* The same black slab and accent green as the chat message, so the two
+     read as one family on air. The label takes the accent. */
+  --tag-slab: var(--overlay-slab);
+  --tag-text: var(--overlay-text);
+  --tag-accent: var(--overlay-accent);
+  --tag-label: var(--tag-accent);
+  --tag-bar-track: rgb(255 255 255 / 20%);
+  --tag-marker-width: 10px;
+  /* The opened tag is on the top line, above the heads in the shot, so it
+     may run wide. */
+  --tag-max-width: 760px;
+  /* The result reaches down to where the heads are. It ends at x = 576,
+     clear of the left third line at 640, where a shot puts a head, and
+     wraps its text rather than widening. It is always this wide, so the
+     bars have room whatever the question. */
+  --tag-result-width: 480px;
+  /* The opened tag's height: the content padding (14 + 16), the label line
+     (20px at 1.2) and the question line (30px at 1.2). The result sits this
+     far plus a gap below the top line, so the two can be on air together. */
+  --tag-height: 90px;
+  --tag-gap: 12px;
+
+  position: absolute;
+  inset: 0;
+
+  &.below .safe-area {
+    top: calc(var(--overlay-safe-top) + var(--tag-height) + var(--tag-gap));
+  }
+
+  /* The EBU 5% lines, not the message's 220px, see tokens.css. */
+  .safe-area {
+    position: absolute;
+    top: var(--overlay-safe-top);
+    right: var(--overlay-ebu-horizontal);
+    bottom: var(--overlay-safe-bottom);
+    left: var(--overlay-ebu-horizontal);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+  }
+
+  .box {
+    position: relative;
+    display: flex;
+    max-width: var(--tag-max-width);
+    overflow: hidden;
+    color: var(--tag-text);
+    /* Semi-condensed, as the sport renderer sets on <html>. */
+    font-stretch: 90%;
+    transform: translateZ(0);
+    will-change: transform;
+    contain: layout;
+
+    &.has-results {
+      width: var(--tag-result-width);
+
+      /* Three lines at most, cut after the third. The result stays on air,
+         so it shows the whole of most questions. */
+      .question {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 3;
+        white-space: normal;
+        overflow-wrap: break-word;
+      }
+    }
+  }
+
+  .main-slab,
+  .lead-slab {
+    position: absolute;
+    inset: 0;
+    /* Keep the marker visible where the slabs start. */
+    left: var(--tag-marker-width);
+  }
+
+  .main-slab {
+    background: var(--tag-slab);
+  }
+
+  .lead-slab {
+    z-index: 2;
+    background: var(--tag-accent);
+  }
+
+  .content {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    padding: 14px 24px 16px;
+    line-height: 1.2;
+
+    .label,
+    .question {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .label {
+      color: var(--tag-label);
+      font-size: 20px;
+      font-weight: 560;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .question {
+      font-size: 30px;
+      font-weight: 700;
+      letter-spacing: 0.015em;
+    }
+
+    /* The result: one row per alternative, with a bar for its share. */
+    .results {
+      display: grid;
+      gap: 10px;
+
+      /* Clearly more than the gap between the rows, so the question reads
+         apart from the first alternative. */
+      &:not(:empty) {
+        margin-top: 24px;
+      }
+    }
+
+    .result {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      column-gap: 24px;
+      row-gap: 5px;
+      font-size: 24px;
+      font-weight: 560;
+
+      &.leading {
+        font-weight: 700;
+      }
+    }
+
+    /* Two lines at most, cut after the second. The share stays on the
+       first line. */
+    .result-text {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+      overflow-wrap: break-word;
+    }
+
+    .result-percentage {
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .result-bar {
+      grid-column: 1 / -1;
+      height: 6px;
+      background: var(--tag-bar-track);
+    }
+
+    .result-fill {
+      width: 100%;
+      height: 100%;
+      background: var(--tag-accent);
+      /* Empty until the take or a new tally grows it to its share. */
+      transform-origin: left center;
+      scale: 0 1;
+    }
+  }
+
+  .marker {
+    flex-shrink: 0;
+    width: var(--tag-marker-width);
+    background: var(--tag-accent);
+  }
+}

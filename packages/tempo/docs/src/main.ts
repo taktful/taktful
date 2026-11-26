@@ -1,0 +1,204 @@
+import './style.css';
+import { mountDemo, mountSource, type Mounted } from './harness.ts';
+import { highlight } from './highlight.ts';
+import { NAV, PAGES } from './nav.ts';
+
+const pages = import.meta.glob<string>('../pages/*.html', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+
+function pageHtml(slug: string): string | undefined {
+  return pages[`../pages/${slug}.html`];
+}
+
+const nav = document.querySelector<HTMLElement>('#nav')!;
+const content = document.querySelector<HTMLElement>('#content')!;
+const toc = document.querySelector<HTMLElement>('#toc')!;
+const filter = document.querySelector<HTMLInputElement>('#filter')!;
+
+/** Section titles of every page, for the filter. */
+const sectionIndex = new Map<string, { id: string; title: string }[]>();
+for (const { slug } of PAGES) {
+  const html = pageHtml(slug) ?? '';
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  sectionIndex.set(
+    slug,
+    [...doc.querySelectorAll('section[id] > h2')].map((h) => ({
+      id: h.parentElement!.id,
+      title: h.textContent ?? '',
+    }))
+  );
+}
+
+function renderNav(query = '') {
+  const q = query.trim().toLowerCase();
+  nav.replaceChildren();
+  for (const group of NAV) {
+    const items: HTMLElement[] = [];
+    for (const page of group.pages) {
+      const sections = sectionIndex.get(page.slug) ?? [];
+      const hits = q
+        ? sections.filter((s) => s.title.toLowerCase().includes(q))
+        : [];
+      if (q && !page.title.toLowerCase().includes(q) && hits.length === 0)
+        continue;
+      const li = document.createElement('li');
+      const a = document.createElement('a');
+      a.href = `#/${page.slug}`;
+      a.textContent = page.title;
+      a.dataset.slug = page.slug;
+      li.append(a);
+      if (hits.length) {
+        const sub = document.createElement('ul');
+        for (const s of hits) {
+          const sli = document.createElement('li');
+          const sa = document.createElement('a');
+          sa.href = `#/${page.slug}/${s.id}`;
+          sa.textContent = s.title;
+          sli.append(sa);
+          sub.append(sli);
+        }
+        li.append(sub);
+      }
+      items.push(li);
+    }
+    if (!items.length) continue;
+    const h = document.createElement('h3');
+    h.textContent = group.group;
+    const ul = document.createElement('ul');
+    ul.append(...items);
+    nav.append(h, ul);
+  }
+  markCurrent();
+}
+
+let current = '';
+let mounted: Mounted[] = [];
+
+function markCurrent() {
+  for (const a of nav.querySelectorAll<HTMLAnchorElement>('a[data-slug]')) {
+    a.classList.toggle('current', a.dataset.slug === current);
+  }
+}
+
+function route() {
+  const [, slug = 'introduction', section] =
+    location.hash.match(/^#\/([\w-]+)(?:\/([\w-]+))?/) ?? [];
+  // Only the site's own pages; anything else, `#/constructor` too, is the
+  // introduction.
+  const page = Object.hasOwn(pageTitles, slug) ? slug : 'introduction';
+  const ready = page !== current ? show(page) : Promise.resolve();
+  const scroll = () => {
+    if (section) document.getElementById(section)?.scrollIntoView();
+    else window.scrollTo(0, 0);
+  };
+  scroll();
+  // Demos and their code mount after the page, and move what is below
+  // them; scroll again once they are in, unless the route has moved on.
+  const gen = generation;
+  const hash = location.hash;
+  if (section)
+    void ready.then(() => {
+      if (gen === generation && location.hash === hash) scroll();
+    });
+}
+
+const pageTitles = Object.fromEntries(PAGES.map((p) => [p.slug, p.title]));
+
+/** Counts page changes, so a mount that finishes late knows it is stale. */
+let generation = 0;
+
+function show(slug: string): Promise<unknown> {
+  const gen = ++generation;
+  const loads: Promise<unknown>[] = [];
+  for (const m of mounted) m.dispose();
+  mounted = [];
+  current = slug;
+  markCurrent();
+  const html = pageHtml(slug);
+  content.innerHTML =
+    html ?? `<h1>${pageTitles[slug]}</h1><p>This page is not written yet.</p>`;
+  document.title = `${pageTitles[slug]} · tempo`;
+
+  // Code written in the page itself.
+  for (const code of content.querySelectorAll<HTMLElement>('pre > code')) {
+    code.innerHTML = highlight(code.textContent ?? '');
+    code.parentElement!.classList.add('code');
+  }
+  for (const host of content.querySelectorAll<HTMLElement>('[data-demo]')) {
+    const load = mountDemo(host, host.dataset.demo!).then(
+      (m) => {
+        if (gen === generation) mounted.push(m);
+        else m.dispose();
+      },
+      (e) => {
+        host.classList.add('demo');
+        host.dataset.state = 'error';
+        host.innerHTML = `<div class="demo-error">${String(e?.message ?? e)}</div>`;
+      }
+    );
+    loads.push(load);
+  }
+  for (const host of content.querySelectorAll<HTMLElement>('[data-source]')) {
+    loads.push(mountSource(host, host.dataset.source!));
+  }
+
+  // Section anchors and the table of contents.
+  toc.replaceChildren();
+  const heads = content.querySelectorAll<HTMLElement>('section[id] > h2');
+  if (heads.length) {
+    const title = document.createElement('h3');
+    title.textContent = 'On this page';
+    const ul = document.createElement('ul');
+    for (const h of heads) {
+      const id = h.parentElement!.id;
+      const link = document.createElement('a');
+      link.href = `#/${slug}/${id}`;
+      link.className = 'anchor';
+      link.textContent = '#';
+      h.append(link);
+      const li = document.createElement('li');
+      const a = document.createElement('a');
+      a.href = `#/${slug}/${id}`;
+      a.textContent = h.firstChild?.textContent ?? '';
+      li.append(a);
+      ul.append(li);
+    }
+    toc.append(title, ul);
+  }
+
+  // Previous and next.
+  const i = PAGES.findIndex((p) => p.slug === slug);
+  const pager = document.createElement('nav');
+  pager.className = 'pager';
+  const prev = PAGES[i - 1];
+  const next = PAGES[i + 1];
+  pager.innerHTML =
+    (prev
+      ? `<a class="prev" href="#/${prev.slug}"><small>Previous</small>${prev.title}</a>`
+      : '<span></span>') +
+    (next
+      ? `<a class="next" href="#/${next.slug}"><small>Next</small>${next.title}</a>`
+      : '<span></span>');
+  content.append(pager);
+  return Promise.allSettled(loads);
+}
+
+filter.addEventListener('input', () => renderNav(filter.value));
+// On a narrow screen the navigation is folded behind the Menu button.
+const menu = document.querySelector<HTMLButtonElement>('#menu')!;
+const setMenu = (open: boolean) => {
+  document.body.classList.toggle('menu-open', open);
+  menu.setAttribute('aria-expanded', String(open));
+};
+menu.addEventListener('click', () =>
+  setMenu(!document.body.classList.contains('menu-open'))
+);
+nav.addEventListener('click', (e) => {
+  if ((e.target as Element).closest('a')) setMenu(false);
+});
+window.addEventListener('hashchange', route);
+renderNav();
+route();

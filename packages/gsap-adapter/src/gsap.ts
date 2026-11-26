@@ -1,0 +1,934 @@
+import type { DataOf, GraphicDescriptor } from '@taktful/schema';
+import { gsap } from 'gsap';
+import {
+  GraphicController,
+  type Animator,
+  type AnimatorHost,
+  type GraphicHooks,
+  elementOf,
+  type SetupOptions,
+  type OgrafElementConstructor,
+  type AnimationHandle,
+} from '@taktful/core';
+import { replay, type ReplayParts } from '@taktful/core/animator';
+
+type Timeline = gsap.core.Timeline;
+
+// On air, a stalled frame must not shift the timings of what follows.
+gsap.ticker.lagSmoothing(0);
+
+/**
+ * The rest state, nothing on screen, as `gsap.set()` calls: pairs of
+ * targets and vars. Applied for `reset()`: after every takeout and after
+ * an update off air, among others, with a copy of the vars each time,
+ * since GSAP writes into the vars it is given.
+ */
+export type GsapRestState = ReadonlyArray<
+  readonly [targets: gsap.TweenTarget, vars: gsap.TweenVars]
+>;
+
+/**
+ * Run `run` with GSAP's overwrites off: the replay holds every earlier
+ * part paused at its end, so `overwrite: 'auto'` or `true` (tweenTo() has
+ * 'auto' built in) would kill their tweens, which revert() then misses,
+ * and 'auto' would depend on the clock between seeks. That covers
+ * reverts too, which first-render the tweens a seek never reached.
+ * `suppressOverwrites` is undocumented (ScrollTrigger uses it) and has no
+ * getter: suppression is turned off after, GSAP's default.
+ */
+let suppressing = false;
+const withoutOverwrites = <T>(run: () => T): T => {
+  if (suppressing) return run();
+  const core = gsap.core as unknown as {
+    suppressOverwrites(value: boolean): void;
+  };
+  suppressing = true;
+  core.suppressOverwrites(true);
+  try {
+    return run();
+  } finally {
+    core.suppressOverwrites(false);
+    suppressing = false;
+  }
+};
+
+const applyRest = (rest: GsapRestState) => {
+  for (const [targets, vars] of rest) {
+    // What render() has not made yet (rest() first runs before it) is
+    // skipped, as Web Animations' does: GSAP warns at a null target, an
+    // empty list, and throws at a null in an array.
+    const list = (targets == null ? [] : gsap.utils.toArray(targets)).filter(
+      (target) => target != null
+    );
+    if (list.length > 0) gsap.set(list, { ...vars });
+  }
+};
+
+/**
+ * A timeline as an AnimationHandle. A timeline returned paused is played;
+ * one returned killed counts as done, and so does one returned completed
+ * (its `then()` resolves at once): `restart()` a kept timeline to play it
+ * again. A reversed one ends at its start. Waits with the timeline's
+ * `then()`; GSAP chains each pending `then()` to the one before, so the
+ * graphic may call `then()` on it too. After `cancel` (a kill) `finished`
+ * never settles; nothing waits on it then. See gsap-then.test.ts.
+ */
+export function timelineHandle(timeline: Timeline): AnimationHandle {
+  // A killed timeline has left its parent and would never complete.
+  if (!timeline.parent) return { finished: Promise.resolve(), finish() {} };
+  // A paused one would wait for whoever paused it.
+  if (timeline.paused()) timeline.paused(false);
+  // GSAP's clock moves on animation frames: a timeline made between frames
+  // starts at the last frame's time, so a stall since then (a busy
+  // renderer) would be cut from its start, and lagSmoothing(0) does not
+  // cap it. So before the next frame renders (a prioritized listener runs
+  // ahead of GSAP's root), its start moves later by that stall, on GSAP's
+  // own clock (Date.now()) and at the root's speed; a delay or a position
+  // stays as it was. Nothing is paused: one cancelled, finished, paused, or
+  // given another start meanwhile is left alone. Under a paused root
+  // (`gsap.globalTimeline.pause()`, whose timeScale() still reads its
+  // speed) nothing moves: its clock stood still, so the timeline starts
+  // where it stood once GSAP resumes. The listener is added from a
+  // microtask: added while the ticker dispatches, it would run the
+  // dispatching listener again.
+  if (timeline.totalTime() === 0 && timeline.parent === gsap.globalTimeline) {
+    const made = Date.now();
+    const tick = gsap.ticker.time;
+    const start = timeline.startTime();
+    queueMicrotask(() =>
+      gsap.ticker.add(
+        (time: number) => {
+          if (
+            timeline.parent !== gsap.globalTimeline ||
+            timeline.totalTime() !== 0 ||
+            timeline.paused() ||
+            timeline.startTime() !== start
+          ) {
+            return;
+          }
+          // From the frame before it was made to when it was made; never
+          // negative (lag smoothing turned back on, or a slow listener
+          // ahead of this one, can make the difference go below 0).
+          const stall = Math.max(0, time - tick - (Date.now() - made) / 1000);
+          const root = gsap.globalTimeline;
+          const speed = root.paused() ? 0 : root.timeScale();
+          timeline.startTime(start + stall * speed);
+        },
+        true,
+        true
+      )
+    );
+  }
+  const finished = timeline.then(() => undefined) as Promise<unknown>;
+  return {
+    finished: finished as Promise<void>,
+    // The whole timeline, repeats included, not only this iteration; a
+    // reversed one to its start, where it ends.
+    finish: () => void timeline.totalProgress(timeline.reversed() ? 0 : 1),
+    cancel: () => void timeline.kill(),
+  };
+}
+
+/** The hooks of a GSAP graphic: timelines, and the rest state declared once. */
+export interface GsapHooks<
+  D extends GraphicDescriptor,
+  P = unknown,
+> extends GraphicHooks<D, Timeline, P> {
+  /** The rest state, see GsapRestState. Used when there is no `reset()`. */
+  rest?(): GsapRestState;
+}
+
+/**
+ * Plays timelines for a GraphicController, and draws non-real-time frames
+ * from the same hooks by replaying the schedule (see replay()): each part
+ * is a timeline, paused, placed with `totalTime()`, callbacks muted.
+ *
+ * - A hook builds its timeline from what is on screen when it is called, as
+ *   in real time, so from() tweens and animations "from where it is" work.
+ * - Callbacks in timelines (`.call()`, `onComplete`) do not run when a frame
+ *   is drawn; change the DOM with tweens, or in `render`.
+ */
+export function gsapAnimator<D extends GraphicDescriptor>(
+  graphic: AnimatorHost<D, Timeline>
+): Animator<Timeline> {
+  // Read when needed: the hooks exist once setup() has run, in load().
+  const rest = () => (graphic.hooks as GsapHooks<D>).rest?.() ?? [];
+  return {
+    toHandle: timelineHandle,
+    hookKeys: ['rest'],
+    restAfterOffAirRender: true,
+    reset: () => applyRest(rest()),
+    ...replay(graphic, timelinePartsOf()),
+  };
+}
+
+/**
+ * What the replay knows of a part (a timeline a hook returned), kept with
+ * the timeline: how it was handed over the last time it was built (where
+ * it stood, how long real time would wait before it moves), where,
+ * which way, how fast and after what delay a hook first returned it,
+ * whether the replay's revert() put it back since, and whether the
+ * graphic killed it since.
+ * A timeline a part's tweens move, and no hook has returned, is marked in
+ * `released` instead when revert() takes it off the root, until a kill()
+ * of the graphic's.
+ *
+ * @internal Not in the package's entry; exported for tests.
+ */
+export interface Part {
+  from: number;
+  wait: number;
+  first: { time: number; reversed: boolean; speed: number; delay: number };
+  /**
+   * Put back by revert(), and since neither returned by a hook nor killed
+   * by the graphic: build() puts it back where a hook first returned it,
+   * the first time it comes back.
+   */
+  reverted: boolean;
+  /**
+   * Killed by the graphic since it was last built, through its own `kill`,
+   * wrapped by watchKill() when it is first built. revert() kills too, and
+   * clears it after.
+   */
+  killed: boolean;
+  /**
+   * Put back by revert() at 0 (it reads 0), where a hook first returned
+   * it part way or at its end, and not moved by the graphic since. Real
+   * time has it where it was, so the graphic's first call that moves it
+   * (watchMoves()) puts it back there first, as does build() when a hook
+   * returns it as it is; unless it stood at its end, which real time ends
+   * at once without drawing: it stays parked then, and place() and
+   * toEnd() leave it. Until then, its time reads 0.
+   */
+  parked: boolean;
+}
+const parts = new WeakMap<Timeline, Part>();
+/** Timelines a part's tweens move, taken off the root by revert(). */
+const released = new WeakSet<gsap.core.Animation>();
+/**
+ * The killed timeline a hook returned, by the empty one build() played in
+ * its place: what it drew before the kill stays drawn, as in real time,
+ * until revert() reverts it with the empty one. Only one killed through
+ * kill(): one that completed has left its parent too, and is not moved
+ * (a kept one stays at its end, where real time finds it next).
+ */
+const standIns = new WeakMap<Timeline, Timeline>();
+/**
+ * Timelines killed through kill() (the graphic's, or GSAP's own, as
+ * revert() does) since the replay last reverted them. Timeline has no
+ * kill() of its own: the wrapper, for timelines only, calls what kill()
+ * resolved to on Timeline's prototype, Animation's or a wrapper already
+ * there (Tween's below likewise).
+ */
+const killedTimelines = new WeakSet<gsap.core.Animation>();
+/** GSAP's `_interrupt()`'s callback: onInterrupt, while it has not ended. */
+const interrupted = (animation: gsap.core.Timeline | gsap.core.Tween) => {
+  const { onInterrupt, onInterruptParams, callbackScope } = animation.vars;
+  if (onInterrupt && animation.progress() < 1) {
+    inContextOf(animation, () =>
+      onInterrupt.apply(callbackScope ?? animation, onInterruptParams ?? [])
+    );
+  }
+};
+{
+  const { kill } = gsap.core.Timeline.prototype;
+  gsap.core.Timeline.prototype.kill = function (
+    this: Timeline,
+    ...args: unknown[]
+  ) {
+    // A nested timeline taken off by an earlier kill in this pass: noted
+    // once, but GSAP's kill of a timeline calls onInterrupt at every call
+    // while it has not ended, parent or none, so this one does too. One the
+    // hook added back with add() has a parent again, and GSAP's kill takes
+    // it off that parent: so does this one (see KilledTween).
+    if (takenOff.has(this)) {
+      this.parent?.remove(this);
+      interrupted(this);
+      return this;
+    }
+    killedTimelines.add(this);
+    // A timeline nested in a part, killed while a replay runs a hook: taken
+    // off its parent and noted, as a tween killed whole (Kills.tweens), so
+    // the replay puts it back. GSAP's kill of a timeline only takes it off
+    // and calls onInterrupt, so nothing it holds is lost meanwhile.
+    const { parent } = this;
+    if (hooking && parent && parent !== gsap.globalTimeline) {
+      const top = topOf(this);
+      if (parts.has(top as Timeline)) {
+        const siblings = parent.getChildren(false, true, true);
+        const later = siblings.slice(siblings.indexOf(this) + 1);
+        const killed = hooking.tweens.get(top) ?? [];
+        killed.push({
+          tween: this,
+          parent,
+          at: startOf(this),
+          later,
+          recent: parent.recent(),
+        });
+        hooking.tweens.set(top, killed);
+        takenOff.add(this);
+        takenFrom.set(this, parent);
+        parent.remove(this);
+        killedTimelines.delete(this);
+        interrupted(this);
+        return this;
+      }
+    }
+    return (kill as (...a: unknown[]) => Timeline).apply(this, args);
+  } as Timeline['kill'];
+}
+
+/**
+ * A tween killed whole while a replay ran a hook (`gsap.killTweensOf()` or
+ * the tween's own `kill()`), inside a timeline a hook returned, with the
+ * timeline it was in and its place in it. GSAP's kill drops what a tween
+ * recorded (its start and end values), and a kept timeline would lose the
+ * tween for good: the next pass, or a seek back, would not move its
+ * targets. So the tween is taken off its timeline instead, which keeps
+ * them, and revert() puts it back before it reverts the timeline (or
+ * revertUnbuilt(), when the pass did not build it), at its place: its
+ * start, and before the siblings that came
+ * after it (`later`, in their order), since of two tweens that start
+ * together the later one renders last and wins. GSAP's add() puts a child
+ * after the siblings that start with it, so these are put back after it.
+ * Each add() makes the child its parent's recent(), which a later hook may
+ * pick, or place after with '<' or '>': the parent's `recent` before the
+ * kill is put back after (see setRecent()).
+ * As GSAP's kill, the wrapper calls the tween's onInterrupt when it had
+ * not ended, and a second kill finds it killed already and is silent, as
+ * GSAP's kill of a tween with no parent is. A timeline nested in a part is
+ * taken off the same way, but GSAP calls a timeline's onInterrupt at every
+ * kill, so its second kill does too (see the Timeline wrapper). A kill of some of
+ * its targets or properties only is GSAP's own: it cannot be undone (see
+ * the README).
+ * A hook may add a killed child back with add(), to its timeline or
+ * another, at any start: a second whole kill then takes it off that parent
+ * and calls onInterrupt, as GSAP's kill of a child with a parent does, and
+ * is not noted again. The first kill's note puts it back where it was then:
+ * its start is noted (`at`), since add() moved it, and add() takes it off
+ * whatever parent it has. The parent the hook added it to is left with its
+ * children as before that add(), and its recent() at its last child, as
+ * GSAP's remove() leaves it in real time.
+ */
+interface KilledTween {
+  tween: gsap.core.Animation;
+  parent: Timeline;
+  /** Its start in `parent` when killed, without its delay (see putBack()). */
+  at: number;
+  later: gsap.core.Animation[];
+  recent: unknown;
+}
+/**
+ * What one replay's hooks killed in its passes and frames, until it undoes
+ * them: revert() of a part what was killed in it, and revertUnbuilt(),
+ * after the reverts of a pass or a frame, the rest, in the parts the pass
+ * did not build (kept from an earlier pass), which no revert() reaches.
+ * Each replay its own, so that undoing one graphic's pass leaves another's
+ * frame as it is.
+ */
+interface Kills {
+  /** The tweens killed whole (see KilledTween), by the part they were in. */
+  tweens: Map<gsap.core.Animation, KilledTween[]>;
+  /**
+   * Parts and released timelines the graphic killed (see watchKill()),
+   * with what the replay knew of them before the first kill.
+   */
+  timelines: Map<
+    gsap.core.Animation,
+    {
+      flags: Pick<Part, 'reverted' | 'killed' | 'parked'> | undefined;
+      released: boolean;
+      killed: boolean;
+    }
+  >;
+}
+/**
+ * The kills of the replay running a pass or a frame (around()), undefined
+ * outside them: revert() runs outside them.
+ */
+let hooking: Kills | undefined;
+/**
+ * Tweens, and timelines nested in a part, taken off their timeline by a
+ * kill, until revert() puts them back; with the timeline each was taken
+ * from, so what is inside one taken off still leads up to its part.
+ */
+const takenOff = new WeakSet<gsap.core.Animation>();
+const takenFrom = new WeakMap<gsap.core.Animation, gsap.core.Timeline>();
+/** Where add() puts `child` back at its start (add() adds its delay). */
+const startOf = (child: gsap.core.Animation) =>
+  child.startTime() - child.delay();
+/** Off and back on its timeline at its start, as it was, or at `at`. */
+const putBack = (
+  parent: Timeline,
+  child: gsap.core.Animation,
+  at = startOf(child)
+) => parent.add(child, at);
+/**
+ * `parent.recent()` back to `recent`. GSAP has no setter: its private
+ * `_recent`, which GSAP sets at every child added but its own internal
+ * start tweens, so a timeline with a child to kill has it: the check that
+ * it is there only catches a rename in GSAP, which leaves it alone.
+ */
+const setRecent = (parent: Timeline, recent: unknown) => {
+  if (parent.recent() === recent) return;
+  const fields = parent as unknown as { _recent?: unknown };
+  if (Object.hasOwn(fields, '_recent')) fields._recent = recent;
+};
+/** The timeline on the root, or off any, that `animation` is in. */
+const topOf = (animation: gsap.core.Animation) => {
+  let top = animation;
+  for (;;) {
+    // Through a timeline a kill took off: what is inside it is the part's.
+    const up = top.parent ?? takenFrom.get(top);
+    if (!up || up === gsap.globalTimeline) return top;
+    top = up;
+  }
+};
+/**
+ * `run` with the gsap.context() `animation` was made in current, as GSAP
+ * runs an animation's callbacks: what it makes is that context's. GSAP
+ * keeps the context in the private `_ctx`, and has no public way to make
+ * one current but add(), which also takes it into the context current then
+ * (ignore() leaves none), keeps a function `run` returns for its revert()
+ * (`run` returns nothing), and sets `last` and `isReverted` (put back).
+ * Without a `_ctx` (none, or GSAP renamed it), `run` as it is.
+ */
+const inContextOf = (animation: gsap.core.Animation, run: () => void) => {
+  const ctx = (animation as unknown as { _ctx?: unknown })._ctx as
+    (gsap.Context & { last?: unknown }) | undefined;
+  if (typeof ctx?.add !== 'function' || typeof ctx.ignore !== 'function') {
+    run();
+    return;
+  }
+  const { last, isReverted } = ctx;
+  try {
+    ctx.ignore(() =>
+      ctx.add(() => {
+        run();
+      })
+    );
+  } finally {
+    ctx.last = last;
+    ctx.isReverted = isReverted;
+  }
+};
+{
+  const { kill } = gsap.core.Tween.prototype;
+  gsap.core.Tween.prototype.kill = function (
+    this: gsap.core.Tween,
+    ...args: unknown[]
+  ) {
+    const [targets, vars = 'all'] = args as [gsap.TweenTarget?, unknown?];
+    const { parent } = this;
+    // Whole, as GSAP has it: all its properties, of all its targets.
+    const whole =
+      (!vars || vars === 'all') &&
+      (targets == null ||
+        this.targets().every((target) =>
+          gsap.utils.toArray(targets).includes(target)
+        ));
+    // Killed already, whole or in part: GSAP's kill would drop what it
+    // recorded. Real time's finds no parent and changes nothing seen. One
+    // the hook added back with add() has a parent again, and GSAP's kill
+    // of it whole takes it off that parent and interrupts it (see
+    // KilledTween).
+    if (takenOff.has(this)) {
+      if (whole && parent) {
+        parent.remove(this);
+        interrupted(this);
+      }
+      return this;
+    }
+    const top = topOf(this);
+    if (hooking && whole && parent && parts.has(top as Timeline)) {
+      const siblings = parent.getChildren(false, true, true);
+      const later = siblings.slice(siblings.indexOf(this) + 1);
+      const killed = hooking.tweens.get(top) ?? [];
+      killed.push({
+        tween: this,
+        parent,
+        at: startOf(this),
+        later,
+        recent: parent.recent(),
+      });
+      hooking.tweens.set(top, killed);
+      takenOff.add(this);
+      takenFrom.set(this, parent);
+      parent.remove(this);
+      interrupted(this);
+      return this;
+    }
+    return (kill as (...a: unknown[]) => gsap.core.Tween).apply(this, args);
+  } as gsap.core.Tween['kill'];
+}
+
+/** The tweens killed in `part` back at their places, see KilledTween. */
+const unkillTweens = (part: gsap.core.Animation, kills: Kills) => {
+  const killed = kills.tweens.get(part);
+  if (!killed) return;
+  kills.tweens.delete(part);
+  // The last killed first: the siblings after an earlier one include it,
+  // and the recent() before the first kill on a parent is put back last.
+  for (const { tween, parent, at, later, recent } of killed.reverse()) {
+    takenOff.delete(tween);
+    takenFrom.delete(tween);
+    putBack(parent, tween, at);
+    const still = later.filter((sibling) => sibling.parent === parent);
+    for (const sibling of still) parent.remove(sibling);
+    for (const sibling of still) putBack(parent, sibling);
+    setRecent(parent, recent);
+  }
+};
+
+/**
+ * The animations the tweens in `animation` move (at any depth), outer
+ * first, each once: a tween may move its own timeline, or two timelines
+ * each other. The tweens a hook killed in each are put back first (see
+ * KilledTween), so the timelines they move are found, and reverted.
+ */
+const movedBy = (
+  animation: gsap.core.Animation,
+  kills: Kills,
+  seen = new Set<gsap.core.Animation>([animation])
+): gsap.core.Animation[] => {
+  if (!(animation instanceof gsap.core.Timeline)) return [];
+  unkillTweens(animation, kills);
+  return animation
+    .getChildren(true, true, false)
+    .flatMap((tween) => (tween as gsap.core.Tween).targets())
+    .filter(
+      (target): target is gsap.core.Animation =>
+        target instanceof gsap.core.Animation &&
+        !seen.has(target) &&
+        !!seen.add(target)
+    )
+    .flatMap((inner) => [inner, ...movedBy(inner, kills, seen)]);
+};
+
+/**
+ * A kill() of the graphic's marks a part killed, no longer as revert() left
+ * it, and a released timeline no longer released. One in a pass or a frame
+ * is undone with it (see Kills): what the replay knew before is noted.
+ */
+const watchKill = (animation: gsap.core.Animation) => {
+  if (Object.hasOwn(animation, 'kill')) return;
+  const { kill } = animation;
+  animation.kill = function (this: gsap.core.Animation, ...args: unknown[]) {
+    if (hooking && !hooking.timelines.has(this)) {
+      const known = parts.get(this as Timeline);
+      hooking.timelines.set(this, {
+        flags: known && {
+          reverted: known.reverted,
+          killed: known.killed,
+          parked: known.parked,
+        },
+        released: released.has(this),
+        killed: killedTimelines.has(this),
+      });
+    }
+    released.delete(this);
+    const known = parts.get(this as Timeline);
+    if (known) {
+      Object.assign(known, { killed: true, reverted: false, parked: false });
+    }
+    return (kill as (...a: unknown[]) => gsap.core.Animation).apply(this, args);
+  } as gsap.core.Animation['kill'];
+};
+
+/** A parked part back where a hook first returned it, see Part.parked. */
+const unpark = (part: Timeline, known = parts.get(part)) => {
+  if (!known?.parked) return;
+  known.parked = false;
+  part.totalTime(known.first.time, true);
+};
+
+/**
+ * Whether a call moves a timeline, by method. GSAP's setters are its
+ * getters called with a value. pause() and paused(true) leave it where it
+ * is (pause(time) seeks, through seek()). GSAP's own calls inside these
+ * find the part unparked already.
+ */
+const always = () => true;
+const given = (args: unknown[]) => args.length > 0;
+const moving: Record<string, (args: unknown[]) => boolean> = {
+  play: always,
+  resume: always,
+  reverse: always,
+  restart: always,
+  seek: always,
+  paused: (args) => given(args) && !args[0],
+  reversed: given,
+  totalTime: given,
+  time: given,
+  progress: given,
+  totalProgress: given,
+  timeScale: given,
+  iteration: given,
+};
+
+/**
+ * A call of the graphic's that moves a parked part puts it back first, so
+ * play() resumes it, reverse() runs it back, and restart() or pause(0)
+ * render back from where real time has it. Not the replay's own calls:
+ * revert() and build() unpark it first.
+ */
+const watchMoves = (part: Timeline) => {
+  if (Object.hasOwn(part, 'play')) return;
+  const methods = part as unknown as Record<
+    string,
+    (...args: unknown[]) => unknown
+  >;
+  for (const [name, moves] of Object.entries(moving)) {
+    const method = methods[name]!;
+    methods[name] = function (this: Timeline, ...args: unknown[]) {
+      if (moves(args)) unpark(this);
+      return method.apply(this, args);
+    };
+  }
+};
+
+/**
+ * Back before its delay, as a timeline just made stands (which renders
+ * nothing): play() then waits the delay, restart() none (revert() itself
+ * leaves it at -0.01, which play() would wait instead). Without a delay
+ * (or with a negative one, which would put it past 0), a nanosecond
+ * before 0: GSAP skips a totalTime() to where it reads it is already, and
+ * it reads 0. And uninitialised, as a timeline just made: GSAP then drops
+ * the delay when it is sought to 0 (play(0), seek(0), pause(0)), as it
+ * did when the hook first ran. Only the timeline's own invalidate():
+ * Timeline's also invalidates its children, which then show their ends
+ * during the delay.
+ */
+const asJustMade = (animation: gsap.core.Animation) => {
+  animation.totalTime(-(Math.max(0, animation.delay()) || 1e-9), true);
+  gsap.core.Animation.prototype.invalidate.call(animation);
+};
+
+// With overwrites off throughout: a revert first-renders the tweens a
+// seek never reached, and the restore below renders too.
+const revert = (part: Timeline, kills: Kills) =>
+  withoutOverwrites(() => {
+    const known = parts.get(part);
+    // Its own calls below must not put a parked part back.
+    if (known) known.parked = false;
+    // revert() calls kill() itself, through the wrapper: marked after it.
+    // A timeline whose time a tween moves (a speed ramp) is put back to its
+    // start by that, not reverted: its from() tweens would stay drawn at
+    // their start, and the next pass's take, built from there, end there.
+    // So each is reverted too, after the part that moves it, without
+    // being killed: a kept timeline a later hook returns must not read as
+    // killed, nor a nested one leave its parent. One on the root is taken
+    // off it (a hook that made it is done with it; a hook that keeps it
+    // puts it back by playing it), and marked, so it does not read as
+    // killed either.
+    // movedBy() puts back the tweens a hook killed in it first, so they are
+    // reverted with it (see KilledTween).
+    const moved = movedBy(part, kills);
+    part.revert();
+    // Its own kill, not the graphic's.
+    killedTimelines.delete(part);
+    // Paused, whatever a hook did: one played again after it ended has
+    // left the root, and the restore below would put it back, running on
+    // the clock between frames.
+    part.pause();
+    for (const inner of moved) {
+      inner.revert({ suppressEvents: true, isStart: true, kill: false });
+      // As a part that came at 0 is put: a later hook may return it.
+      if (inner.paused() && !inner.totalTime()) asJustMade(inner);
+      if (inner.parent === gsap.globalTimeline) {
+        gsap.globalTimeline.remove(inner);
+        released.add(inner);
+        watchKill(inner);
+      }
+    }
+    // Back the way it first came: a hook that reversed a kept timeline or
+    // changed its speed or delay (a takeout) must not leave it so for the
+    // next pass's take, and it is put as a timeline just made stands, so a
+    // hook's play(0) or seek(0) moves it. One that came part way or at its
+    // end is parked (see Part.parked), and put back there when the graphic
+    // next moves it or a hook returns it: a render here, after the revert,
+    // would show in earlier frames.
+    const { time, reversed } = known?.first ?? { time: 0, reversed: false };
+    if (known) part.timeScale(known.first.speed).delay(known.first.delay);
+    part.reversed(reversed);
+    asJustMade(part);
+    if (known) {
+      Object.assign(known, { reverted: true, killed: false, parked: !!time });
+    }
+    // A kill of it in the pass is undone: it is as revert() leaves it.
+    kills.timelines.delete(part);
+    // An empty timeline played for a killed one: the killed one is
+    // reverted too, or what the hook drew of it before the kill (a tween
+    // moved part way, a from() or set() rendered) would show in earlier
+    // frames and in the next pass, which builds from it.
+    const killed = standIns.get(part);
+    if (killed) {
+      standIns.delete(part);
+      revert(killed, kills);
+    }
+  });
+
+/**
+ * @internal The handover of a timeline a hook returned, not killed, as
+ * real time plays it: `known` is what the replay knew of it before (none
+ * the first time). Returns what it knows of it now, and leaves it paused.
+ * Not in the package's entry; exported for tests.
+ */
+export const handOver = (part: Timeline, known: Part | undefined): Part => {
+  // A kept timeline returned as it is, still parked where the revert left
+  // it: back where a hook first returned it, now, at its segment's start
+  // (a render in revert() would show it in earlier frames). Not one the
+  // graphic moved since, which watchMoves() put back first. At its end,
+  // real time ends it at once and draws nothing (GSAP skips a seek to
+  // where it is): it stays parked, and a later return or move finds it so.
+  if (known?.parked) {
+    if (!part.reversed() && known.first.time >= part.totalDuration()) {
+      const end = part.totalDuration();
+      return { ...known, from: end, wait: 0, reverted: false, killed: false };
+    }
+    unpark(part, known);
+  }
+  // How it was handed over, read anew each time: a kept timeline may
+  // come back the other way round, already on its way, or restarted.
+  // A paused one is played first, as timelineHandle() does in real
+  // time, so GSAP itself says where it resumes (its delay, at its own
+  // speed, unless it was sought). The wait is then its start on its
+  // parent's clock still ahead (none after restart(), its delay after
+  // play(), more if the graphic moved its start). One of no length is
+  // left paused, waiting its delay: resumed, GSAP would render it at
+  // once, its callbacks running, in a planning pass. Returned again in
+  // the same pass, it has ended (placed past its end, or finished by
+  // the action after it), and ends at once, as it left its parent in
+  // real time.
+  if (part.paused() && part.totalDuration()) part.paused(false);
+  const ended = known !== undefined && !known.reverted;
+  const wait = part.paused()
+    ? ended
+      ? 0
+      : Math.max(0, part.delay()) / (Math.abs(part.timeScale()) || 1)
+    : part.parent
+      ? Math.max(0, part.startTime() - part.parent.time())
+      : 0;
+  // Where it stands; one running forwards may be further along its own
+  // clock than it has drawn (a negative delay starts it that far in),
+  // up to its end.
+  const from = Math.min(
+    part.totalDuration(),
+    Math.max(
+      0,
+      part.totalTime(),
+      !part.paused() && part.parent && !part.reversed()
+        ? (part.parent.time() - part.startTime()) * Math.abs(part.timeScale())
+        : 0
+    )
+  );
+  const now: Part = {
+    from,
+    wait,
+    first: known?.first ?? {
+      time: part.totalTime(),
+      reversed: part.reversed(),
+      speed: Math.abs(part.timeScale()),
+      delay: part.delay(),
+    },
+    reverted: false,
+    killed: false,
+    parked: false,
+  };
+  part.pause();
+  return now;
+};
+
+/**
+ * How a part plays, as in real time: from where it stood when it was
+ * built, back to 0 when reversed, else on to its end; after the wait it
+ * had then, only when it starts from 0 forwards (one already on its way,
+ * kept or returned completed, goes on at once).
+ */
+const playOf = (part: Timeline) => {
+  const { from, wait } = parts.get(part) ?? {
+    from: 0,
+    wait: Math.max(0, part.delay()),
+  };
+  const reversed = part.reversed();
+  return {
+    from,
+    to: reversed ? 0 : part.totalDuration(),
+    delay: reversed || from > 0 ? 0 : wait,
+    speed: Math.abs(part.timeScale()),
+  };
+};
+
+/** A part's length in seconds, from where it starts. */
+const lengthOf = (part: Timeline) => {
+  const { from, to, delay, speed } = playOf(part);
+  return delay + Math.abs(to - from) / speed;
+};
+
+/** Parked at its end: real time draws nothing of it, see Part.parked. */
+const parkedOf = (part: Timeline) => parts.get(part)?.parked ?? false;
+
+/**
+ * To where it ends, callbacks muted, and off GSAP's root: real time takes
+ * a timeline that ended (or that a newer action finished) off the root
+ * (autoRemoveChildren), where `gsap.killTweensOf()` no longer finds it.
+ */
+const toEnd = (part: Timeline) => {
+  if (!parkedOf(part)) part.totalTime(playOf(part).to, true);
+  if (part.parent === gsap.globalTimeline) gsap.globalTimeline.remove(part);
+};
+
+/**
+ * Undone, what a replay's passes and frames killed in the parts no revert()
+ * reached (see Kills): the tweens put back, and each timeline killed whole
+ * as the replay knew it before.
+ */
+const revertUnbuilt = (kills: Kills) => {
+  for (const part of [...kills.tweens.keys()]) unkillTweens(part, kills);
+  for (const [timeline, before] of kills.timelines) {
+    const known = parts.get(timeline as Timeline);
+    if (known && before.flags) Object.assign(known, before.flags);
+    if (before.released) released.add(timeline);
+    else released.delete(timeline);
+    if (before.killed) killedTimelines.add(timeline);
+    else killedTimelines.delete(timeline);
+  }
+  kills.timelines.clear();
+};
+
+/** How the replay makes and draws a part, the same for every replay. */
+const drawing: Pick<
+  ReplayParts<Timeline, Timeline>,
+  'build' | 'length' | 'place' | 'toEnd'
+> = {
+  /** The timeline as real time plays it, paused at its start. */
+  build(part) {
+    // Killed: done at once, as timelineHandle() has it in real time. An
+    // animation of no length, played (unlike none at all). A part, by a
+    // kill() of the graphic's since it was last built, and still off its
+    // parent (played again, GSAP puts it back); a timeline not yet built,
+    // by having no parent. Not one revert() took off the root, which a
+    // later hook may return. Reverted with the empty one (see standIns).
+    const known = parts.get(part);
+    if ((known?.killed ?? true) && !part.parent && !released.has(part)) {
+      const standIn = gsap.timeline({ paused: true });
+      if (killedTimelines.has(part)) standIns.set(standIn, part);
+      return standIn;
+    }
+    // Returned by a hook, it is the graphic's again: back on the root once
+    // played (or ended at once), and a part from now on, whose kill() and
+    // moves the replay hears of.
+    released.delete(part);
+    killedTimelines.delete(part);
+    if (!known) watchKill(part);
+    watchMoves(part);
+    parts.set(part, handOver(part, known));
+    return part;
+  },
+  length: (part) => lengthOf(part) * 1000,
+  place(part, elapsed) {
+    if (parkedOf(part)) return;
+    const { from, to, delay, speed } = playOf(part);
+    // Still waiting: real time draws nothing of it yet (for one of no
+    // length, from is its end).
+    if (elapsed / 1000 < delay) return;
+    const time = from + Math.sign(to - from) * (elapsed / 1000 - delay) * speed;
+    // Between where it starts and where it ends.
+    const clamped = Math.min(
+      Math.max(time, Math.min(from, to)),
+      Math.max(from, to)
+    );
+    part.totalTime(clamped, true);
+  },
+  toEnd,
+};
+
+/**
+ * What a replay makes of the timelines hooks return, and how it draws
+ * them, with the kills of its passes and frames its own (see Kills).
+ */
+const timelinePartsOf = (): ReplayParts<Timeline, Timeline> => {
+  const kills: Kills = { tweens: new Map(), timelines: new Map() };
+  return {
+    ...drawing,
+    revert: (part) => revert(part, kills),
+    revertUnbuilt: () => revertUnbuilt(kills),
+    // Every render, reset and hook of a pass or a frame with overwrites
+    // off, and what they kill undone with the pass (see Kills).
+    around: (run) =>
+      withoutOverwrites(() => {
+        const wasHooking = hooking;
+        hooking = kills;
+        try {
+          return run();
+        } finally {
+          hooking = wasHooking;
+        }
+      }),
+  };
+};
+
+/**
+ * @internal The parts of one replay, see timelinePartsOf(); not in the
+ * package's entry, exported for tests. Each GSAP graphic's replay has its
+ * own.
+ */
+export const timelineParts = timelinePartsOf();
+
+/** The options of a GSAP graphic. */
+export type GsapOptions<
+  D extends GraphicDescriptor,
+  P = undefined,
+  H = unknown,
+> = SetupOptions<D, Timeline, GsapHooks<D, P>, H>;
+
+/**
+ * The controller of a GSAP graphic, for an element written by hand: hooks
+ * return timelines, `rest()` declares the rest state, and non-real-time
+ * frames come from the same hooks.
+ */
+export function createGsapGraphic<
+  D extends GraphicDescriptor,
+  P = undefined,
+  H = unknown,
+>(
+  host: HTMLElement,
+  descriptor: D,
+  options: GsapOptions<D, P, H>
+): GraphicController<D, Timeline> {
+  return new GraphicController(host, descriptor, {
+    ...options,
+    animator: gsapAnimator<D>,
+  });
+}
+
+/**
+ * A GSAP setup on its own, typed for `descriptor`, to share between an
+ * element and a hand-written class, or to test.
+ */
+export function gsapSetup<
+  D extends GraphicDescriptor,
+  P = undefined,
+  H = unknown,
+>(_descriptor: D, setup: GsapOptions<D, P, H>['setup']): typeof setup {
+  return setup;
+}
+
+/**
+ * The element of a GSAP graphic:
+ *
+ *   export default gsapElement(descriptor, {
+ *     styles,
+ *     url: import.meta.url,
+ *     setup(graphic) { ...; return { rest, take, takeout }; },
+ *   });
+ */
+export function gsapElement<
+  D extends GraphicDescriptor,
+  P = undefined,
+  H = unknown,
+>(descriptor: D, options: GsapOptions<D, P, H>): OgrafElementConstructor<D> {
+  return elementOf(descriptor, (host) =>
+    createGsapGraphic(host, descriptor, options)
+  );
+}

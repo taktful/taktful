@@ -1,0 +1,190 @@
+<h1>Keyframes</h1>
+<p class="lede">
+  Keyframes take a property through several values in one tween. There are two
+  forms: an array as a property's value, evenly spaced, and the
+  <code>keyframes</code> option, a list of objects that each give their own
+  duration and ease.
+</p>
+
+<section id="array">
+  <h2>Array keyframes</h2>
+  <p>
+    <code>x: [a, b, c]</code> plays <code>a → b → c</code>. The first value is
+    the start, so nothing is captured. The property's duration is split evenly
+    between the segments, and each segment is a track of its own with the
+    property's ease: an <code>'inOutQuad'</code> eases in and out on every
+    segment, not once over the whole path.
+  </p>
+  <div data-demo="keyframes-array"></div>
+  <p>
+    Each property in the vars can have its own array, of any length. The same
+    array means the same path in <code>to</code>, <code>from</code> and
+    <code>fromTo</code>. Values may be function values, resolved once per
+    target, so a value shared by two segments is one result:
+  </p>
+  <pre><code>to(boxes, { y: [0, (box, i) =&gt; -20 * (i + 1), 0], duration: 600 });</code></pre>
+  <p>
+    An array needs at least two values and no holes:
+    <code>to x: keyframes need at least two values</code>,
+    <code>to x: keyframe 1 is missing</code>. A <code>set()</code> takes no
+    keyframes, and an array cannot be a property option's <code>to</code> or
+    <code>from</code>; it is the property's value itself. For a property with
+    its own duration or ease and keyframes, use
+    <a href="#/keyframes/object">object keyframes</a> or a timeline.
+  </p>
+</section>
+
+<section id="object">
+  <h2>Object keyframes</h2>
+  <p>
+    <code>keyframes: [k0, k1, …]</code> is a list of segments, played in order.
+    Each keyframe is an object of property values, with an optional
+    <code>duration</code> and <code>ease</code>; a keyframe without an ease
+    takes the tween's. A keyframe's values are destinations: the first starts
+    from the captured value (or a <a href="#/keyframes/fromto">from value</a>),
+    each later one from where the previous keyframe left the property. A
+    property holds from its first keyframe to the end of the keyframes, through
+    the keyframes that do not set it. The tween's <code>fill</code> acts only
+    before the property's first keyframe and after the last keyframe, so with
+    <code>fill: 'none'</code> a property lets go at the tween's end, not between
+    its keyframes.
+  </p>
+  <div data-demo="keyframes-object"></div>
+  <p>
+    The tween's own properties run alongside, over the whole duration:
+    <code>to(el, { rotate: 90, keyframes: [{ x: 100 }, { x: 0 }] })</code>
+    turns the element once while <code>x</code> goes out and back. Tween options
+    such as <code>iterations</code>, <code>yoyo</code> and
+    <code>stagger</code> apply to the whole sequence.
+  </p>
+</section>
+
+<section id="durations">
+  <h2>Durations and shares</h2>
+  <p>A keyframe's duration is its own, or a share of the tween's:</p>
+  <ul>
+    <li>
+      A keyframe without a <code>duration</code> gets an equal share of what the
+      tween's duration (default 500) leaves after the keyframes that give one.
+      Keyframes whose durations exceed the tween's are an error,
+      <code>to: keyframe durations exceed the tween's duration</code>, or
+      <code>exceed the default 500 ms</code> when the tween gives none.
+    </li>
+    <li>
+      When every keyframe gives a <code>duration</code>, the tween lasts their
+      sum. A <code>duration</code> on the tween that differs is an error,
+      <code
+        >to: the keyframe durations add up to 400, not the tween's duration
+        500</code
+      >.
+    </li>
+    <li>
+      A keyframe that sets no property holds every property through its segment.
+      At the end it makes the tween longer; in the middle it is a pause.
+    </li>
+    <li>
+      A keyframe with a <code>spring()</code> ease takes the spring's duration,
+      and may not give one of its own. A spring from a timeline's defaults gives
+      way instead: a keyframe that inherits it takes <code>'outQuad'</code> when
+      it has its own duration, or when the tween gives one. A keyframe with its
+      own ease keeps it.
+    </li>
+  </ul>
+  <div data-demo="keyframes-hold"></div>
+</section>
+
+<section id="keyframe-keys">
+  <h2>What a keyframe may hold</h2>
+  <p>
+    Every key of a keyframe other than <code>duration</code> and
+    <code>ease</code> is a property. Its value is a string, number, boolean or
+    function; arrays and property options are refused,
+    <code
+      >to x in keyframe 0: an array is not a value; give a string, number,
+      boolean or function</code
+    >. So <code>map</code>, <code>morph</code>, <code>switch</code> and the
+    other property options do not go in a keyframe.
+  </p>
+  <p>
+    A tween option that no CSS property shares (<code>delay</code>,
+    <code>stagger</code>, <code>iterations</code>, <code>yoyo</code>,
+    <code>compose</code>, <code>optional</code>, <code>keyframes</code>) is an
+    error in a keyframe,
+    <code>to: a keyframe's delay is a tween option; give it on the tween</code>.
+    <code>fill</code> and <code>gap</code> are CSS properties too, and in a
+    keyframe they are properties: <code>{ fill: 'red' }</code> there animates
+    the CSS <code>fill</code>.
+  </p>
+  <p>
+    <code>keyframes: []</code> is <code>to: keyframes is empty</code>, and
+    keyframes that set no property, on a tween with none of its own, are
+    <code>to: no properties to animate; the keyframes set none</code>. A
+    <code>set()</code> takes no keyframes. A timeline's defaults cannot hold
+    <code>keyframes</code>.
+  </p>
+</section>
+
+<section id="relative">
+  <h2>Relative values in keyframes</h2>
+  <p>
+    A relative value in the middle of array keyframes is relative to the
+    keyframe before it, so <code>[0, '+=50', '+=50']</code> plays 0 → 50 → 100.
+    When the chain starts at a written value, as here, every value is worked out
+    when the tween is placed and plays exactly as the absolute array would. A
+    relative first value is relative to the captured start.
+  </p>
+  <p>
+    Object keyframes chain the same way: a relative value is relative to where
+    the previous keyframe left the property, and in the first keyframe to the
+    captured start.
+  </p>
+  <div data-demo="keyframes-relative"></div>
+  <p>
+    Relative values are not allowed in keyframes on
+    <code>compose: 'add'</code> (<a href="#/properties/relative"
+      >Relative values</a
+    >
+    has the other rules).
+  </p>
+</section>
+
+<section id="add">
+  <h2>Keyframes on compose: 'add'</h2>
+  <p>
+    On an <code>add</code> tween, array keyframes are deltas added on top of
+    what is below. The chain adds one delta at any time, as a single
+    <code>add</code> tween does: over a value of 400,
+    <code>x: [5, 10, -20, 15]</code> shows 405 at its start, 410 where its first
+    two segments meet, and 415 at its end. The fill applies only at the chain's
+    ends.
+  </p>
+  <div data-demo="keyframes-add"></div>
+  <p>
+    Object keyframes on <code>add</code> are not a chain of destinations. Each
+    keyframe is a delta from 0, and an earlier keyframe's delta stays while a
+    later one plays, so the deltas add up: over 400,
+    <code>keyframes: [{ x: 50 }, { x: -50 }]</code> reaches 450, then goes back
+    to 400, not to 350. For a path of deltas, use an array.
+  </p>
+</section>
+
+<section id="fromto">
+  <h2>fromTo with keyframes</h2>
+  <p>
+    With object keyframes, a from value is the first start of a property that a
+    keyframe or the tween animates. The first keyframe that sets it goes from
+    there, and with the default fill it shows before the tween starts.
+  </p>
+  <div data-demo="keyframes-fromto"></div>
+  <p>
+    A from key that nothing animates is a build error,
+    <code>fromTo: from has y, which no keyframe animates</code> (or
+    <code>no property or keyframe</code> when the tween has properties of its
+    own). Array keyframes give their own start, so a from value for that
+    property is an error too,
+    <code
+      >fromTo x: array keyframes give their own start; remove x from the from
+      values</code
+    >.
+  </p>
+</section>

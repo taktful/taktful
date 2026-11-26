@@ -1,0 +1,6 @@
+/* Off air, for the two ways animated with tempo: the take starts here, and
+   a reset puts it back. text-box-lit has its own, as a transform. */
+.box {
+  opacity: 0;
+  translate: -40px 0;
+}

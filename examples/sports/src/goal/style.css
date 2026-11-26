@@ -1,0 +1,48 @@
+.goal {
+  /* Off air: the take shows it. */
+  opacity: 0;
+  position: absolute;
+  bottom: calc(var(--safe-bottom) + 40px);
+  left: var(--safe-side);
+  display: grid;
+  grid-template-columns: 12px auto;
+  grid-template-rows: auto auto;
+}
+
+.stripe {
+  grid-row: 1 / 3;
+}
+
+.bar {
+  overflow: hidden;
+  padding: 4px 36px 0 28px;
+  background: var(--ink);
+  transform-origin: left center;
+}
+
+.headline {
+  display: flex;
+  color: var(--paper);
+  font-size: 104px;
+  font-weight: 800;
+  font-style: italic;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+
+  span {
+    display: inline-block;
+    white-space: pre;
+  }
+}
+
+.line {
+  justify-self: start;
+  padding: 8px 28px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
