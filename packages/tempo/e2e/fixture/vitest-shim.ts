@@ -20,9 +20,27 @@ export function describe(name: string, fn: () => void): void {
   }
 }
 
-export function test(name: string, fn: Fn): void {
+// A timeout, vitest's third argument, is accepted and not kept: the page has
+// one, files.spec.ts's.
+export function test(name: string, fn: Fn, _timeout?: number): void {
   tests.push({ name: [...prefix, name].join(' > '), fn });
 }
+
+/**
+ * `test.each(rows)(name, fn)`: one test per row of arguments, its name with
+ * each `%s` replaced by the next argument, as the files use it.
+ */
+test.each =
+  <Row extends readonly unknown[]>(rows: readonly Row[]) =>
+  (name: string, fn: (...args: Row) => unknown, _timeout?: number): void => {
+    for (const row of rows) {
+      let i = 0;
+      test(
+        name.replace(/%s/g, () => String(row[i++])),
+        () => fn(...row)
+      );
+    }
+  };
 
 export const it = test;
 
@@ -135,11 +153,24 @@ function matchers(actual: unknown, negate: boolean) {
       const ok = typeof re === 'string' ? s.includes(re) : re.test(s);
       check(ok, `expected ${show(s)} to match ${String(re)}`);
     },
-    toThrow(expected?: RegExp | string) {
+    toBeInstanceOf(type: abstract new (...args: never[]) => unknown) {
+      check(
+        actual instanceof type,
+        `expected ${show(actual)} to be an instance of ${type.name}`
+      );
+    },
+    toThrow(
+      expected?: RegExp | string | (abstract new (...args: never[]) => unknown)
+    ) {
       const e = thrown();
       if (e === undefined)
         return check(false, 'expected the function to throw');
       if (expected === undefined) return check(true, 'expected no throw');
+      if (typeof expected === 'function')
+        return check(
+          e instanceof expected,
+          `expected the error ${show(String(e))} to be an instance of ${expected.name}`
+        );
       const msg = e instanceof Error ? e.message : String(e);
       const ok =
         typeof expected === 'string'
