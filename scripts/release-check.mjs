@@ -15,8 +15,11 @@
 //   compared only in CI: the baselines are Linux's, drawn with the fonts
 //   of CI's e2e job, so elsewhere the suite runs with --ignore-snapshots.
 //
-// Third-party packages come from the pnpm store if they can (--offline),
-// else from the registry. TAKTFUL_PORT_OFFSET moves the ports, as in the
+// Third-party packages come from the pnpm store where it has them, else
+// from the registry (--prefer-offline). Not --offline: with the store but
+// not the registry's metadata for a platform package, pnpm skips the
+// optional dependency and succeeds, and Vite then has no Rolldown binding
+// (as on CI's runner). TAKTFUL_PORT_OFFSET moves the ports, as in the
 // workspace. --keep leaves the folder in place.
 import { spawnSync } from 'node:child_process';
 import {
@@ -253,10 +256,7 @@ try {
         stdio: 'inherit',
         shell: process.platform === 'win32',
       }).status === 0;
-    if (!install('--offline')) {
-      console.log('Not all in the pnpm store: installing from the registry.');
-      if (!install('--prefer-offline')) throw new Error('pnpm install failed');
-    }
+    if (!install('--prefer-offline')) throw new Error('pnpm install failed');
   };
   // What a project on taktful installs: taktful, Vite and Playwright.
   installProject(project, { taktful: fileOf('taktful') });
