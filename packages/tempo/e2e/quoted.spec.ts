@@ -1,4 +1,6 @@
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { chromium, expect, test, type Page } from '@playwright/test';
 
 // A quoted string matches by the string it holds (§5.3.3), in Chromium and
@@ -10,7 +12,11 @@ type Tempo = typeof import('../src/index.ts');
 
 /** Chrome for Testing 115, where it is installed. */
 const CHROME_115 =
-  '/home/sigurd/.cache/cft/chrome/linux-115.0.5790.170/chrome-linux64/chrome';
+  process.env.CHROME_115 ??
+  join(
+    homedir(),
+    '.cache/cft/chrome/linux-115.0.5790.170/chrome-linux64/chrome'
+  );
 
 /** Property, start set on the page, end authored, and the value half way. */
 const CASES: [string, string, string, string][] = [
