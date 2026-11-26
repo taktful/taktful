@@ -45,16 +45,17 @@
       <tr data-call="playAction">
         <td><code>playAction</code></td>
         <td>
-          Off air: prepares the data if it waits to be, takes the graphic in,
-          then starts its loop. On air: moves to the next step, or takes it out
-          past the last one. A <code>stepCount: 0</code> graphic takes itself
-          out after <code>hold</code>; a <code>stepCount: -1</code> one asks
+          Off air: prepares and renders the data if it waits to be, takes the
+          graphic in, then starts its loop. On air: moves to the next step, or
+          past the last one takes it out and puts the rest state. A
+          <code>stepCount: 0</code> graphic takes itself out after
+          <code>hold</code>; a <code>stepCount: -1</code> one asks
           <code>stepCount</code> at each play.
         </td>
         <td class="hooks">
-          <code>prepare</code>, <code>take</code>, <code>whileOnAir</code>,
-          <code>step</code>, <code>takeout</code>, <code>hold</code>,
-          <code>stepCount</code>
+          <code>prepare</code>, <code>render</code>, <code>take</code>,
+          <code>whileOnAir</code>, <code>step</code>, <code>takeout</code>,
+          <code>reset</code>, <code>hold</code>, <code>stepCount</code>
         </td>
         <td>
           200 with <code>currentStep</code>, the step it left the graphic at
@@ -72,11 +73,16 @@
         <td><code>updateAction</code></td>
         <td>
           Merges the data, prepares it, and asks <code>update</code> how to show
-          it: in place (<code>out</code>, render, <code>in</code>), or out and
-          in again. Off air it only renders.
+          it: in place (<code>out</code>, render, <code>in</code>, and the loop
+          again), or, when <code>update</code> returns nothing or the graphic
+          has no <code>update</code>, a retake: <code>takeout</code>, the rest
+          state, render, <code>take</code> and the loop. Off air it only
+          renders.
         </td>
         <td class="hooks">
-          <code>prepare</code>, <code>update</code>, <code>render</code>
+          <code>prepare</code>, <code>update</code>, <code>render</code>,
+          <code>takeout</code>, <code>reset</code>, <code>take</code>,
+          <code>whileOnAir</code>
         </td>
         <td>
           200, with any problems with the data in <code>statusMessage</code>;
@@ -86,14 +92,16 @@
       <tr data-call="customAction">
         <td><code>customAction</code></td>
         <td>
-          Checks the payload against its schema before queueing, prepares the
-          data if it waits to be, and runs the handler.
+          Checks the id and the payload before queueing, prepares and renders
+          the data if it waits to be, and runs the handler.
         </td>
-        <td class="hooks"><code>actions</code></td>
+        <td class="hooks">
+          <code>prepare</code>, <code>render</code>, <code>actions</code>
+        </td>
         <td>
-          200, with the <code>result</code> the handler set; 400 for a payload
-          its schema refuses, or when the handler refuses; 409; 500; 501 for an
-          action with no handler
+          200, with the <code>result</code> the handler set; 400 for an id the
+          manifest doesn't declare, a payload its schema refuses, or when the
+          handler refuses; 409; 500
         </td>
       </tr>
       <tr data-call="setActionsSchedule">
@@ -110,7 +118,9 @@
           Resolves to <code>undefined</code>, or to
           <code>{ v_problems }</code> when actions were left out. Rejects with
           an <code>UnsupportedError</code> (409) when not loaded or loaded for
-          real time, and when a <code>prepare</code> or the redraw fails
+          real time. When a <code>prepare</code> throws an error other than a
+          refusal, or the redraw fails, rejects with that error, and the
+          schedule before it stays
         </td>
       </tr>
       <tr data-call="goToTime">

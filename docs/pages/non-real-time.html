@@ -20,8 +20,9 @@
       update whose <code>prepare</code> refuses, an entry of an unknown type or
       without a time. Problems with an update's data that
       <code>updateAction()</code> would report go there too. A take, step or
-      takeout that a hook refuses is left out as well, as real time would refuse
-      it. It rejects when the schedule can't be set.
+      takeout that a hook refuses is left out as well, without a line in
+      <code>v_problems</code>, as real time would refuse it. It rejects when the
+      schedule can't be set.
     </li>
     <li>
       <code>goToTime({ timestamp })</code>: draw the frame at that time. A frame
@@ -31,8 +32,10 @@
   </ul>
   <p>
     The actions in real time (play, stop, update, custom) answer 409 on a
-    graphic loaded for non-real time, and these two answer 409 on one loaded for
-    real time.
+    graphic loaded for non-real time. On one loaded for real time,
+    <code>goToTime()</code> answers 409, and
+    <code>setActionsSchedule()</code> rejects with an
+    <code>UnsupportedError</code> whose status code is 409.
   </p>
 </section>
 

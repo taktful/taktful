@@ -5,6 +5,7 @@ import { defineGraphic, gdd } from 'taktful/schema';
 const descriptor = defineGraphic({
   id: 'standings',
   name: 'Standings',
+  supportsNonRealTime: true,
   schema: gdd.object({
     teams: gdd.list(gdd.singleLine({ label: 'Team' }), {
       label: 'Teams',
