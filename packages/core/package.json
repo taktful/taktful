@@ -1,13 +1,44 @@
 {
   "name": "@taktful/core",
-  "private": true,
-  "version": "0.0.0",
+  "version": "0.0.1",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taktful/taktful.git",
+    "directory": "packages/core"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./animator": "./src/animator.ts",
     "./check": "./src/check.ts",
-    "./plan": "./src/plan-entry.ts"
+    "./plan": "./src/plan-entry.ts",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./animator": {
+        "types": "./dist/animator.d.ts",
+        "default": "./dist/animator.js"
+      },
+      "./check": {
+        "types": "./dist/check.d.ts",
+        "default": "./dist/check.js"
+      },
+      "./plan": {
+        "types": "./dist/plan-entry.d.ts",
+        "default": "./dist/plan-entry.js"
+      },
+      "./package.json": "./package.json"
+    }
   },
   "scripts": {
     "check": "tsc -p tsconfig.json",

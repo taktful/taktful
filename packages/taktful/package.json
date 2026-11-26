@@ -1,7 +1,12 @@
 {
   "name": "taktful",
-  "private": true,
-  "version": "0.0.0",
+  "version": "0.0.1",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taktful/taktful.git",
+    "directory": "packages/taktful"
+  },
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -17,7 +22,68 @@
     "./vite": "./src/vite.ts",
     "./testing": "./src/testing.ts",
     "./conformance": "./src/conformance.ts",
-    "./soak": "./src/soak.ts"
+    "./soak": "./src/soak.ts",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./plan": {
+        "types": "./dist/plan.d.ts",
+        "default": "./dist/plan.js"
+      },
+      "./schema": {
+        "types": "./dist/schema.d.ts",
+        "default": "./dist/schema.js"
+      },
+      "./split": {
+        "types": "./dist/split.d.ts",
+        "default": "./dist/split.js"
+      },
+      "./shader": {
+        "types": "./dist/shader.d.ts",
+        "default": "./dist/shader.js"
+      },
+      "./path": {
+        "types": "./dist/path.d.ts",
+        "default": "./dist/path.js"
+      },
+      "./text": {
+        "types": "./dist/text.d.ts",
+        "default": "./dist/text.js"
+      },
+      "./motion": {
+        "types": "./dist/motion.d.ts",
+        "default": "./dist/motion.js"
+      },
+      "./ease": {
+        "types": "./dist/ease.d.ts",
+        "default": "./dist/ease.js"
+      },
+      "./vite": {
+        "types": "./dist/vite.d.ts",
+        "default": "./dist/vite.js"
+      },
+      "./testing": {
+        "types": "./dist/testing.d.ts",
+        "default": "./dist/testing.js"
+      },
+      "./conformance": {
+        "types": "./dist/conformance.d.ts",
+        "default": "./dist/conformance.js"
+      },
+      "./soak": {
+        "types": "./dist/soak.d.ts",
+        "default": "./dist/soak.js"
+      },
+      "./package.json": "./package.json"
+    }
   },
   "scripts": {
     "check": "tsc -p tsconfig.json",

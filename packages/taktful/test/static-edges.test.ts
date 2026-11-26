@@ -100,12 +100,14 @@ test('every module only re-exports the entries its table names', () => {
   }
   expect(others).toEqual([]);
 
-  // package.json's exports name exactly these modules.
+  // package.json's exports name exactly these modules, besides itself.
   const { exports } = JSON.parse(
     readFileSync(join(root, 'package.json'), 'utf8')
   ) as { exports: Record<string, string> };
+  const { './package.json': manifest, ...entries } = exports;
+  expect(manifest).toBe('./package.json');
   expect(
-    Object.values(exports)
+    Object.values(entries)
       .map((path) => path.replace(/^\.\/src\//, ''))
       .sort()
   ).toEqual(modules);

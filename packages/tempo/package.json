@@ -1,7 +1,12 @@
 {
   "name": "@taktful/tempo",
-  "private": true,
-  "version": "0.0.0",
+  "version": "0.0.1",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taktful/taktful.git",
+    "directory": "packages/tempo"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -10,7 +15,45 @@
     "./ease": "./src/ease-factories.ts",
     "./path": "./src/path.ts",
     "./text": "./src/text.ts",
-    "./motion": "./src/motion.ts"
+    "./motion": "./src/motion.ts",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./split": {
+        "types": "./dist/split.d.ts",
+        "default": "./dist/split.js"
+      },
+      "./shader": {
+        "types": "./dist/shader.d.ts",
+        "default": "./dist/shader.js"
+      },
+      "./ease": {
+        "types": "./dist/ease-factories.d.ts",
+        "default": "./dist/ease-factories.js"
+      },
+      "./path": {
+        "types": "./dist/path.d.ts",
+        "default": "./dist/path.js"
+      },
+      "./text": {
+        "types": "./dist/text.d.ts",
+        "default": "./dist/text.js"
+      },
+      "./motion": {
+        "types": "./dist/motion.d.ts",
+        "default": "./dist/motion.js"
+      },
+      "./package.json": "./package.json"
+    }
   },
   "scripts": {
     "check": "tsc -p tsconfig.json",
