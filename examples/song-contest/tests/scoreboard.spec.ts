@@ -140,7 +140,13 @@ test.describe('scoreboard', () => {
     expect(await shown(g)).toEqual(expected(at(juryEnd + 2)));
 
     await g.update({ reveal: juryEnd + 9 });
-    await expect(page).toHaveScreenshot('scoreboard-televote.png');
+    // The board is the same every run, but Chromium rasters the edge of the
+    // lit row's glow one of two ways, by how the frames of the moves fell
+    // (3 or 4 pixels, more often on a slow machine); any other change
+    // differs by far more.
+    await expect(page).toHaveScreenshot('scoreboard-televote.png', {
+      maxDiffPixels: 10,
+    });
   });
 
   test('the winner, lit at the top', async ({ page }) => {
