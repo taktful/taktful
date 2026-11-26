@@ -22,13 +22,15 @@
       <code>updateAction()</code> would report go there too. A take, step or
       takeout that a hook refuses is left out as well, without a line in
       <code>v_problems</code>, as real time would refuse it. An update whose
-      <code>render</code> refuses gets no line either, on a graphic the engine
-      draws: off air it is left out, and on air the graphic goes off air at that
-      update, with the old data rendered, as in real time (see
-      <a href="#/hooks/refusals">Refusals</a>). That is found when a frame is
-      drawn: at the first <code>goToTime</code>, or, for a schedule set after
-      one, before the schedule answers. A graphic with its own
-      <code>seek</code> gets no such check (see
+      <code>prepare</code> or <code>render</code> refuses is left out off air;
+      on air the graphic goes off air at that update, with the old data
+      rendered, as in real time (see <a href="#/hooks/refusals">Refusing</a>). A
+      <code>prepare</code> refusal is found when the schedule is set and has its
+      line; a <code>render</code> refusal, on a graphic the engine draws, has
+      none and is found when planning reaches the update: at the first frame on
+      GSAP and Web Animations, at the first frame that reaches it on tempo,
+      which plans as it goes. A graphic with its own <code>seek</code> gets no
+      <code>render</code> check (see
       <a href="#/non-real-time/by-hand">Frames by hand</a>). It rejects when the
       schedule can't be set.
     </li>

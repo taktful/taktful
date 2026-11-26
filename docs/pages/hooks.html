@@ -137,12 +137,14 @@
           <code>graphic.stateAt()</code> or <code>graphic.planned()</code> asks
           <code>update</code>, <code>stepCount</code> and <code>hold</code>, but
           renders nothing to check and prepares nothing. Otherwise the engine
-          draws it. The first frame after a schedule plans the schedule: it runs
-          the hooks of every action in it, asks <code>update</code>,
-          <code>stepCount</code> and <code>hold</code>, renders each data value
-          to check it, and prepares data only the plan reaches. Then tempo walks
-          its program (with <code>whileOnAir</code>), and GSAP and Web
-          Animations replay the hooks of the actions before that time. See
+          draws it, planning the schedule first: GSAP and Web Animations plan
+          all of it at the first frame after a schedule; tempo plans as far as
+          each frame needs, and on at later frames. Planning runs the hooks of
+          the actions it plans, asks <code>update</code>,
+          <code>stepCount</code> and <code>hold</code>, renders the data it
+          reaches to check it, and prepares data no entry gives directly. Then
+          tempo walks its program (with <code>whileOnAir</code>), and GSAP and
+          Web Animations replay the hooks of the actions before that time. See
           <a href="#/non-real-time/how">How each engine draws a frame</a>.
         </td>
         <td class="hooks">
