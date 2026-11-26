@@ -1,0 +1,33 @@
+<h1>Overview</h1>
+<p class="lede">
+  taktful is a set of TypeScript packages for writing OGraf graphics: the HTML
+  graphics an OGraf renderer loads and drives.
+</p>
+<p>
+  A graphic is a manifest and a web component. You write a
+  <code>setup()</code> that builds the graphic's DOM and returns its animations,
+  and taktful writes the rest of the component: the OGraf actions, steps,
+  updates, <code>skipAnimation</code>, and rendering frame by frame for a
+  renderer that exports video. A Vite plugin builds the folder a renderer opens,
+  and Playwright helpers test it.
+</p>
+<p>
+  Animations are tempo timelines by default. tempo is taktful's own animation
+  library: each frame is a function of its time, so a graphic exported frame by
+  frame matches what it played live. GSAP and Web Animations work too. The
+  <a href="#/introduction">tempo part</a> of this site covers tempo on its own.
+</p>
+
+<section id="hosts">
+  <h2>Where graphics run</h2>
+  <p>
+    A taktful graphic follows OGraf v1, the EBU's specification for HTML
+    graphics. Any renderer that loads OGraf graphics can load it.
+  </p>
+  <p>
+    What is tested is OGraf DevTool: the dev server and the tests mount a
+    graphic the way DevTool does. The build targets Chromium 115 and later,
+    because vMix 27 to 29 render through CEF 115. No other renderer is tested
+    yet.
+  </p>
+</section>

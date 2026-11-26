@@ -1,6 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readdirSync, readFileSync } from 'node:fs';
-import { PAGES } from '../src/nav.ts';
+import { LANDING, PAGES } from '../src/nav.ts';
+import {
+  codeBlocks,
+  installCommands,
+  pageSource,
+  proseInstalls,
+} from './lib.ts';
 
 // Every page in the nav exists, every demo on it mounts without an error,
 // every demo is on some page, and a scrubbed demo changes the stage when it
@@ -294,10 +300,10 @@ test('narrow: no page is wider than a phone, and demos are not clipped', async (
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 800 });
-  for (const { slug, title } of pages) {
+  for (const { slug, title, part } of pages) {
     await page.goto(`/#/${slug}`);
     // This page, with every demo mounted, before measuring.
-    await expect(page).toHaveTitle(`${title} · tempo`);
+    await expect(page).toHaveTitle(`${title} · ${part}`);
     await expect(page.locator('[data-demo]:not([data-state])')).toHaveCount(0);
     const width = await page.evaluate(
       () => document.documentElement.scrollWidth
@@ -417,10 +423,113 @@ test('the showcase draws: the plate, letters burning as flames, then drops', asy
   expect(await shown(end)).toEqual([]);
 });
 
-test('an unknown route shows the introduction', async ({ page }) => {
-  await page.goto('/#/constructor');
-  await expect(page).toHaveTitle('Introduction · tempo');
-  await expect(page.locator('#content h1')).toHaveText('Introduction');
+test('an unknown route and an empty one show the overview', async ({
+  page,
+}) => {
+  const landing = PAGES.find((p) => p.slug === LANDING)!;
+  for (const hash of ['#/constructor', '']) {
+    await page.goto(`/${hash}`);
+    await expect(page).toHaveTitle(`${landing.title} · taktful`);
+    await expect(page.locator('#content h1')).toHaveText(landing.title);
+  }
+});
+
+test('every internal link names a page, and a section on it', async ({
+  page,
+}) => {
+  test.skip(!!only, 'only some pages');
+  const links = new Map<string, string[]>();
+  const ids = new Map<string, Set<string>>();
+  for (const { slug } of PAGES) {
+    await page.goto(`/#/${slug}`);
+    await expect(page.locator('#content h1')).toBeVisible();
+    await expect(page.locator('[data-demo]:not([data-state])')).toHaveCount(0);
+    const found = await page.evaluate(() => ({
+      hrefs: [...document.querySelectorAll('a[href^="#"]')].map((a) =>
+        a.getAttribute('href')!
+      ),
+      ids: [...document.querySelectorAll('[id]')].map((e) => e.id),
+    }));
+    links.set(slug, found.hrefs);
+    ids.set(slug, new Set(found.ids));
+  }
+  const bad: string[] = [];
+  for (const [from, hrefs] of links) {
+    for (const href of hrefs) {
+      const m = href.match(/^#\/([\w-]+)(?:\/([\w-]+))?$/);
+      if (!m) bad.push(`${from}: ${href} is not #/slug or #/slug/id`);
+      else if (!ids.has(m[1]!)) bad.push(`${from}: ${href}, no such page`);
+      else if (m[2] && !ids.get(m[1]!)!.has(m[2]))
+        bad.push(`${from}: ${href}, no such section`);
+    }
+  }
+  expect(bad).toEqual([]);
+});
+
+test('taktful pages have no inline TypeScript', () => {
+  // Their TypeScript is a file that pnpm check or an example's build
+  // type-checks, shown with data-file or data-region. A block written in the
+  // page carries a data-lang other than ts.
+  const bad: string[] = [];
+  for (const { slug, part } of PAGES) {
+    if (part !== 'taktful') continue;
+    for (const block of codeBlocks(pageSource(slug))) {
+      if (!block.lang || block.lang === 'ts')
+        bad.push(`${slug}: ${block.text.slice(0, 60)}`);
+    }
+  }
+  expect(bad).toEqual([]);
+});
+
+test('the install-command matcher', () => {
+  const cases: [string, boolean][] = [
+    ['pnpm install', true],
+    ['pnpm install --offline', true],
+    ['pnpm i', true],
+    ['pnpm --filter example-starter exec playwright install chromium', true],
+    [
+      'pnpm --filter example-starter test:e2e --update-snapshots text-box',
+      true,
+    ],
+    ['git clone https://github.com/taktful/taktful', true],
+    ['npm install', false],
+    ['npm install taktful', false],
+    ['npm i', false],
+    ['npm i taktful', false],
+    ['pnpm add taktful', false],
+    ['pnpm --filter x add taktful', false],
+    ['pnpm install taktful', false],
+    ['pnpm i taktful', false],
+    ['yarn add taktful', false],
+    ['npx playwright install', false],
+    ['pnpm dlx x', false],
+    ['cd x && npm i', false],
+    ['bunx x', false],
+    ['bun add taktful', false],
+  ];
+  for (const [command, passes] of cases)
+    expect(installCommands(command).length === 0, command).toBe(passes);
+  for (const [prose, found] of [
+    ['run npm install taktful', ['npm install']],
+    ['with npx playwright', ['npx']],
+    ['pnpm add vite', ['pnpm add']],
+    ['pnpm install installs the workspace', []],
+    ['the npm package', []],
+    ['npm is', []],
+  ] as const)
+    expect(proseInstalls(`<p>${prose}</p>`), prose).toEqual(found);
+});
+
+test('no page has an install command until the packages are published', () => {
+  const bad: string[] = [];
+  for (const { slug } of PAGES) {
+    const html = pageSource(slug);
+    for (const block of codeBlocks(html))
+      if (block.lang === 'sh')
+        for (const c of installCommands(block.text)) bad.push(`${slug}: ${c}`);
+    for (const c of proseInstalls(html)) bad.push(`${slug}: ${c}`);
+  }
+  expect(bad).toEqual([]);
 });
 
 test('leaving a page disconnects its demos’ resize observers', async ({

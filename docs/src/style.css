@@ -121,6 +121,17 @@ code {
   letter-spacing: 0.1em;
   color: var(--dim);
 }
+/* A part of the site: taktful, then tempo. Its groups follow as h3s. */
+.side h2.part {
+  margin: 26px 0 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  font: 600 14px var(--mono);
+  color: var(--text);
+}
+.side h2.part:first-of-type {
+  margin-top: 10px;
+}
 .side ul,
 #toc ul {
   list-style: none;

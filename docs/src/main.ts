@@ -1,7 +1,7 @@
 import './style.css';
 import { mountDemo, mountSource, type Mounted } from './harness.ts';
 import { highlight } from './highlight.ts';
-import { NAV, PAGES } from './nav.ts';
+import { LANDING, NAV, PAGES } from './nav.ts';
 
 const pages = import.meta.glob<string>('../pages/*.html', {
   query: '?raw',
@@ -35,41 +35,53 @@ for (const { slug } of PAGES) {
 function renderNav(query = '') {
   const q = query.trim().toLowerCase();
   nav.replaceChildren();
-  for (const group of NAV) {
-    const items: HTMLElement[] = [];
-    for (const page of group.pages) {
-      const sections = sectionIndex.get(page.slug) ?? [];
-      const hits = q
-        ? sections.filter((s) => s.title.toLowerCase().includes(q))
-        : [];
-      if (q && !page.title.toLowerCase().includes(q) && hits.length === 0)
-        continue;
-      const li = document.createElement('li');
-      const a = document.createElement('a');
-      a.href = `#/${page.slug}`;
-      a.textContent = page.title;
-      a.dataset.slug = page.slug;
-      li.append(a);
-      if (hits.length) {
-        const sub = document.createElement('ul');
-        for (const s of hits) {
-          const sli = document.createElement('li');
-          const sa = document.createElement('a');
-          sa.href = `#/${page.slug}/${s.id}`;
-          sa.textContent = s.title;
-          sli.append(sa);
-          sub.append(sli);
+  for (const { part, groups } of NAV) {
+    // A part's heading is printed once, above its first group that has a
+    // page left after filtering.
+    let partShown = false;
+    for (const group of groups) {
+      const items: HTMLElement[] = [];
+      for (const page of group.pages) {
+        const sections = sectionIndex.get(page.slug) ?? [];
+        const hits = q
+          ? sections.filter((s) => s.title.toLowerCase().includes(q))
+          : [];
+        if (q && !page.title.toLowerCase().includes(q) && hits.length === 0)
+          continue;
+        const li = document.createElement('li');
+        const a = document.createElement('a');
+        a.href = `#/${page.slug}`;
+        a.textContent = page.title;
+        a.dataset.slug = page.slug;
+        li.append(a);
+        if (hits.length) {
+          const sub = document.createElement('ul');
+          for (const s of hits) {
+            const sli = document.createElement('li');
+            const sa = document.createElement('a');
+            sa.href = `#/${page.slug}/${s.id}`;
+            sa.textContent = s.title;
+            sli.append(sa);
+            sub.append(sli);
+          }
+          li.append(sub);
         }
-        li.append(sub);
+        items.push(li);
       }
-      items.push(li);
+      if (!items.length) continue;
+      if (!partShown) {
+        const p = document.createElement('h2');
+        p.className = 'part';
+        p.textContent = part;
+        nav.append(p);
+        partShown = true;
+      }
+      const h = document.createElement('h3');
+      h.textContent = group.group;
+      const ul = document.createElement('ul');
+      ul.append(...items);
+      nav.append(h, ul);
     }
-    if (!items.length) continue;
-    const h = document.createElement('h3');
-    h.textContent = group.group;
-    const ul = document.createElement('ul');
-    ul.append(...items);
-    nav.append(h, ul);
   }
   markCurrent();
 }
@@ -84,11 +96,11 @@ function markCurrent() {
 }
 
 function route() {
-  const [, slug = 'introduction', section] =
+  const [, slug = LANDING, section] =
     location.hash.match(/^#\/([\w-]+)(?:\/([\w-]+))?/) ?? [];
   // Only the site's own pages; anything else, `#/constructor` too, is the
-  // introduction.
-  const page = Object.hasOwn(pageTitles, slug) ? slug : 'introduction';
+  // landing page.
+  const page = Object.hasOwn(pageTitles, slug) ? slug : LANDING;
   const ready = page !== current ? show(page) : Promise.resolve();
   const scroll = () => {
     if (section) document.getElementById(section)?.scrollIntoView();
@@ -106,6 +118,7 @@ function route() {
 }
 
 const pageTitles = Object.fromEntries(PAGES.map((p) => [p.slug, p.title]));
+const pageParts = Object.fromEntries(PAGES.map((p) => [p.slug, p.part]));
 
 /** Counts page changes, so a mount that finishes late knows it is stale. */
 let generation = 0;
@@ -120,11 +133,14 @@ function show(slug: string): Promise<unknown> {
   const html = pageHtml(slug);
   content.innerHTML =
     html ?? `<h1>${pageTitles[slug]}</h1><p>This page is not written yet.</p>`;
-  document.title = `${pageTitles[slug]} · tempo`;
+  // The suffix says which part of the site the page is in.
+  document.title = `${pageTitles[slug]} · ${pageParts[slug]}`;
 
-  // Code written in the page itself.
+  // Code written in the page itself. Shell, JSON, CSS and HTML blocks carry
+  // data-lang and are shown as written; TypeScript is highlighted.
   for (const code of content.querySelectorAll<HTMLElement>('pre > code')) {
-    code.innerHTML = highlight(code.textContent ?? '');
+    const lang = code.dataset.lang ?? 'ts';
+    if (lang === 'ts') code.innerHTML = highlight(code.textContent ?? '');
     code.parentElement!.classList.add('code');
   }
   for (const host of content.querySelectorAll<HTMLElement>('[data-demo]')) {
