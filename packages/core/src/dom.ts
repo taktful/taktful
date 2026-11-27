@@ -1,5 +1,18 @@
+import { maxTimeout } from './steps.ts';
+
 /** What `within()` rejects with when its time runs out. */
 const TIMED_OUT = Symbol('timed out');
+
+/**
+ * `setTimeout(cb, ms)`, or no timer for a wait longer than a timer can keep
+ * (24.8 days, or Infinity), which would fire at once.
+ */
+function timeAfter(
+  ms: number,
+  cb: () => void
+): ReturnType<typeof setTimeout> | undefined {
+  return ms > maxTimeout ? undefined : setTimeout(cb, ms);
+}
 
 /** `promise`, rejected if it takes longer than `ms` or `signal` aborts. */
 function within(
@@ -13,7 +26,7 @@ function within(
       promise.catch(() => {});
       return reject(new Error('aborted'));
     }
-    const timer = setTimeout(() => settle(TIMED_OUT), ms);
+    const timer = timeAfter(ms, () => settle(TIMED_OUT));
     const abort = () => settle(new Error('aborted'));
     signal?.addEventListener('abort', abort, { once: true });
     promise.then(() => settle(), settle);
@@ -38,7 +51,8 @@ export interface LoadBudget {
   readonly ms: number;
   /**
    * Ms left: 0 once spent, Infinity once ended (or for a budget of
-   * Infinity). A load given the budget waits at most this long.
+   * Infinity). A load given the budget waits at most this long, or without
+   * a limit when that is longer than a timer keeps (2^31 - 1 ms).
    */
   remaining(): number;
 }
@@ -60,8 +74,9 @@ export interface LoadBudgetControl extends LoadBudget {
  *
  * A load given it waits until the budget is spent, or its own `timeoutMs` if
  * that is given and shorter; loads that finish in time count, those still
- * running when it is spent are given up with a warning. After `end()`, loads
- * wait their own timeouts again.
+ * running when it is spent are given up with a warning. A budget longer than
+ * a timer keeps (2^31 - 1 ms) sets no limit, as such a `timeoutMs` does.
+ * After `end()`, loads wait their own timeouts again.
  *
  * @example
  * const budget = loadBudget(2500);
@@ -108,6 +123,8 @@ const overBudget = (what: string, budget: LoadBudget) =>
  *
  * Given an open `budget`, it waits until the budget is spent instead (or
  * `timeoutMs`, if given and sooner), and warns if the budget gives it up.
+ * A `timeoutMs` longer than 2^31 - 1 (24.8 days), or Infinity, is no time
+ * limit.
  */
 export async function preloadImage(
   url: string,
@@ -144,6 +161,7 @@ export interface FontSource {
   /**
    * How long to wait, in ms. A renderer waits for `load()`, and DevTool's
    * check gives it 3 s in all. Default 2000, or the rest of `budget`.
+   * Longer than 2^31 - 1 ms (24.8 days), or Infinity: no time limit.
    */
   timeoutMs?: number;
   /**
@@ -202,7 +220,7 @@ export async function loadFont({
   const wait = allowance(timeoutMs, 2000, budget);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<'timeout'>((resolve) => {
-    timer = setTimeout(() => resolve('timeout'), wait.ms);
+    timer = timeAfter(wait.ms, () => resolve('timeout'));
   });
   try {
     const result = await Promise.race([face.load(), timeout]);

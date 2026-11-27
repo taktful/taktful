@@ -12,7 +12,10 @@ export interface Clock {
   now(): Ms;
   /** Calls `cb` on every frame, with the frame's time, until unsubscribed. */
   frame(cb: (now: Ms) => void): () => void;
-  /** Calls `cb` at `at`; must not run between a frame callback and its paint. */
+  /**
+   * Calls `cb` at `at`, not before; must not run between a frame callback
+   * and its paint. `at` can be further off than setTimeout's 2^31 - 1 ms.
+   */
   timeout(at: Ms, cb: () => void): () => void;
   /** The next time after t; default: the next double. */
   next?(t: Ms): Ms;
@@ -101,6 +104,9 @@ function postMessage(cb: () => void): void {
     setTimeout(cb, 0);
   }
 }
+
+/** The longest delay setTimeout keeps (longer ones fire at once, ms). */
+const LONGEST_TIMEOUT = 2 ** 31 - 1;
 
 /** A 50 Hz frame, the longest frame `frameTime` measures with (ms). */
 const LONGEST_FRAME = 20;
@@ -221,7 +227,17 @@ export function defaultClock(): Clock {
       };
     },
     timeout(at, cb) {
-      const id = setTimeout(cb, Math.max(0, at - now()));
+      // setTimeout fires a delay over 2^31 - 1 ms (24.8 days) at once, and
+      // drops a delay's fraction: a wait is a run of whole-ms waits of at
+      // most that length, each set for what is left, and the callback runs
+      // only once the time has come (a NaN time at once, as before).
+      let id: ReturnType<typeof setTimeout>;
+      const wait = () => Math.min(LONGEST_TIMEOUT, Math.ceil(at - now()));
+      const step = () => {
+        if (!(at - now() > 0)) return cb();
+        id = setTimeout(step, wait());
+      };
+      id = setTimeout(step, Math.max(0, wait()) || 0);
       return () => clearTimeout(id);
     },
     afterFrame: postFirst,

@@ -264,6 +264,31 @@ describe('the loaders without a budget', () => {
     // An image that times out on its own timeout is not warned about.
     expect(warnings()).toEqual([`Font ${sans} not loaded within 2000 ms`]);
   });
+
+  test('a wait longer than a timer keeps means no time limit, and the load does not give up at once (issue 1, item 30)', async () => {
+    // setTimeout fires a delay over 2^31 - 1 ms at once.
+    for (const timeoutMs of [2 ** 31, Infinity]) {
+      const font = await timed(
+        loadFont({
+          family: family('sans'),
+          url: 'https://x/ms-5000.woff2',
+          timeoutMs,
+        })
+      );
+      expect(font.value?.status).toBe('loaded');
+      expect(font.ms).toBe(5000);
+      const image = await timed(
+        preloadImage('https://x/ms-5000.png', { timeoutMs })
+      );
+      expect(image).toEqual({ value: true, ms: 5000 });
+    }
+    const budget = loadBudget(30 * 86_400_000);
+    const image = await timed(
+      preloadImage('https://x/ms-5000.png', { budget })
+    );
+    expect(image).toEqual({ value: true, ms: 5000 });
+    expect(warnings()).toEqual([]);
+  });
 });
 
 describe("the controller's load budget", () => {

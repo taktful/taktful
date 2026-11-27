@@ -403,3 +403,91 @@ describe("the default clock's frame times", () => {
     expect(g).toEqual([first, second]);
   });
 });
+
+describe("the default clock's timeouts", () => {
+  // setTimeout fires a delay over 2^31 - 1 ms at once (issue 1, item 30).
+  const DAY = 86_400_000;
+
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'performance'],
+    });
+    // No frames: what is written after a play is the timeout's.
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('a timeout over 2^31 - 1 ms away fires at its time, not at once', () => {
+    const clock = defaultClock();
+    const at = clock.now() + 2 ** 31 + 1000;
+    const cb = vi.fn();
+    clock.timeout(at, cb);
+    vi.advanceTimersByTime(1);
+    expect(cb).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(at - clock.now() - 1);
+    expect(cb).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  test('a long timeout can be cancelled after its first wait', () => {
+    const clock = defaultClock();
+    const cb = vi.fn();
+    const cancel = clock.timeout(clock.now() + 3 * 2 ** 31, cb);
+    vi.advanceTimersByTime(2 ** 31);
+    cancel();
+    vi.advanceTimersByTime(3 * 2 ** 31);
+    expect(cb).not.toHaveBeenCalled();
+  });
+
+  test('a long timeout can be cancelled on its last wait', () => {
+    const clock = defaultClock();
+    const cb = vi.fn();
+    const cancel = clock.timeout(clock.now() + 2 ** 31 + 1000, cb);
+    vi.advanceTimersByTime(2 ** 31);
+    cancel();
+    vi.advanceTimersByTime(2000);
+    expect(cb).not.toHaveBeenCalled();
+  });
+
+  test('a timeout at a fractional time fires at it, not before (setTimeout drops the fraction)', () => {
+    const clock = defaultClock();
+    const cb = vi.fn();
+    const at = clock.now() + 1000.75;
+    clock.timeout(at, cb);
+    vi.advanceTimersByTime(1000);
+    expect(clock.now()).toBeLessThan(at);
+    expect(cb).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  test('a timeout at a past or NaN time fires on the next turn, not during the call', () => {
+    const clock = defaultClock();
+    const past = vi.fn();
+    const nan = vi.fn();
+    clock.timeout(clock.now() - 5, past);
+    clock.timeout(Number.NaN, nan);
+    expect(past).not.toHaveBeenCalled();
+    expect(nan).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(0);
+    expect(past).toHaveBeenCalledTimes(1);
+    expect(nan).toHaveBeenCalledTimes(1);
+  });
+
+  test('a 30-day playback does not end at once, and ends at its end', async () => {
+    const { createPlayer, to } = await import('../src/index.ts');
+    const o = { x: 0 };
+    createPlayer().play(to(o, { x: 1, duration: 30 * DAY }));
+    vi.advanceTimersByTime(1);
+    expect(o.x).toBe(0);
+    vi.advanceTimersByTime(30 * DAY - 2);
+    expect(o.x).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(o.x).toBe(1);
+  });
+});
