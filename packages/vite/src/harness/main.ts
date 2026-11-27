@@ -469,6 +469,12 @@ async function render() {
   />` as HTMLInputElement;
   const multiStep = desc.stepCount > 1 || desc.stepCount === -1;
   const playButton = button('Play', () => togglePlay(playButton));
+  // Side by side without whitespace: their margin spaces them.
+  const badges = [
+    `stepCount ${desc.stepCount}`,
+    desc.supportsRealTime && 'real-time',
+    desc.supportsNonRealTime && 'non-real-time',
+  ].filter((badge) => typeof badge === 'string');
 
   panel.replaceChildren(
     html`<header>
@@ -489,9 +495,7 @@ async function render() {
       <h1>${desc.name}</h1>
       ${desc.description && html`<p>${desc.description}</p>`}
       <p class="badges">
-        <span>stepCount ${desc.stepCount}</span>
-        ${desc.supportsRealTime && html`<span>real-time</span>`}
-        ${desc.supportsNonRealTime && html`<span>non-real-time</span>`}
+        ${badges.map((badge) => html`<span>${badge}</span>`)}
       </p>
     </header>`,
     problemsBox,

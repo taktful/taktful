@@ -21,8 +21,8 @@ export default tempoElement(descriptor, {
       html`<div data-ref="root" class="running-order">
         <div data-ref="backdrop" class="backdrop"></div>
         <h1 data-ref="heading" class="heading">
-          <span data-ref="title" class="title"></span>
-          <span data-ref="show" class="show"></span>
+          <span data-ref="title" class="title"></span
+          ><span data-ref="show" class="show"></span>
         </h1>
         <ol data-ref="list" class="list"></ol>
       </div>`,

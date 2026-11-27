@@ -22,8 +22,8 @@ export default tempoElement(descriptor, {
     const refs = collectRefs(
       html`<div data-ref="root" class="twelve-points">
         <div data-ref="heading" class="heading">
-          <span data-ref="points" class="points"></span>
-          <span data-ref="from" class="from"></span>
+          <span data-ref="points" class="points"></span
+          ><span data-ref="from" class="from"></span>
         </div>
       </div>`,
       {

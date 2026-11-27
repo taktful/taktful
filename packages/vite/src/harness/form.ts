@@ -186,8 +186,9 @@ export function buildForm(
     const { control, field } = input(id, key, prop, value, onChange);
     const row = html`<div class="field" data-key=${key}>
       <label for=${id}>
-        ${prop.label ?? prop.title ?? key}
-        ${prop.gddType && html`<span class="hint">${prop.gddType}</span>`}
+        ${prop.label ?? prop.title ?? key}${
+          prop.gddType && html`<span class="hint">${prop.gddType}</span>`
+        }
       </label>
       ${control}
       ${prop.description && html`<p class="hint">${prop.description}</p>`}

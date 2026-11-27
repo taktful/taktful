@@ -62,12 +62,11 @@ export default tempoElement(descriptor, {
     graphic.stage.append(refs.frame);
 
     const content = (data: Data): HTMLElement =>
-      html`<span>
-        <span class="username" style=${{ color: data.color }}>
-          ${displayUserName(data.name)}
-        </span>
-        : <span>${data.text}</span>
-      </span>`;
+      html`<span
+        ><span class="username" style=${{ color: data.color }}
+          >${displayUserName(data.name)}</span
+        >: <span>${data.text}</span></span
+      >`;
 
     return {
       build: async () => void (await loadOpenSans()),
