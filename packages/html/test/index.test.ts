@@ -74,16 +74,106 @@ describe('html', () => {
     expect(el.textContent).toBe('<b>x</b>');
   });
 
-  test('whitespace with a line break at either end of a text is dropped, other whitespace kept', () => {
+  test('whitespace between inline elements is text, line breaks included, as in HTML', () => {
+    // prettier-ignore
+    const el = html`<p><b>a</b>
+      <i>b</i></p>`;
+    expect(el.innerHTML).toBe('<b>a</b>\n      <i>b</i>');
+    expect(el.childNodes).toHaveLength(3);
+    expect(el.childNodes[1]).toBeInstanceOf(Text);
+  });
+
+  test('whitespace between blocks and at the ends of an element is a text node', () => {
+    // prettier-ignore
+    const el = html`<div>
+      <p>one</p>
+      <p>
+        two ${'three'}
+        four
+      </p>
+    </div>`;
+    expect(el.innerHTML).toBe(
+      '\n      <p>one</p>\n      <p>\n        two three\n        four\n      </p>\n    '
+    );
+    expect([...el.childNodes].map((node) => node.nodeName)).toEqual([
+      '#text',
+      'P',
+      '#text',
+      'P',
+      '#text',
+    ]);
+  });
+
+  test('whitespace around the root element is not a node', () => {
     // prettier-ignore
     const el = html`
-      <p>
-        <b>one</b> <i>two</i>
-        three ${'four'}
-        five
-      </p>
+      <p>a</p>
     `;
-    expect(el.innerHTML).toBe('<b>one</b> <i>two</i>three fourfive');
+    expect(el.outerHTML).toBe('<p>a</p>');
+    expect(el.parentNode).toBeNull();
+    // prettier-ignore
+    expect(html` <p></p>	`.outerHTML).toBe('<p></p>');
+    // prettier-ignore
+    expect(() => html`<p></p> x`).toThrow('one root element');
+    // prettier-ignore
+    expect(() => html`\u00a0<p></p>`).toThrow('one root element');
+  });
+
+  test('whitespace next to values is kept as written', () => {
+    // prettier-ignore
+    const el = html`<p>
+      ${'a'}
+      ${'b'}${'c'} ${'d'}
+    </p>`;
+    expect(el.textContent).toBe('\n      a\n      bc d\n    ');
+  });
+
+  test('<pre>, <textarea> and <listing> drop one line break after the start tag, as HTML does', () => {
+    // prettier-ignore
+    const pre = html`<pre>
+  one
+
+</pre>`;
+    expect(pre.textContent).toBe('  one\n\n');
+    // prettier-ignore
+    expect(html`<PRE>\n\nx</PRE>`.textContent).toBe('\nx');
+    // prettier-ignore
+    const textarea = html`<textarea>
+text</textarea>` as unknown as HTMLTextAreaElement;
+    expect(textarea.value).toBe('text');
+    // prettier-ignore
+    expect(html`<listing>\nx</listing>`.textContent).toBe('x');
+    // A CR LF or a lone CR is a line break, as HTML reads the markup.
+    // prettier-ignore
+    expect(html`<pre>\r\nx</pre>`.textContent).toBe('x');
+    // prettier-ignore
+    expect(html`<pre>\rx</pre>`.textContent).toBe('x');
+    // prettier-ignore
+    expect((html`<textarea>\r\nx</textarea>` as unknown as HTMLTextAreaElement).value).toBe('x');
+    // prettier-ignore
+    expect(html`<listing>\r\nx</listing>`.textContent).toBe('x');
+    // prettier-ignore
+    expect(html`<p>a\r\nb\rc</p>`.textContent).toBe('a\nb\nc');
+    // prettier-ignore
+    expect(html`<pre>${'\r\n'}x</pre>`.textContent).toBe('\r\nx');
+    // A value's line break, or one after a comment, is kept.
+    // prettier-ignore
+    expect(html`<pre>${'\n'}x</pre>`.textContent).toBe('\nx');
+    // prettier-ignore
+    expect(html`<pre><!-- -->\nx</pre>`.textContent).toBe('\nx');
+    // Only right after the start tag.
+    // prettier-ignore
+    expect(html`<div>\nx</div>`.textContent).toBe('\nx');
+    // prettier-ignore
+    expect(html`<pre><b>a</b>\nx</pre>`.textContent).toBe('a\nx');
+  });
+
+  test('whitespace between SVG elements is kept, as HTML keeps it', () => {
+    // prettier-ignore
+    const svg = html`<svg><text>
+  <tspan>a</tspan>
+  <tspan>b</tspan></text></svg>`;
+    expect(svg.textContent).toBe('\n  a\n  b');
   });
 
   test('comments are left out, with any value in them', () => {

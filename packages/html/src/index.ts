@@ -90,16 +90,19 @@ type Mode =
 // is part of a bare value, not a separator.
 const space = /[ \t\n\r]/;
 
-/**
- * Text between tags and values, without whitespace that has a line break
- * in it at either end, as JSX does: the indentation of a template is not
- * text. Text that is only such whitespace is dropped.
- */
-const trimText = (text: string) => text.replace(/^\s*\n\s*|\s*\n\s*$/g, '');
+// HTML's ASCII whitespace: text of only these around the root element is
+// not a child, as HTML's parser drops it before <html> and after </html>.
+const blank = /^[ \t\n\f\r]*$/;
+
+// Elements whose first line break, right after the start tag, HTML's parser
+// drops, so their text can start on the next line of the template.
+const newlineAfterStart = new Set(['pre', 'textarea', 'listing']);
 
 /**
  * Parse a template into the `h()` calls it makes and return the top-level
- * children. A value is a child (text position) or a whole attribute value
+ * children. Text is kept as written, as HTML keeps it, whitespace and line
+ * breaks included; only whitespace outside every element is left out. A
+ * value is a child (text position) or a whole attribute value
  * (`name=${…}` or `name="${…}"`); anywhere else it throws, as do unclosed
  * and mismatched tags, so a broken template fails when it is first built.
  * Values in comments are ignored.
@@ -114,6 +117,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   let element = root;
   // A value given in quotes, as name="${…}", waiting for its closing quote.
   let pending: { value: unknown } | undefined;
+  // Just inside a <pre>, <textarea> or <listing> start tag, where a line
+  // break is dropped.
+  let dropNewline = false;
 
   const fail = (message: string): never => {
     throw new Error(`html: ${message}`);
@@ -121,8 +127,12 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   const where = () => (element === root ? '' : ` in <${element.tag}>`);
   const top = () => stack[stack.length - 1]!;
   const flushText = () => {
-    const text = trimText(buffer);
-    if (text) top().children.push(text);
+    let text = buffer;
+    if (dropNewline && text[0] === '\n') text = text.slice(1);
+    dropNewline = false;
+    if (text && !(top() === root && blank.test(text))) {
+      top().children.push(text);
+    }
     buffer = '';
   };
   const finish = (open: Open) =>
@@ -130,6 +140,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   const openTag = () => {
     stack.push(element);
     mode = 'text';
+    dropNewline = newlineAfterStart.has(element.tag.toLowerCase());
   };
   const selfClose = () => {
     finish(element);
@@ -145,7 +156,10 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     );
 
   for (let i = 0; i < strings.length; i++) {
-    const s = strings[i]!;
+    // The markup's line breaks as HTML reads them: a CR LF or a lone CR is a
+    // line feed (an escape such as `\r\n` in the template; a template's
+    // own line ends already are). Values are not markup and stay as given.
+    const s = strings[i]!.replace(/\r\n?/g, '\n');
     for (let j = 0; j < s.length; j++) {
       const char = s[j]!;
       switch (mode) {
@@ -347,6 +361,8 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * Tagged template that builds DOM elements with JSX-like syntax: style
  * objects, event handlers, SVG. The template must have one root element,
  * which it returns. Interpolated strings are text, never markup.
+ * Whitespace between tags is text as in HTML, line breaks included, so
+ * inline elements on separate lines have a space between them.
  *
  * It parses on every call, so two calls never share nodes. A value is a
  * child or a whole attribute value; components, spread attributes and

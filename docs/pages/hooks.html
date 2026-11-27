@@ -245,6 +245,9 @@
     <li>
       <code>html`…`</code> builds a fresh element on each call, from a template
       with one root element. Interpolated strings are text, never markup.
+      Whitespace between tags is text, as in HTML: inline elements on separate
+      lines have a space between them, while blocks and flex and grid items show
+      none. Whitespace around the root element is left out.
     </li>
     <li>
       <code>collectRefs(root, types)</code> finds the elements marked with
