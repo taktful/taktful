@@ -142,13 +142,7 @@ function importsLine(page: Page): HTMLElement | null {
   let html = `Imports ${codes(page.imports)}.`;
   if (page.part === 'tempo') {
     const mapped = page.imports.flatMap((s) => inGraphic(s) ?? []);
-    const parts: string[] = [];
-    if (mapped.length) parts.push(codes([...new Set(mapped)]));
-    if (page.imports.includes('@taktful/html'))
-      parts.push(
-        '<code>html</code> and <code>collectRefs</code> come with <code>taktful</code>, <code>within</code> needs <code>@taktful/html</code>'
-      );
-    html += ` In a graphic: ${parts.join('; ')}.`;
+    if (mapped.length) html += ` In a graphic: ${codes([...new Set(mapped)])}.`;
   } else {
     html += ` Needs ${codes(needsOf(page.imports))}.`;
     const adapter = page.imports.some((s) =>

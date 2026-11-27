@@ -13,6 +13,7 @@ import {
   tempoSetup,
   timeline,
   UnsupportedError,
+  within,
   type OgrafGraphic,
 } from 'taktful';
 import { planSchedule, statesFrom } from 'taktful/plan';

@@ -27,9 +27,9 @@
   <div data-demo="intro-take"></div>
   <p>
     <code>within(stage)</code> comes from the sibling package
-    <code>@taktful/html</code>. It scopes DOM queries to the graphic's own root
-    so multiple graphics on the same page never collide (see
-    <a href="#/tweens/within">Finding targets</a>).
+    <code>@taktful/html</code> (in a graphic, from <code>taktful</code>). It
+    scopes DOM queries to the graphic's own root so multiple graphics on the
+    same page never collide (see <a href="#/tweens/within">Finding targets</a>).
   </p>
 </section>
 
@@ -192,9 +192,10 @@ program.write(1200); // writes the exact state at 1200 ms to the DOM</code></pre
     In a graphic, these entries are <code>taktful</code> and
     <code>taktful/ease</code>, <code>/path</code>, <code>/split</code>,
     <code>/text</code>, <code>/motion</code> and <code>/shader</code>, which
-    re-export them. <code>html</code> and <code>collectRefs</code> come with
-    <code>taktful</code>; <code>within()</code> needs
-    <code>@taktful/html</code> (<a href="#/packages">Packages and entries</a>).
+    re-export them. The DOM helpers come with <code>taktful</code> too (<a
+      href="#/packages"
+      >Packages and entries</a
+    >).
   </p>
 </section>
 

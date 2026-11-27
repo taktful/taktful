@@ -276,17 +276,18 @@ async function checkImportsLine(page: Page, slug: string) {
     );
     return;
   }
-  const parts: string[] = [];
   const mapped = [...new Set(imports.flatMap((s) => inGraphic(s) ?? []))];
-  if (mapped.length) parts.push(mapped.join(', '));
-  if (imports.includes('@taktful/html'))
-    parts.push(
-      'html and collectRefs come with taktful, within needs @taktful/html'
-    );
   await expect(line, slug).toHaveText(
-    `${head} In a graphic: ${parts.join('; ')}.`
+    mapped.length ? `${head} In a graphic: ${mapped.join(', ')}.` : head
   );
 }
+
+test("the tempo part's In a graphic line maps tempo's names and @taktful/html to taktful's", () => {
+  expect(inGraphic('@taktful/tempo')).toBe('taktful');
+  expect(inGraphic('@taktful/html')).toBe('taktful');
+  expect(inGraphic('@taktful/tempo/split')).toBe('taktful/split');
+  expect(inGraphic('vite')).toBeUndefined();
+});
 
 const demosDir = new URL('../demos/', import.meta.url);
 const pagesDir = new URL('../pages/', import.meta.url);

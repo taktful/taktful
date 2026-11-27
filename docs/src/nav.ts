@@ -62,7 +62,7 @@ export const NAV: NavPart[] = [
           {
             slug: 'hooks',
             title: 'Setup and hooks',
-            imports: ['@taktful/html', 'taktful', 'taktful/schema'],
+            imports: ['taktful', 'taktful/schema'],
           },
           {
             slug: 'loading',
@@ -457,9 +457,13 @@ export function needsOf(imports: string[]): string[] {
   return [...out].sort();
 }
 
-/** A tempo specifier's name in a graphic: `@taktful/tempo/x` is `taktful/x`. */
+/**
+ * A tempo page's specifier's name in a graphic: `@taktful/tempo/x` is
+ * `taktful/x`; `@taktful/tempo` and `@taktful/html` are `taktful`.
+ */
 export function inGraphic(specifier: string): string | undefined {
-  if (specifier === '@taktful/tempo') return 'taktful';
+  if (specifier === '@taktful/tempo' || specifier === '@taktful/html')
+    return 'taktful';
   const m = specifier.match(/^@taktful\/tempo\/(.+)$/);
   return m ? `taktful/${m[1]}` : undefined;
 }

@@ -1,5 +1,4 @@
-import { within } from '@taktful/html';
-import { collectRefs, html, tempoElement, timeline } from 'taktful';
+import { collectRefs, html, tempoElement, timeline, within } from 'taktful';
 import descriptor from './manifest.ts';
 
 export default tempoElement(descriptor, {
