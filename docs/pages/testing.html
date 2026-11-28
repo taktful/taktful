@@ -90,6 +90,13 @@
     are rounded to the nanosecond, so the third frame at 60 fps is at 50 ms.
   </p>
   <div data-file="docs/snippets/testing/mount.spec.ts"></div>
+  <p>
+    Each call and read is a round trip to the page. A test that seeks and reads
+    many times makes them in one <code>page.evaluate(fn, arg)</code> instead,
+    with the handle's <code>index</code>: the graphic's place in
+    <code>window.__graphics</code>, the page's list of mounted graphics.
+  </p>
+  <div data-file="docs/snippets/testing/batch.spec.ts"></div>
 </section>
 
 <section id="conformance">

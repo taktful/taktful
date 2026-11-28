@@ -848,10 +848,11 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
     expect(started).toBe(true);
   });
 
-  // Issue 1, item 36: an argument for the function, which is sent as
-  // source text (the page functions run here, as in the page).
-  describe('host() and eval() with an argument', () => {
-    it('hand arg to fn as its second argument, with its type inferred', async () => {
+  // Issue 1, item 36: an argument for host() and eval()'s function, which
+  // is sent as source text (the page functions run here, as in the page);
+  // item 44: the graphic's index.
+  describe('the mount handle', () => {
+    it('host() and eval() hand arg to fn as its second argument, with its type inferred', async () => {
       const k = keyedCanvas();
       const page = pageFor({ canvases: [k] });
       const g = await mount(page, id, { outDir });
@@ -881,14 +882,23 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
       expect(await g.host(async (_el, n) => n + 1, 1)).toBe(2);
     });
 
-    it('keep the one-argument forms', async () => {
+    it("gives the graphic's index in window.__graphics", async () => {
+      const page = pageFor({});
+      const g = await mount(page, id, { outDir });
+      expect(g.index).toBe(0);
+      expect(
+        (window as unknown as { __graphics: unknown[] }).__graphics[g.index]
+      ).toBe(await g.host((el) => el));
+    });
+
+    it('host() and eval() keep the one-argument forms', async () => {
       const page = pageFor({ canvases: [keyedCanvas()] });
       const g = await mount(page, id, { outDir });
       expect(await g.host((el) => el.shadowRoot?.mode)).toBe('open');
       expect(await g.eval('canvas', (el) => el.tagName)).toBe('CANVAS');
     });
 
-    it('do not reach a variable fn closes over: pass it as arg', async () => {
+    it("host()'s fn does not reach a variable it closes over: pass it as arg", async () => {
       const page = pageFor({});
       const g = await mount(page, id, { outDir });
       const x = 1;

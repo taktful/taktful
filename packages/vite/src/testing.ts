@@ -70,6 +70,20 @@ export interface TempoProbeRecord {
 /** A graphic mounted in the page, and the OGraf calls to make on it. */
 export interface MountedGraphic {
   readonly id: string;
+  /**
+   * The graphic's index in `window.__graphics`, the page's list of the
+   * graphics mounted on it, for a test that makes many calls and reads in
+   * one `page.evaluate(fn, arg)` rather than a round trip each:
+   *
+   *   await page.evaluate(
+   *     async ({ index, times }) => {
+   *       const graphic = window.__graphics[index];
+   *       for (const timestamp of times) await graphic.goToTime({ timestamp });
+   *     },
+   *     { index: g.index, times }
+   *   );
+   */
+  readonly index: number;
   /** What `load()` resolved to. */
   readonly loadResult: unknown;
   /** Calls to `customElements.define` while the module was imported. */
@@ -495,6 +509,7 @@ export async function mount(
 
   return {
     id,
+    index,
     loadResult,
     selfDefined,
     play: (params = {}) => call('playAction', params),

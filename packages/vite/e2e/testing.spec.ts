@@ -52,3 +52,38 @@ test('host() and eval() pass an argument to their function (issue 1, item 36)', 
   expect(await g.eval('.box', (el) => el.textContent)).toBe('Hi');
   await expect(g.host(() => x.text)).rejects.toThrow(/x is not defined/);
 });
+
+test("the handle's index lets a test seek and read in one page.evaluate (issue 1, item 44)", async ({
+  page,
+}) => {
+  const first = await mount(page, 'ticket', { outDir });
+  const g = await mount(page, 'ticket', {
+    outDir,
+    renderType: 'non-realtime',
+    append: true,
+  });
+  expect([first.index, g.index]).toEqual([0, 1]);
+  await g.schedule([
+    { timestamp: 0, action: { type: 'playAction', params: {} } },
+  ]);
+  type Graphics = {
+    __graphics: (HTMLElement & {
+      goToTime(params: object): Promise<unknown>;
+    })[];
+  };
+  const opacities = await page.evaluate(
+    async ({ index, times }) => {
+      const graphic = (window as unknown as Graphics).__graphics[index]!;
+      const box = graphic.shadowRoot!.querySelector<HTMLElement>('.box')!;
+      const read: number[] = [];
+      for (const timestamp of times) {
+        await graphic.goToTime({ timestamp });
+        read.push(Number(getComputedStyle(box).opacity));
+      }
+      return read;
+    },
+    { index: g.index, times: [0, 125, 250, 500] }
+  );
+  // The take, linear over 500 ms.
+  expect(opacities.map((o) => Number(o.toFixed(2)))).toEqual([0, 0.25, 0.5, 1]);
+});
