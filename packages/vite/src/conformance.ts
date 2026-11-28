@@ -3,7 +3,7 @@ import type { Expect, Page, TestType } from '@playwright/test';
 import { OGRAF_SPEC_NAME } from '@taktful/schema/spec-revision';
 import { validateManifest } from '@taktful/schema/validate';
 import { payloadProblems } from './payload.ts';
-import { playDurations } from './play-durations.ts';
+import { playDurations as declaredPlays } from './play-durations.ts';
 import { disposeDuringLoad, mount, readManifest } from './testing.ts';
 import { describeTimings, measure } from './timing.ts';
 
@@ -43,6 +43,15 @@ export interface ConformanceOptions {
    */
   updateDurations?: { data: unknown; duration: number }[];
   /**
+   * Takes and how long each takes, in ms, measured on air: each entry's
+   * data is loaded and played, and the take timed. For a graphic whose
+   * take takes different times for different data (declared `-1`,
+   * unknown), where the manifest gives the suite nothing to check against.
+   * An entry must agree with a fixed declared duration of the take. Refused
+   * for a graphic without real time, where nothing is measured on air.
+   */
+  playDurations?: { data: unknown; duration: number }[];
+  /**
    * The groups of checks to declare, by where their expectations come from
    * (see ConformanceProfile). Default all of them. Each test is tagged with
    * its group, as `@spec`, `@devtool` or `@library`.
@@ -66,6 +75,18 @@ export const conformanceProfiles: readonly ConformanceProfile[] = [
 ];
 
 type Test = TestType<any, any>;
+
+/**
+ * The titles of a list of entries, each with its place in the list when
+ * another entry has the same title, so the titles differ.
+ */
+function entryTitles(titles: string[]): string[] {
+  return titles.map((title, i) =>
+    titles.indexOf(title) !== titles.lastIndexOf(title)
+      ? `${title} (entry ${i + 1})`
+      : title
+  );
+}
 
 /**
  * A successful result: `undefined`, which the spec allows from the actions,
@@ -97,6 +118,7 @@ export function ografConformance(
     updateData,
     customPayloads = {},
     updateDurations = [],
+    playDurations = [],
     profiles = conformanceProfiles,
   }: ConformanceOptions = {}
 ): void {
@@ -156,6 +178,27 @@ export function ografConformance(
     ) {
       throw new Error(
         `ografConformance: "${id}" declares updateAction ${declaredUpdate} ms, but updateDurations gives ${duration} ms for ${JSON.stringify(data)}`
+      );
+    }
+  }
+  // The takes, likewise: the play to the first step (none with stepCount
+  // 0), declared as playDurations() reads the manifest.
+  const firstStep = stepCount === 0 ? undefined : 0;
+  /** In a title or message, for a graphic with more than one step. */
+  const toStep = (step: number | undefined) =>
+    stepCount === 0 || stepCount === 1 ? '' : ` to step ${step}`;
+  const declaredTake = declaredPlays(manifest).find(
+    (p) => p.step === firstStep
+  )?.duration;
+  if (playDurations.length > 0 && !manifest.supportsRealTime) {
+    throw new Error(
+      `ografConformance: "${id}" does not support real time, so its playDurations would never be measured`
+    );
+  }
+  for (const { data, duration } of playDurations) {
+    if (declaredTake !== undefined && duration !== declaredTake) {
+      throw new Error(
+        `ografConformance: "${id}" declares playAction${toStep(firstStep)} ${declaredTake} ms, but playDurations gives ${duration} ms for ${JSON.stringify(data)}`
       );
     }
   }
@@ -414,8 +457,8 @@ export function ografConformance(
       // Each play with a declared duration, by target step (see
       // playDurations()): to step n from step n - 1, reached with
       // skipAnimation. The step is in the title when there is more than one.
-      for (const { step, duration: declared } of playDurations(manifest)) {
-        const to = stepCount === 0 || stepCount === 1 ? '' : ` to step ${step}`;
+      for (const { step, duration: declared } of declaredPlays(manifest)) {
+        const to = toStep(step);
         library(
           `playAction${to} takes the declared ${declared} ms`,
           async ({ page }) => {
@@ -462,33 +505,50 @@ export function ografConformance(
         );
       }
 
+      // Takes with the durations the test gives, for one declared -1, each
+      // with its data loaded. Titled as the updates below.
+      const playTitles = entryTitles(
+        playDurations.map(
+          ({ data, duration }) =>
+            `playAction with ${JSON.stringify(data)} takes ${duration} ms`
+        )
+      );
+      for (const [i, { data, duration }] of playDurations.entries()) {
+        library(playTitles[i]!, async ({ page }) => {
+          const { passed, timings } = await measure(async () => {
+            const g = await open(page, { data });
+            const timed = await g.timed('playAction');
+            expectPlay(timed.result, firstStep);
+            return timed;
+          }, near(duration));
+          expect(
+            passed,
+            `expected ${duration} ms, ±${durationTolerance}: ${describeTimings(timings)}`
+          ).toBe(true);
+        });
+      }
+
       // Updates with the durations the test gives, for one declared -1.
-      // Two equal entries get their places in the list, so the titles
-      // differ.
-      const updateTitles = updateDurations.map(
-        ({ data, duration }) =>
-          `updateAction with ${JSON.stringify(data)} takes ${duration} ms`
+      const updateTitles = entryTitles(
+        updateDurations.map(
+          ({ data, duration }) =>
+            `updateAction with ${JSON.stringify(data)} takes ${duration} ms`
+        )
       );
       for (const [i, { data, duration }] of updateDurations.entries()) {
-        const title = updateTitles[i]!;
-        const repeated =
-          updateTitles.indexOf(title) !== updateTitles.lastIndexOf(title);
-        library(
-          repeated ? `${title} (entry ${i + 1})` : title,
-          async ({ page }) => {
-            const { passed, timings } = await measure(async () => {
-              const g = await open(page);
-              await g.play({ skipAnimation: true });
-              const timed = await g.timed('updateAction', { data });
-              expectOk(timed.result, 'update');
-              return timed;
-            }, near(duration));
-            expect(
-              passed,
-              `expected ${duration} ms, ±${durationTolerance}: ${describeTimings(timings)}`
-            ).toBe(true);
-          }
-        );
+        library(updateTitles[i]!, async ({ page }) => {
+          const { passed, timings } = await measure(async () => {
+            const g = await open(page);
+            await g.play({ skipAnimation: true });
+            const timed = await g.timed('updateAction', { data });
+            expectOk(timed.result, 'update');
+            return timed;
+          }, near(duration));
+          expect(
+            passed,
+            `expected ${duration} ms, ±${durationTolerance}: ${describeTimings(timings)}`
+          ).toBe(true);
+        });
       }
 
       // Each custom action with a declared duration, from on air.

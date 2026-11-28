@@ -99,6 +99,105 @@ describe('ografConformance', () => {
     expect(new Set(titles).size).toBe(titles.length);
   });
 
+  // Issue 1, item 37: per-data takes, as updateDurations gives updates.
+  describe('playDurations', () => {
+    it('declares a take per entry, tagged @library, two equal entries with distinct titles', () => {
+      built('live', {
+        stepCount: 2,
+        actionDurations: [{ type: 'playAction', duration: -1 }],
+      });
+      const { test, titles, tags } = recorder();
+      ografConformance(test, noExpect, 'live', {
+        outDir,
+        playDurations: [
+          { data: { text: 'a' }, duration: 100 },
+          { data: { text: 'bb' }, duration: 200 },
+          { data: { text: 'a' }, duration: 100 },
+        ],
+      });
+      const plays = titles.filter((t) => t.startsWith('playAction with {'));
+      expect(plays).toEqual([
+        'playAction with {"text":"a"} takes 100 ms (entry 1)',
+        'playAction with {"text":"bb"} takes 200 ms',
+        'playAction with {"text":"a"} takes 100 ms (entry 3)',
+      ]);
+      for (const title of plays) expect(tags[title]).toEqual(['@library']);
+      // A declared -1 is measured by nothing else.
+      expect(titles.filter((t) => t.includes('takes the declared'))).toEqual(
+        []
+      );
+    });
+
+    it("refuses an entry that contradicts the take's fixed declared duration, as updateDurations does", () => {
+      built('fixed', {
+        actionDurations: [{ type: 'playAction', duration: 300 }],
+      });
+      const { test } = recorder();
+      expect(() =>
+        ografConformance(test, noExpect, 'fixed', {
+          outDir,
+          playDurations: [{ data: { text: 'a' }, duration: 999 }],
+        })
+      ).toThrow(
+        'ografConformance: "fixed" declares playAction 300 ms, but playDurations gives 999 ms for {"text":"a"}'
+      );
+      // An entry that agrees is measured besides the declared take.
+      ografConformance(test, noExpect, 'fixed', {
+        outDir,
+        playDurations: [{ data: { text: 'a' }, duration: 300 }],
+      });
+    });
+
+    it("compares with the take's own step entry, and names the step for a graphic with steps", () => {
+      // Step 0's entry is the take's; the entry without a step is not.
+      built('steps', {
+        stepCount: 2,
+        actionDurations: [
+          {
+            type: 'playAction',
+            duration: -1,
+            steps: [{ step: 0, duration: 400 }, { duration: 100 }],
+          },
+        ],
+      });
+      const { test } = recorder();
+      expect(() =>
+        ografConformance(test, noExpect, 'steps', {
+          outDir,
+          playDurations: [{ data: {}, duration: 100 }],
+        })
+      ).toThrow(
+        'ografConformance: "steps" declares playAction to step 0 400 ms, but playDurations gives 100 ms for {}'
+      );
+      // Without its own entry, the entry without a step applies to it.
+      built('no-own', {
+        stepCount: 2,
+        actionDurations: [
+          { type: 'playAction', duration: -1, steps: [{ duration: 100 }] },
+        ],
+      });
+      expect(() =>
+        ografConformance(test, noExpect, 'no-own', {
+          outDir,
+          playDurations: [{ data: {}, duration: 250 }],
+        })
+      ).toThrow('"no-own" declares playAction to step 0 100 ms');
+    });
+
+    it('refuses playDurations for a graphic without real time', () => {
+      built('frames', { supportsRealTime: false, supportsNonRealTime: true });
+      const { test } = recorder();
+      expect(() =>
+        ografConformance(test, noExpect, 'frames', {
+          outDir,
+          playDurations: [{ data: { text: 'a' }, duration: 100 }],
+        })
+      ).toThrow(
+        'ografConformance: "frames" does not support real time, so its playDurations would never be measured'
+      );
+    });
+  });
+
   it('names the spec revision in the describe title', () => {
     built('live', {});
     const { test, describes } = recorder();

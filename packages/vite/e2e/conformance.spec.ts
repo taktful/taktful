@@ -62,6 +62,25 @@ ografConformance(
   { outDir, updateDurations: [{ data: { text: 'Lie' }, duration: 100 }] }
 );
 
+// A take whose length depends on the data, declared -1: each entry's data
+// loaded and its take timed. The last entry is a lie the check must catch.
+ografConformance(
+  failing([
+    [/playAction with \{"text":"A long lie"\} takes/, /expected 100 ms/],
+  ]),
+  expect,
+  'reel',
+  {
+    outDir,
+    playDurations: [
+      { data: { text: 'Hi' }, duration: 200 },
+      { data: { text: 'Hello, world' }, duration: 1200 },
+      // 1000 ms, past the tolerance.
+      { data: { text: 'A long lie' }, duration: 100 },
+    ],
+  }
+);
+
 // And a check that disappears altogether shows too.
 test("the suite has a check for each of the liar's lies", () => {
   expect(declared).toEqual([
@@ -69,6 +88,7 @@ test("the suite has a check for each of the liar's lies", () => {
     'playAction to step 1 takes the declared 100 ms',
     'updateAction with {"text":"Lie"} takes 100 ms',
     'customAction wave takes the declared 100 ms',
+    'playAction with {"text":"A long lie"} takes 100 ms',
   ]);
 });
 
@@ -81,5 +101,17 @@ test('updateDurations must agree with a fixed declared duration', () => {
     })
   ).toThrow(
     'ografConformance: "board" declares updateAction 0 ms, but updateDurations gives 999 ms for {"score":1}'
+  );
+});
+
+test('playDurations must agree with a fixed declared duration', () => {
+  // The board declares its take as 300 ms.
+  expect(() =>
+    ografConformance(test, expect, 'board', {
+      outDir,
+      playDurations: [{ data: { score: 1 }, duration: 999 }],
+    })
+  ).toThrow(
+    'ografConformance: "board" declares playAction 300 ms, but playDurations gives 999 ms for {"score":1}'
   );
 });

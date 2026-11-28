@@ -150,9 +150,17 @@
     </li>
     <li>
       <code>updateData</code> gives an update that changes the screen, so its
-      declared duration is measured. <code>customPayloads</code> and
-      <code>updateDurations</code> are for actions the manifest's defaults can't
-      measure. <code>durationTolerance</code> is 250 ms by default.
+      declared duration is measured. <code>customPayloads</code> are for custom
+      actions the manifest's defaults can't measure.
+      <code>durationTolerance</code> is 250 ms by default.
+    </li>
+    <li>
+      <code>playDurations</code> and <code>updateDurations</code> are lists of
+      <code>{ data, duration }</code>, for a take or an update whose length
+      depends on the data, declared <code>-1</code>. Each entry is timed on air:
+      a take with its data loaded, an update with its data sent. An entry must
+      agree with a fixed declared duration, and a graphic without real time
+      can't take either list.
     </li>
     <li>
       The tests are grouped under the spec revision their expectations follow,
