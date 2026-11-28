@@ -311,6 +311,132 @@ text</textarea>` as unknown as HTMLTextAreaElement;
   });
 });
 
+// A node as Chromium's parser was checked to give it: text as JSON, an
+// element as its name and its children in brackets.
+const tree = (node: Node): string =>
+  node instanceof Text
+    ? JSON.stringify(node.data)
+    : `${node.nodeName.toLowerCase()}[${[...node.childNodes].map(tree).join(',')}]`;
+
+describe('html tables', () => {
+  test('a <tr> in a <table> gets the <tbody> HTML adds', () => {
+    // The issue's case.
+    // prettier-ignore
+    const table = html`<table><tr><td>a</td></tr></table>`;
+    expect(table.outerHTML).toBe(
+      '<table><tbody><tr><td>a</td></tr></tbody></table>'
+    );
+    expect(table.querySelector(':scope > tbody > tr')).not.toBeNull();
+  });
+
+  // Each tree is what Chromium's parser gives the same markup.
+  // prettier-ignore
+  test.each([
+    ['rows share one <tbody>, with the whitespace between them', () => html`<table>\n  <tr><td>a</td></tr>\n  <tr><td>b</td></tr>\n</table>`, 'table["\\n  ",tbody[tr[td["a"]],"\\n  ",tr[td["b"]],"\\n"]]'],
+    ['</tbody> closes an added <tbody>', () => html`<table><tr></tr></tbody></table>`, 'table[tbody[tr[]]]'],
+    ['a <tr> after <thead>', () => html`<table><thead></thead><tr></tr></table>`, 'table[thead[],tbody[tr[]]]'],
+    ['<caption> and <tfoot> around rows', () => html`<table> <caption>c</caption> <tr></tr> <tfoot></tfoot></table>`, 'table[" ",caption["c"]," ",tbody[tr[]," "],tfoot[]]'],
+    ['whitespace in a <tr>', () => html`<table><tr>\n<td></td>\n</tr></table>`, 'table[tbody[tr["\\n",td[],"\\n"]]]'],
+    ['<col> in <colgroup>', () => html`<table><colgroup> <col /> </colgroup></table>`, 'table[colgroup[" ",col[]," "]]'],
+    ['<template> in a table and a row', () => html`<table><template></template><tr><template></template></tr></table>`, 'table[template[],tbody[tr[template[]]]]'],
+    ['a self-closed <tr>', () => html`<table><tr /></table>`, 'table[tbody[tr[]]]'],
+    ['an explicit <tbody> gets no other', () => html`<TABLE><TBODY><TR></TR></TBODY></TABLE>`, 'table[tbody[tr[]]]'],
+    ['a hidden <input> in a table', () => html`<table><input type="hidden" /></table>`, 'table[input[]]'],
+    ['a hidden <input> after a row', () => html`<table><tr></tr><input TYPE="HIDDEN" /></table>`, 'table[tbody[tr[],input[]]]'],
+    ['an empty <form> in a table', () => html`<table><form></form></table>`, 'table[form[]]'],
+    ['an empty <form> in a row', () => html`<table><tr><form /></tr></table>`, 'table[tbody[tr[form[]]]]'],
+    ['a <form> with content in a cell', () => html`<table><tr><td><form><input /></form></td></tr></table>`, 'table[tbody[tr[td[form[input[]]]]]]'],
+  ])('%s', (_, build, expected) => {
+    expect(tree(build())).toBe(expected);
+  });
+
+  test('nested tables each get their <tbody>', () => {
+    const table = html`<table>
+      <tr>
+        <td>
+          <table>
+            <tr>
+              <td>x</td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>`;
+    expect(
+      table.querySelector(':scope > tbody > tr > td > table > tbody > tr > td')
+        ?.textContent
+    ).toBe('x');
+    expect(table.querySelectorAll('tbody')).toHaveLength(2);
+  });
+
+  test('rows given as values are placed as given, as lit places them', () => {
+    // prettier-ignore
+    const rows = ['a', 'b'].map((x) => html`<tr><td>${x}</td></tr>`);
+    // prettier-ignore
+    expect(tree(html`<table>${rows}</table>`)).toBe('table[tr[td["a"]],tr[td["b"]]]');
+    // prettier-ignore
+    expect(tree(html`<table><tr></tr>${html`<tr></tr>`}</table>`)).toBe('table[tbody[tr[],tr[]]]');
+  });
+
+  // prettier-ignore
+  test.each([
+    ['text in <table>', () => html`<table>x<tr></tr></table>`, `text "x" in <table>; HTML's parser would move it out of the table`],
+    ['text after a row', () => html`<table><tr></tr> x </table>`, 'text " x " in <table>'],
+    ['no-break spaces in <tr>', () => html`<table><tr>\u00a0</tr></table>`, 'text "\u00a0" in <tr>'],
+    ['text in <tr>', () => html`<table><tr>x</tr></table>`, 'text "x" in <tr>'],
+    ['text in <colgroup>', () => html`<table><colgroup>x</colgroup></table>`, 'text "x" in <colgroup>'],
+    ['<div> in <table>', () => html`<table><div></div></table>`, `<div> can't be a child of <table>; HTML's parser wouldn't keep it here`],
+    ['<div> after a row', () => html`<table><tr></tr><div></div></table>`, `<div> can't be a child of <table>`],
+    ['<div> in <tr>', () => html`<table><tr><div></div></tr></table>`, `<div> can't be a child of <tr>`],
+    ['<div> in <tbody>', () => html`<table><tbody><div /></tbody></table>`, `<div> can't be a child of <tbody>`],
+    ['<td> in <table>', () => html`<table><td></td></table>`, `<td> in <table> must be in a <tr>; HTML's parser would add one`],
+    ['<th> in <thead>', () => html`<table><thead><th></th></thead></table>`, '<th> in <thead> must be in a <tr>'],
+    ['<col> in <table>', () => html`<table><col /></table>`, `<col> in <table> must be in a <colgroup>; HTML's parser would add one`],
+    ['<script> in <colgroup>', () => html`<table><colgroup><script></script></colgroup></table>`, `<script> can't be a child of <colgroup>; HTML's parser wouldn't keep it here`],
+    ['<tbody> in <tbody>', () => html`<table><tbody><tbody></tbody></tbody></table>`, `<tbody> can't be a child of <tbody>`],
+    ['<tr> in <tr>', () => html`<table><tr><tr></tr></tr></table>`, `<tr> can't be a child of <tr>`],
+    ['a text <input> in a table', () => html`<table><input type="text" /></table>`, `<input> can't be a child of <table>`],
+    ['a hidden <input> in <colgroup>', () => html`<table><colgroup><input type="hidden" /></colgroup></table>`, `<input> can't be a child of <colgroup>`],
+    ['a <form> in a table in a <form>', () => html`<form><table><form></form></table></form>`, `<form> can't be a child of <table>`],
+    ['whitespace in a <form> in a table', () => html`<table><form> </form></table>`, `text " " in <form>; HTML's parser closes a <form> directly in a table part as soon as it opens, so it must be empty`],
+    ['an element in a <form> in a table', () => html`<table><tr><form><input /></form></tr></table>`, '<input> in <form>; '],
+    ['a value in a <form> in a table', () => html`<table><form>${'x'}</form></table>`, 'a value in <form>; '],
+    ['text in a hidden <input> in a table', () => html`<table><input type="hidden">x</input></table>`, 'text "x" in <input>; '],
+    ['an unclosed table', () => html`<table><tr></tr>`, '<table> is not closed'],
+    ['a table closed by </div>', () => html`<div><table><tr></tr></div>`, '<table> is closed by </div>'],
+  ])('throws on %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // What Chromium's parser gives instead is in each case's comment.
+  // prettier-ignore
+  test.each([
+    // div["x"]
+    ['<td> in <div>', () => html`<div><td>x</td></div>`, `<td> can't be a child of <div>; HTML's parser wouldn't keep it here`],
+    // ul[li["a"]]
+    ['<tr> in <li>', () => html`<ul><li><tr><td>a</td></tr></li></ul>`, `<tr> can't be a child of <li>`],
+    // table[tbody[tr[td[]],tr[]]]
+    ['<tr> in <td>', () => html`<table><tr><td><tr></tr></td></tr></table>`, `<tr> can't be a child of <td>`],
+    // table[caption[],tbody[tr[]]]
+    ['<tr> in <caption>', () => html`<table><caption><tr></tr></caption></table>`, `<tr> can't be a child of <caption>`],
+    // div[]
+    ['<col> in <div>', () => html`<div><col /></div>`, `<col> can't be a child of <div>`],
+  ])('a table element outside a table part throws: %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  test('a table element in a <template> is allowed, as HTML keeps it there', () => {
+    // prettier-ignore
+    expect(() => html`<div><template><tr><td></td></tr></template></div>`).not.toThrow();
+  });
+
+  test("a row or a cell can be a template's root, as in lit", () => {
+    // prettier-ignore
+    expect(html`<tr><td>x</td></tr>`.outerHTML).toBe('<tr><td>x</td></tr>');
+    expect(html`<td>x</td>`.outerHTML).toBe('<td>x</td>');
+  });
+});
+
 describe('collectRefs', () => {
   const form = () =>
     html`<form data-ref="form"><input data-ref="field" /></form>`;

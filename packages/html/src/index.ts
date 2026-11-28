@@ -71,6 +71,13 @@ interface Open {
   tag: string;
   props: Record<string, unknown>;
   children: unknown[];
+  /** A <tbody> the markup leaves out, which HTML's parser adds. */
+  implicit?: boolean;
+  /**
+   * An element HTML's parser closes as soon as it opens: a hidden <input>
+   * or a <form> directly in a table part. It can have no children.
+   */
+  empty?: boolean;
 }
 
 type Mode =
@@ -97,6 +104,37 @@ const blank = /^[ \t\n\f\r]*$/;
 // Elements whose first line break, right after the start tag, HTML's parser
 // drops, so their text can start on the next line of the template.
 const newlineAfterStart = new Set(['pre', 'textarea', 'listing']);
+
+// The children HTML's parser leaves in place in each table element. It moves
+// anything else elsewhere, or wraps it in an element the markup doesn't
+// have: a <tr> directly in a <table> gets a <tbody>, which html adds as well;
+// the rest throws. Text in them may be whitespace only. A hidden <input> and
+// an empty <form> stay too, outside a <colgroup>; see `place()`.
+const scripting = ['script', 'style', 'template'];
+const rows = new Set(['tr', ...scripting]);
+const tableContent: Record<string, Set<string>> = {
+  table: new Set([
+    'caption',
+    'colgroup',
+    'thead',
+    'tbody',
+    'tfoot',
+    'tr',
+    ...scripting,
+  ]),
+  thead: rows,
+  tbody: rows,
+  tfoot: rows,
+  tr: new Set(['td', 'th', ...scripting]),
+  colgroup: new Set(['col', 'template']),
+};
+// The children of a <table> that end a <tbody> HTML's parser added.
+const tableParts = new Set(['caption', 'colgroup', 'thead', 'tbody', 'tfoot']);
+// Table elements, which HTML's parser keeps only in the table elements above
+// (or a <template>). Anywhere else it drops their tags, or closes elements
+// to place them, so they throw there. As a template's root, or given as a
+// value, they are placed as written, as lit places them.
+const tableTags = new Set([...tableParts, 'tr', 'td', 'th', 'col']);
 
 /**
  * Parse a template into the `h()` calls it makes and return the top-level
@@ -127,23 +165,102 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   };
   const where = () => (element === root ? '' : ` in <${element.tag}>`);
   const top = () => stack[stack.length - 1]!;
+  // An element's tag as written; an added <tbody> is its <table>'s.
+  const written = (open: Open) => (open.implicit ? 'table' : open.tag);
+  const contentOf = (open: Open) =>
+    isSvg(open.tag) ? undefined : tableContent[open.tag.toLowerCase()];
   const flushText = () => {
     let text = buffer;
     if (dropNewline && text[0] === '\n') text = text.slice(1);
     dropNewline = false;
+    if (text && top().empty) mustBeEmpty(`text ${JSON.stringify(text)}`);
+    if (text && contentOf(top()) && !blank.test(text)) {
+      fail(
+        `text ${JSON.stringify(text)} in <${written(top())}>; HTML's parser would move it out of the table`
+      );
+    }
     if (text && !(top() === root && blank.test(text))) {
       top().children.push(text);
     }
     buffer = '';
   };
+  const mustBeEmpty = (what: string): never =>
+    fail(
+      `${what} in <${top().tag}>; HTML's parser closes a <${top().tag}> directly in a table part as soon as it opens, so it must be empty`
+    );
+  // Whether HTML's parser keeps `element` in a table part, though it isn't
+  // table content, and closes it at once: a hidden <input>, or a <form> with
+  // no <form> or <template> open around it.
+  const keptEmpty = (name: string) => {
+    if (name === 'form') {
+      return !stack.some((open) =>
+        ['form', 'template'].includes(open.tag.toLowerCase())
+      );
+    }
+    const type = Object.entries(element.props).find(
+      ([key]) => key.toLowerCase() === 'type'
+    )?.[1];
+    return (
+      name === 'input' &&
+      typeof type === 'string' &&
+      type.toLowerCase() === 'hidden'
+    );
+  };
+  // Check a start tag against the element it is in, and add or close an
+  // implicit <tbody> as HTML's parser does.
+  const place = () => {
+    const name = element.tag.toLowerCase();
+    let parent = top();
+    if (parent.empty) mustBeEmpty(`<${element.tag}>`);
+    if (parent.implicit && tableParts.has(name)) {
+      stack.pop();
+      finish(parent);
+      parent = top();
+    }
+    const allowed = contentOf(parent);
+    const into = written(parent);
+    const elsewhere = () =>
+      fail(
+        `<${element.tag}> can't be a child of <${into}>; HTML's parser wouldn't keep it here`
+      );
+    if (!allowed) {
+      if (
+        tableTags.has(name) &&
+        parent !== root &&
+        parent.tag.toLowerCase() !== 'template'
+      ) {
+        elsewhere();
+      }
+      return;
+    }
+    if (allowed.has(name)) {
+      if (name === 'tr' && parent.tag.toLowerCase() === 'table') {
+        stack.push({ tag: 'tbody', props: {}, children: [], implicit: true });
+      }
+    } else if (name === 'td' || name === 'th') {
+      fail(
+        `<${element.tag}> in <${into}> must be in a <tr>; HTML's parser would add one`
+      );
+    } else if (name === 'col' && into.toLowerCase() === 'table') {
+      fail(
+        `<${element.tag}> in <${into}> must be in a <colgroup>; HTML's parser would add one`
+      );
+    } else if (into.toLowerCase() !== 'colgroup' && keptEmpty(name)) {
+      element.empty = true;
+    } else {
+      elsewhere();
+    }
+  };
   const finish = (open: Open) =>
     top().children.push(h(open.tag, open.props, ...open.children));
   const openTag = () => {
+    place();
     stack.push(element);
     mode = 'text';
     dropNewline = newlineAfterStart.has(element.tag.toLowerCase());
   };
   const selfClose = () => {
+    place();
     finish(element);
     element = root;
     mode = 'text';
@@ -238,6 +355,10 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             }
             const name = buffer.replace(/[ \t\n\f\r]+$/, '');
             buffer = '';
+            // Any end tag but </tbody> ends an implicit <tbody> first.
+            if (top().implicit && name.toLowerCase() !== 'tbody') {
+              finish(stack.pop()!);
+            }
             const open = top();
             if (open === root) fail(`</${name}> closes no element`);
             // HTML tag names are case-insensitive, SVG ones are not.
@@ -331,6 +452,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     switch (mode) {
       case 'text':
         flushText();
+        if (top().empty) mustBeEmpty('a value');
         top().children.push(value);
         break;
       case 'comment':
@@ -374,7 +496,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   if (mode === 'close') fail(`the template ends inside </${buffer}`);
   if (mode !== 'text') fail(`the template ends inside a tag${where()}`);
   flushText();
-  if (stack.length > 1) fail(`<${top().tag}> is not closed`);
+  if (stack.length > 1) fail(`<${written(top())}> is not closed`);
   return root.children;
 }
 
@@ -393,6 +515,15 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * and `undefined` as `''`, and an object, array or function throws.
  * Components and spread attributes are not supported. Tags must be closed
  * (`<img />`), and an unclosed or mismatched tag throws.
+ *
+ * Tables are built as HTML's parser builds them: a `<tr>` directly in a
+ * `<table>` gets a `<tbody>`, so `table > tbody > tr` matches. Content that
+ * HTML's parser wouldn't keep where it is written throws: text or a `<div>`
+ * in a `<table>` or `<tr>`, a `<td>` outside a `<tr>`, a `<col>` outside a
+ * `<colgroup>`, and a table element such as a `<tr>` in an element that
+ * isn't a table part. A hidden `<input>` and an empty `<form>` in a table
+ * stay, as in HTML. A table element as the template's root, and elements
+ * given as values, are placed as they are, as lit places them.
  *
  * @example
  * html`<div style=${{ color: 'red' }}>${name}</div>`
