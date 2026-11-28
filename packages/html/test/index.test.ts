@@ -51,6 +51,60 @@ describe('html', () => {
     expect(el.hasAttribute('data-off')).toBe(false);
   });
 
+  test('attribute values that mix text and values, as in lit', () => {
+    // The issue's case.
+    const [a, b] = ['wide', 'dark'];
+    // prettier-ignore
+    expect(html`<div class="box ${a} ${b}"></div>`.className).toBe('box wide dark');
+    // Each value is text, null and undefined as ''.
+    // prettier-ignore
+    const el = html`<p
+      class='x ${null} ${undefined}y'
+      title="${1}${false}${true}"
+      data-n="${0}px"
+      style="color: ${'red'}; width: ${10}px"
+    ></p>`;
+    expect(el.getAttribute('class')).toBe('x  y');
+    expect(el.getAttribute('title')).toBe('1falsetrue');
+    expect(el.getAttribute('data-n')).toBe('0px');
+    expect(el.style.color).toBe('red');
+    expect(el.style.width).toBe('10px');
+    // Unquoted, text and values run up to whitespace, > or />.
+    // prettier-ignore
+    const bare = html`<a href=${'/base'}/x?q=${1} id=a${'b'}c data-x=${'p'}${'q'}/>`;
+    expect(bare.getAttribute('href')).toBe('/base/x?q=1');
+    expect(bare.id).toBe('abc');
+    expect(bare.getAttribute('data-x')).toBe('pq');
+    // prettier-ignore
+    expect(html`<i title=${'a'} b></i>`.attributes).toHaveLength(2);
+  });
+
+  test('a whole attribute value is given as it is', () => {
+    // prettier-ignore
+    const el = html`<p
+      data-null=${null}
+      data-undefined="${undefined}"
+      data-false=${false}
+      data-true="${true}"
+      title=${'t'}
+    ></p>`;
+    expect(el.hasAttribute('data-null')).toBe(false);
+    expect(el.hasAttribute('data-undefined')).toBe(false);
+    expect(el.hasAttribute('data-false')).toBe(false);
+    expect(el.getAttribute('data-true')).toBe('');
+    expect(el.getAttribute('title')).toBe('t');
+  });
+
+  // prettier-ignore
+  test.each([
+    ['an object', () => html`<div style="color: red; ${{ width: '1px' }}"></div>`, 'style= mixes text with an object in <div>'],
+    ['an array', () => html`<div class="a ${['b', 'c']}"></div>`, 'class= mixes text with an array'],
+    ['a function', () => html`<button onclick=${() => {}}x></button>`, 'onclick= mixes text with a function'],
+    ['two values, one an object', () => html`<p title="${'a'}${{}}"></p>`, 'title= mixes text with an object'],
+  ])('a mixed attribute value with %s throws', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
   test('self-closing tags, bare values before />, and event handlers', () => {
     let clicks = 0;
     // prettier-ignore
@@ -230,11 +284,8 @@ text</textarea>` as unknown as HTMLTextAreaElement;
     ['<//>', () => html`<div><//>`, '<div> is closed by <//>'],
     ['component', () => html`<${'div'}></div>`, 'from a value'],
     ['spread', () => html`<div ...${{ a: 1 }}></div>`, 'spread attributes'],
-    ['mixed quoted', () => html`<div class="a ${'b'}"></div>`, 'class= mixes text and a value'],
-    ['mixed after', () => html`<div class="${'a'} b"></div>`, 'class= mixes'],
-    ['mixed bare', () => html`<div class=a${'b'}></div>`, 'class= mixes'],
-    ['two values', () => html`<div class=${'a'}${'b'}></div>`, 'class= mixes'],
-    ['value in tag', () => html`<div ${'x'}></div>`, 'whole attribute value'],
+    ['value in tag', () => html`<div ${'x'}></div>`, 'must be a child or in an attribute value'],
+    ['value after /', () => html`<div /${'x'}></div>`, 'must be a child or in an attribute value'],
     ['value in name', () => html`<div data-${'x'}=1></div>`, 'attribute name'],
     ['no value', () => html`<div class= ></div>`, 'class= has no value'],
     ['ends in tag', () => html`<div`, 'ends inside <div'],

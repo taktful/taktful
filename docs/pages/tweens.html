@@ -164,8 +164,9 @@ const c = seq(to(box, { x: 100 }), to(box, { y: 100 }));</code></pre>
     and none is allowed. Each must be of the type. Prefer it to numbered names
     such as <code>row0</code>: a computed name gives <code>collectRefs</code> no
     names to type, so each read may be <code>undefined</code>. Values in a
-    template are text or whole attribute values; an element given as a value is
-    placed as it is, which the <a href="#/tweens/fromto">fromTo()</a> and
+    template are text, attribute values, or parts of an attribute value, as
+    <code>class="box ${size}"</code>; an element given as a value is placed as
+    it is, which the <a href="#/tweens/fromto">fromTo()</a> and
     <a href="#/tweens/set">set()</a> demos above use. Whitespace between tags is
     text, as in HTML, so inline elements on separate lines have a space between
     them.
