@@ -132,6 +132,17 @@ const c = seq(to(box, { x: 100 }), to(box, { y: 100 }));</code></pre>
         <td><code>within(root).one(selector)</code></td>
         <td>The first match, or <code>null</code>.</td>
       </tr>
+      <tr>
+        <td>
+          <code>within(root).one('img', HTMLImageElement)</code>,
+          <code>within(root).all('img', HTMLImageElement)</code>
+        </td>
+        <td>
+          The same, typed <code>HTMLImageElement | null</code> and
+          <code>HTMLImageElement[]</code>, with no cast. A match of another type
+          throws, naming the selector.
+        </td>
+      </tr>
     </tbody>
   </table>
   <p>
