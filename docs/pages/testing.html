@@ -41,7 +41,8 @@
     folder, mounts it as DevTool does and loads it. Options: <code>data</code>,
     <code>renderType</code>, <code>shadowMode</code>, <code>resolution</code>,
     <code>append</code> (next to the graphics already on the page), and
-    <code>clock: 'manual'</code> for a clock the test moves. It gives a
+    <code>clock: 'manual'</code> for a clock the test moves, with
+    <code>frameMs</code> for its frame interval. It gives a
     <code>MountedGraphic</code>:
   </p>
   <ul>
@@ -70,6 +71,13 @@
       the way, and <code>settled()</code>.
     </li>
   </ul>
+  <p>
+    A manual clock paints a frame every 20 ms (50 fps).
+    <code>frameMs</code> sets another interval, such as
+    <code>1000 / 60</code> for 60 fps. <code>advance(to)</code> paints frames
+    only on that grid, never at a <code>to</code> between two frames. Grid times
+    are rounded to the nanosecond, so the third frame at 60 fps is at 50 ms.
+  </p>
   <div data-file="docs/snippets/testing/mount.spec.ts"></div>
 </section>
 

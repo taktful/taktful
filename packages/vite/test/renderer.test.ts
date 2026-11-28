@@ -386,3 +386,52 @@ describe('manualClock().advance()', () => {
     expect(seen).toEqual(['20: original', '40: original']);
   });
 });
+
+// Issue 1, item 12: the frame interval a test mounts with.
+describe('manualClock(frameMs)', () => {
+  /** The times painted moving a clock of `frameMs` to each of `steps`. */
+  const painted = async (frameMs: number, ...steps: number[]) => {
+    const clock = manualClock(frameMs);
+    const times: number[] = [];
+    for (const to of steps) await clock.advance(to, (t) => void times.push(t));
+    return { times, now: clock.now() };
+  };
+
+  it('paints on a grid of frameMs, and none at a time off it', async () => {
+    expect(await painted(10, 25, 40)).toEqual({
+      times: [10, 20, 30, 40],
+      now: 40,
+    });
+    expect(await painted(10, 25)).toEqual({ times: [10, 20], now: 25 });
+  });
+
+  it('puts the frames of a fractional interval on the grid, rounded to the nanosecond: 60 fps has its third frame at 50', async () => {
+    expect(await painted(1000 / 60, 50)).toEqual({
+      times: [16.666667, 33.333333, 50],
+      now: 50,
+    });
+    // Moved in steps that end on and off the grid: the same frames.
+    expect((await painted(1000 / 60, 16.666667, 20, 33.4, 50)).times).toEqual([
+      16.666667, 33.333333, 50,
+    ]);
+    // Many frames on: frame 300 is at 5 s exactly.
+    const { times } = await painted(1000 / 60, 5000);
+    expect(times.length).toBe(300);
+    expect(times.at(-1)).toBe(5000);
+  });
+
+  it('keeps 20 ms as the default', async () => {
+    const clock = manualClock();
+    const times: number[] = [];
+    await clock.advance(50, (t) => void times.push(t));
+    expect(times).toEqual([20, 40]);
+  });
+
+  it('refuses an interval that is not a positive number of ms', () => {
+    for (const frameMs of [0, -20, Number.NaN, Infinity]) {
+      expect(() => manualClock(frameMs)).toThrow(
+        `manualClock: frameMs ${frameMs} is not a positive number of ms`
+      );
+    }
+  });
+});

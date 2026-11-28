@@ -103,10 +103,13 @@ export async function mountGraphic(
 
 /**
  * A clock a test moves by hand, in the shape of tempo's Clock: frames on a
- * grid of `frameMs` (20 ms, 50 fps), timers at their own times (before a
- * frame at the same time), the frame window ended right after each frame,
- * and the page's own tasks run between steps, so promise continuations and
- * `prepare` work happen while the clock stands still.
+ * grid of `frameMs` (default 20 ms, 50 fps), timers at their own times
+ * (before a frame at the same time), the frame window ended right after
+ * each frame, and the page's own tasks run between steps, so promise
+ * continuations and `prepare` work happen while the clock stands still.
+ * Frames are painted only on the grid: `advance(to)` to a time off it
+ * paints none there. A grid time is rounded to the nanosecond (1e-6 ms), so
+ * 60 fps (`1000 / 60`) has its third frame at 50, not a hair past it.
  */
 export interface ManualClock {
   now(): number;
@@ -152,6 +155,24 @@ function bothFailed(drawError: unknown, callbackError: unknown) {
 const promiseThen = Promise.prototype.then;
 
 export function manualClock(frameMs = 20): ManualClock {
+  if (!(
+    typeof frameMs === 'number' &&
+    frameMs > 0 &&
+    Number.isFinite(frameMs)
+  )) {
+    throw new Error(
+      `manualClock: frameMs ${String(frameMs)} is not a positive number of ms`
+    );
+  }
+  /** Frame `k`'s time on the grid, rounded to the nanosecond. */
+  const gridTime = (k: number) => Math.round(k * frameMs * 1e6) / 1e6;
+  /** The first grid time after `t`. */
+  const frameAfter = (t: number) => {
+    let k = Math.floor(t / frameMs) + 1;
+    while (k > 1 && gridTime(k - 1) > t) k--;
+    while (gridTime(k) <= t) k++;
+    return gridTime(k);
+  };
   let now = 0;
   const frames = new Set<(now: number) => void>();
   let timers: { at: number; cb: () => void }[] = [];
@@ -177,7 +198,7 @@ export function manualClock(frameMs = 20): ManualClock {
       // What was called before runs at the time it was called.
       await settle();
       for (;;) {
-        const frame = Math.floor(now / frameMs) * frameMs + frameMs;
+        const frame = frameAfter(now);
         const timer = Math.max(now, Math.min(...timers.map((t) => t.at)));
         const next = Math.min(frame, timer);
         if (next > to) break;

@@ -40,6 +40,12 @@ export interface MountOptions {
    */
   clock?: 'manual';
   /**
+   * With `clock: 'manual'`: the clock's frame interval in ms. Default 20
+   * (50 fps); `1000 / 60` for 60 fps. `advance(to)` paints frames only on
+   * this grid, none at a `to` off it.
+   */
+  frameMs?: number;
+  /**
    * Tempo graphics, test only: `checkpoints` as
    * `renderCharacteristics.v_tempoCheckpoints` (`'watch'` watches the
    * stage around every hook call; `'check'` also builds every export frame
@@ -119,7 +125,8 @@ export interface MountedGraphic {
   /**
    * Move a manual clock (`clock: 'manual'`) to `to` ms, and return the
    * frames painted on the way: each frame's time and what the graphic
-   * showed (as `frame()` gives it), read as it was painted.
+   * showed (as `frame()` gives it), read as it was painted. Frames are
+   * painted only on the clock's grid (`frameMs`): none at a `to` off it.
    */
   advance(to: number): Promise<[time: number, frame: string][]>;
   /** Run `fn` on the element matching `selector` in the shadow root. */
@@ -341,10 +348,20 @@ export async function mount(
   id: string,
   { outDir, append = false, ...options }: MountOptions = {}
 ): Promise<MountedGraphic> {
+  if (options.frameMs !== undefined) {
+    if (options.clock !== 'manual') {
+      throw new Error(`mount: frameMs is for clock: 'manual'`);
+    }
+    if (!(options.frameMs > 0 && Number.isFinite(options.frameMs))) {
+      throw new Error(
+        `mount: frameMs ${options.frameMs} is not a positive number of ms`
+      );
+    }
+  }
   const { main } = readManifest(id, outDir);
   if (!append) await page.goto('/');
   const { index, loadResult, selfDefined } = await page.evaluate(
-    async ({ main, clock: clockMode, tempo, ...rest }) => {
+    async ({ main, clock: clockMode, frameMs, tempo, ...rest }) => {
       // Not import(): emitting the published package, tsc wraps an import()
       // of a computed specifier in a helper of this module's, which the
       // page, where this function runs, does not have.
@@ -355,7 +372,7 @@ export async function mount(
       const { mountGraphic, manualClock } = (await load(
         rendererUrl
       )) as typeof import('./renderer.ts');
-      const clock = clockMode === 'manual' ? manualClock() : undefined;
+      const clock = clockMode === 'manual' ? manualClock(frameMs) : undefined;
       // A graphic must leave defining its element to the renderer.
       const selfDefined: string[] = [];
       const define = customElements.define.bind(customElements);
