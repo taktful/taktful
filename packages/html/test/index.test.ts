@@ -173,6 +173,86 @@ describe('html', () => {
     expect(() => html`\u00a0<p></p>`).toThrow('one root element');
   });
 
+  test("whitespace around a nested template's root is text, as in lit and inline markup", () => {
+    // The issue's case.
+    // prettier-ignore
+    const p = html`<p>a${html` <b>b</b> `}c</p>`;
+    expect(p.innerHTML).toBe('a <b>b</b> c');
+    // prettier-ignore
+    expect(p.innerHTML).toBe(html`<p>a <b>b</b> c</p>`.innerHTML);
+    // In an array, and on separate lines.
+    // prettier-ignore
+    const ul = html`<ul>${['x', 'y'].map((item) => html`
+      <li>${item}</li>`)}
+</ul>`;
+    expect(ul.innerHTML).toBe('\n      <li>x</li>\n      <li>y</li>\n');
+    // Not dropped in a <pre>: the value isn't markup.
+    // prettier-ignore
+    expect(html`<pre>${html`\n<b>x</b>`}</pre>`.textContent).toBe('\nx');
+  });
+
+  test('a template on its own returns its bare root element', () => {
+    // prettier-ignore
+    const b = html` <b>b</b>\n`;
+    expect(b.outerHTML).toBe('<b>b</b>');
+    expect(b.parentNode).toBeNull();
+    // Placed by the DOM rather than a template, it has no whitespace.
+    const div = document.createElement('div');
+    div.append(b);
+    expect(div.innerHTML).toBe('<b>b</b>');
+  });
+
+  test("a template whose root is a value keeps both templates' whitespace, as lit's nesting does", () => {
+    // The review's case; lit gives `a <i>x</i> b`.
+    // prettier-ignore
+    const x = html` ${html`<i>x</i>`} `;
+    expect(html`<p>a${x}b</p>`.innerHTML).toBe('a <i>x</i> b');
+    // The outer template's whitespace goes around the inner one's.
+    // prettier-ignore
+    const y = html`\n${html` <i>y</i>\t`}  `;
+    expect(html`<p>${y}</p>`.innerHTML).toBe('\n <i>y</i>\t  ');
+    // Placed in a second template, the element leaves its whitespace text
+    // behind, as a DOM move does.
+    // prettier-ignore
+    const z = html` <b>z</b> `;
+    const first = html`<p>${z}</p>`;
+    const second = html`<p>${z}</p>`;
+    expect(first.innerHTML).toBe('  ');
+    expect(second.innerHTML).toBe(' <b>z</b> ');
+  });
+
+  test("wrapping one element again replaces the earlier wrapper's whitespace", () => {
+    // The review's cases; lit gives one space each side every time.
+    const shared = html`<i>x</i>`;
+    for (let i = 0; i < 3; i++) {
+      // prettier-ignore
+      const wrapped = html` ${shared} `;
+      expect(html`<p>a${wrapped}b</p>`.innerHTML).toBe('a <i>x</i> b');
+    }
+    const el = html`<u>u</u>`;
+    // prettier-ignore
+    html` ${el} `;
+    // prettier-ignore
+    const b = html` ${el} `;
+    expect(html`<p>a${b}b</p>`.innerHTML).toBe('a <u>u</u> b');
+    // A wrapper with no whitespace clears the earlier one's.
+    expect(html`<p>a${html`${el}`}b</p>`.innerHTML).toBe('a<u>u</u>b');
+    // A wrapper of a wrapper keeps only the outer one's; lit keeps both.
+    const s = html`<s>s</s>`;
+    // prettier-ignore
+    const inner = html` ${s} `;
+    // prettier-ignore
+    const outer = html`  ${inner}  `;
+    expect(html`<p>${outer}</p>`.innerHTML).toBe('  <s>s</s>  ');
+    // The element brings the latest wrapper's whitespace wherever it is
+    // placed next, itself too, even if that wrapper is never placed; lit
+    // would give `[<i>e</i>]`.
+    const e = html`<i>e</i>`;
+    // prettier-ignore
+    html`\n${e}\n`;
+    expect(html`<p>[${e}]</p>`.innerHTML).toBe('[\n<i>e</i>\n]');
+  });
+
   test('whitespace next to values is kept as written', () => {
     // prettier-ignore
     const el = html`<p>
