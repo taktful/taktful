@@ -196,6 +196,24 @@ text</textarea>` as unknown as HTMLTextAreaElement;
     expect(el.attributes).toHaveLength(1);
   });
 
+  test("whitespace in tags is HTML's set: space, tab, LF, FF and CR", () => {
+    // prettier-ignore
+    const el = html`<p\fid=a\fclass=b\ftitle="c"\fhidden\f></p\f>`;
+    expect(el.getAttribute('id')).toBe('a');
+    expect(el.getAttribute('class')).toBe('b');
+    expect(el.getAttribute('title')).toBe('c');
+    expect(el.hasAttribute('hidden')).toBe(true);
+    expect(el.attributes).toHaveLength(4);
+    // prettier-ignore
+    expect(html`<p\tid=a\r\nclass=b></p\t\n>`.attributes).toHaveLength(2);
+    // A closing tag's name ends at HTML whitespace only, not at a no-break
+    // space.
+    // prettier-ignore
+    expect(() => html`<p></p\u00a0>`).toThrow('<p> is closed by </p\u00a0>');
+    // prettier-ignore
+    expect(() => html`<p></ p>`).toThrow('whitespace after </');
+  });
+
   test('each call builds new nodes', () => {
     const make = () => html`<div><span>a</span></div>`;
     const a = make();

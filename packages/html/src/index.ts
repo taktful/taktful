@@ -86,9 +86,10 @@ type Mode =
   | 'after' // after a value given as name=${…}
   | 'slash'; // after the `/` of `/>`
 
-// The whitespace that separates attributes, as htm has it: a no-break space
-// is part of a bare value, not a separator.
-const space = /[ \t\n\r]/;
+// HTML's ASCII whitespace, which separates attributes: a no-break space is
+// part of a bare value, not a separator. A CR never reaches the parser, as
+// line breaks are read as LF first.
+const space = /[ \t\n\f\r]/;
 
 // HTML's ASCII whitespace: text of only these around the root element is
 // not a child, as HTML's parser drops it before <html> and after </html>.
@@ -202,7 +203,12 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
 
         case 'close':
           if (char === '>') {
-            const name = buffer.trim();
+            // Whitespace may end the name, as in </div >; HTML reads
+            // whitespace right after </ as a comment.
+            if (space.test(buffer[0] ?? '')) {
+              fail(`whitespace after </ in </${buffer}>`);
+            }
+            const name = buffer.replace(/[ \t\n\f\r]+$/, '');
             buffer = '';
             const open = top();
             if (open === root) fail(`</${name}> closes no element`);
