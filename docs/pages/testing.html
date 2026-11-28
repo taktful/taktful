@@ -24,7 +24,14 @@
       <code>vite</code> instead. That server optimizes dependencies afresh at
       every start.
     </li>
-    <li><code>root</code> names a project in another folder.</li>
+    <li>
+      <code>root</code> names a project in another folder, relative to the
+      config file. The config keeps it in <code>metadata.taktfulRoot</code>,
+      where <code>ografThumbnail()</code> finds the project (<a
+        href="#/thumbnails/render"
+        >Rendering them</a
+      >): a config that sets its own <code>metadata</code> keeps that key.
+    </li>
     <li>
       In a project without <code>taktful</code>, the entries are
       <code>@taktful/vite/testing</code> and

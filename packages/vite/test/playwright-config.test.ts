@@ -32,6 +32,15 @@ describe('playwrightConfig', () => {
     expect(webServer.cwd).toBe('e2e/my fixture');
   });
 
+  it("keeps the project's folder in metadata, for ografThumbnail's default file (issue 1, item 13)", () => {
+    expect(
+      playwrightConfig({ port: 4462, root: 'e2e/fixture' }).metadata
+    ).toEqual({ taktfulRoot: 'e2e/fixture' });
+    expect(playwrightConfig({ port: 4411 }).metadata).toEqual({
+      taktfulRoot: '.',
+    });
+  });
+
   it.each([0, 70000, 44.1, Number.NaN])('refuses port %s', (port) => {
     expect(() => playwrightConfig({ port })).toThrow('is not a port number');
   });

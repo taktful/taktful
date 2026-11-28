@@ -32,7 +32,12 @@
     and writes <code>thumbnail.png</code>, 480 px wide, when it is missing, into
     the graphic's folder: the folder under <code>src/</code>, at any depth,
     whose <code>manifest.ts</code> gives the id, found as the build finds
-    graphics. <code>playwright test -u</code> renders it again. Commit the file:
+    graphics. The project is the <code>root</code> given to
+    <code>playwrightConfig()</code>, relative to the config file, or the config
+    file's folder without one: <code>playwrightConfig()</code> keeps it in the
+    config's <code>metadata</code>. A config without that metadata uses the
+    working directory. The test reads the build from <code>dist</code> in the
+    project. <code>playwright test -u</code> renders it again. Commit the file:
     the build after the test lists it.
   </p>
   <div data-file="examples/starter/tests/thumbnails.spec.ts"></div>
@@ -50,7 +55,9 @@
     </li>
     <li>
       <code>file</code>: for a project that lists its graphics in the plugin's
-      <code>graphics</code> option. <code>width</code>: another width.
+      <code>graphics</code> option, relative to the project.
+      <code>outDir</code>: another build folder, relative to the project.
+      <code>width</code>: another width.
     </li>
   </ul>
   <p>

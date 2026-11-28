@@ -8,7 +8,10 @@ import { disposeDuringLoad, mount, readManifest } from './testing.ts';
 import { describeTimings, measure } from './timing.ts';
 
 export interface ConformanceOptions {
-  /** The output folder of `vite build`. Default `dist`. */
+  /**
+   * The output folder of `vite build`, relative to the working directory.
+   * Default `dist`.
+   */
   outDir?: string;
   /** Data for `load()`. Defaults to the schema defaults. */
   data?: unknown;

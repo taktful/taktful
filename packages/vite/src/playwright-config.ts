@@ -5,6 +5,12 @@ type WebServer = Exclude<
   readonly unknown[] | undefined
 >;
 
+/**
+ * The key in the config's `metadata` that holds `root`, for the helpers
+ * that resolve a file in the project (`ografThumbnail()`'s default file).
+ */
+export const ROOT_METADATA = 'taktfulRoot';
+
 /** A Playwright config with its one web server, to combine with others. */
 export type TaktfulPlaywrightConfig = PlaywrightTestConfig & {
   webServer: WebServer;
@@ -26,8 +32,10 @@ export interface PlaywrightConfigOptions {
    */
   harness?: boolean;
   /**
-   * The Vite project, relative to the config file: the server runs in it.
-   * Default: the config file's folder.
+   * The Vite project, relative to the config file: the server runs in it,
+   * and `ografThumbnail()` writes its default file there. Kept in the
+   * config's `metadata` as `taktfulRoot`: a config that sets `metadata`
+   * keeps that key. Default: the config file's folder.
    */
   root?: string;
 }
@@ -73,6 +81,7 @@ export function playwrightConfig({
     testDir: 'tests',
     fullyParallel: true,
     reporter: process.env.CI ? 'github' : 'list',
+    metadata: { [ROOT_METADATA]: root ?? '.' },
     use: { ...devices['Desktop Chrome'], baseURL: url },
     projects: [
       { name: 'chromium', use: { viewport: { width: 1920, height: 1080 } } },

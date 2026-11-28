@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import type { Page, TestType } from '@playwright/test';
+import { dirname, relative, resolve } from 'node:path';
+import type { Page, TestInfo, TestType } from '@playwright/test';
 import type { GraphicsManifest } from 'ograf';
 import { outputName } from './output-name.ts';
+import { ROOT_METADATA } from './playwright-config.ts';
 import type { RenderType, Resolution, ShadowMode } from './renderer.ts';
 
 export { chunkName } from './chunk-name.ts';
@@ -24,7 +25,10 @@ export {
  */
 
 export interface MountOptions {
-  /** The output folder of `vite build`. Default `dist`. */
+  /**
+   * The output folder of `vite build`, relative to the working directory.
+   * Default `dist`.
+   */
   outDir?: string;
   data?: unknown;
   shadowMode?: ShadowMode;
@@ -330,7 +334,10 @@ export function frameOf(graphic: HTMLElement): string | Promise<string> {
 
 const manifests = new Map<string, GraphicsManifest>();
 
-/** The manifest of a built graphic. */
+/**
+ * The manifest of a built graphic, from `outDir`, relative to the working
+ * directory.
+ */
 export function readManifest(id: string, outDir = 'dist'): GraphicsManifest {
   const file = resolve(outDir, `${outputName(id)}.ograf.json`);
   let manifest = manifests.get(file);
@@ -675,7 +682,11 @@ export async function disposeDuringLoad(
 }
 
 export interface ThumbnailOptions {
-  /** The output folder of `vite build`. Default `dist`. */
+  /**
+   * The output folder of `vite build`. Default `dist`. In
+   * `ografThumbnail()`, relative to the Vite root, as `file` is; in
+   * `renderThumbnail()`, to the working directory, as `mount()`'s.
+   */
   outDir?: string;
   /** Data for `load()`. Defaults to the schema defaults. */
   data?: unknown;
@@ -686,7 +697,10 @@ export interface ThumbnailOptions {
    * `src/` with a `manifest.ts`, at any depth (`src/news/score/`), its
    * manifest imported. `src/<id>/thumbnail.png` when no graphic there has
    * the id. Set it for a project that lists its graphics in the plugin's
-   * `graphics` option.
+   * `graphics` option. Relative to the Vite root, as the default is: the
+   * `root` given to `playwrightConfig()`, relative to the config file, or
+   * the config file's folder; the working directory for a config not made
+   * with it.
    */
   file?: string;
   /** Width in pixels. The height keeps the renderer's aspect. Default 480. */
@@ -963,6 +977,20 @@ export async function renderThumbnail(
 type Test = TestType<any, any>;
 
 /**
+ * The Vite project the tests run against: the `root` that
+ * `playwrightConfig()` was given (in `metadata.taktfulRoot`), relative to
+ * the config file, or the config file's folder; the working directory for a
+ * config not made with it.
+ */
+function viteRootOf(testInfo: TestInfo): string {
+  const given = (testInfo.project.metadata?.[ROOT_METADATA] ??
+    testInfo.config.metadata?.[ROOT_METADATA]) as unknown;
+  if (typeof given !== 'string') return process.cwd();
+  const { configFile } = testInfo.config;
+  return resolve(configFile ? dirname(configFile) : process.cwd(), given);
+}
+
+/**
  * A Playwright test that renders a built graphic's thumbnail into its
  * source directory, where the next build picks it up. Like a snapshot, the
  * file is written when it is missing, and rewritten when it differs only
@@ -976,25 +1004,32 @@ export function ografThumbnail(
   { file: given, ...options }: ThumbnailOptions = {}
 ): void {
   test(`thumbnail: ${id}`, async ({ page }, testInfo) => {
-    let file = given;
-    if (file === undefined) {
+    // The file and the build both in the Vite root.
+    const root = viteRootOf(testInfo);
+    let path: string;
+    if (given === undefined) {
       try {
         // Not imported at the top: the lookup loads Vite.
         const { graphicDirOf } = await import('./graphics.ts');
-        file = `${await graphicDirOf(id, process.cwd())}/thumbnail.png`;
+        path = resolve(root, await graphicDirOf(id, root), 'thumbnail.png');
       } catch (error) {
         throw new Error(
           `ografThumbnail: ${(error as Error).message}; pass the file of "${id}"`
         );
       }
+    } else {
+      path = resolve(root, given);
     }
-    const path = resolve(file);
+    const file = relative(process.cwd(), path);
     if (!existsSync(dirname(path))) {
       throw new Error(
         `ografThumbnail: no directory for ${file}; pass the file of "${id}"`
       );
     }
-    const png = await renderThumbnail(page, id, options);
+    const png = await renderThumbnail(page, id, {
+      ...options,
+      outDir: resolve(root, options.outDir ?? 'dist'),
+    });
     const old = existsSync(path) ? readFileSync(path) : undefined;
     const update = testInfo.config.updateSnapshots;
     const write =
@@ -1027,7 +1062,10 @@ export interface LiveEqualsExportOptions {
    * action still running.
    */
   until: number;
-  /** The output folder of `vite build`. Default `dist`. */
+  /**
+   * The output folder of `vite build`, relative to the working directory.
+   * Default `dist`.
+   */
   outDir?: string;
   data?: unknown;
   /**

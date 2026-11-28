@@ -48,7 +48,10 @@ export interface SoakScenario {
   window?: number;
   /** Real ms to wait after each action, for `prepare` work. Default 5. */
   settle?: number;
-  /** The output folder of `vite build`. Default `dist`. */
+  /**
+   * The output folder of `vite build`, relative to the working directory.
+   * Default `dist`.
+   */
   outDir?: string;
   /**
    * A graphic that stays on air and updates in place: its export must

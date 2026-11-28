@@ -1,6 +1,12 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import type { Page } from '@playwright/test';
 import { Window } from 'happy-dom';
 import {
@@ -30,6 +36,7 @@ import {
   checkCanvases,
   exportFrameAt,
   frameOf,
+  ografThumbnail,
   recheckCanvases,
   renderThumbnail,
   type TempoProbeRecord,
@@ -837,6 +844,124 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
       'renderThumbnail: a canvas of "sweep" does not show its current frame: shader: the getter started a draw'
     );
     expect(started).toBe(true);
+  });
+
+  // Issue 1, item 13: the default file is in the Vite root
+  // playwrightConfig({ root }) gives, not under the working directory.
+  describe('ografThumbnail()', () => {
+    const base = mkdtempSync(join(tmpdir(), 'taktful-thumb-root-'));
+    afterAll(() => rmSync(base, { recursive: true, force: true }));
+    /** Declares the test on `testInfo`'s config and runs it. */
+    const run = async (
+      testInfo: object,
+      options: Parameters<typeof ografThumbnail>[2] = { outDir }
+    ) => {
+      let body!: (fixtures: object, info: object) => Promise<void>;
+      const test = ((_title: string, fn: typeof body) => {
+        body = fn;
+      }) as unknown as Parameters<typeof ografThumbnail>[0];
+      ografThumbnail(test, id, options);
+      const annotations: { type: string; description?: string }[] = [];
+      await body(
+        { page: pageFor({}) },
+        { annotations, project: { metadata: {} }, ...testInfo }
+      );
+      return annotations;
+    };
+    const project = join(base, 'fixture');
+    mkdirSync(join(project, 'src/promo/card'), { recursive: true });
+    writeFileSync(
+      join(project, 'src/promo/card/manifest.ts'),
+      `export default ${JSON.stringify({ id, name: id, schema: { type: 'object' } })};\n`
+    );
+    writeFileSync(join(project, 'src/promo/card/graphic.ts'), '');
+    const written = join(project, 'src/promo/card/thumbnail.png');
+    afterEach(() => rmSync(written, { force: true }));
+
+    it("writes it into the graphic's folder in the root the config's metadata names, relative to the config file", async () => {
+      // The config in base/, the tests run from this package's folder.
+      const annotations = await run({
+        config: {
+          configFile: join(base, 'playwright.config.ts'),
+          metadata: { taktfulRoot: 'fixture' },
+          updateSnapshots: 'missing',
+        },
+      });
+      expect(existsSync(written)).toBe(true);
+      expect(annotations).toEqual([
+        {
+          type: 'thumbnail',
+          description: `wrote ${relative(process.cwd(), written)}; build again to list it in the manifest`,
+        },
+      ]);
+    });
+
+    it("takes a project's own metadata first, and the config file's folder for the root '.'", async () => {
+      await run({
+        config: {
+          configFile: join(project, 'playwright.config.ts'),
+          metadata: { taktfulRoot: 'elsewhere' },
+          updateSnapshots: 'missing',
+        },
+        project: { metadata: { taktfulRoot: '.' } },
+      });
+      expect(existsSync(written)).toBe(true);
+    });
+
+    // The config in base/ with root 'fixture', as packages/vite's own runs
+    // e2e/fixture: the build is read from fixture/dist, not ./dist.
+    const config = {
+      configFile: join(base, 'playwright.config.ts'),
+      metadata: { taktfulRoot: 'fixture' },
+      updateSnapshots: 'missing',
+    };
+
+    it('reads the build from dist in that root when no outDir is given', async () => {
+      mkdirSync(join(project, 'dist'), { recursive: true });
+      writeFileSync(
+        join(project, 'dist', `${outputName(id)}.ograf.json`),
+        JSON.stringify({ main: `${outputName(id)}.mjs` })
+      );
+      try {
+        await run({ config }, {});
+        expect(existsSync(written)).toBe(true);
+      } finally {
+        rmSync(join(project, 'dist'), { recursive: true, force: true });
+      }
+    });
+
+    it('resolves a given relative outDir against that root', async () => {
+      mkdirSync(join(project, 'custom-build'), { recursive: true });
+      writeFileSync(
+        join(project, 'custom-build', `${outputName(id)}.ograf.json`),
+        JSON.stringify({ main: `${outputName(id)}.mjs` })
+      );
+      try {
+        await run({ config }, { outDir: 'custom-build' });
+        expect(existsSync(written)).toBe(true);
+      } finally {
+        rmSync(join(project, 'custom-build'), { recursive: true, force: true });
+      }
+    });
+
+    it('resolves a given file against that root too', async () => {
+      const given = join(project, 'src/promo/other.png');
+      try {
+        const annotations = await run(
+          { config },
+          {
+            outDir,
+            file: 'src/promo/other.png',
+          }
+        );
+        expect(existsSync(given)).toBe(true);
+        expect(annotations[0]?.description).toBe(
+          `wrote ${relative(process.cwd(), given)}; build again to list it in the manifest`
+        );
+      } finally {
+        rmSync(given, { force: true });
+      }
+    });
   });
 
   it('the recheck awaits only a verdict that changed since the check', async () => {
