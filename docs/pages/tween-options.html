@@ -376,6 +376,13 @@
         <td><code>morph</code></td>
         <td><a href="#/morph">Morph</a></td>
       </tr>
+      <tr>
+        <td><code>captured</code></td>
+        <td>
+          what a <code>to()</code>'s captured start stands for where it is a
+          keyword (<a href="#/tween-options/captured">captured</a>)
+        </td>
+      </tr>
     </tbody>
   </table>
   <p>
@@ -386,9 +393,56 @@
     the list of keys:
     <code
       >to x: unknown option "eas"; it takes to, from, duration, delay, ease,
-      switch, space, format, map, unit, morph, compose, fill</code
+      switch, space, format, map, unit, morph, captured, compose, fill</code
     >.
   </p>
+</section>
+
+<section id="captured">
+  <h2>captured</h2>
+  <p>
+    A captured start can be a keyword that has no numbers to tween from, such as
+    <code>clip-path: none</code>, <code>box-shadow: none</code> or
+    <code>letter-spacing: normal</code>. <code>captured</code> says what to
+    start from in its place. Where the captured value is exactly one of its
+    keys, the track starts from the value given for it. Any other captured value
+    is used as it is. A laid-out box's <code>width</code> is captured in pixels,
+    so <code>auto</code> is captured only on an inline or undisplayed element.
+  </p>
+  <pre><code>takeout: () =>
+  to(el, {
+    clipPath: { to: 'inset(0% 0% 0% 100%)', captured: { none: 'inset(0% 0% 0% 0%)' } },
+    duration: 450,
+  })</code></pre>
+  <p>
+    A key matches the whole captured value, never part of it: in any case on a
+    CSS property, exactly on a custom property (<code>--w</code>), an attribute
+    or a plain object's property. The value given replaces the capture before
+    anything reads it, wherever the capture is taken: after a later
+    <code>finish()</code> or <code>release()</code> moves it, in a repeat, and
+    in an export. It is still a captured start: before the tween starts nothing
+    is written and the keyword shows, and it never fills backwards.
+  </p>
+  <p>
+    Each value is checked against the end when the tween is placed, as a
+    <code>from</code> value is, whatever is captured then: the page must accept
+    it, it must match the end, and with <code>morph</code> the pair must pass
+    the morph's check. A broken one fails on the first placement, not on the
+    stop that happens to capture its keyword:
+  </p>
+  <pre><code>&lt;div&gt; clipPath: captured.none "inset(0)" does not match "inset(0% 0% 0% 100%)"; give it a value of the same shape</code></pre>
+  <p>
+    <code>captured</code> goes only on a <code>to()</code>'s captured start. It
+    is an error when the tween is built on a <code>from()</code> (write it as
+    <code>fromTo()</code>), a <code>fromTo()</code> or a property with a
+    <code>from</code>, a <code>set</code>, with <code>map</code>,
+    <code>compose: 'add'</code>, <code>switch</code> or object keyframes that
+    set the property, and for a value that is relative or the keyword itself. On
+    a CSS property, the keyword in another case (<code>{ none: 'NONE' }</code>)
+    and two keys for one keyword fail when the tween is placed:
+  </p>
+  <pre><code>to x: captured with map; a value map never captures
+from clipPath: captured on a from(), whose end is the capture; write it as fromTo()</code></pre>
 </section>
 
 <section id="timing-functions">

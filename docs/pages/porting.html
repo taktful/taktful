@@ -260,9 +260,18 @@
           (<code>clip-path: none</code>)
         </td>
         <td>
-          set a start of the same structure in the take (<code
-            >clipPath: 'inset(0% 0% 0% 0%)'</code
-          >), or the stop goes off air with no animation and answers 500
+          give the keyword a value to start from:
+          <code
+            >to(el, { clipPath: { to: 'inset(0% 0% 0% 100%)', captured: { none:
+            'inset(0% 0% 0% 0%)' } } })</code
+          >. <a href="#/tween-options/captured">captured</a>. An inset clips
+          overflow and shadows, <code>none</code> doesn't, so the takeout's
+          first frame cuts them off; to keep them, write outsets on both ends
+          (<code>inset(-20% -20% -20% -20%)</code> to
+          <code>inset(-20% -20% -20% 120%)</code>; an end at 100% leaves the
+          outset strip showing). A stop during the take finishes the take first,
+          so the takeout starts from the take's end, never from where the wipe
+          was.
         </td>
       </tr>
       <tr>

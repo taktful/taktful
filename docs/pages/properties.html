@@ -343,8 +343,14 @@ to(card, { label: 'Top 20', live: true, duration: 400 }); // both switch at ease
     differently from your stylesheet: <code>box-shadow</code> comes back with
     the colour first (<code>red 0px 0px 0px</code>), and an unset one as
     <code>none</code>. Use <code>fromTo</code> for structured values unless you
-    know the computed form. A <code>url()</code> or a quoted string is never
-    tweened.
+    know the computed form, or give a <code>to()</code> a value to start from
+    where it captures a keyword:
+    <code
+      >clipPath: { to: 'inset(0% 0% 0% 100%)', captured: { none: 'inset(0% 0% 0%
+      0%)' } }</code
+    >
+    (<a href="#/tween-options/captured">captured</a>). A <code>url()</code> or a
+    quoted string is never tweened.
   </p>
   <p>
     Two paths interpolate when their commands match; for any two paths, see
@@ -397,7 +403,8 @@ to(card, { label: 'Top 20', live: true, duration: 400 }); // both switch at ease
     to do:
   </p>
   <pre><code>&lt;div&gt; clipPath: the endpoints do not match ("inset(0 0 0 0)" and "circle(50%)"); set switch to make it discrete
-&lt;div&gt; boxShadow: the captured value "none" does not match "0 0 20px blue"; set switch to make it discrete
+&lt;div&gt; boxShadow: the captured value "none" does not match "0 0 20px blue"; give captured: { none: … } to say what to start from, or set switch to make it discrete
+&lt;div&gt; clipPath: captured.none "inset(0)" does not match "inset(0% 0% 0% 100%)"; give it a value of the same shape
 &lt;div&gt; width: the bare number 50 needs a unit
 &lt;div&gt; opacity: +=2px cannot be added to 0.5
 &lt;div&gt; opacity: true is not a CSS value
