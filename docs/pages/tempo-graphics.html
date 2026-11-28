@@ -202,10 +202,12 @@
       it, and says whether <code>checkpoints: false</code> would help.
     </li>
     <li>
-      <strong>The stage watch.</strong> In the test, a hook that writes the
-      stage fails the seek with an error that names the graphic and the hook. It
-      finds synchronous writes inside the stage only: passing it doesn't prove a
-      graphic keeps the contract.
+      <strong>The stage watch.</strong> In this test, and in every non-real-time
+      <code>mount()</code> of <code>taktful/testing</code>, a hook that writes
+      the stage fails the seek with an error that names the graphic and the
+      hook. It finds synchronous writes inside the stage only: passing it
+      doesn't prove a graphic keeps the contract. A test that needs a hook's
+      write mounts with <code>tempo: { stageWatch: false }</code>.
     </li>
   </ul>
 </section>

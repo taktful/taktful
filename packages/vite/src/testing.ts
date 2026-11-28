@@ -55,8 +55,18 @@ export interface MountOptions {
    * from the load and checks the candidates), and `probe: true` for a
    * `v_tempoProbe` that keeps the candidate count and the drops, read with
    * `tempoProbe()`. See packages/tempo-adapter/TEMPO.md.
+   *
+   * A non-real-time mount watches the stage by default (`checkpoints`
+   * `'watch'`), as `ografLiveEqualsExport()` does, so a hook that writes
+   * the stage fails its seek, naming the graphic and the hook.
+   * `stageWatch: false` turns that off, for a test that needs a hook's
+   * write; it cannot go with `checkpoints`, which watches the stage.
    */
-  tempo?: { checkpoints?: 'check' | 'watch'; probe?: boolean };
+  tempo?: {
+    checkpoints?: 'check' | 'watch';
+    probe?: boolean;
+    stageWatch?: boolean;
+  };
 }
 
 /** What a tempo graphic handed its probe: see MountOptions' `tempo`. */
@@ -401,6 +411,17 @@ export async function mount(
       );
     }
   }
+  const { stageWatch, ...tempo } = options.tempo ?? {};
+  if (stageWatch === false && tempo.checkpoints) {
+    throw new Error(
+      `mount: tempo.checkpoints '${tempo.checkpoints}' watches the stage, so it cannot go with stageWatch: false`
+    );
+  }
+  // The stage watched in non-real time unless the test turns it off.
+  if (options.renderType === 'non-realtime' && stageWatch !== false) {
+    tempo.checkpoints ??= 'watch';
+  }
+  options.tempo = tempo;
   const { main } = readManifest(id, outDir);
   if (!append) await page.goto('/');
   const { index, loadResult, selfDefined } = await page.evaluate(
@@ -758,7 +779,8 @@ export interface ThumbnailOptions {
   /**
    * `'non-realtime'` mounts the graphic for export, for one whose frame
    * moves with the time (a clock), so `-u` renders the same image each
-   * time. Default `'realtime'`.
+   * time; as `mount()` mounts it, with the stage watched. Default
+   * `'realtime'`.
    */
   renderType?: RenderType;
   /**

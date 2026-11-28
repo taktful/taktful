@@ -91,6 +91,15 @@
   </p>
   <div data-file="docs/snippets/testing/mount.spec.ts"></div>
   <p>
+    A non-real-time mount of a tempo graphic watches the stage, as
+    <code>ografLiveEqualsExport()</code> does: a hook that writes the stage
+    fails the seek, naming the graphic and the hook (<a
+      href="#/tempo-graphics/stage-watch"
+      >Finding a break</a
+    >). <code>tempo: { stageWatch: false }</code> turns the watch off, for a
+    test that needs such a write.
+  </p>
+  <p>
     Each call and read is a round trip to the page. A test that seeks and reads
     many times makes them in one <code>page.evaluate(fn, arg)</code> instead,
     with the handle's <code>index</code>: the graphic's place in
@@ -161,6 +170,10 @@
       a take with its data loaded, an update with its data sent. An entry must
       agree with a fixed declared duration, and a graphic without real time
       can't take either list.
+    </li>
+    <li>
+      Its non-real-time checks mount the graphic as <code>mount()</code> does,
+      with the stage watched.
     </li>
     <li>
       The tests are grouped under the spec revision their expectations follow,

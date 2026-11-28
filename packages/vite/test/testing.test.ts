@@ -907,6 +907,63 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
     });
   });
 
+  // Issue 1, item 52: the stage watch on in non-real-time mounts.
+  describe("mount()'s stage watch", () => {
+    /** What mount() hands the page for `options`. */
+    const handed = async (options: Parameters<typeof mount>[2]) => {
+      let arg: { tempo?: object } | undefined;
+      const page = {
+        goto: async () => null,
+        evaluate: async (_fn: unknown, a: { tempo?: object }) => {
+          arg = a;
+          return { index: 0, loadResult: { statusCode: 200 }, selfDefined: [] };
+        },
+      } as unknown as Page;
+      await mount(page, id, { outDir, ...options });
+      return arg?.tempo;
+    };
+
+    it("asks for 'watch' in non-real time, not in real time", async () => {
+      expect(await handed({ renderType: 'non-realtime' })).toEqual({
+        checkpoints: 'watch',
+      });
+      expect(await handed({})).toEqual({});
+      expect(await handed({ renderType: 'realtime' })).toEqual({});
+    });
+
+    it("keeps checkpoints and probe as given, 'check' included", async () => {
+      expect(
+        await handed({
+          renderType: 'non-realtime',
+          tempo: { checkpoints: 'check', probe: true },
+        })
+      ).toEqual({ checkpoints: 'check', probe: true });
+      expect(
+        await handed({
+          renderType: 'realtime',
+          tempo: { checkpoints: 'watch' },
+        })
+      ).toEqual({ checkpoints: 'watch' });
+    });
+
+    it('is turned off with stageWatch: false, which refuses checkpoints', async () => {
+      expect(
+        await handed({
+          renderType: 'non-realtime',
+          tempo: { stageWatch: false, probe: true },
+        })
+      ).toEqual({ probe: true });
+      await expect(
+        handed({
+          renderType: 'non-realtime',
+          tempo: { stageWatch: false, checkpoints: 'watch' },
+        })
+      ).rejects.toThrow(
+        "mount: tempo.checkpoints 'watch' watches the stage, so it cannot go with stageWatch: false"
+      );
+    });
+  });
+
   // Issue 1, item 13: the default file is in the Vite root
   // playwrightConfig({ root }) gives, not under the working directory.
   describe('ografThumbnail()', () => {

@@ -87,3 +87,53 @@ test("the handle's index lets a test seek and read in one page.evaluate (issue 1
   // The take, linear over 500 ms.
   expect(opacities.map((o) => Number(o.toFixed(2)))).toEqual([0, 0.25, 0.5, 1]);
 });
+
+test.describe('the stage watch in non-real-time mounts (issue 1, item 52)', () => {
+  const schedule = [
+    { timestamp: 0, action: { type: 'playAction', params: {} } },
+  ];
+
+  test('a take that writes the stage fails the seek', async ({ page }) => {
+    const g = await mount(page, 'scrawl', {
+      outDir,
+      renderType: 'non-realtime',
+    });
+    await g.schedule(schedule);
+    const result = await g.goToTime(250);
+    expect(result).not.toMatchObject({ statusCode: 200 });
+    expect(JSON.stringify(result)).toContain(
+      'take() of \\"scrawl\\" changed the stage'
+    );
+  });
+
+  test('stageWatch: false turns it off', async ({ page }) => {
+    const g = await mount(page, 'scrawl', {
+      outDir,
+      renderType: 'non-realtime',
+      tempo: { stageWatch: false },
+    });
+    await g.schedule(schedule);
+    expect(await g.goToTime(250)).toMatchObject({ statusCode: 200 });
+    expect(
+      Number(await g.eval('.box', (el) => getComputedStyle(el).opacity))
+    ).toBeCloseTo(0.5, 2);
+  });
+
+  test('a graphic that keeps the contract draws as before', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'ticket', {
+      outDir,
+      renderType: 'non-realtime',
+    });
+    await g.schedule(schedule);
+    expect(await g.goToTime(250)).toMatchObject({ statusCode: 200 });
+  });
+
+  test('a real-time mount does not watch', async ({ page }) => {
+    const g = await mount(page, 'scrawl', { outDir });
+    expect(await g.play({ skipAnimation: true })).toMatchObject({
+      statusCode: 200,
+    });
+  });
+});
