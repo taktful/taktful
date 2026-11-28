@@ -247,7 +247,12 @@
       with one root element. Interpolated strings are text, never markup. An
       attribute value can mix text and values, as
       <code>class="box ${size}"</code>; a style object or an event handler must
-      be the whole value, as <code>style=${{ color }}</code>. Whitespace between
+      be the whole value, as <code>style=${{ color }}</code>. Tables are built
+      as HTML builds them: a <code>&lt;tr&gt;</code> in a
+      <code>&lt;table&gt;</code> gets a <code>&lt;tbody&gt;</code>, and content
+      HTML wouldn't keep where it is written throws, such as text or a
+      <code>&lt;div&gt;</code> in a <code>&lt;tr&gt;</code>, or a
+      <code>&lt;tr&gt;</code> in a <code>&lt;div&gt;</code>. Whitespace between
       tags is text, as in HTML: inline elements on separate lines have a space
       between them, while blocks and flex and grid items show none. Whitespace
       around the root element is left out.
