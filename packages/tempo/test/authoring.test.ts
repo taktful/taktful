@@ -2184,7 +2184,7 @@ describe("timeline()'s options: defaults alone (§4.3)", () => {
 
 describe('property and stagger options refuse an unknown key (§4.3)', () => {
   const PROPERTY_KEYS =
-    'to, from, duration, delay, ease, switch, space, format, map, unit, morph, compose, fill';
+    'to, from, duration, delay, ease, switch, space, format, map, unit, morph, captured, compose, fill';
   const STAGGER_KEYS =
     'each, amount, from, grid, axis, ease, seed, iterations, yoyo, gap';
   const two = () => [{ x: 0 }, { x: 0 }];

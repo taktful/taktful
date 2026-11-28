@@ -1,4 +1,11 @@
-import type { EndSpec, Fill, Node, RawValue, TrackSpec } from './anim.ts';
+import type {
+  CapturedKeywords,
+  EndSpec,
+  Fill,
+  Node,
+  RawValue,
+  TrackSpec,
+} from './anim.ts';
 import {
   APPENDED_COMPONENTS,
   asWritten,
@@ -24,12 +31,14 @@ import {
   messageOf,
   shownText,
   shownValue,
+  TempoError,
 } from './errors.ts';
 import { valueCheck } from './keys.ts';
-import { endsFrom } from './evaluate.ts';
+import { endsFrom, keywordKey } from './evaluate.ts';
 import {
   PathTimes,
   type BEnd,
+  type MorphBinding,
   type MorphCheck,
   type MorphSlot,
   type BNode,
@@ -41,7 +50,7 @@ import {
   type Period,
   type WrapInfo,
 } from './model.ts';
-import { endOrigin, FROM_DEFAULTS, isRelative } from './tween.ts';
+import { capturedKey, endOrigin, FROM_DEFAULTS, isRelative } from './tween.ts';
 import {
   addable,
   addsTo,
@@ -1381,6 +1390,15 @@ function bindTrack(
         byChan.set(chan, v);
       }
     }
+    // A captured keyword's stand-ins, on a captured start (§4.3); on a
+    // shorthand each expands to this longhand.
+    const keywords =
+      spec.captured && start.k === 'c'
+        ? bindKeywords(spec.captured, chan, end, es, where, t, (raw) => {
+            if (!shorthand) return raw;
+            return shorthand.expand(raw)?.get(pc.name);
+          })
+        : undefined;
     if (chan.kind === 'object') {
       // Every authored value, each keyframe's, as the writer would write
       // it, in its type, with function and relative values resolved
@@ -1505,6 +1523,7 @@ function bindTrack(
       ...(spec.srgb && { srgb: true }),
       ...(chan.kind === 'text' && { format: spec.format ?? Math.round }),
       ...(round && { round }),
+      ...(keywords && { keywords }),
       slot: NO_SLOT,
       spec: es,
       where,
@@ -1526,6 +1545,95 @@ function bindTrack(
   };
   for (const p of parts) p.track = node;
   return node;
+}
+
+/**
+ * A captured keyword's stand-ins on one channel (§4.3), keyed as
+ * `keywordKey` keys a capture. Each is parsed and checked against the end
+ * as an authored start is, on every placement, whatever it captures, so a
+ * broken one fails here, not on a stop that happens to capture its
+ * keyword: the page must accept it, it must match the end, the values
+ * between must be ones the page accepts, and with a morph the pair must
+ * pass the morph's check. `rawFor` gives the value for this channel (a
+ * shorthand's longhand), undefined where the page refuses it.
+ */
+function bindKeywords(
+  keywords: CapturedKeywords,
+  chan: Channel,
+  end: BEnd,
+  spec: TrackSpec,
+  where: string,
+  target: object,
+  rawFor: (
+    raw: string | number | boolean
+  ) => string | number | boolean | undefined,
+  morph?: MorphBinding
+): ReadonlyMap<string, Value> {
+  const out = new Map<string, Value>();
+  const named = new Map<string, string>();
+  for (const [keyword, raw] of keywords) {
+    const name = capturedKey(keyword);
+    const key =
+      keywordKey(chan.kind, { type: 'discrete', v: keyword }) ?? keyword;
+    const other = named.get(key);
+    if (other !== undefined) {
+      throw bindError(
+        `${where}: ${other} and ${name} are the same keyword on a CSS property, which matches keywords in any case`
+      );
+    }
+    named.set(key, name);
+    const at = `${where}: ${name}`;
+    // An error found below names the stand-in: `<div> clipPath:
+    // captured.none: …`.
+    const naming = <T>(f: () => T): T => {
+      try {
+        return f();
+      } catch (e) {
+        if (!(e instanceof TempoError) || e.code !== 'bind') throw e;
+        const head = `${where}: `;
+        const rest = e.message.startsWith(head)
+          ? e.message.slice(head.length)
+          : e.message;
+        throw bindError(`${at}: ${rest}`, { cause: e });
+      }
+    };
+    const r = rawFor(raw);
+    if (r === undefined) {
+      throw bindError(
+        `${at}: unknown property, or the page does not accept ${shownText(raw)}`
+      );
+    }
+    const v = naming(() => parseFor(chan, r, spec, false));
+    // The build refuses the keyword itself as written; on a CSS property
+    // it is the keyword in any case.
+    if (keywordKey(chan.kind, v) === key) {
+      throw bindError(
+        `${at} ${shownText(raw)} is the keyword itself; give the value to start from`
+      );
+    }
+    if (chan.kind === 'object') naming(() => checkObject(target, chan, r, v));
+    const ends = endsFrom(CAPTURED, end, v);
+    if (morph) {
+      const m = morph.check(v, ends.end);
+      if (!m.ok) {
+        throw bindError(`${at} ${shownText(raw)} does not morph: ${m.why}`);
+      }
+    } else {
+      const s = ends.start!;
+      if (
+        end.k === 'v' &&
+        !(s.type === 'discrete' && end.v.type === 'discrete') &&
+        !compatible(s, end.v)
+      ) {
+        throw bindError(
+          `${at} ${shownText(raw)} does not match ${shownText(end.v.text ?? formatValue(end.v))}; give it a value of the same shape`
+        );
+      }
+      checkEnds(chan, CAPTURED, end, spec, at, v);
+    }
+    out.set(key, v);
+  }
+  return out;
 }
 
 /**
@@ -1889,6 +1997,19 @@ function bindMorph(
     check = binding.check(start.v, end.v);
     if (!check.ok) throw bindError(`${where}: ${check.why}`);
   }
+  const keywords =
+    spec.captured && start.k === 'c'
+      ? bindKeywords(
+          spec.captured,
+          chan,
+          end,
+          spec,
+          where,
+          t,
+          (raw) => raw,
+          binding
+        )
+      : undefined;
   const needsCapture = start.k === 'c' || end.k === 'c';
   const startCaptured = start.k === 'c';
   const { fwd, bwd } = fillsOf(
@@ -1911,6 +2032,7 @@ function bindMorph(
     fwd,
     bwd,
     morph: { binding, check, cache: null },
+    ...(keywords && { keywords }),
     slot: NO_SLOT,
     spec,
     where,
@@ -2106,6 +2228,12 @@ export function checkEnds(
 ): EndsRule {
   let beyond = false;
   let refused = false;
+  // switch can't go with captured (a build error), so a property with
+  // captured is pointed at its values instead.
+  const discrete =
+    spec.captured === undefined
+      ? 'set switch to make it discrete'
+      : 'give captured a value the page accepts on the way to the end';
   const refuse = (message: string): void => {
     if (!lenient) throw bindError(`${where}: ${message}`);
     refused = true;
@@ -2208,7 +2336,7 @@ export function checkEnds(
       return rule(true);
     if (!writable(v))
       refuse(
-        `the page does not accept ${cutText(formatValue(v))} between the ends, so it cannot interpolate; set switch to make it discrete`
+        `the page does not accept ${cutText(formatValue(v))} between the ends, so it cannot interpolate; ${discrete}`
       );
     return rule();
   }
@@ -2219,7 +2347,7 @@ export function checkEnds(
     const v = interpolate(s, end, p, opts);
     if (!writable(v)) {
       refuse(
-        `the page does not accept ${cutText(formatValue(v))} between the ends, so it cannot interpolate; set switch to make it discrete`
+        `the page does not accept ${cutText(formatValue(v))} between the ends, so it cannot interpolate; ${discrete}`
       );
       return rule();
     }

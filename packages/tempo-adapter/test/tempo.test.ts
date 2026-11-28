@@ -670,6 +670,60 @@ describe('tempo, live equals export', () => {
   });
 });
 
+describe('tempo, live equals export: a takeout from a captured keyword (issue 1, item 24)', () => {
+  test('a to() takeout over clip-path none starts from its stand-in, stopped at rest and during the take', async () => {
+    // The take wipes in and lets go at its end, so clip-path is back to
+    // none at rest; the takeout's to() captures none and starts from its
+    // stand-in. A stop during the take finishes the take first, so that
+    // takeout starts from none too.
+    const hooks = (box: HTMLDivElement) => {
+      box.style.clipPath = 'none';
+      return {
+        take: () =>
+          fromTo(
+            box,
+            { clipPath: 'inset(0% 100% 0% 0%)' },
+            {
+              clipPath: 'inset(0% 0% 0% 0%)',
+              duration: 500,
+              ease: 'linear',
+              fill: 'backwards',
+            }
+          ),
+        takeout: () =>
+          to(box, {
+            clipPath: {
+              to: 'inset(0% 0% 0% 100%)',
+              captured: { none: 'inset(0% 0% 0% 0%)' },
+            },
+            duration: 400,
+            ease: 'linear',
+          }),
+      };
+    };
+    // The off-air update gives the retake new data, so the export replays
+    // the retake from a checkpoint.
+    const { frames, candidates } = await liveEqualsExport(
+      [
+        [1010, (g) => g.playAction({})],
+        [2010, (g) => g.stopAction({})],
+        [2610, (g) => g.updateAction({ data: { text: 'Two' } })],
+        [3010, (g) => g.playAction({})],
+        [3210, (g) => g.stopAction({})],
+      ],
+      4000,
+      { hooks }
+    );
+    expect(candidates).toBeGreaterThan(0);
+    const at = (t: number) => frames.find(([f]) => f === t)![1];
+    // At rest between the take and the stop: the baseline.
+    expect(at(1800)).toContain('clip-path: none');
+    // 210 ms into each takeout, from the stand-in.
+    expect(at(2220)).toContain('clip-path: inset(0% 0% 0% 52.5%)');
+    expect(at(3420)).toContain('clip-path: inset(0% 0% 0% 52.5%)');
+  });
+});
+
 describe('tempo, live equals export: every entry point outside the window', () => {
   test('a stop delivered inside a frame window starts its takeout at its own time', async () => {
     await liveEqualsExport(

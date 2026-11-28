@@ -212,6 +212,11 @@ export interface BPart {
    * captures reads it from its capture (`Captured`).
    */
   readonly round?: boolean;
+  /**
+   * A captured keyword's stand-ins (§4.3), parsed for this channel and
+   * checked against the end at bind: keyed as `keywordKey` keys a capture.
+   */
+  readonly keywords?: ReadonlyMap<string, Value>;
   /** Set after the tree is bound. */
   slot: CaptureSlot;
   readonly spec: TrackSpec;
@@ -339,7 +344,10 @@ export interface Unstored {
  * value derived from the capture carries it.
  */
 export interface Captured {
+  /** The value the part reads: a captured keyword's stand-in where it has one (§4.3). */
   readonly value: Value;
+  /** The keyword captured, kept for diagnostics, where a stand-in replaced it. */
+  readonly keyword?: Value;
   readonly round?: true;
   readonly beyond?: true;
   /** The lenient check refused a value: the bind check throws (§5.3.3). */

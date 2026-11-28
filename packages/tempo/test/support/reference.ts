@@ -1,7 +1,11 @@
 import { warpForward, warpInverse } from '../../src/ease.ts';
 import type { Channel } from '../../src/channels.ts';
 import { decideEnds } from '../../src/bind.ts';
-import { evalPart, MORPH_PROGRESS_MAX } from '../../src/evaluate.ts';
+import {
+  evalPart,
+  keywordStart,
+  MORPH_PROGRESS_MAX,
+} from '../../src/evaluate.ts';
 import {
   BASELINE,
   type BNode,
@@ -624,7 +628,11 @@ export class Reference {
     try {
       // Stored with at most one level of fallback, as the library stores
       // it (§5.4.3); the value written is the same either way.
-      return flattenFallback(part.chan, this.#capture(P, part));
+      // A captured keyword's stand-in replaces it (§4.3).
+      return keywordStart(
+        part,
+        flattenFallback(part.chan, this.#capture(P, part))
+      );
     } finally {
       this.#active.delete(part);
     }

@@ -8,6 +8,7 @@ import {
   repeatNode,
   trackNode,
   type Animation,
+  type CapturedKeywords,
   type Compose,
   type EndSpec,
   type Fill,
@@ -171,6 +172,14 @@ export interface PropertyOptions {
    * plain object's path data.
    */
   morph?: Morph;
+  /**
+   * What a `to()`'s captured start stands for where it is a keyword
+   * (§4.3), such as `clip-path: none` or `letter-spacing: normal`: where
+   * the captured value is exactly one of these keys, the track starts from
+   * the value given for it. Checked against the end at bind, on every
+   * placement.
+   */
+  captured?: Readonly<Record<string, string | number | boolean>>;
   compose?: Compose;
   fill?: Fill;
 }
@@ -190,6 +199,7 @@ const PROPERTY_OPTION_KEYS = [
   'map',
   'unit',
   'morph',
+  'captured',
   'compose',
   'fill',
 ] as const satisfies readonly (keyof PropertyOptions)[];
@@ -1019,6 +1029,8 @@ interface PropertyPlan {
   unit: string | undefined;
   /** A morph (§5.12), from the options' `morph()`. */
   morph: MorphSpec | undefined;
+  /** A captured keyword's stand-ins (§4.3), checked. */
+  captured: CapturedKeywords | undefined;
   ease: EaseFn;
   /** The ease's spring duration, read once and checked (§5.3.5). */
   springDuration: number | undefined;
@@ -1402,6 +1414,8 @@ export function lowerTween(
         ...(po?.map !== undefined && { map: po.map }),
         ...(plan?.unit !== undefined && { unit: plan.unit }),
         ...(plan?.morph !== undefined && { morph: plan.morph }),
+        ...(plan?.captured !== undefined && { captured: plan.captured }),
+        ...(mode === 'fromTo' && { fromTo: true }),
         ...(plan === undefined && { keyframe: true }),
       };
       return Object.freeze(spec);
@@ -1548,6 +1562,16 @@ function planProperty(
   }
   const switchAt =
     po?.switch !== undefined ? checkSwitch(po.switch, where) : undefined;
+  // Before the morph and map checks, so a stand-in with map is named as
+  // such, not as a map's missing from (§4.3).
+  const captured = checkCaptured(
+    mode,
+    prop,
+    po,
+    keyframes?.some((kf) => isOwnKey(kf, prop)) ?? false,
+    compose === 'add' && !composeDefault,
+    what
+  );
   const morph = checkMorph(
     mode,
     prop,
@@ -1607,9 +1631,12 @@ function planProperty(
   }
   const shapes = propertyShapes(mode, prop, input, fromValue(prop), what);
   // A default compose: 'add' falls back to 'replace' on a literal relative
-  // end and on a morph, for the whole property, so an array keyframe chain
-  // stays one compose (§4.3).
-  if (composeDefault && (morph !== undefined || shapes?.some(hasRelative))) {
+  // end, on a morph and on a captured keyword's stand-ins, for the whole
+  // property, so an array keyframe chain stays one compose (§4.3).
+  if (
+    composeDefault &&
+    (morph !== undefined || captured !== undefined || shapes?.some(hasRelative))
+  ) {
     compose = 'replace';
     composeDefault = false;
   }
@@ -1630,10 +1657,104 @@ function planProperty(
     switchAt,
     unit,
     morph,
+    captured,
     ease,
     springDuration,
     shapes,
   };
+}
+
+/** A keyword's place in a message: `captured.none`, or `captured["a b"]`. */
+export function capturedKey(key: string): string {
+  return /^[A-Za-z_$][\w$]*$/.test(key)
+    ? `captured.${key}`
+    : `captured[${JSON.stringify(key)}]`;
+}
+
+/**
+ * A captured keyword's stand-ins (§4.3), checked once, whatever the
+ * targets. They go only on a `to()`'s captured start that a track tweens
+ * from: not on a `from()`, whose end is the capture, which the default fill
+ * would hold at rest; not on a `fromTo()` or a written `from`, which give
+ * the start; not on a set, a value map or an add track, which capture no
+ * start; not with a switch, which starts from the keyword as it is; not with
+ * keyframes. Each stand-in is a literal, neither relative nor the keyword
+ * itself; it is checked against the end at bind (`bindKeywords`).
+ */
+function checkCaptured(
+  mode: TweenMode,
+  prop: string,
+  po: PropertyOptions | undefined,
+  inKeyframes: boolean,
+  add: boolean,
+  what: string
+): CapturedKeywords | undefined {
+  if (po?.captured === undefined) return undefined;
+  const where = `${what} ${prop}`;
+  const c: unknown = po.captured;
+  if (!isPlainObject(c)) {
+    throw buildError(
+      `${where}: captured must be an object of keywords and the values to start from, got ${shown(c)}`
+    );
+  }
+  const refuse = (why: string): never => {
+    throw buildError(`${where}: captured ${why}`);
+  };
+  if (mode === 'from')
+    refuse('on a from(), whose end is the capture; write it as fromTo()');
+  if (mode === 'fromTo')
+    refuse('on a fromTo(); write it as to(), whose start is captured');
+  if (mode === 'set') refuse('on a set, which has no start');
+  if (po.from !== undefined)
+    refuse('with from; a written start is never captured');
+  if (po.map !== undefined) refuse('with map; a value map never captures');
+  if (add) refuse("with compose: 'add'; an add track captures nothing");
+  if (po.switch !== undefined)
+    refuse('with switch; a discrete track starts from the keyword as it is');
+  if (inKeyframes)
+    refuse(
+      `with object keyframes that set ${prop}; give ${prop} a to() of its own`
+    );
+  const copy = ownCopy(c);
+  const entries: [string, string | number | boolean][] = [];
+  for (const key of Object.keys(copy)) {
+    const v = copy[key];
+    const name = capturedKey(key);
+    if (key.trim() === '') {
+      throw buildError(`${where}: captured has an empty keyword`);
+    }
+    if (isFunction(v)) {
+      throw buildError(
+        `${where}: ${name} is a function; give the value to start from`
+      );
+    }
+    if (
+      typeof v !== 'string' &&
+      typeof v !== 'boolean' &&
+      (typeof v !== 'number' || !Number.isFinite(v))
+    ) {
+      throw buildError(
+        `${where}: ${name} ${shown(v)} is not a value; give a string, number or boolean`
+      );
+    }
+    if (isRelative(v)) {
+      throw buildError(
+        `${where}: ${name} ${shown(v)} is relative; give the value to start from`
+      );
+    }
+    // Exactly here; on a CSS property, where keywords match in any case,
+    // bind refuses it in another case too (`bindKeywords`).
+    if (v === key) {
+      throw buildError(
+        `${where}: ${name} ${shown(v)} is the keyword itself; give the value to start from`
+      );
+    }
+    entries.push([key, v]);
+  }
+  if (entries.length === 0) {
+    throw buildError(`${where}: captured has no keywords`);
+  }
+  return Object.freeze(entries.map((e) => Object.freeze(e)));
 }
 
 /**

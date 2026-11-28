@@ -26,6 +26,7 @@ import {
 import {
   capturedStart,
   endsOf,
+  keywordKey,
   Evaluator,
   heldPastBound,
   momentLocal,
@@ -846,8 +847,9 @@ export class Core {
         // error here and the discrete switch after.
         const m = stored?.morph;
         if (m && !m.ok) {
+          const keyword = keywordHint(part, C);
           throw bindError(
-            `${where}: the captured ${capturedStart(part) ? 'start' : 'end'} does not morph: ${m.why}; give a${capturedStart(part) ? ' from' : ' to'} value`
+            `${where}: the captured ${capturedStart(part) ? 'start' : 'end'} does not morph: ${m.why}; give a${capturedStart(part) ? ' from' : ' to'} value${keyword ? `, or ${keyword}` : ''}`
           );
         }
         continue;
@@ -898,8 +900,11 @@ export class Core {
             `${where}: the from value ${shownText(start.text ?? formatValue(start))} does not match the captured value${captured} it plays to${reason}`
           );
         }
+        // A captured keyword can be given a stand-in to start from (§4.3).
+        const keyword = keywordHint(part, C);
+        const from = part.spec.fromTo ? 'give it a from value, or ' : '';
         throw bindError(
-          `${where}: the captured value${captured} does not match ${shownText(end.text ?? formatValue(end))}${reason}`
+          `${where}: the captured value${captured} does not match ${shownText(end.text ?? formatValue(end))}${keyword ? `; ${from}${keyword}, or ${mismatchHint(start, end)}` : reason}`
         );
       }
     }
@@ -2063,4 +2068,22 @@ function remembered(p: Plays): Plays {
       return r;
     },
   };
+}
+
+/**
+ * The hint for a captured keyword a part's start does not tween from, or
+ * null: `captured` gives it a stand-in (§4.3). Only on a captured start
+ * that is not relative, where `captured` is allowed: on a `fromTo()`, which
+ * refuses it, the hint is to write the property in a `to()`.
+ */
+function keywordHint(part: BPart, C: Value | undefined): string | null {
+  if (part.start.k !== 'c' || C === undefined) return null;
+  if (part.spec.keyframe || part.spec.chained) return null;
+  const key = keywordKey(part.chan.kind, C);
+  if (key === null) return null;
+  const shown = /^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key);
+  const given = `captured: { ${shown}: … }`;
+  return part.spec.fromTo
+    ? `write it in a to() with ${given}`
+    : `give ${given} to say what to start from`;
 }

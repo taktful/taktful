@@ -17,6 +17,15 @@ export type RawValue =
   | boolean
   | ((target: any, index: number, count: number) => string | number | boolean);
 
+/**
+ * A captured keyword's stand-ins (§4.3), as authored: each keyword with
+ * the value a captured start that is exactly that keyword starts from.
+ */
+export type CapturedKeywords = readonly (readonly [
+  string,
+  string | number | boolean,
+])[];
+
 export type Fill = 'auto' | 'forwards' | 'backwards' | 'both' | 'none';
 export type Compose = 'replace' | 'add';
 
@@ -72,6 +81,13 @@ export interface TrackSpec {
   readonly unit?: string;
   /** A morph (§5.12): any two paths interpolate. */
   readonly morph?: MorphSpec;
+  /** A captured keyword's stand-ins (§4.3), on a `to()`'s captured start. */
+  readonly captured?: CapturedKeywords;
+  /**
+   * From a `fromTo()`, where `captured` is refused (§4.3): a bind error on a
+   * captured keyword hints at a `from` or a `to()`, not at `captured`.
+   */
+  readonly fromTo?: true;
   /** From an object keyframe: a bind error for an unknown property may hint at the keyframe's options (§4.3). */
   readonly keyframe?: true;
   readonly optional: boolean;

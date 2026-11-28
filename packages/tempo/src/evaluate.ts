@@ -235,6 +235,30 @@ function endValue(
   }
 }
 
+/**
+ * A captured value as a part's stand-ins are keyed (§4.3): a keyword is a
+ * discrete string value, matched whole, case-insensitively on CSS
+ * properties, as CSS matches its keywords, and exactly on custom
+ * properties, whose values CSS keeps as written, attributes, text and plain
+ * objects. Null for anything else.
+ */
+export function keywordKey(kind: Channel['kind'], v: Value): string | null {
+  if (v.type !== 'discrete' || typeof v.v !== 'string') return null;
+  return kind === 'css' || kind === 'transform'
+    ? v.v.trim().toLowerCase()
+    : v.v;
+}
+
+/**
+ * A part's capture with a captured keyword replaced by its stand-in (§4.3);
+ * any other capture as it is.
+ */
+export function keywordStart(part: BPart, C: Value): Value {
+  if (!part.keywords) return C;
+  const key = keywordKey(part.chan.kind, C);
+  return (key !== null && part.keywords.get(key)) || C;
+}
+
 export function capturedStart(part: BPart): boolean {
   return part.start.k === 'c' || part.start.k === 'c+';
 }
@@ -1035,12 +1059,17 @@ export class Evaluator {
       } else {
         v = this.#wrapperCapture(P, part, slot.wrap, lower, fz);
       }
-      const value = flattenFallback(
+      const taken = flattenFallback(
         part.chan,
         v === BASELINE ? (part.chan.base ?? fallbackValue(part)) : v
       );
+      // A captured keyword's stand-in replaces it here, before anything
+      // reads the capture: the checks, rounding, a morph, writes and fills
+      // all see the stand-in (§4.3).
+      const value = keywordStart(part, taken);
       const rec: StoredCapture = {
         value,
+        ...(value !== taken && { keyword: taken }),
         m: lowerTime,
         ...(v === BASELINE && part.chan.base === null && { missing: true }),
         ...this.decide?.(part, value),
