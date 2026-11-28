@@ -2,7 +2,6 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { Page, TestType } from '@playwright/test';
 import type { GraphicsManifest } from 'ograf';
-import { graphicDirOf } from './graphic-dirs.ts';
 import { outputName } from './output-name.ts';
 import type { RenderType, Resolution, ShadowMode } from './renderer.ts';
 
@@ -682,10 +681,12 @@ export interface ThumbnailOptions {
   data?: unknown;
   /**
    * The file to write, which the build lists in the manifest. Default
-   * `thumbnail.png` in the graphic directory under `src/` named after the
-   * id, at any depth (`src/news/<id>/`), else `src/<id>/thumbnail.png`;
-   * set it when the graphic's directory has another name, or when two
-   * directories have the id's name.
+   * `thumbnail.png` in the folder of the graphic whose manifest has the
+   * id, found as the plugin finds graphics by default: every folder under
+   * `src/` with a `manifest.ts`, at any depth (`src/news/score/`), its
+   * manifest imported. `src/<id>/thumbnail.png` when no graphic there has
+   * the id. Set it for a project that lists its graphics in the plugin's
+   * `graphics` option.
    */
   file?: string;
   /** Width in pixels. The height keeps the renderer's aspect. Default 480. */
@@ -978,7 +979,9 @@ export function ografThumbnail(
     let file = given;
     if (file === undefined) {
       try {
-        file = `${graphicDirOf(id, process.cwd())}/thumbnail.png`;
+        // Not imported at the top: the lookup loads Vite.
+        const { graphicDirOf } = await import('./graphics.ts');
+        file = `${await graphicDirOf(id, process.cwd())}/thumbnail.png`;
       } catch (error) {
         throw new Error(
           `ografThumbnail: ${(error as Error).message}; pass the file of "${id}"`

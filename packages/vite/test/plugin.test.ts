@@ -817,7 +817,7 @@ export default defineGraphic({
     it('refuses two graphics that would be built as one file', async () => {
       graphic('upper', 'Card');
       await expect(builds()).rejects.toThrow(
-        /graphics "card" and "Card" would both be built as Card\.mjs/
+        'graphics "card" (src/card) and "Card" (src/upper) would both be built as Card.mjs'
       );
     });
   });

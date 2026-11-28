@@ -1,0 +1,75 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { findGraphicDirs } from '../src/graphic-dirs.ts';
+import { graphicDirOf, loadGraphics } from '../src/graphics.ts';
+
+let root: string;
+/** A graphic in `dir` whose manifest gives `id`. */
+const graphic = (dir: string, id: string) => {
+  mkdirSync(join(root, dir), { recursive: true });
+  writeFileSync(
+    join(root, dir, 'manifest.ts'),
+    `export default ${JSON.stringify({ id, name: id, schema: { type: 'object' } })};\n`
+  );
+  writeFileSync(join(root, dir, 'graphic.ts'), 'export default class {}\n');
+};
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'taktful-graphics-'));
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+// Issue 1, item 16: by the manifest's id, as discovery finds graphics.
+describe('graphicDirOf()', () => {
+  it("is the folder whose manifest has the id, not a folder named after it: src/a/score holds a-score, and score's folder is src/b/board", async () => {
+    graphic('src/a/score', 'a-score');
+    graphic('src/b/board', 'score');
+    expect(await graphicDirOf('score', root)).toBe('src/b/board');
+    expect(await graphicDirOf('a-score', root)).toBe('src/a/score');
+  });
+
+  it('is src/<id> when no graphic has the id, also with a folder of that name', async () => {
+    graphic('src/news/lower-third', 'lower-third');
+    expect(await graphicDirOf('com.example.tag', root)).toBe(
+      'src/com.example.tag'
+    );
+    // A folder that is not a graphic does not count.
+    mkdirSync(join(root, 'src/shared/tag'), { recursive: true });
+    expect(await graphicDirOf('tag', root)).toBe('src/tag');
+  });
+
+  it('allows two folders with one name and different ids', async () => {
+    graphic('src/news/score', 'news-score');
+    graphic('src/sport/score', 'sport-score');
+    expect(await graphicDirOf('sport-score', root)).toBe('src/sport/score');
+  });
+
+  it('refuses two graphics with one id, naming both folders, as the plugin does', async () => {
+    graphic('src/news/score', 'score');
+    graphic('src/sport/score', 'score');
+    await expect(graphicDirOf('score', root)).rejects.toThrow(
+      'taktful: two graphics with id "score": src/news/score and src/sport/score'
+    );
+  });
+});
+
+// Issue 1, item 15.
+describe('loadGraphics()', () => {
+  it('names both folders of two graphics with one id', async () => {
+    graphic('src/news/ticker', 'ticker');
+    graphic('src/sport/football/crawl', 'ticker');
+    await expect(loadGraphics(root, findGraphicDirs(root))).rejects.toThrow(
+      'taktful: two graphics with id "ticker": src/news/ticker and src/sport/football/crawl'
+    );
+    // Folders as the plugin's graphics option gives them.
+    await expect(
+      loadGraphics(root, ['./src/sport/football/crawl', 'src/news/ticker'])
+    ).rejects.toThrow(
+      'taktful: two graphics with id "ticker": src/sport/football/crawl and src/news/ticker'
+    );
+  });
+});

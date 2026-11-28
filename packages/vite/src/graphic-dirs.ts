@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 /**
  * The folders under `src/` that hold a graphic, at any depth, relative to
@@ -27,19 +27,4 @@ export function findGraphicDirs(root: string): string[] {
   if (existsSync(resolve(root, 'src'))) folders('src').forEach(walk);
   // By code unit, the same on every system.
   return found.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-}
-
-/**
- * The folder of the graphic `id`, for a default file in it: the graphic
- * folder under `src/` named after the id, at any depth, else `src/<id>`.
- * Throws when more than one folder has that name.
- */
-export function graphicDirOf(id: string, root: string): string {
-  const named = findGraphicDirs(root).filter((dir) => basename(dir) === id);
-  if (named.length > 1) {
-    throw new Error(
-      `more than one graphic folder is named "${id}": ${named.join(', ')}`
-    );
-  }
-  return named[0] ?? `src/${id}`;
 }

@@ -3,7 +3,6 @@ import { dirname, extname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   descriptorModule,
-  idProblem,
   toManifest,
   type GraphicDescriptor,
 } from '@taktful/schema';
@@ -21,9 +20,9 @@ import {
   type ProblemsEvent,
 } from './dev-paths.ts';
 import { chunkFileName } from './chunk-name.ts';
-import { outputName } from './output-name.ts';
 import { graphicProblems, graphicWarnings } from './problems.ts';
 import { findGraphicDirs } from './graphic-dirs.ts';
+import { importGraphic, loadGraphics, type GraphicEntry } from './graphics.ts';
 import { findThumbnails } from './thumbnails.ts';
 
 export interface TaktfulOptions {
@@ -97,18 +96,6 @@ function mergedChunks(merge: string[][]): Map<string, string> {
     }
   }
   return chunks;
-}
-
-interface GraphicEntry {
-  id: string;
-  /** The output file name, see outputName(). */
-  name: string;
-  dir: string;
-  manifest: string;
-  main: string;
-  descriptor: GraphicDescriptor;
-  /** The files `manifest.ts` imports, itself included, normalized. */
-  dependencies: Set<string>;
 }
 
 const VIRTUAL_GRAPHICS = 'virtual:taktful/graphics';
@@ -527,76 +514,6 @@ const previewHtml = `<!doctype html>
   <body><div id="renderer"></div></body>
 </html>
 `;
-
-/**
- * A graphic's `manifest.ts`, imported fresh. Throws when the directory is
- * not a graphic: a file missing, or a default export not from
- * `defineGraphic()`.
- */
-async function importGraphic(root: string, dir: string): Promise<GraphicEntry> {
-  // Vite ids use forward slashes on every platform.
-  const abs = normalizePath(resolve(root, dir));
-  const manifest = normalizePath(resolve(abs, 'manifest.ts'));
-  const main = normalizePath(resolve(abs, 'graphic.ts'));
-  for (const file of [manifest, main]) {
-    if (!existsSync(file)) {
-      throw new Error(`taktful: ${dir} has no ${file.slice(abs.length + 1)}`);
-    }
-  }
-  const { module, dependencies } = await runnerImport<{
-    default: GraphicDescriptor;
-  }>(manifest, { root, configFile: false, logLevel: 'error' });
-  const descriptor = module.default;
-  if (
-    typeof descriptor?.id !== 'string' ||
-    !descriptor.id ||
-    !descriptor.schema
-  ) {
-    throw new Error(
-      `taktful: the default export of ${manifest} is not from defineGraphic()`
-    );
-  }
-  // defineGraphic() refuses such an id; a descriptor written by hand gets
-  // here with it.
-  const problem = idProblem(descriptor.id);
-  if (problem) throw new Error(`taktful: ${manifest}: ${problem}`);
-  return {
-    id: descriptor.id,
-    name: outputName(descriptor.id),
-    dir: abs,
-    manifest,
-    main,
-    descriptor,
-    dependencies: new Set(
-      [manifest, ...dependencies].map((file) => normalizePath(resolve(file)))
-    ),
-  };
-}
-
-async function loadGraphics(
-  root: string,
-  dirs: string[]
-): Promise<GraphicEntry[]> {
-  const entries: GraphicEntry[] = [];
-  for (const dir of dirs) {
-    const entry = await importGraphic(root, dir);
-    if (entries.some((e) => e.id === entry.id)) {
-      throw new Error(`taktful: two graphics with id "${entry.id}"`);
-    }
-    // One file for both, on a system that ignores case or once names are
-    // made from the ids.
-    const clash = entries.find(
-      (e) => e.name.toLowerCase() === entry.name.toLowerCase()
-    );
-    if (clash) {
-      throw new Error(
-        `taktful: graphics "${clash.id}" and "${entry.id}" would both be built as ${entry.name}.mjs; give one another id`
-      );
-    }
-    entries.push(entry);
-  }
-  return entries;
-}
 
 const listed = (problems: string[]) =>
   problems.map((problem) => `\n  - ${problem}`).join('');

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { findGraphicDirs, graphicDirOf } from '../src/graphic-dirs.ts';
+import { findGraphicDirs } from '../src/graphic-dirs.ts';
 
 let root: string;
 /** A folder under the project, with a manifest.ts when `graphic`. */
@@ -54,30 +54,5 @@ describe('findGraphicDirs()', () => {
 
   it('finds nothing without src/', () => {
     expect(findGraphicDirs(root)).toEqual([]);
-  });
-});
-
-describe('graphicDirOf()', () => {
-  it('is the graphic folder named after the id, at any depth', () => {
-    folder('src/news/lower-third');
-    folder('src/tag');
-    expect(graphicDirOf('lower-third', root)).toBe('src/news/lower-third');
-    expect(graphicDirOf('tag', root)).toBe('src/tag');
-  });
-
-  it('is src/<id> when no graphic folder has the name', () => {
-    folder('src/news/lower-third');
-    expect(graphicDirOf('com.example.tag', root)).toBe('src/com.example.tag');
-    // A folder that is not a graphic does not count.
-    folder('src/shared/tag', false);
-    expect(graphicDirOf('tag', root)).toBe('src/tag');
-  });
-
-  it('refuses a name two graphic folders have', () => {
-    folder('src/news/score');
-    folder('src/sport/score');
-    expect(() => graphicDirOf('score', root)).toThrow(
-      'more than one graphic folder is named "score": src/news/score, src/sport/score'
-    );
   });
 });

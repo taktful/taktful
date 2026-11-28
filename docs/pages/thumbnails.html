@@ -30,9 +30,10 @@
     <code>ografThumbnail(test, id, options)</code> from
     <code>taktful/testing</code> declares a test that renders the built graphic
     and writes <code>thumbnail.png</code>, 480 px wide, when it is missing, into
-    the graphic's folder: the folder under <code>src/</code> named after the id,
-    at any depth. <code>playwright test -u</code> renders it again. Commit the
-    file: the build after the test lists it.
+    the graphic's folder: the folder under <code>src/</code>, at any depth,
+    whose <code>manifest.ts</code> gives the id, found as the build finds
+    graphics. <code>playwright test -u</code> renders it again. Commit the file:
+    the build after the test lists it.
   </p>
   <div data-file="examples/starter/tests/thumbnails.spec.ts"></div>
   <ul>
@@ -48,8 +49,8 @@
       time.
     </li>
     <li>
-      <code>file</code>: when the graphic's folder isn't named after its id, or
-      two graphic folders have its name. <code>width</code>: another width.
+      <code>file</code>: for a project that lists its graphics in the plugin's
+      <code>graphics</code> option. <code>width</code>: another width.
     </li>
   </ul>
   <p>
