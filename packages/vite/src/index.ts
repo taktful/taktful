@@ -749,7 +749,12 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         return;
       }
       if (id !== RESOLVED_VIRTUAL_GRAPHICS) return;
-      const items = graphics.map(
+      // The harness's picker, by id: nested sets would order it by folder.
+      // By code unit, the same on every system.
+      const byId = [...graphics].sort((a, b) =>
+        a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+      );
+      const items = byId.map(
         (g) => `  {
     id: ${JSON.stringify(g.id)},
     descriptor: () => import(${JSON.stringify(g.manifest)}).then((m) => m.default),

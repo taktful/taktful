@@ -168,6 +168,42 @@ export default defineGraphic({
       expect(await logo.text()).toBe('<svg/>');
     });
 
+    it('lists the graphics for the harness by id, not by folder (issue 1, item 14)', async () => {
+      for (const [dir, id] of [
+        ['src/a/zeta', 'zeta'],
+        ['src/b/alpha', 'alpha'],
+        ['src/b/Beta', 'Beta'],
+      ] as const) {
+        mkdirSync(join(root, dir), { recursive: true });
+        writeFileSync(
+          join(root, dir, 'manifest.ts'),
+          `import { defineGraphic, gdd } from '@taktful/schema';
+export default defineGraphic({ id: '${id}', name: '${id}', schema: gdd.object({}) });
+`
+        );
+        writeFileSync(
+          join(root, dir, 'graphic.ts'),
+          'export default class extends HTMLElement {}\n'
+        );
+      }
+      await start();
+      const list = await (
+        await fetch(
+          new URL(
+            '/@id/__x00__virtual:taktful/graphics',
+            server!.resolvedUrls!.local[0]!
+          )
+        )
+      ).text();
+      // By code unit: upper case first.
+      expect([...list.matchAll(/id: "([^"]+)"/g)].map((m) => m[1])).toEqual([
+        'Beta',
+        'alpha',
+        'card',
+        'zeta',
+      ]);
+    });
+
     it('starts with a graphic the build would refuse, and says why', async () => {
       write('manifest.ts', manifest('x'));
       const problems = await start();

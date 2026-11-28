@@ -29,13 +29,13 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
 }) => {
   await open(page);
   const picker = page.locator('.panel').getByLabel('Graphic');
-  // In the order of their folders: the banner's is src/promo/banner.
+  // By id, not by folder: the banner's is src/promo/banner.
   await expect(picker.locator('option')).toHaveText([
+    'banner',
     'board',
     'fills',
     'liar',
     'pane',
-    'banner',
     'slate',
     'ticket',
   ]);
