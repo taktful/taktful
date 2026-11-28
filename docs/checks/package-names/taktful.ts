@@ -13,6 +13,7 @@ import {
   tempoSetup,
   timeline,
   UnsupportedError,
+  unsafeHTML,
   within,
   type OgrafGraphic,
 } from 'taktful';

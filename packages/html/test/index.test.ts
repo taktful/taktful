@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, test } from 'vitest';
-import { collectRefs, html, within } from '@taktful/html';
+import { collectRefs, html, unsafeHTML, within } from '@taktful/html';
 
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -514,6 +514,74 @@ describe('html tables', () => {
     // prettier-ignore
     expect(html`<tr><td>x</td></tr>`.outerHTML).toBe('<tr><td>x</td></tr>');
     expect(html`<td>x</td>`.outerHTML).toBe('<td>x</td>');
+  });
+});
+
+describe('unsafeHTML', () => {
+  const icon =
+    '<svg viewBox="0 0 10 10"><path d="M0 0L10 10"/><circle r="2"/></svg>';
+
+  test('trusted markup is parsed, where a string is text', () => {
+    // The issue's case.
+    expect(html`<div>${icon}</div>`.textContent).toBe(icon);
+    const div = html`<div>${unsafeHTML(icon)}</div>`;
+    const svg = div.firstElementChild!;
+    expect(svg.namespaceURI).toBe(SVG);
+    expect(svg.querySelector('path')).toBeInstanceOf(SVGPathElement);
+    expect(div.innerHTML).toBe(
+      '<svg viewBox="0 0 10 10"><path d="M0 0L10 10"></path><circle r="2"></circle></svg>'
+    );
+    // Text and elements, in place among other children.
+    // prettier-ignore
+    expect(html`<p>a${unsafeHTML('<b>b</b> c')}d</p>`.innerHTML).toBe('a<b>b</b> cd');
+  });
+
+  test("it gets HTML's own fix-ups", () => {
+    // A <div> ends an open <p>, as does another <p>. (happy-dom, which
+    // these tests run in, doesn't add a table's <tbody>; a browser does.)
+    // prettier-ignore
+    const div = html`<div>${unsafeHTML('<p>a<div>b</div><p>c')}</div>`;
+    expect(div.innerHTML).toBe('<p>a</p><div>b</div><p>c</p>');
+  });
+
+  test('inside an SVG element it parses as SVG, inside foreignObject as HTML', () => {
+    const svg = html`<svg>
+      <g>${unsafeHTML('<path d="M0 0"/><text>t</text>')}</g>
+      <foreignObject>${unsafeHTML('<p>p</p>')}</foreignObject>
+    </svg>`;
+    const g = svg.querySelector('g')!;
+    expect([...g.children].map((el) => el.namespaceURI)).toEqual([SVG, SVG]);
+    expect(g.firstElementChild).toBeInstanceOf(SVGPathElement);
+    expect(svg.querySelector('p')).toBeInstanceOf(HTMLParagraphElement);
+  });
+
+  test('inside SVG <title> and <desc> it parses as HTML, as in Chromium', () => {
+    // Chromium: svg[title(svg)[b["Title"]],desc(svg)[i["d"]]], b and i HTML.
+    // prettier-ignore
+    const svg = html`<svg><title>${unsafeHTML('<b>Title</b>')}</title><desc>${unsafeHTML('<i>d</i>')}</desc></svg>`;
+    expect(svg.querySelector('b')).toBeInstanceOf(HTMLElement);
+    expect(svg.querySelector('i')).toBeInstanceOf(HTMLElement);
+    expect(svg.querySelector('b')!.namespaceURI).toBe(
+      'http://www.w3.org/1999/xhtml'
+    );
+  });
+
+  test('one value placed twice gives new nodes each time', () => {
+    const value = unsafeHTML('<b>x</b>');
+    const a = html`<p>${value}</p>`;
+    const b = html`<p>${[value]}</p>`;
+    expect(a.innerHTML).toBe('<b>x</b>');
+    expect(b.innerHTML).toBe('<b>x</b>');
+    expect(a.firstChild).not.toBe(b.firstChild);
+  });
+
+  // prettier-ignore
+  test.each([
+    ['a whole attribute value', () => html`<p title=${unsafeHTML('x')}></p>`, 'unsafeHTML() in title= in <p>; it is allowed only as a child value'],
+    ['a quoted whole value', () => html`<p title="${unsafeHTML('x')}"></p>`, 'unsafeHTML() in title= in <p>'],
+    ['a mixed attribute value', () => html`<p class="a ${unsafeHTML('x')}"></p>`, 'unsafeHTML() in class= in <p>'],
+  ])('throws in %s', (_, build, message) => {
+    expect(build).toThrow(message);
   });
 });
 

@@ -65,8 +65,8 @@ describe('every entry re-exports the values of its sources', () => {
       expect(front[name], `${entry}: ${name}`).toBe(value);
     }
     if (entry === '.') {
-      // core 31 + tempo-adapter 5 + tempo 42 (docs/taktful-package.md §1.1)
-      expect(Object.keys(front)).toHaveLength(78);
+      // core 32 + tempo-adapter 5 + tempo 42 (docs/taktful-package.md §1.1)
+      expect(Object.keys(front)).toHaveLength(79);
     }
   });
 });

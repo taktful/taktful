@@ -93,7 +93,13 @@ export {
 } from './css-ease.ts';
 
 // DOM.
-export { collectRefs, html, within, type Within } from '@taktful/html';
+export {
+  collectRefs,
+  html,
+  unsafeHTML,
+  within,
+  type Within,
+} from '@taktful/html';
 export {
   loadBudget,
   loadFont,

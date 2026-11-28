@@ -53,6 +53,52 @@ const marginsOf = (el: Element): [string, string] | undefined => {
   return [(w?.[0] ?? '') + (o?.[0] ?? ''), (o?.[1] ?? '') + (w?.[1] ?? '')];
 };
 
+const SVG = 'http://www.w3.org/2000/svg';
+
+/** Markup from `unsafeHTML()`, parsed where a template places it. */
+class UnsafeHTML {
+  markup: string;
+  constructor(markup: string) {
+    this.markup = markup;
+  }
+}
+
+/**
+ * Trusted markup as a child value of an `html` template, as lit's
+ * `unsafeHTML`: `` html`<i class="icon">${unsafeHTML(svgString)}</i>` ``.
+ *
+ * The markup is not sanitised: it must be trusted, never text from data.
+ * A `<script>` in it doesn't run, but event handler attributes (`onerror`)
+ * and `javascript:` URLs do. It parses with the browser's HTML parser, so
+ * it gets HTML's own fix-ups, and anew wherever it is placed, so one value
+ * can be placed twice. Inside an SVG element it parses as SVG, so `<path>`
+ * markup works there, except in a `<foreignObject>`, `<title>` or `<desc>`,
+ * where it parses as HTML, as HTML's parser has it. In SVG, an HTML element
+ * such as a `<div>`, or a `</svg>`, ends the SVG, and markup from there on
+ * is dropped. It is allowed only as a child value; in an attribute it
+ * throws.
+ */
+export function unsafeHTML(markup: string): UnsafeHTML {
+  return new UnsafeHTML(String(markup));
+}
+
+// The SVG elements whose content HTML's parser reads as HTML.
+const htmlInSvg = new Set(['foreignObject', 'title', 'desc']);
+
+/** The nodes `markup` parses into as children of `parent`. */
+function parseMarkup(parent: Element, markup: string): DocumentFragment {
+  const template = document.createElement('template');
+  const svg = parent.namespaceURI === SVG && !htmlInSvg.has(parent.localName);
+  if (!svg) {
+    template.innerHTML = markup;
+    return template.content;
+  }
+  template.innerHTML = `<svg>${markup}</svg>`;
+  const fragment = document.createDocumentFragment();
+  fragment.append(...template.content.firstChild!.childNodes);
+  return fragment;
+}
+
 /** Whitespace outside every element of a template. */
 class Blank {
   text: string;
@@ -67,11 +113,15 @@ function h(
   ...children: unknown[]
 ): Element {
   const element = isSvg(type)
-    ? document.createElementNS('http://www.w3.org/2000/svg', type)
+    ? document.createElementNS(SVG, type)
     : document.createElement(type);
 
   for (const [key, value] of Object.entries(props ?? {})) {
-    if (key === 'class' || key === 'className') {
+    if (value instanceof UnsafeHTML) {
+      throw new Error(
+        `html: unsafeHTML() in ${key}= in <${type}>; it is allowed only as a child value`
+      );
+    } else if (key === 'class' || key === 'className') {
       element.setAttribute('class', String(value));
     } else if (key === 'style' && typeof value === 'object' && value) {
       Object.assign((element as HTMLElement).style, value);
@@ -89,6 +139,10 @@ function h(
     // Booleans render nothing, as in JSX, so `${cond && html`…`}` leaves the
     // element out when cond is false.
     if (child == null || typeof child === 'boolean') continue;
+    if (child instanceof UnsafeHTML) {
+      element.append(parseMarkup(element, child.markup));
+      continue;
+    }
     const margin = child instanceof Element && marginsOf(child);
     if (margin) {
       const [before, after] = margin;
@@ -324,6 +378,11 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   };
   const text = (value: unknown) => {
     if (value == null) return '';
+    if (value instanceof UnsafeHTML) {
+      fail(
+        `unsafeHTML() in ${attr}=${where()}; it is allowed only as a child value`
+      );
+    }
     if (typeof value === 'function' || typeof value === 'object') {
       const kind =
         typeof value === 'function'
@@ -540,7 +599,8 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
 /**
  * Tagged template that builds DOM elements with JSX-like syntax: style
  * objects, event handlers, SVG. The template must have one root element,
- * which it returns. Interpolated strings are text, never markup.
+ * which it returns. Interpolated strings are text, never markup; trusted
+ * markup goes in with `unsafeHTML()`.
  * Whitespace between tags is text as in HTML, line breaks included, so
  * inline elements on separate lines have a space between them. Whitespace
  * around the root element is not a node in the element returned; where
