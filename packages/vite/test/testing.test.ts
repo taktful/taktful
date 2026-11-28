@@ -923,10 +923,14 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
       return arg?.tempo;
     };
 
-    it("asks for 'watch' in non-real time, not in real time", async () => {
+    it("asks for 'watch' of the hooks only in non-real time, not in real time", async () => {
       expect(await handed({ renderType: 'non-realtime' })).toEqual({
         checkpoints: 'watch',
+        hooksOnly: true,
       });
+      expect(
+        await handed({ renderType: 'non-realtime', tempo: { probe: true } })
+      ).toEqual({ checkpoints: 'watch', hooksOnly: true, probe: true });
       expect(await handed({})).toEqual({});
       expect(await handed({ renderType: 'realtime' })).toEqual({});
     });
@@ -938,6 +942,13 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
           tempo: { checkpoints: 'check', probe: true },
         })
       ).toEqual({ checkpoints: 'check', probe: true });
+      // 'watch' asked for watches the stage between calls too.
+      expect(
+        await handed({
+          renderType: 'non-realtime',
+          tempo: { checkpoints: 'watch' },
+        })
+      ).toEqual({ checkpoints: 'watch' });
       expect(
         await handed({
           renderType: 'realtime',

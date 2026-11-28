@@ -91,13 +91,22 @@
   </p>
   <div data-file="docs/snippets/testing/mount.spec.ts"></div>
   <p>
-    A non-real-time mount of a tempo graphic watches the stage, as
-    <code>ografLiveEqualsExport()</code> does: a hook that writes the stage
-    fails the seek, naming the graphic and the hook (<a
+    A non-real-time mount of a tempo graphic watches its hooks: a hook that
+    writes the stage fails the seek, naming the graphic and the hook, and a
+    <code>prepare()</code> that writes it before its first
+    <code>await</code> fails <code>schedule()</code> (<a
       href="#/tempo-graphics/stage-watch"
       >Finding a break</a
-    >). <code>tempo: { stageWatch: false }</code> turns the watch off, for a
-    test that needs such a write.
+    >). The test itself may write the stage between seeks, for example to set a
+    value before a screenshot. <code>tempo: { checkpoints: 'watch' }</code>
+    also checks the stage between calls into the graphic, as
+    <code>ografLiveEqualsExport()</code> does, so a write a hook deferred, or
+    one a <code>prepare()</code> makes after an <code>await</code>, fails the
+    next call into the graphic (a seek, <code>schedule()</code>,
+    <code>planned()</code>), and so does one by the test. The default mount
+    misses those deferred writes.
+    <code>tempo: { stageWatch: false }</code> turns the watch off, for a test
+    that needs a hook's write.
   </p>
   <p>
     Each call and read is a round trip to the page. A test that seeks and reads
@@ -173,7 +182,7 @@
     </li>
     <li>
       Its non-real-time checks mount the graphic as <code>mount()</code> does,
-      with the stage watched.
+      with its hooks watched.
     </li>
     <li>
       The tests are grouped under the spec revision their expectations follow,

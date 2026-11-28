@@ -61,6 +61,22 @@ const checkpointModeOf = (
 };
 
 /**
+ * Test only: `renderCharacteristics.v_tempoStageWatch` (a vendor key).
+ * `'hooks'` keeps the stage watch to the hooks' calls: a write between
+ * calls into the graphic is dropped at the next seek, not checked, as a
+ * test may write the stage between seeks (taktful/testing's `mount()`
+ * asks for it with the `'watch'` it sets itself, issue 1). It is not
+ * `mount()`'s `tempo.stageWatch` option, which turns the watch off.
+ */
+const stageWatchModeOf = (
+  characteristics: RenderCharacteristics
+): 'hooks' | undefined =>
+  (characteristics as { v_tempoStageWatch?: unknown } | undefined)
+    ?.v_tempoStageWatch === 'hooks'
+    ? 'hooks'
+    : undefined;
+
+/**
  * Test only: `renderCharacteristics.v_tempoPlanning` (a vendor key).
  * `'whole'` plans the whole schedule at the first seek, as before planning
  * in stretches: the reference the tests compare stretches with (§7).
@@ -113,15 +129,27 @@ const describeRecords = (records: MutationRecord[]): string => {
 };
 
 /**
+ * A promise a watched call returned, which the watch's error replaces: its
+ * later rejection is handled here, so it is not left unhandled (the
+ * caller sees the watch's error).
+ */
+const quiet = (result: unknown): void => {
+  if (result instanceof Promise) result.catch(() => {});
+};
+
+/**
  * The stage watch (TEMPO.md): a MutationObserver on the stage. `call`
  * takes the records right before a hook's call and right after it, in a
  * `finally`, and throws when the hook changed the stage, even when it put
  * the change back; the records before a call nested in another are the
- * outer one's. `drain` drops what is recorded (an end of planning or of
- * a seek: tempo's own writes and the renders); `check` throws on what
+ * outer one's. The records before an outermost call are checked when
+ * `between()` says so (the full watch, outside a seek) and dropped
+ * otherwise (inside a seek: tempo's own writes and the renders; with the
+ * watch kept to the hooks: a test's writes). `drain` drops what is
+ * recorded (an end of planning or of a seek); `check` throws on what
  * arrived since, the stage element's own `style` (fit()) left out.
  */
-function stageWatch(stage: HTMLElement, id: string) {
+function stageWatch(stage: HTMLElement, id: string, between: () => boolean) {
   let kept: MutationRecord[] = [];
   // Records delivered to the callback before the next takeRecords().
   const observer = new MutationObserver((records) => {
@@ -138,6 +166,25 @@ function stageWatch(stage: HTMLElement, id: string) {
     kept = [];
     return records;
   };
+  /** Throws on records that came between calls into the graphic. */
+  const checkBetween = (taken: MutationRecord[]): void => {
+    const records = taken.filter(
+      (r) =>
+        !(
+          r.target === stage &&
+          r.type === 'attributes' &&
+          r.attributeName === 'style'
+        )
+    );
+    if (records.length > 0) {
+      throw new StageWatchError(
+        `tempo: the stage of "${id}" changed between calls into the graphic (${describeRecords(records)}): ` +
+          'a write deferred by a hook, render() or prepare() (a microtask, a timer, an event), ' +
+          'or a write from outside the graphic, such as a test that writes the stage between seeks. ' +
+          'Write the page in render(), synchronously. See TEMPO.md, "The stage watch".'
+      );
+    }
+  };
   /**
    * The records of each watched call running now, outermost first: a call
    * nested in another (a take() that asks `graphic.planned()`, which calls
@@ -145,23 +192,33 @@ function stageWatch(stage: HTMLElement, id: string) {
    */
   const running: MutationRecord[][] = [];
   return {
-    call<R>(name: string, run: () => R): R {
+    /**
+     * `run` watched under `name`. `animates`: the hook returns an animation
+     * (take(), an update's halves, an action), not a plan (prepare(),
+     * stepCount(), hold(), update()), which the error's advice follows.
+     */
+    call<R>(name: string, run: () => R, animates: boolean): R {
       const before = take();
-      running.at(-1)?.push(...before);
+      if (running.length > 0) running.at(-1)!.push(...before);
+      else if (between()) checkBetween(before);
       const mine: MutationRecord[] = [];
       running.push(mine);
+      let result: R | undefined;
       try {
-        return run();
+        result = run();
+        return result;
       } finally {
         running.pop();
         const records = mine.concat(take());
         if (records.length > 0) {
+          quiet(result);
           // Replaces what the hook threw or returned (§7).
           throw new StageWatchError(
             `tempo: ${name} of "${id}" changed the stage (${describeRecords(records)}). ` +
-              'Hooks write the page only through the animations they return: ' +
-              'write it in render(), and measure there too (a write put back ' +
-              'in the same call counts). See TEMPO.md, "The render contract".'
+              (animates
+                ? 'Hooks write the page only through the animations they return: write it in render(), and measure there too'
+                : 'It is called to plan and writes nothing: write the page in render()') +
+              ' (a write put back in the same call counts). See TEMPO.md, "The render contract".'
           );
         }
       }
@@ -170,21 +227,7 @@ function stageWatch(stage: HTMLElement, id: string) {
       take();
     },
     check(): void {
-      const records = take().filter(
-        (r) =>
-          !(
-            r.target === stage &&
-            r.type === 'attributes' &&
-            r.attributeName === 'style'
-          )
-      );
-      if (records.length > 0) {
-        throw new StageWatchError(
-          `tempo: the stage of "${id}" changed between calls into the graphic (${describeRecords(records)}): ` +
-            'a write deferred by a hook, render() or prepare() (a microtask, a timer, an event). ' +
-            'Write the page in render(), synchronously. See TEMPO.md, "The stage watch".'
-        );
-      }
+      checkBetween(take());
     },
     disconnect(): void {
       observer.disconnect();
@@ -3264,8 +3307,10 @@ export function nonRealTime<D extends GraphicDescriptor>(
       seeking = true;
       let keyed: Verdicts | undefined;
       try {
-        // A write that landed between calls into the graphic.
-        watch?.check();
+        // A write that landed between calls into the graphic: checked, or
+        // with the watch kept to the hooks, dropped.
+        if (stageWatchModeOf(graphic.renderCharacteristics)) watch?.drain();
+        else watch?.check();
         for (;;) {
           try {
             await planTo(ms);
@@ -3320,7 +3365,18 @@ export function nonRealTime<D extends GraphicDescriptor>(
     wrapHooks<H extends object>(h: H): H {
       if (graphic.renderType !== 'non-realtime' || !mode()) return h;
       watch?.disconnect();
-      const w = stageWatch(graphic.stage, graphic.descriptor.id);
+      // The full watch checks a write that came before a call made outside
+      // a seek, as a seek does (a schedule's prepares, a planned()). Not for
+      // a graphic with its own seek(ms), which renders where this adapter's
+      // seek, and its check, never run.
+      const w = stageWatch(
+        graphic.stage,
+        graphic.descriptor.id,
+        () =>
+          !seeking &&
+          !stageWatchModeOf(graphic.renderCharacteristics) &&
+          typeof (h as { seek?: unknown }).seek !== 'function'
+      );
       watch = w;
       /**
        * 'check': a `rest()` or `reset()` key, or `checkpoints: false`, that
@@ -3395,11 +3451,18 @@ export function nonRealTime<D extends GraphicDescriptor>(
        * from (a function shared by two actions, or by an object a render
        * replaced).
        */
-      const watched = (name: string, fn: unknown, recv: Recv) =>
+      const watched = (
+        name: string,
+        fn: unknown,
+        recv: Recv,
+        animates = true
+      ) =>
         typeof fn === 'function'
           ? function (this: unknown, ...args: unknown[]) {
-              return w.call(name, () =>
-                keyed(name, () => (fn as Fn).apply(recv(this), args))
+              return w.call(
+                name,
+                () => keyed(name, () => (fn as Fn).apply(recv(this), args)),
+                animates
               );
             }
           : undefined;
@@ -3422,6 +3485,15 @@ export function nonRealTime<D extends GraphicDescriptor>(
             ? watched(`the "${id}" action`, fn, recv)
             : undefined
         );
+      // prepare() and stepCount() run outside a seek too (a schedule's
+      // prepares, a planned()): watched, so a write there fails with the
+      // watch kept to the hooks, which drops what lands between seeks.
+      // Only the synchronous call is watched: a write after an async
+      // prepare()'s first await lands between calls. Not watched: render()
+      // and reset() write the page, and so may the graphic's own seek(ms),
+      // which replaces the adapter's (the controller calls it instead);
+      // build() and the load's prepare() run before this; teardown() after
+      // it; marker() and recover() not in non-real time.
       const hookKeys = new Set([
         'take',
         'takeout',
@@ -3429,13 +3501,22 @@ export function nonRealTime<D extends GraphicDescriptor>(
         'whileOnAir',
         'rest',
         'hold',
+        'stepCount',
+        'prepare',
       ]);
+      /** The hooks that plan and return no animation. */
+      const planKeys = new Set(['hold', 'stepCount', 'prepare']);
       return forward(h, (key, value, recv) => {
-        if (hookKeys.has(key)) return watched(`${key}()`, value, recv);
+        if (hookKeys.has(key)) {
+          return watched(`${key}()`, value, recv, !planKeys.has(key));
+        }
         if (key === 'update' && typeof value === 'function') {
           return function (this: unknown, ...args: unknown[]) {
-            const result = w.call('update()', () =>
-              keyed('update()', () => (value as Fn).apply(recv(this), args))
+            const result = w.call(
+              'update()',
+              () =>
+                keyed('update()', () => (value as Fn).apply(recv(this), args)),
+              false
             );
             // A Promise as it is, for the controller's check; only the
             // halves of an update are watched.

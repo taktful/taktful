@@ -130,6 +130,56 @@ test.describe('the stage watch in non-real-time mounts (issue 1, item 52)', () =
     expect(await g.goToTime(250)).toMatchObject({ statusCode: 200 });
   });
 
+  // A test that writes the stage between seeks, and puts it back, as a
+  // motion test sets a value before a screenshot: not checked by default.
+  const takeAndOut = [
+    ...schedule,
+    { timestamp: 600, action: { type: 'stopAction', params: {} } },
+  ];
+  const write = (g: Awaited<ReturnType<typeof mount>>) =>
+    g.eval('.box', (el) => {
+      const box = el as HTMLElement;
+      box.style.setProperty('outline', '1px solid red');
+      box.style.removeProperty('outline');
+    });
+  const opacity = (g: Awaited<ReturnType<typeof mount>>) =>
+    g.eval('.box', (el) => Number(getComputedStyle(el).opacity));
+
+  test('a write by the test between seeks is not checked: the next seek draws (issue 1)', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'ticket', {
+      outDir,
+      renderType: 'non-realtime',
+    });
+    await g.schedule(takeAndOut);
+    expect(await g.goToTime(250)).toMatchObject({ statusCode: 200 });
+    await write(g);
+    // Past the takeout's end, the box gone.
+    expect(await g.goToTime(1100)).toMatchObject({ statusCode: 200 });
+    expect(await opacity(g)).toBe(0);
+  });
+
+  test("checkpoints: 'watch' checks the stage between seeks too", async ({
+    page,
+  }) => {
+    const g = await mount(page, 'ticket', {
+      outDir,
+      renderType: 'non-realtime',
+      tempo: { checkpoints: 'watch' },
+    });
+    await g.schedule(takeAndOut);
+    expect(await g.goToTime(250)).toMatchObject({ statusCode: 200 });
+    await write(g);
+    const result = await g.goToTime(1100);
+    expect(result).not.toMatchObject({ statusCode: 200 });
+    expect(JSON.stringify(result)).toContain(
+      'changed between calls into the graphic'
+    );
+    // Nothing drawn: the box as at 250 ms.
+    expect(await opacity(g)).toBeCloseTo(0.5, 2);
+  });
+
   test('a real-time mount does not watch', async ({ page }) => {
     const g = await mount(page, 'scrawl', { outDir });
     expect(await g.play({ skipAnimation: true })).toMatchObject({

@@ -56,11 +56,18 @@ export interface MountOptions {
    * `v_tempoProbe` that keeps the candidate count and the drops, read with
    * `tempoProbe()`. See packages/tempo-adapter/TEMPO.md.
    *
-   * A non-real-time mount watches the stage by default (`checkpoints`
-   * `'watch'`), as `ografLiveEqualsExport()` does, so a hook that writes
-   * the stage fails its seek, naming the graphic and the hook.
-   * `stageWatch: false` turns that off, for a test that needs a hook's
-   * write; it cannot go with `checkpoints`, which watches the stage.
+   * A non-real-time mount watches the hooks by default, so a hook that
+   * writes the stage fails its seek, naming the graphic and the hook (a
+   * `prepare()` that writes it before its first `await` fails
+   * `schedule()`). The test may write the stage between seeks (to mark
+   * elements, or to set a value before a screenshot): that is not checked,
+   * and neither is a write deferred by a hook or made by `prepare()` after
+   * an `await`. `checkpoints: 'watch'` watches the stage between calls into
+   * the graphic too, as `ografLiveEqualsExport()` does, so such a write
+   * fails the next call into the graphic (a seek, `schedule()`, `planned()`),
+   * and so does the test's own.
+   * `stageWatch: false` turns the watch off, for a test that needs a
+   * hook's write; it cannot go with `checkpoints`, which watches the stage.
    */
   tempo?: {
     checkpoints?: 'check' | 'watch';
@@ -395,6 +402,15 @@ export function readManifest(id: string, outDir = 'dist'): GraphicsManifest {
   return manifest;
 }
 
+/**
+ * The tempo options mount() hands the page: `hooksOnly` when it set
+ * `'watch'` itself (`v_tempoStageWatch: 'hooks'`, the hooks watched and
+ * not the stage between calls).
+ */
+type TempoHanded = Omit<NonNullable<MountOptions['tempo']>, 'stageWatch'> & {
+  hooksOnly?: true;
+};
+
 /** Load a built graphic into the renderer page and return a handle to it. */
 export async function mount(
   page: Page,
@@ -411,17 +427,21 @@ export async function mount(
       );
     }
   }
-  const { stageWatch, ...tempo } = options.tempo ?? {};
-  if (stageWatch === false && tempo.checkpoints) {
+  const { stageWatch, ...given } = options.tempo ?? {};
+  if (stageWatch === false && given.checkpoints) {
     throw new Error(
-      `mount: tempo.checkpoints '${tempo.checkpoints}' watches the stage, so it cannot go with stageWatch: false`
+      `mount: tempo.checkpoints '${given.checkpoints}' watches the stage, so it cannot go with stageWatch: false`
     );
   }
-  // The stage watched in non-real time unless the test turns it off.
-  if (options.renderType === 'non-realtime' && stageWatch !== false) {
-    tempo.checkpoints ??= 'watch';
-  }
-  options.tempo = tempo;
+  // The hooks watched in non-real time unless the test turns it off; the
+  // stage between calls only when the test asks for 'watch' itself, as the
+  // test may write it between seeks.
+  const tempo: TempoHanded =
+    options.renderType === 'non-realtime' &&
+    stageWatch !== false &&
+    !given.checkpoints
+      ? { ...given, checkpoints: 'watch', hooksOnly: true }
+      : given;
   const { main } = readManifest(id, outDir);
   if (!append) await page.goto('/');
   const { index, loadResult, selfDefined } = await page.evaluate(
@@ -456,6 +476,7 @@ export async function mount(
       if (tempo?.checkpoints) {
         characteristics.v_tempoCheckpoints = tempo.checkpoints;
       }
+      if (tempo?.hooksOnly) characteristics.v_tempoStageWatch = 'hooks';
       if (tempo?.probe) {
         characteristics.v_tempoProbe = (made: {
           candidates?: number;
@@ -496,7 +517,7 @@ export async function mount(
         selfDefined,
       };
     },
-    { main, ...options }
+    { main, ...options, tempo }
   );
 
   const call = (method: string, params: unknown = {}) =>
@@ -779,7 +800,7 @@ export interface ThumbnailOptions {
   /**
    * `'non-realtime'` mounts the graphic for export, for one whose frame
    * moves with the time (a clock), so `-u` renders the same image each
-   * time; as `mount()` mounts it, with the stage watched. Default
+   * time; as `mount()` mounts it, with its hooks watched. Default
    * `'realtime'`.
    */
   renderType?: RenderType;
