@@ -82,8 +82,7 @@ type Mode =
   | 'name' // an attribute's name
   | 'value' // just after `=`
   | 'quoted'
-  | 'bare'
-  | 'after' // after a value given as name=${…}
+  | 'bare' // an unquoted value, text or values
   | 'slash'; // after the `/` of `/>`
 
 // HTML's ASCII whitespace, which separates attributes: a no-break space is
@@ -103,10 +102,11 @@ const newlineAfterStart = new Set(['pre', 'textarea', 'listing']);
  * Parse a template into the `h()` calls it makes and return the top-level
  * children. Text is kept as written, as HTML keeps it, whitespace and line
  * breaks included; only whitespace outside every element is left out. A
- * value is a child (text position) or a whole attribute value
- * (`name=${…}` or `name="${…}"`); anywhere else it throws, as do unclosed
- * and mismatched tags, so a broken template fails when it is first built.
- * Values in comments are ignored.
+ * value is a child (text position), a whole attribute value (`name=${…}`
+ * or `name="${…}"`, given to `h()` as it is) or part of one, quoted or not
+ * (`name="a ${…}"`, `name=a${…}`, turned into text); anywhere else it
+ * throws, as do unclosed and mismatched tags, so a broken template fails
+ * when it is first built. Values in comments are ignored.
  */
 function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   const root: Open = { tag: '', props: {}, children: [] };
@@ -116,8 +116,8 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   let attr = '';
   let quote = '';
   let element = root;
-  // A value given in quotes, as name="${…}", waiting for its closing quote.
-  let pending: { value: unknown } | undefined;
+  // The attribute value being read: its text and its values, in order.
+  let parts: (string | { value: unknown })[] = [];
   // Just inside a <pre>, <textarea> or <listing> start tag, where a line
   // break is dropped.
   let dropNewline = false;
@@ -151,10 +151,38 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   const setAttr = (value: unknown) => {
     element.props[attr] = value;
   };
-  const mixed = () =>
-    fail(
-      `${attr}= mixes text and a value${where()}; give the whole value as ${attr}=\${…}`
-    );
+  // A value alone is the attribute's value as given, as lit has it; with
+  // text or other values, each is text, null and undefined as ''.
+  const endValue = () => {
+    if (buffer) parts.push(buffer);
+    buffer = '';
+    const [only] = parts;
+    if (parts.length === 1 && typeof only === 'object') {
+      setAttr(only.value);
+    } else {
+      setAttr(
+        parts
+          .map((part) => (typeof part === 'string' ? part : text(part.value)))
+          .join('')
+      );
+    }
+    parts = [];
+  };
+  const text = (value: unknown) => {
+    if (value == null) return '';
+    if (typeof value === 'function' || typeof value === 'object') {
+      const kind =
+        typeof value === 'function'
+          ? 'a function'
+          : Array.isArray(value)
+            ? 'an array'
+            : 'an object';
+      fail(
+        `${attr}= mixes text with ${kind}${where()}; style objects, event handlers and other objects must be the whole value, as ${attr}=\${…}`
+      );
+    }
+    return String(value);
+  };
 
   for (let i = 0; i < strings.length; i++) {
     // The markup's line breaks as HTML reads them: a CR LF or a lone CR is a
@@ -256,6 +284,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
           break;
 
         case 'value':
+          parts = [];
           if (char === '"' || char === "'") {
             quote = char;
             mode = 'quoted';
@@ -269,12 +298,8 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
 
         case 'quoted':
           if (char === quote) {
-            setAttr(pending ? pending.value : buffer);
-            pending = undefined;
-            buffer = '';
+            endValue();
             mode = 'attrs';
-          } else if (pending) {
-            mixed();
           } else {
             buffer += char;
           }
@@ -286,20 +311,12 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             char === '>' ||
             (char === '/' && s[j + 1] === '>')
           ) {
-            setAttr(buffer);
-            buffer = '';
+            endValue();
             if (char === '>') openTag();
             else mode = char === '/' ? 'slash' : 'attrs';
           } else {
             buffer += char;
           }
-          break;
-
-        case 'after':
-          if (char === '>') openTag();
-          else if (char === '/') mode = 'slash';
-          else if (space.test(char)) mode = 'attrs';
-          else mixed();
           break;
 
         case 'slash':
@@ -321,16 +338,14 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
         buffer = '';
         break;
       case 'value':
-        setAttr(value);
-        mode = 'after';
+        parts = [{ value }];
+        mode = 'bare';
         break;
       case 'quoted':
-        if (buffer || pending) mixed();
-        pending = { value };
-        break;
       case 'bare':
-      case 'after':
-        mixed();
+        if (buffer) parts.push(buffer);
+        buffer = '';
+        parts.push({ value });
         break;
       case 'tag':
         if (!buffer)
@@ -349,7 +364,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
         break;
       default:
         fail(
-          `a value${where()} must be a whole attribute value, as name=\${…}`
+          `a value${where()} must be a child or in an attribute value, as name=\${…}`
         );
     }
   }
@@ -371,9 +386,13 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * inline elements on separate lines have a space between them.
  *
  * It parses on every call, so two calls never share nodes. A value is a
- * child or a whole attribute value; components, spread attributes and
- * attribute values that mix text with a value are not supported. Tags must
- * be closed (`<img />`), and an unclosed or mismatched tag throws.
+ * child or an attribute value. A whole attribute value (`name=${…}` or
+ * `name="${…}"`) is given as it is: a style object, an event handler, or
+ * `false`, `null` or `undefined` to leave the attribute out. In a value that
+ * mixes text and values (`class="box ${a}"`), each value is text, `null`
+ * and `undefined` as `''`, and an object, array or function throws.
+ * Components and spread attributes are not supported. Tags must be closed
+ * (`<img />`), and an unclosed or mismatched tag throws.
  *
  * @example
  * html`<div style=${{ color: 'red' }}>${name}</div>`

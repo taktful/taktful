@@ -385,6 +385,20 @@
           <code>!</code>. <a href="#/tweens/within">Finding targets</a>
         </td>
       </tr>
+      <tr>
+        <td>
+          an attribute that mixes text and values:
+          <code>class="box ${a} ${b}"</code>
+        </td>
+        <td>
+          the same. Each value is text, <code>null</code> and
+          <code>undefined</code> as <code>''</code>, quoted or not. A style
+          object, an array or an event handler must be the whole value (<code
+            >style=${{ color }}</code
+          >), where lit takes <code>styleMap</code> and <code>@click</code>.
+          <a href="#/hooks/dom">Building the DOM</a>
+        </td>
+      </tr>
     </tbody>
   </table>
 </section>
