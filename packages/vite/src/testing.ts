@@ -132,10 +132,33 @@ export interface MountedGraphic {
    * painted only on the clock's grid (`frameMs`): none at a `to` off it.
    */
   advance(to: number): Promise<[time: number, frame: string][]>;
-  /** Run `fn` on the element matching `selector` in the shadow root. */
-  eval<T>(selector: string, fn: (el: HTMLElement) => T): Promise<T>;
-  /** Run `fn` on the graphic's element itself. */
-  host<T>(fn: (el: HTMLElement) => T): Promise<T>;
+  /**
+   * Run `fn` in the page on the element matching `selector` in the shadow
+   * root, and give what it returns (awaited when a promise). `fn` is sent
+   * as its source text, so the variables it closes over do not reach it:
+   * pass what it needs as `arg`, its second argument. `arg` and the result
+   * go between Node and the page as Playwright's `page.evaluate(fn, arg)`
+   * sends them, with the same serialisable types.
+   *
+   *   const width = 200;
+   *   await g.eval('.bar', (el, w) => el.offsetWidth === w, width);
+   */
+  eval<T>(selector: string, fn: (el: HTMLElement) => T): Promise<Awaited<T>>;
+  eval<T, Arg>(
+    selector: string,
+    fn: (el: HTMLElement, arg: Arg) => T,
+    arg: Arg
+  ): Promise<Awaited<T>>;
+  /**
+   * Run `fn` in the page on the graphic's element itself, as `eval()` runs
+   * it on an element in the shadow root: sent as source text, with `arg`
+   * as its second argument.
+   */
+  host<T>(fn: (el: HTMLElement) => T): Promise<Awaited<T>>;
+  host<T, Arg>(
+    fn: (el: HTMLElement, arg: Arg) => T,
+    arg: Arg
+  ): Promise<Awaited<T>>;
   opacity(selector: string): Promise<number>;
   text(selector: string): Promise<string | undefined>;
   /** What the graphic handed `v_tempoProbe`, when mounted with `tempo.probe`. */
@@ -450,18 +473,25 @@ export async function mount(
       [index, method, params] as const
     );
 
-  const evalIn = <T>(selector: string, fn: (el: HTMLElement) => T) =>
+  const evalIn = <T, Arg>(
+    selector: string,
+    fn: (el: HTMLElement, arg: Arg) => T,
+    arg?: Arg
+  ) =>
     page.evaluate(
-      ([i, sel, body]) => {
+      ([i, sel, body, a]) => {
         const graphic = (window as TestWindow).__graphics![
           i
         ] as unknown as HTMLElement;
         const el = graphic.shadowRoot?.querySelector<HTMLElement>(sel);
         if (!el) throw new Error(`No ${sel} in the graphic`);
-        return new Function('el', `return (${body})(el)`)(el) as T;
+        return new Function('el', 'arg', `return (${body})(el, arg)`)(
+          el,
+          a
+        ) as T;
       },
-      [index, selector, fn.toString()] as const
-    ) as Promise<T>;
+      [index, selector, fn.toString(), arg] as const
+    ) as Promise<Awaited<T>>;
 
   return {
     id,
@@ -601,14 +631,17 @@ export async function mount(
         [index, to, frameOf.toString()] as const
       ),
     eval: evalIn,
-    host: (fn) =>
+    host: <T, Arg>(fn: (el: HTMLElement, arg: Arg) => T, arg?: Arg) =>
       page.evaluate(
-        ([i, body]) => {
+        ([i, body, a]) => {
           const graphic = (window as TestWindow).__graphics![i];
-          return new Function('el', `return (${body})(el)`)(graphic);
+          return new Function('el', 'arg', `return (${body})(el, arg)`)(
+            graphic,
+            a
+          );
         },
-        [index, fn.toString()] as const
-      ) as never,
+        [index, fn.toString(), arg] as const
+      ) as Promise<Awaited<T>>,
     opacity: (selector) =>
       evalIn(selector, (el) => Number(getComputedStyle(el).opacity)),
     text: (selector) => evalIn(selector, (el) => el.textContent?.trim()),

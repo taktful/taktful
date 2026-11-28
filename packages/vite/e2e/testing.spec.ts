@@ -32,3 +32,23 @@ test('frameMs is refused without a manual clock (issue 1, item 12)', async ({
     "mount: frameMs is for clock: 'manual'"
   );
 });
+
+test('host() and eval() pass an argument to their function (issue 1, item 36)', async ({
+  page,
+}) => {
+  const g = await mount(page, 'ticket', { outDir, data: { text: 'Hi' } });
+  const x = { text: 'Hi', when: new Date(0) };
+  expect(
+    await g.eval(
+      '.box',
+      (el, a) => el.textContent === a.text && a.when.getTime(),
+      x
+    )
+  ).toBe(0);
+  expect(
+    await g.host((el, tag) => el.tagName.startsWith(tag), 'GRAPHIC-')
+  ).toBe(true);
+  // The one-argument forms, and a closure that does not reach the page.
+  expect(await g.eval('.box', (el) => el.textContent)).toBe('Hi');
+  await expect(g.host(() => x.text)).rejects.toThrow(/x is not defined/);
+});

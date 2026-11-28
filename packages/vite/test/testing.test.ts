@@ -16,6 +16,7 @@ import {
   beforeEach,
   describe,
   expect,
+  expectTypeOf,
   it,
 } from 'vitest';
 import { createWgslShader } from '../../tempo/src/shader.ts';
@@ -36,6 +37,7 @@ import {
   checkCanvases,
   exportFrameAt,
   frameOf,
+  mount,
   ografThumbnail,
   recheckCanvases,
   renderThumbnail,
@@ -844,6 +846,55 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
       'renderThumbnail: a canvas of "sweep" does not show its current frame: shader: the getter started a draw'
     );
     expect(started).toBe(true);
+  });
+
+  // Issue 1, item 36: an argument for the function, which is sent as
+  // source text (the page functions run here, as in the page).
+  describe('host() and eval() with an argument', () => {
+    it('hand arg to fn as its second argument, with its type inferred', async () => {
+      const k = keyedCanvas();
+      const page = pageFor({ canvases: [k] });
+      const g = await mount(page, id, { outDir });
+      const host = g.host((el, a) => `${el.tagName}:${a.n + 1}`, { n: 1 });
+      expectTypeOf(host).toEqualTypeOf<Promise<string>>();
+      expect(await host).toBe('DIV:2');
+      const evaluated = g.eval(
+        'canvas',
+        (el, [a, b]) => el.tagName.length + a * b,
+        [2, 3] as [number, number]
+      );
+      expectTypeOf(evaluated).toEqualTypeOf<Promise<number>>();
+      expect(await evaluated).toBe(12);
+      // @ts-expect-error: arg must be what fn takes
+      void g.host((el, a: number) => a, 'one');
+      // An async fn's promise is awaited, in the page as by Playwright.
+      expectTypeOf(g.host(async (_el, n) => n + 1, 1)).toEqualTypeOf<
+        Promise<number>
+      >();
+      expectTypeOf(g.host(async () => 'one')).toEqualTypeOf<Promise<string>>();
+      expectTypeOf(g.eval('canvas', async (_el, n) => n + 1, 1)).toEqualTypeOf<
+        Promise<number>
+      >();
+      expectTypeOf(g.eval('canvas', async () => 'one')).toEqualTypeOf<
+        Promise<string>
+      >();
+      expect(await g.host(async (_el, n) => n + 1, 1)).toBe(2);
+    });
+
+    it('keep the one-argument forms', async () => {
+      const page = pageFor({ canvases: [keyedCanvas()] });
+      const g = await mount(page, id, { outDir });
+      expect(await g.host((el) => el.shadowRoot?.mode)).toBe('open');
+      expect(await g.eval('canvas', (el) => el.tagName)).toBe('CANVAS');
+    });
+
+    it('do not reach a variable fn closes over: pass it as arg', async () => {
+      const page = pageFor({});
+      const g = await mount(page, id, { outDir });
+      const x = 1;
+      await expect(g.host(() => x)).rejects.toThrow(ReferenceError);
+      expect(await g.host((_el, y) => y, x)).toBe(1);
+    });
   });
 
   // Issue 1, item 13: the default file is in the Vite root

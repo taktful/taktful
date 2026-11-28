@@ -61,7 +61,11 @@
     </li>
     <li>
       reads: <code>text()</code>, <code>opacity()</code>, <code>eval()</code> on
-      an element in the shadow root, <code>host()</code> on the element itself;
+      an element in the shadow root, <code>host()</code> on the element itself.
+      Their function is sent to the page as source text, so the variables it
+      closes over don't reach it: pass what it needs as an argument after the
+      function, as with Playwright's <code>page.evaluate(fn, arg)</code>, as in
+      <code>g.eval('.bar', (el, w) =&gt; el.offsetWidth === w, width)</code>;
     </li>
     <li>
       <code>frame()</code>: what the graphic shows, as a string: every
