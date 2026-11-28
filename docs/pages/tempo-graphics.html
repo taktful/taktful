@@ -205,9 +205,17 @@
       <strong>The stage watch.</strong> In this test, and in every non-real-time
       <code>mount()</code> of <code>taktful/testing</code>, a hook that writes
       the stage fails the seek with an error that names the graphic and the
-      hook. It finds synchronous writes inside the stage only: passing it
-      doesn't prove a graphic keeps the contract. A test that needs a hook's
-      write mounts with <code>tempo: { stageWatch: false }</code>.
+      hook; a <code>prepare()</code> that writes it before its first
+      <code>await</code> fails the schedule. In this test a write that lands
+      between calls into the graphic (a write a hook deferred to a timer or a
+      promise, or one a <code>prepare()</code> makes after an
+      <code>await</code>) fails the next call into the graphic too (a seek, a
+      schedule, <code>planned()</code>). A <code>mount()</code> checks that only
+      with <code>tempo: { checkpoints: 'watch' }</code>, since a test may write
+      the stage between its seeks, and otherwise misses such a write. The watch
+      finds writes inside the stage only: passing it doesn't prove a graphic
+      keeps the contract. A test that needs a hook's write mounts with
+      <code>tempo: { stageWatch: false }</code>.
     </li>
   </ul>
 </section>

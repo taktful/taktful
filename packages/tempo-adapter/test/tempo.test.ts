@@ -867,6 +867,21 @@ describe('tempo, live equals export: a hook reads the page at its own time', () 
   });
 });
 
+// Issue 1: a stop during a whileOnAir animation that starts after the take,
+// a 550 ms takeout, frames past its end.
+describe('tempo, live equals export: a stop during a whileOnAir that starts after the take', () => {
+  test('the swap stopped as it runs, the takeout to its end and past it', async () => {
+    await liveEqualsExport(
+      [
+        [10, (g) => g.playAction({})],
+        [1110, (g) => g.stopAction({})],
+      ],
+      1800,
+      { hooks: swapHooks }
+    );
+  });
+});
+
 describe('tempo, live equals export: actions at one time keep their order', () => {
   test('off air, two updates and a play at one time, with a render that replaces the animated element', async () => {
     await liveEqualsExport(
@@ -2215,7 +2230,8 @@ describe('tempo, non-real time: fuzzed schedules with checkpoints', () => {
 const probedExport = async (
   schedule: ScheduledAction[],
   options: Parameters<typeof makeGraphic>[0] = {},
-  checkpoints?: 'check' | 'watch'
+  checkpoints?: 'check' | 'watch',
+  characteristics: Record<string, unknown> = {}
 ) => {
   const drops: NonNullable<TempoProbe['dropped']>[] = [];
   const made: { candidates?: number; program?: TempoProbe['program'] } = {};
@@ -2224,6 +2240,7 @@ const probedExport = async (
     renderType: 'non-realtime',
     characteristics: {
       ...(checkpoints && { v_tempoCheckpoints: checkpoints }),
+      ...characteristics,
       v_tempoProbe: (m: TempoProbe) => {
         if (m.dropped) drops.push(m.dropped);
         if (m.candidates !== undefined) made.candidates = m.candidates;
@@ -2252,6 +2269,39 @@ const probedExport = async (
   const earliest = () =>
     Math.min(...(made.program?.core.entries ?? []).map((e) => e.at));
   return { nrt, drops, made, seek, set, earliest };
+};
+
+/**
+ * Issue 1: a take of 500 ms, a whileOnAir swap that starts 500 ms after
+ * the take's end (the label out, moved, back in), a takeout of 550 ms.
+ */
+const swapHooks: NonNullable<Parameters<typeof makeGraphic>[0]>['hooks'] = (
+  box
+) => {
+  const label = box.querySelector('span')!;
+  return {
+    take: () =>
+      fromTo(
+        box,
+        { opacity: 0 },
+        { opacity: 1, duration: 500, ease: 'linear' }
+      ),
+    whileOnAir: () =>
+      timeline()
+        .fromTo(
+          label,
+          { opacity: 1 },
+          { opacity: 0, duration: 200, ease: 'linear' },
+          500
+        )
+        .set(label, { x: 10 })
+        .fromTo(
+          label,
+          { opacity: 0 },
+          { opacity: 1, duration: 200, ease: 'linear' }
+        ),
+    takeout: () => to(box, { opacity: 0, duration: 550, ease: 'linear' }),
+  };
 };
 
 /** Frames live draws at `times`, from `actions` played on a manual clock. */
@@ -3775,6 +3825,374 @@ describe('tempo, non-real time with checkpoints: directed cases that document th
           'changed between calls into the graphic'
         );
       }
+    });
+  });
+
+  // Issue 1: taktful/testing's mount() watches the hooks only
+  // (v_tempoStageWatch: 'hooks'), so a test may write the stage between
+  // seeks, as a motion test sets a value before a screenshot and puts it
+  // back. The swap stopped as it runs, the takeout's frames past its end.
+  describe("the stage watch kept to the hooks (v_tempoStageWatch: 'hooks')", () => {
+    const hooksOnly = { v_tempoStageWatch: 'hooks' };
+    const schedule = [at(10, 'playAction'), at(1110, 'stopAction')];
+    /** Sets the label's opacity and puts it back, as a test between seeks. */
+    const normalise = (nrt: { graphic: { stage: HTMLElement } }) => {
+      const label = nrt.graphic.stage.querySelector('span')!;
+      const was = label.style.getPropertyValue('opacity');
+      label.style.setProperty('opacity', '0.5');
+      if (was) label.style.setProperty('opacity', was);
+      else label.style.removeProperty('opacity');
+    };
+    const seeks = [
+      ...Array.from({ length: 27 }, (_, k) => 10 + k * 20),
+      1110,
+      1130,
+      1150,
+      1670,
+      1700,
+    ];
+
+    test('a write between seeks is not checked: each frame as built from the load, as with no watch', async () => {
+      for (const mode of ['watch', 'check'] as const) {
+        const x = await probedExport(
+          schedule,
+          { hooks: swapHooks },
+          mode,
+          hooksOnly
+        );
+        const off = await probedExport(schedule, {
+          hooks: (box, g) => ({ ...swapHooks!(box, g), checkpoints: false }),
+        });
+        for (const t of seeks) {
+          const got = await x.seek(t);
+          expect(got.status, `${mode} ${t}: ${got.message}`).toBe(200);
+          expect(got.frame, `${mode} ${t}`).toBe((await off.seek(t)).frame);
+          normalise(x.nrt);
+        }
+        // Past the takeout's end the graphic is gone.
+        expect((await x.seek(1700)).frame).toBe(
+          (await (await probedExport([], { hooks: swapHooks })).seek(0)).frame
+        );
+        expect(x.drops).toEqual([]);
+      }
+    });
+
+    test('a hook that writes the stage still fails its seek', async () => {
+      const x = await probedExport(
+        [at(110, 'playAction')],
+        {
+          hooks: (box, g) => ({
+            take() {
+              g.stage.dataset.taken = '1';
+              return fromTo(
+                box,
+                { opacity: 0 },
+                { opacity: 1, duration: 300, ease: 'linear' }
+              );
+            },
+          }),
+        },
+        'watch',
+        hooksOnly
+      );
+      const failed = await x.seek(500);
+      expect(failed.status).toBe(500);
+      expect(failed.message).toContain(
+        'take() of "tempo-test" changed the stage'
+      );
+    });
+
+    // Its stated cost: a write a hook defers is not caught, as the watch
+    // cannot tell it from a write by the test. The full watch catches it.
+    for (const defer of ['a microtask', 'a timer'] as const) {
+      test(`a take() that writes the stage from ${defer}: not caught, though the full watch catches it`, async () => {
+        const options: Parameters<typeof makeGraphic>[0] = {
+          hooks: (box, g) => ({
+            take() {
+              const write = () => void (g.stage.dataset.taken = '1');
+              if (defer === 'a microtask') queueMicrotask(write);
+              else setTimeout(write, 0);
+              return fromTo(
+                box,
+                { opacity: 0 },
+                { opacity: 1, duration: 300, ease: 'linear' }
+              );
+            },
+          }),
+        };
+        const answers = [];
+        for (const characteristics of [hooksOnly, {}]) {
+          const x = await probedExport(
+            [at(110, 'playAction')],
+            options,
+            'watch',
+            characteristics
+          );
+          expect((await x.seek(500)).status).toBe(200);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          answers.push((await x.seek(600)).status);
+        }
+        expect(answers).toEqual([200, 500]);
+      });
+    }
+
+    /** What failed: the schedule's set, or else the seek at `t`; or 'nothing'. */
+    const failureAt = async (
+      x: Awaited<ReturnType<typeof probedExport>>,
+      t: number
+    ) => {
+      if (x.set instanceof Error) return x.set.message;
+      const got = await x.seek(t);
+      return got.status === 200 ? 'nothing' : String(got.message);
+    };
+
+    // prepare() writes the stage synchronously for new data. A schedule's
+    // prepares run outside a seek, where the watch kept to the hooks drops
+    // what lands: watched as a hook, it fails the schedule's set, naming
+    // prepare(), in either watch.
+    test('a prepare() that writes the stage synchronously fails as with the full watch', async () => {
+      const options: Parameters<typeof makeGraphic>[0] = {
+        hooks: (box) => ({
+          prepare(data: { text: string }) {
+            box.dataset.prepared = data.text;
+            return Promise.resolve(data.text);
+          },
+        }),
+      };
+      const schedule = [
+        at(10, 'updateAction', { data: { text: 'B' } }),
+        at(20, 'playAction'),
+      ];
+      for (const characteristics of [hooksOnly, {}]) {
+        const x = await probedExport(
+          schedule,
+          options,
+          'watch',
+          characteristics
+        );
+        const failure = await failureAt(x, 100);
+        expect(failure, JSON.stringify(characteristics)).toContain(
+          'prepare() of "tempo-test" changed the stage (data-prepared on div)'
+        );
+        // A hook that plans: not told to return an animation.
+        expect(failure).toContain(
+          'It is called to plan and writes nothing: write the page in render()'
+        );
+      }
+    });
+
+    // stepCount() runs in planning, whose writes the full watch drops too.
+    test('a stepCount() that writes the stage fails, with the full watch too', async () => {
+      const options: Parameters<typeof makeGraphic>[0] = {
+        stepCount: -1,
+        hooks: (box) => ({
+          stepCount() {
+            box.dataset.counted = '1';
+            return 2;
+          },
+        }),
+      };
+      const schedule = [at(10, 'playAction'), at(600, 'playAction')];
+      for (const characteristics of [hooksOnly, {}]) {
+        const x = await probedExport(
+          schedule,
+          options,
+          'watch',
+          characteristics
+        );
+        expect(
+          await failureAt(x, 700),
+          JSON.stringify(characteristics)
+        ).toContain(
+          'stepCount() of "tempo-test" changed the stage (data-counted on div)'
+        );
+      }
+    });
+
+    // An async prepare() that writes the stage before its first await and
+    // rejects after it: the watch's error replaces the promise, whose
+    // rejection is handled, not left unhandled.
+    test('an async prepare() that writes the stage, then rejects: the watch fails the schedule, and nothing is left unhandled', async () => {
+      const node = (
+        globalThis as unknown as {
+          process: {
+            on(event: 'unhandledRejection', f: (r: unknown) => void): void;
+            off(event: 'unhandledRejection', f: (r: unknown) => void): void;
+          };
+        }
+      ).process;
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+      node.on('unhandledRejection', onUnhandled);
+      try {
+        const options: Parameters<typeof makeGraphic>[0] = {
+          hooks: (box) => ({
+            async prepare(data: { text: string }) {
+              if (data.text !== 'B') return data.text;
+              box.dataset.prepared = data.text;
+              await Promise.resolve();
+              throw new Error('prepare() failed after its await');
+            },
+          }),
+        };
+        const schedule = [at(10, 'updateAction', { data: { text: 'B' } })];
+        for (const characteristics of [hooksOnly, {}]) {
+          const x = await probedExport(
+            schedule,
+            options,
+            'watch',
+            characteristics
+          );
+          expect(
+            await failureAt(x, 100),
+            JSON.stringify(characteristics)
+          ).toContain(
+            'prepare() of "tempo-test" changed the stage (data-prepared on div)'
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      } finally {
+        node.off('unhandledRejection', onUnhandled);
+      }
+      expect(unhandled).toEqual([]);
+    });
+
+    // A schedule's prepares are calls into the graphic made outside a seek.
+    // The full watch checks a write that came before such a call, as a seek
+    // does, and the schedule fails; kept to the hooks, the watch drops it.
+    /** What a schedule set after a seek, then a seek at `t`, failed with. */
+    const resetAndSeek = async (
+      x: Awaited<ReturnType<typeof probedExport>>,
+      schedule: ScheduledAction[],
+      t: number
+    ) => {
+      const set = await x.nrt.graphic.setActionsSchedule({ schedule }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      if (set instanceof Error) return set.message;
+      const got = await x.seek(t);
+      return got.status === 200 ? 'nothing' : String(got.message);
+    };
+    const prepares = {
+      prepare: (data: { text: string }) => Promise.resolve(data.text),
+    };
+
+    test('a take() that writes the stage from a timer, then a schedule with an update: the full watch fails it', async () => {
+      const options: Parameters<typeof makeGraphic>[0] = {
+        hooks: (box, g) => ({
+          ...prepares,
+          take() {
+            setTimeout(() => void (g.stage.dataset.late = '1'), 0);
+            return fromTo(
+              box,
+              { opacity: 0 },
+              { opacity: 1, duration: 300, ease: 'linear' }
+            );
+          },
+        }),
+      };
+      const got = [];
+      for (const characteristics of [hooksOnly, {}]) {
+        const x = await probedExport(
+          [at(110, 'playAction')],
+          options,
+          'watch',
+          characteristics
+        );
+        expect((await x.seek(500)).status).toBe(200);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        got.push(
+          await resetAndSeek(
+            x,
+            [
+              at(110, 'playAction'),
+              at(800, 'updateAction', { data: { text: 'B' } }),
+            ],
+            600
+          )
+        );
+      }
+      expect(got[0]).toBe('nothing');
+      expect(got[1]).toContain(
+        'changed between calls into the graphic (data-late on'
+      );
+    });
+
+    test('a test that writes the stage between a seek and a schedule with an update: the full watch fails it', async () => {
+      const options: Parameters<typeof makeGraphic>[0] = {
+        hooks: () => prepares,
+      };
+      const got = [];
+      for (const characteristics of [hooksOnly, {}]) {
+        const x = await probedExport(
+          [at(10, 'playAction')],
+          options,
+          'watch',
+          characteristics
+        );
+        expect((await x.seek(100)).status).toBe(200);
+        x.nrt.graphic.stage.dataset.test = '1';
+        got.push(
+          await resetAndSeek(
+            x,
+            [
+              at(10, 'playAction'),
+              at(110, 'updateAction', { data: { text: 'B' } }),
+            ],
+            120
+          )
+        );
+      }
+      expect(got[0]).toBe('nothing');
+      expect(got[1]).toContain(
+        'changed between calls into the graphic (data-test on'
+      );
+    });
+
+    test("a graphic with its own seek(ms), which writes the stage, then a schedule with an update to new data: no error, in 'watch' and 'check'", async () => {
+      // Its seek replaces the adapter's, whose check never ran for it; the
+      // writes its seek makes aren't checked between calls either.
+      const options: Parameters<typeof makeGraphic>[0] = {
+        hooks: (box) => ({
+          ...prepares,
+          seek(ms: number) {
+            box.dataset.ms = String(ms);
+          },
+        }),
+      };
+      for (const mode of ['watch', 'check'] as const) {
+        const x = await probedExport([at(10, 'playAction')], options, mode, {});
+        expect((await x.seek(600)).status).toBe(200);
+        // New data, so the schedule calls prepare() again.
+        expect(
+          await resetAndSeek(
+            x,
+            [
+              at(10, 'playAction'),
+              at(700, 'updateAction', { data: { text: 'Z' } }),
+            ],
+            650
+          )
+        ).toBe('nothing');
+      }
+    });
+
+    test("without it, 'watch' fails the seek after the write, naming a write from outside the graphic", async () => {
+      const x = await probedExport(schedule, { hooks: swapHooks }, 'watch');
+      const before = await x.seek(1130);
+      expect(before.status).toBe(200);
+      normalise(x.nrt);
+      const failed = await x.seek(1670);
+      expect(failed.status).toBe(500);
+      expect(failed.message).toContain(
+        'changed between calls into the graphic (style on span)'
+      );
+      expect(failed.message).toContain('a write from outside the graphic');
+      // The seek drew nothing: the stage shows the frame before, on air.
+      expect(failed.frame).toBe(before.frame);
+      // The next seek draws.
+      expect((await x.seek(1670)).status).toBe(200);
     });
   });
 
