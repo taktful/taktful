@@ -33,6 +33,34 @@ const svgTags = new Set([
 const isSvg = (type: string) =>
   svgTags.has(type) || /^(fe[A-Z]|animate)[A-Za-z]*$/.test(type);
 
+/**
+ * The whitespace written around a template's root element, by the element:
+ * not a node when the template is called on its own, but text around the
+ * element where it is a child value of another template, as in lit. `own`
+ * is the template the element was written in; `wrapper` is the template
+ * whose root it was as a value in the latest call to `html`, placed or not,
+ * which replaces an earlier one's, so wrapping one element again and again
+ * doesn't pile whitespace up.
+ */
+const own = new WeakMap<Element, [before: string, after: string]>();
+const wrapper = new WeakMap<Element, [before: string, after: string]>();
+
+/** The whitespace a template places around `el`: the wrapper's, then its own. */
+const marginsOf = (el: Element): [string, string] | undefined => {
+  const o = own.get(el);
+  const w = wrapper.get(el);
+  if (!o && !w) return undefined;
+  return [(w?.[0] ?? '') + (o?.[0] ?? ''), (o?.[1] ?? '') + (w?.[1] ?? '')];
+};
+
+/** Whitespace outside every element of a template. */
+class Blank {
+  text: string;
+  constructor(text: string) {
+    this.text = text;
+  }
+}
+
 function h(
   type: string,
   props: Record<string, unknown> | null,
@@ -61,6 +89,13 @@ function h(
     // Booleans render nothing, as in JSX, so `${cond && html`…`}` leaves the
     // element out when cond is false.
     if (child == null || typeof child === 'boolean') continue;
+    const margin = child instanceof Element && marginsOf(child);
+    if (margin) {
+      const [before, after] = margin;
+      // An empty string would be an empty text node.
+      element.append(...[before, child as Element, after].filter((n) => n));
+      continue;
+    }
     element.append(child instanceof Node ? child : String(child));
   }
   return element;
@@ -139,7 +174,7 @@ const tableTags = new Set([...tableParts, 'tr', 'td', 'th', 'col']);
 /**
  * Parse a template into the `h()` calls it makes and return the top-level
  * children. Text is kept as written, as HTML keeps it, whitespace and line
- * breaks included; only whitespace outside every element is left out. A
+ * breaks included; whitespace outside every element is a `Blank`. A
  * value is a child (text position), a whole attribute value (`name=${…}`
  * or `name="${…}"`, given to `h()` as it is) or part of one, quoted or not
  * (`name="a ${…}"`, `name=a${…}`, turned into text); anywhere else it
@@ -179,8 +214,10 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
         `text ${JSON.stringify(text)} in <${written(top())}>; HTML's parser would move it out of the table`
       );
     }
-    if (text && !(top() === root && blank.test(text))) {
-      top().children.push(text);
+    if (text) {
+      top().children.push(
+        top() === root && blank.test(text) ? new Blank(text) : text
+      );
     }
     buffer = '';
   };
@@ -505,7 +542,20 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * objects, event handlers, SVG. The template must have one root element,
  * which it returns. Interpolated strings are text, never markup.
  * Whitespace between tags is text as in HTML, line breaks included, so
- * inline elements on separate lines have a space between them.
+ * inline elements on separate lines have a space between them. Whitespace
+ * around the root element is not a node in the element returned; where
+ * the template is a child value of another template, it is text around
+ * the element there, as in lit. A template whose root is a value adds its
+ * whitespace around the whitespace of the template the value was written
+ * in, as lit's nesting does. The whitespace is kept with the element, and a
+ * later such template replaces an earlier one's: wrapping one element in
+ * several templates gives the last one's whitespace, not all of them, and
+ * a template wrapping a template that wraps the element keeps only the
+ * outer one's (lit keeps both). The element carries it wherever it is
+ * placed next, as itself too: after `` html`\n${el}\n` ``, even unused,
+ * `` html`<p>[${el}]</p>` `` gives `[\n<i>…</i>\n]`, where lit gives none.
+ * An element placed in a second template leaves its whitespace text behind
+ * in the first, as a DOM move does.
  *
  * It parses on every call, so two calls never share nodes. A value is a
  * child or an attribute value. A whole attribute value (`name=${…}` or
@@ -533,9 +583,27 @@ export function html(
   ...values: unknown[]
 ): HTMLElement {
   const children = parse(strings, values);
-  const [root] = children;
-  if (children.length !== 1 || !(root instanceof Element)) {
+  const at = children.findIndex((child) => !(child instanceof Blank));
+  const root = children[at];
+  const rest = children.slice(at + 1);
+  if (
+    !(root instanceof Element) ||
+    !rest.every((child) => child instanceof Blank)
+  ) {
     throw new Error('html: the template must have one root element');
+  }
+  const text = (blanks: unknown[]) =>
+    blanks.map((blank) => (blank as Blank).text).join('');
+  const before = text(children.slice(0, at));
+  const after = text(rest);
+  // A root given as a value keeps the whitespace of the template it was
+  // written in, inside this one's, as lit nests them; this template's
+  // replaces an earlier wrapper's.
+  if (values.includes(root)) {
+    if (before || after) wrapper.set(root, [before, after]);
+    else wrapper.delete(root);
+  } else if (before || after) {
+    own.set(root, [before, after]);
   }
   return root as HTMLElement;
 }

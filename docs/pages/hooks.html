@@ -255,7 +255,13 @@
       <code>&lt;tr&gt;</code> in a <code>&lt;div&gt;</code>. Whitespace between
       tags is text, as in HTML: inline elements on separate lines have a space
       between them, while blocks and flex and grid items show none. Whitespace
-      around the root element is left out.
+      around the root element is left out of the element returned; where the
+      template is a value in another template, it is text around the element
+      there, as in lit. The whitespace is kept with the element: wrapped in
+      several templates it takes the last one's, it brings it wherever it is
+      placed next, itself included, and a template wrapping a template that
+      wraps it keeps only the outer one's. lit keeps each template's whitespace
+      in that template.
     </li>
     <li>
       <code>collectRefs(root, types)</code> finds the elements marked with
