@@ -82,6 +82,43 @@
   </p>
 </section>
 
+<section id="link">
+  <h2>Linking a checkout</h2>
+  <p>
+    A project outside the repository can link <code>taktful</code> from a
+    checkout of it. Link <code>vite</code> to the checkout's copy too:
+  </p>
+  <pre><code data-lang="json">"dependencies": {
+  "taktful": "link:../taktful/packages/taktful"
+},
+"devDependencies": {
+  "@playwright/test": "1.65.0",
+  "vite": "link:../taktful/packages/vite/node_modules/vite"
+}</code></pre>
+  <ul>
+    <li>
+      The plugin imports <code>vite</code> from the checkout. With a
+      <code>vite</code> of the project's own there are two, and
+      <code>tsc</code> on <code>vite.config.ts</code> fails with TS2321.
+    </li>
+    <li>
+      <code>@playwright/test</code> can be the project's own.
+      <code>playwrightConfig()</code> loads the copy the working directory
+      resolves, so run <code>playwright test</code> in the project's folder. Run
+      from elsewhere, it loads the copy that folder resolves, or the checkout's,
+      and with a copy other than the project's, Playwright stops with "Requiring
+      @playwright/test second time". A spec that only imports from
+      <code>taktful/testing</code> or <code>taktful/conformance</code>
+      loads none.
+    </li>
+    <li>
+      A link uses the checkout's sources, as the repository's own projects do.
+      <code>pnpm pack</code> in a checkout packs <code>dist/</code> as it was
+      last built: run <code>pnpm build:packages</code> first.
+    </li>
+  </ul>
+</section>
+
 <section id="front">
   <h2><code>taktful</code>'s entries</h2>
   <p>

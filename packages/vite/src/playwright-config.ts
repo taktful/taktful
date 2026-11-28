@@ -1,4 +1,6 @@
-import { devices, type PlaywrightTestConfig } from '@playwright/test';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import type { PlaywrightTestConfig } from '@playwright/test';
 
 type WebServer = Exclude<
   PlaywrightTestConfig['webServer'],
@@ -41,6 +43,31 @@ export interface PlaywrightConfigOptions {
 }
 
 /**
+ * `@playwright/test` as the project resolves it, which is the copy its
+ * config imports, or this package's copy when the project has none.
+ * - A project linked to a taktful checkout has its own copy, and this
+ *   package would resolve the checkout's: Playwright refuses to be loaded
+ *   twice. Installed from npm, both resolve one copy.
+ * - The project is taken from the working directory, where
+ *   `playwright test` runs, not from the config file's folder: nothing
+ *   tells the config its own file while Playwright loads it.
+ * - Loaded when `playwrightConfig()` is called, not at the top:
+ *   `taktful/testing` re-exports it, and a spec that only mounts graphics
+ *   loads none.
+ */
+function loadPlaywright(): typeof import('@playwright/test') {
+  const project = createRequire(join(process.cwd(), 'package.json'));
+  let file: string;
+  try {
+    file = project.resolve('@playwright/test');
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 'MODULE_NOT_FOUND') throw error;
+    return createRequire(import.meta.url)('@playwright/test');
+  }
+  return project(file);
+}
+
+/**
  * The Playwright config for tests of a taktful project: Chromium at the
  * 1920x1080 of a broadcast stage, a project named `chromium` (snapshot file
  * names include it), and one server on `port`, started for the run and
@@ -72,6 +99,7 @@ export function playwrightConfig({
       `playwrightConfig: port ${given} moved by TAKTFUL_PORT_OFFSET=${offset} is ${port}, not a port number`
     );
   }
+  const { devices } = loadPlaywright();
   const url = `http://localhost:${port}`;
   const serve = harness ? 'vite' : 'vite preview';
   // The harness's dependencies optimized afresh, never from an earlier
