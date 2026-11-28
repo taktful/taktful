@@ -97,7 +97,7 @@ export const NAV: NavPart[] = [
           },
           {
             slug: 'porting',
-            title: 'Porting from GSAP and anime.js',
+            title: 'Porting from GSAP, anime.js and lit',
             imports: ['taktful'],
           },
           {

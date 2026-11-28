@@ -1,7 +1,8 @@
-<h1>Porting from GSAP and anime.js</h1>
+<h1>Porting from GSAP, anime.js and lit</h1>
 <p class="lede">
-  What changes in each call when a graphic moves from GSAP or anime.js to tempo.
-  The links go to the tempo pages that explain each.
+  What changes in each call when a graphic moves from GSAP or anime.js to tempo,
+  and when its markup moves from lit's templates to <code>html`…`</code>. The
+  links go to the pages that explain each.
 </p>
 
 <section id="table">
@@ -353,4 +354,37 @@
     that speed instead. The ease must be marked <code>warpable: true</code>, and
     the speed must not go below 0, so the ease never decreases.
   </p>
+</section>
+
+<section id="lit">
+  <h2>From lit's templates</h2>
+  <p>
+    A graphic's <code>html`…`</code> reads a template as lit and HTML do, but
+    builds the elements once, in <code>setup</code>, and returns the root
+    element; <code>render</code> changes them by hand.
+    <a href="#/hooks/dom">Building the DOM</a>
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>lit</th>
+        <th>taktful</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>
+          numbered refs, <code>row0</code>, <code>row1</code>, …, or
+          <code>@queryAll('li')</code>
+        </td>
+        <td>
+          <code>data-ref="row"</code> on each row and
+          <code>collectRefs(root, { row: [HTMLLIElement] })</code>: an array in
+          document order, empty when there are no rows. A computed name such as
+          <code>[`row${i}`]</code> can't be typed, so each read would need a
+          <code>!</code>. <a href="#/tweens/within">Finding targets</a>
+        </td>
+      </tr>
+    </tbody>
+  </table>
 </section>
