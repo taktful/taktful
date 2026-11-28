@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, expectTypeOf, test } from 'vitest';
 import { collectRefs, html, within } from '@taktful/html';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -288,6 +288,69 @@ describe('collectRefs', () => {
     expect(() => collectRefs(root, { field: HTMLInputElement })).toThrow(
       'found HTMLInputElement, HTMLInputElement'
     );
+  });
+});
+
+describe('collectRefs arrays', () => {
+  test('a name in brackets gives every element it marks, in document order', () => {
+    // The issue's case.
+    const list = html`<ul>
+      <li data-ref="row">a</li>
+      <li data-ref="row">b</li>
+    </ul>`;
+    const { row } = collectRefs(list, { row: [HTMLLIElement] });
+    expectTypeOf(row).toEqualTypeOf<HTMLLIElement[]>();
+    expect(row.map((li) => li.textContent)).toEqual(['a', 'b']);
+
+    // The root first, then descendants as they come, at any depth.
+    const root = html`<div data-ref="item">
+      <p data-ref="item"><b data-ref="item"></b></p>
+      <i data-ref="item"></i>
+    </div>`;
+    const { item } = collectRefs(root, { item: [HTMLElement] });
+    expect(item.map((el) => el.localName)).toEqual(['div', 'p', 'b', 'i']);
+  });
+
+  test('none is allowed, as rows from data can be none', () => {
+    const refs = collectRefs(html`<ul data-ref="list"></ul>`, {
+      list: HTMLUListElement,
+      row: [HTMLLIElement],
+    });
+    expectTypeOf(refs.list).toEqualTypeOf<HTMLUListElement>();
+    expectTypeOf(refs.row).toEqualTypeOf<HTMLLIElement[]>();
+    expect(refs.row).toEqual([]);
+  });
+
+  test('each element must be of the type', () => {
+    const list = html`<ul>
+      <li data-ref="row"></li>
+      <p data-ref="row"></p>
+    </ul>`;
+    expect(() => collectRefs(list, { row: [HTMLLIElement] })).toThrow(
+      'collectRefs: expected each element with data-ref="row" to be a HTMLLIElement, found HTMLLIElement, HTMLParagraphElement'
+    );
+  });
+
+  test('SVG elements in an array', () => {
+    const svg = html`<svg>
+      <path data-ref="bar" />
+      <path data-ref="bar" />
+    </svg>`;
+    const { bar } = collectRefs(svg, { bar: [SVGPathElement] });
+    expectTypeOf(bar).toEqualTypeOf<SVGPathElement[]>();
+    expect(bar).toHaveLength(2);
+  });
+
+  test('a computed name is typed as an index signature', () => {
+    // Why numbered refs take the array form: TypeScript can't know which
+    // names a computed key makes, so a read may be undefined.
+    const i = Number('0');
+    const refs = collectRefs(html`<p data-ref="row0"></p>`, {
+      [`row${i}`]: HTMLParagraphElement,
+    });
+    expectTypeOf(refs[`row${i}`]).toEqualTypeOf<
+      HTMLParagraphElement | undefined
+    >();
   });
 });
 

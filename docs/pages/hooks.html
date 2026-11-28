@@ -252,8 +252,11 @@
     <li>
       <code>collectRefs(root, types)</code> finds the elements marked with
       <code>data-ref</code>, the root included, and checks that each name marks
-      exactly one element of the given type. A misspelt ref fails when the DOM
-      is built, not when it is first animated.
+      exactly one element of the given type. A type in brackets, as
+      <code>{ row: [HTMLLIElement] }</code>, gives an array of every element the
+      name marks, in document order, none included. A misspelt ref in the single
+      form fails when the DOM is built, not when it is first animated; an array
+      ref that matches nothing is empty.
     </li>
     <li>
       <code>within(root)</code> gives <code>all(selector)</code> and

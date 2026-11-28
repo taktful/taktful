@@ -390,21 +390,45 @@ export function html(
   return root as HTMLElement;
 }
 
-/** The element type of each ref, by its name in `data-ref`. */
-type RefTypes = Record<string, abstract new () => Element>;
+/** An element type: a constructor such as `HTMLDivElement`. */
+type ElementType = abstract new () => Element;
 
-type Refs<T extends RefTypes> = { [K in keyof T]: InstanceType<T[K]> };
+/**
+ * The element type of each ref, by its name in `data-ref`: a type for a
+ * name that marks one element, or the type in brackets for a name that
+ * marks any number.
+ */
+type RefTypes = Record<string, ElementType | readonly [ElementType]>;
+
+type Refs<T extends RefTypes> = {
+  [K in keyof T]: T[K] extends readonly [infer E extends ElementType]
+    ? InstanceType<E>[]
+    : T[K] extends ElementType
+      ? InstanceType<T[K]>
+      : never;
+};
 
 /**
  * The elements in `root` marked with `data-ref`, `root` included, by name.
- * Throws unless each name in `types` marks exactly one element, of that type,
- * so a misspelt or misplaced ref fails when the element is built rather than
- * when it is first animated.
+ * A name given a type, as `{ box: HTMLDivElement }`, must mark exactly one
+ * element, of that type. A name given its type in brackets, as
+ * `{ row: [HTMLLIElement] }`, gives an array of every element it marks, in
+ * document order: none or any number, each of that type. Anything else
+ * throws, so a misspelt or misplaced ref in the single form fails when the
+ * element is built rather than when it is first animated; an array ref
+ * that matches nothing is empty.
+ *
+ * Use the array form for numbered refs: a computed name such as
+ * `` [`row${i}`] `` gives an index-signature type, whose reads TypeScript
+ * types as possibly undefined.
  *
  * @example
  * const refs = collectRefs(
- *   html`<div data-ref="box"><span data-ref="text"></span></div>`,
- *   { box: HTMLDivElement, text: HTMLSpanElement }
+ *   html`<div data-ref="box">
+ *     <span data-ref="text"></span>
+ *     <ul><li data-ref="row"></li><li data-ref="row"></li></ul>
+ *   </div>`,
+ *   { box: HTMLDivElement, text: HTMLSpanElement, row: [HTMLLIElement] }
  * );
  */
 export function collectRefs<T extends RefTypes>(
@@ -412,14 +436,26 @@ export function collectRefs<T extends RefTypes>(
   types: T
 ): Refs<T> {
   const marked = [root, ...root.querySelectorAll('[data-ref]')];
-  const refs: Record<string, Element> = {};
-  for (const [name, type] of Object.entries(types)) {
+  const refs: Record<string, Element | Element[]> = {};
+  for (const [name, spec] of Object.entries(types)) {
     const found = marked.filter((el) => el.getAttribute('data-ref') === name);
+    const what = () =>
+      found.map((el) => el.constructor.name).join(', ') || 'none';
+    if (Array.isArray(spec)) {
+      const [type] = spec as readonly [ElementType];
+      if (!found.every((el) => el instanceof type)) {
+        throw new Error(
+          `collectRefs: expected each element with data-ref="${name}" to be a ${type.name}, found ${what()}`
+        );
+      }
+      refs[name] = found;
+      continue;
+    }
+    const type = spec as ElementType;
     const [element] = found;
     if (found.length !== 1 || !(element instanceof type)) {
-      const what = found.map((el) => el.constructor.name).join(', ');
       throw new Error(
-        `collectRefs: expected one ${type.name} with data-ref="${name}", found ${what || 'none'}`
+        `collectRefs: expected one ${type.name} with data-ref="${name}", found ${what()}`
       );
     }
     refs[name] = element;
