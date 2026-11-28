@@ -399,6 +399,15 @@
           <a href="#/hooks/dom">Building the DOM</a>
         </td>
       </tr>
+      <tr>
+        <td><code>unsafeHTML(svgString)</code></td>
+        <td>
+          the same, from <code>taktful</code>, as a child value only. The markup
+          is not sanitised and must be trusted: event handler attributes and
+          <code>javascript:</code> URLs in it run. Inside an SVG element it
+          parses as SVG. <a href="#/hooks/dom">Building the DOM</a>
+        </td>
+      </tr>
     </tbody>
   </table>
 </section>

@@ -244,11 +244,17 @@
     </li>
     <li>
       <code>html`…`</code> builds a fresh element on each call, from a template
-      with one root element. Interpolated strings are text, never markup. An
-      attribute value can mix text and values, as
-      <code>class="box ${size}"</code>; a style object or an event handler must
-      be the whole value, as <code>style=${{ color }}</code>. Tables are built
-      as HTML builds them: a <code>&lt;tr&gt;</code> in a
+      with one root element. Interpolated strings are text, never markup.
+      <code>unsafeHTML(markup)</code> places trusted markup, such as an icon
+      package's SVG string, as a child: the browser parses it, as SVG inside an
+      SVG element other than <code>&lt;foreignObject&gt;</code>,
+      <code>&lt;title&gt;</code> and <code>&lt;desc&gt;</code>. It is not
+      sanitised, so it must never come from data: a <code>&lt;script&gt;</code>
+      in it doesn't run, but event handler attributes and
+      <code>javascript:</code> URLs do. An attribute value can mix text and
+      values, as <code>class="box ${size}"</code>; a style object or an event
+      handler must be the whole value, as <code>style=${{ color }}</code>.
+      Tables are built as HTML builds them: a <code>&lt;tr&gt;</code> in a
       <code>&lt;table&gt;</code> gets a <code>&lt;tbody&gt;</code>, and content
       HTML wouldn't keep where it is written throws, such as text or a
       <code>&lt;div&gt;</code> in a <code>&lt;tr&gt;</code>, or a
@@ -277,8 +283,9 @@
       <code>one(selector)</code>, queried when called. Given a type, as
       <code>one('img', HTMLImageElement)</code>, they return that type and throw
       when a match is of another. tempo takes elements, not selectors, so a take
-      that animates elements <code>render</code> made finds them with these. All
-      three come with <code>taktful</code>.
+      that animates elements <code>render</code> made finds them with these.
+      <code>html</code>, <code>unsafeHTML</code>, <code>collectRefs</code> and
+      <code>within</code> all come with <code>taktful</code>.
     </li>
   </ul>
   <p>

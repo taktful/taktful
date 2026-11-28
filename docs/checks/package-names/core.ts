@@ -20,6 +20,7 @@ import {
   runningAnimations,
   timedAnimation,
   UnsupportedError,
+  unsafeHTML,
   webAnimation,
   within,
   withResult,
