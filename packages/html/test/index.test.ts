@@ -371,4 +371,49 @@ describe('within', () => {
     a.remove();
     b.remove();
   });
+
+  test('a type checks the matches and types the result', () => {
+    // The issue's case.
+    const root = html`<div>
+      <img class="a" />
+      <p class="a"></p>
+      <img />
+    </div>`;
+    const $ = within(root);
+    const img = $.one('img', HTMLImageElement);
+    expectTypeOf(img).toEqualTypeOf<HTMLImageElement | null>();
+    expect(img).toBe(root.querySelector('img'));
+    const imgs = $.all('img', HTMLImageElement);
+    expectTypeOf(imgs).toEqualTypeOf<HTMLImageElement[]>();
+    expect(imgs).toHaveLength(2);
+    expect($.one('video', HTMLVideoElement)).toBeNull();
+    expect($.all('video', HTMLVideoElement)).toEqual([]);
+    // The untyped forms stay.
+    expectTypeOf($.one('img')).toEqualTypeOf<Element | null>();
+    expectTypeOf($.all('img')).toEqualTypeOf<Element[]>();
+  });
+
+  test('a match of another type throws, naming the selector', () => {
+    const $ = within(
+      html`<div>
+        <p class="a"></p>
+        <img class="a" />
+      </div>`
+    );
+    expect(() => $.one('.a', HTMLImageElement)).toThrow(
+      'within: expected each match of ".a" to be a HTMLImageElement, found HTMLParagraphElement'
+    );
+    expect(() => $.all('.a', HTMLImageElement)).toThrow(
+      'within: expected each match of ".a" to be a HTMLImageElement, found HTMLParagraphElement, HTMLImageElement'
+    );
+    // SVG types, and a supertype.
+    const svg = within(html`<svg><circle /></svg>`);
+    expect(svg.one('circle', SVGCircleElement)).toBeInstanceOf(
+      SVGCircleElement
+    );
+    expect(svg.all('circle', SVGGraphicsElement)).toHaveLength(1);
+    expect(() => svg.one('circle', HTMLElement)).toThrow(
+      'found SVGCircleElement'
+    );
+  });
 });

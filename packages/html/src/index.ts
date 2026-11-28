@@ -467,8 +467,21 @@ export function collectRefs<T extends RefTypes>(
 export interface Within {
   /** Every element under the root matching the selector, now. */
   all(selector: string): Element[];
+  /**
+   * Every element under the root matching the selector, now, each checked
+   * to be a `type`: throws, naming the selector, when one isn't.
+   */
+  all<T extends Element>(selector: string, type: abstract new () => T): T[];
   /** The first element under the root matching the selector, or null. */
   one(selector: string): Element | null;
+  /**
+   * The first element under the root matching the selector, or null,
+   * checked to be a `type`: throws, naming the selector, when it isn't.
+   */
+  one<T extends Element>(
+    selector: string,
+    type: abstract new () => T
+  ): T | null;
 }
 
 /**
@@ -477,15 +490,34 @@ export interface Within {
  * from them holds element references. Results are descendants of the root
  * only; a light-DOM root also matches inside a graphic nested in it, while
  * a graphic's own shadow root keeps its elements out of other graphics'
- * queries.
+ * queries. Given an element type, as `one('img', HTMLImageElement)`, a
+ * query returns that type and throws when a match is of another.
  *
  * @example
  * const $ = within(shadowRoot);
  * timeline().from($.all('.word'), { opacity: 0, stagger: 50 });
+ * const logo = $.one('img', HTMLImageElement);
  */
 export function within(root: ParentNode): Within {
-  return {
-    all: (selector) => Array.from(root.querySelectorAll(selector)),
-    one: (selector) => root.querySelector(selector),
+  const check = (
+    selector: string,
+    found: Element[],
+    type: (abstract new () => Element) | undefined
+  ) => {
+    if (type && !found.every((el) => el instanceof type)) {
+      const what = found.map((el) => el.constructor.name).join(', ');
+      throw new Error(
+        `within: expected each match of "${selector}" to be a ${type.name}, found ${what}`
+      );
+    }
+    return found;
   };
+  return {
+    all: (selector: string, type?: abstract new () => Element) =>
+      check(selector, Array.from(root.querySelectorAll(selector)), type),
+    one: (selector: string, type?: abstract new () => Element) => {
+      const found = root.querySelector(selector);
+      return found && check(selector, [found], type)[0]!;
+    },
+  } as Within;
 }

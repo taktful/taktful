@@ -260,9 +260,11 @@
     </li>
     <li>
       <code>within(root)</code> gives <code>all(selector)</code> and
-      <code>one(selector)</code>, queried when called. tempo takes elements, not
-      selectors, so a take that animates elements <code>render</code> made finds
-      them with these. All three come with <code>taktful</code>.
+      <code>one(selector)</code>, queried when called. Given a type, as
+      <code>one('img', HTMLImageElement)</code>, they return that type and throw
+      when a match is of another. tempo takes elements, not selectors, so a take
+      that animates elements <code>render</code> made finds them with these. All
+      three come with <code>taktful</code>.
     </li>
   </ul>
   <p>
