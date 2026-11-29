@@ -227,6 +227,21 @@ function quoteOpenIn(attributes: string): boolean {
   return state === '"' || state === "'";
 }
 
+/** Whether a child value is text: no element and no `unsafeHTML()`. */
+const isText = (value: unknown): boolean =>
+  Array.isArray(value)
+    ? value.every(isText)
+    : value instanceof Text ||
+      !(value instanceof Node || value instanceof UnsafeHTML);
+
+/** What a child value that isn't text is, for an error. */
+const valueKind = (value: unknown): string =>
+  Array.isArray(value)
+    ? valueKind(value.find((item) => !isText(item)))
+    : value instanceof UnsafeHTML
+      ? 'unsafeHTML()'
+      : 'a node';
+
 /** Whitespace outside every element of a template. */
 class Blank {
   text: string;
@@ -346,6 +361,7 @@ const readAs: Record<TemplateMode, string> = {
 
 type Mode =
   | 'text'
+  | 'raw' // the text of an element HTML reads as text up to its end tag
   | 'comment'
   | 'tag' // the name after `<`
   | 'close' // the name after `</`
@@ -452,11 +468,18 @@ const adoption = ', moving elements out of it where it must';
 const formatting = words(
   'a b big code em font i nobr s small strike strong tt u'
 );
+// HTML elements whose content HTML's parser reads as text up to their end
+// tag: raw text, where character references stay as written, and escapable
+// raw text, where they are decoded.
+const rawText = words('script style xmp iframe noembed noframes');
+const escapableRawText = words('textarea title');
 // The start tags Chromium 115's parser keeps in a <select>, through its
 // <option>s and <optgroup>s: the last four close the <select>, which throws.
 const inSelect115 = words(
   'option optgroup script template input keygen textarea select'
 );
+// Tags HTML's parser drops from a template's markup, keeping their content.
+const dropped = words('html head body frame frameset');
 // The start tags after which a <template>'s content is read as a table's
 // parts, by the first of them; any other start tag but the ones in
 // `headTags` has it read as body content.
@@ -502,7 +525,8 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     children: [],
   };
   const stack = [root];
-  let mode: Mode = 'text';
+  // Set in closures too, as openTag(), which TypeScript doesn't follow.
+  let mode = 'text' as Mode;
   let buffer = '';
   let attr = '';
   let quote = '';
@@ -530,6 +554,11 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   const isHtml = (open: Open, ...names: string[]) =>
     open.ns === HTML_NS && names.includes(open.name.toLowerCase());
   const inTemplate = () => stack.some((open) => isHtml(open, 'template'));
+  // Whether HTML's parser reads `open`'s content as text, up to its end tag.
+  const isRaw = (open: Open) =>
+    open.ns === HTML_NS &&
+    (rawText.has(open.name.toLowerCase()) ||
+      escapableRawText.has(open.name.toLowerCase()));
   // The elements whose content HTML's parser reads as HTML, in SVG or MathML.
   const integration = (open: Open) =>
     open.ns === SVG
@@ -718,7 +747,20 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       );
     }
     resolve(parent, name);
+    // An HTML or SVG script made by script runs once it is connected.
+    if (name === 'script' && element.ns !== MATHML) {
+      fail(
+        `<script> in a template is not supported; html makes ${element.ns === SVG ? 'an SVG' : 'a'} <script> that runs once it is placed in the page, where a script HTML's parser reads into a <template>, as lit's templates are, never runs`
+      );
+    }
     if (!readsHtml(parent, name)) return;
+    if (element.ns === HTML_NS) {
+      if (dropped.has(name)) {
+        fail(
+          `<${element.tag}> is not supported; HTML's parser drops it from a template's markup, keeping what is in it`
+        );
+      }
+    }
     if (isHtml(parent, 'template')) inTemplateContent(parent, name);
     if (
       (name === 'table' || name === 'form') &&
@@ -961,7 +1003,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     place();
     pointTo('open');
     stack.push(element);
-    mode = 'text';
+    mode = isRaw(element) ? 'raw' : 'text';
     dropNewline = newlineAfterStart.has(element.tag.toLowerCase());
   };
   const selfClose = () => {
@@ -1029,6 +1071,26 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             buffer += char;
           }
           break;
+
+        case 'raw': {
+          // Text up to the element's end tag: </name, in any case, then
+          // whitespace, / or >.
+          const end = `</${top().tag}`;
+          const tail = buffer.slice(-end.length);
+          if (
+            (space.test(char) || char === '/' || char === '>') &&
+            tail.toLowerCase() === end.toLowerCase()
+          ) {
+            buffer = buffer.slice(0, -end.length);
+            flushText();
+            buffer = top().tag;
+            mode = 'close';
+            j--; // read the character again, in the end tag
+          } else {
+            buffer += char;
+          }
+          break;
+        }
 
         case 'comment':
           if (char === '>' && buffer === '--') {
@@ -1195,6 +1257,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     if (i === strings.length - 1) break;
     const value = values[i];
     switch (mode) {
+      case 'raw':
       case 'text': {
         flushText();
         if (top().empty) mustBeEmpty('a value');
@@ -1204,6 +1267,11 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
         if (code) {
           fail(
             `a value in <${code.tag}> is not supported; text there is ${code.name.toLowerCase() === 'script' ? 'run as script' : 'read as CSS'}, so a value could inject code`
+          );
+        }
+        if (mode === 'raw' && !isText(value)) {
+          fail(
+            `${valueKind(value)} in <${top().tag}>; HTML's parser reads its content as text, so a value there must be text`
           );
         }
         top().children.push(value);
@@ -1248,7 +1316,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   if (mode === 'comment') fail('a comment is not closed');
   if (mode === 'tag') fail(`the template ends inside <${buffer}`);
   if (mode === 'close') fail(`the template ends inside </${buffer}`);
-  if (mode !== 'text') fail(`the template ends inside a tag${where()}`);
+  if (mode !== 'text' && mode !== 'raw') {
+    fail(`the template ends inside a tag${where()}`);
+  }
   flushText();
   if (stack.length > 1) fail(`<${written(top())}> is not closed`);
   return root.children;
@@ -1315,11 +1385,16 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * places them, and its first element sets how HTML reads the rest, as a
  * table's parts after a `<caption>`, `<tr>`, `<td>` or `<col>`, or as body
  * content: a table element after a `<div>`, or a `<tr>` after a `<td>`,
- * throws, as HTML drops it. A value in a `<script>` or `<style>` throws, as
- * in lit's dev mode; in a `<textarea>` or `<title>` it is text. Attributes
- * HTML's parser turns into state are set as it sets them: `muted` (or
- * `muted=${true}`) mutes a `<video>` or `<audio>`, and `is` makes a
- * customized built-in element.
+ * throws, as HTML drops it. The content of a `<textarea>`, `<title>`,
+ * `<style>`, `<xmp>`, `<iframe>`, `<noembed>` or `<noframes>` is text up to
+ * its end tag, as HTML reads it, markup included. A value in a `<style>`
+ * throws, as in lit's dev mode; in the others it must be text. A `<script>`
+ * throws: html's would run once placed in the page, where a script HTML
+ * parses into a `<template>`, as lit's are, never does. So do `<html>`,
+ * `<head>`, `<body>`, `<frame>` and `<frameset>`, which HTML drops from a
+ * template's markup. Attributes HTML's parser turns into state are set as
+ * it sets them: `muted` (or `muted=${true}`) mutes a `<video>` or
+ * `<audio>`, and `is` makes a customized built-in element.
  *
  * Tables are built as HTML's parser builds them: a `<tr>` directly in a
  * `<table>` gets a `<tbody>`, so `table > tbody > tr` matches. Content that
