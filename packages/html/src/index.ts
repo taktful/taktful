@@ -184,6 +184,51 @@ function parseMarkup(parent: Element, markup: string): DocumentFragment {
   return fragment;
 }
 
+// A character reference, or as much of one as HTML's parser reads: a named
+// one runs as far as letters and digits go, and the parser decodes the
+// longest name it knows from the start.
+const reference = /&(#[xX]?[0-9a-fA-F]*;?|[A-Za-z0-9]+;?)/g;
+
+/** A template's static text with its character references decoded. */
+function decodeText(text: string): string {
+  if (!text.includes('&')) return text;
+  let decoded = decodedText.get(text);
+  if (decoded === undefined) {
+    const textarea = document.createElement('textarea');
+    // textContent, not value: value turns a CR (&#13;) into a LF.
+    decoded = text.replace(reference, (ref) => {
+      textarea.innerHTML = ref;
+      return textarea.textContent!;
+    });
+    decodedText.set(text, decoded);
+  }
+  return decoded;
+}
+
+// Decoded static parts, by their text: a template's static parts are the
+// same strings at every build. Keyed by the strings, not by the template,
+// so html() called directly with ever new strings would grow these.
+const decodedText = new Map<string, string>();
+const decodedAttributes = new Map<string, string>();
+
+/** A template's static attribute text with its character references decoded. */
+function decodeAttribute(text: string, beforeValue = false): string {
+  if (!text.includes('&')) return text;
+  // A part a value follows reads as if a letter came next, as lit's marker
+  // does: `&copy${v}` stays as written.
+  const key = beforeValue ? `${text}z` : text;
+  let decoded = decodedAttributes.get(key);
+  if (decoded === undefined) {
+    // In an attribute, a name without its ; stays as written before = or a
+    // letter or digit, so the browser decodes the whole value at once.
+    const template = document.createElement('template');
+    template.innerHTML = `<i a="${key.replace(/"/g, '&quot;')}"></i>`;
+    decoded = (template.content.firstChild as Element).getAttribute('a')!;
+    decodedAttributes.set(key, decoded);
+  }
+  return beforeValue ? decoded.slice(0, -1) : decoded;
+}
+
 /**
  * Whether the attributes of a tag, read as HTML's tokenizer reads them up to
  * here, leave a quoted value open: a `>` here would be part of the value.
@@ -603,7 +648,12 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       `<${element.tag}> in an open <${stack[i]!.tag}>; HTML's parser would close ${prose(stack.slice(i).reverse().map(shown))} before the <${element.tag}>${more}, so close ${stack.length - i > 1 ? 'them' : 'it'} first`
     );
   const flushText = () => {
+    // Character references are decoded, as HTML's parser decodes them,
+    // except in raw text.
     let text = buffer;
+    if (!(top().ns === HTML_NS && rawText.has(top().name.toLowerCase()))) {
+      text = decodeText(text);
+    }
     if (dropNewline && text[0] === '\n') text = text.slice(1);
     dropNewline = false;
     if (text && top().empty) mustBeEmpty(`text ${JSON.stringify(text)}`);
@@ -1025,9 +1075,14 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     if (parts.length === 1 && typeof only === 'object') {
       setAttr(only.value);
     } else {
+      // Static text is decoded as HTML's parser decodes it; values never.
       setAttr(
         parts
-          .map((part) => (typeof part === 'string' ? part : text(part.value)))
+          .map((part, i) =>
+            typeof part === 'string'
+              ? decodeAttribute(part, typeof parts[i + 1] === 'object')
+              : text(part.value)
+          )
           .join('')
       );
     }
@@ -1351,7 +1406,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * `false`, `null` or `undefined` to leave the attribute out. In a value that
  * mixes text and values (`class="box ${a}"`), each value is text, `null`
  * and `undefined` as `''`, and an object, array or function throws.
- * Whitespace around `=` is allowed, as in HTML. Components and spread
+ * Whitespace around `=` is allowed, as in HTML. Character references
+ * (`&amp;`, `&#65;`) in the template's own text and attribute values are
+ * decoded, as HTML decodes them; values never are. Components and spread
  * attributes are not supported. Tags must be closed (`<img />`), and an
  * unclosed or mismatched tag throws.
  *
