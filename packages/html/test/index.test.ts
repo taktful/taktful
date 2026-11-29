@@ -1172,6 +1172,8 @@ describe('html raw text', () => {
     ['its end tag in any case', () => html`<div><textarea>a </TEXTAREA></div>`, 'div[textarea["a "]]'],
     ['an end tag with a longer name', () => html`<div><textarea>a </textareax></textarea></div>`, 'div[textarea["a </textareax>"]]'],
     ['a <textarea> with whitespace in its end tag', () => html`<div><textarea>a</textarea ></div>`, 'div[textarea["a"]]'],
+    ['references in a <textarea>, decoded', () => html`<div><textarea>a &amp; b</textarea></div>`, 'div[textarea["a & b"]]'],
+    ['references in a <style>, as written', () => html`<div><style>a &amp; b</style></div>`, 'div[style["a &amp; b"]]'],
     ['text and a value in a <textarea>', () => html`<div><textarea><i>${'<b>'}</i></textarea></div>`, 'div[textarea["<i>","<b>","</i>"]]'],
   ])('%s', (_, build, expected) => {
     expect(nsTree(build())).toBe(expected);
@@ -1283,6 +1285,77 @@ describe('html elements HTML makes in a template', () => {
     ['a <body> as the root', () => html`<body></body>`, '<body> is not supported'],
   ])('throws on %s', (_, build, message) => {
     expect(build).toThrow(message);
+  });
+});
+
+describe('html character references', () => {
+  test("static text and attributes are decoded, as HTML's parser decodes them", () => {
+    // Chromium: div(title="a & b &copy=2 © x")["a & b   ©=2 AA"]
+    // prettier-ignore
+    const div = html`<div title="a &amp; b &copy=2 &copy x">a &amp; b &nbsp; &copy=2 &#x41;&#65;</div>`;
+    expect(div.getAttribute('title')).toBe('a & b &copy=2 © x');
+    expect(div.textContent).toBe('a & b   ©=2 AA');
+    // Bare and mixed values; values themselves are never decoded.
+    // prettier-ignore
+    const p = html`<p id=a&amp;b title="&lt;${'&amp;'}&gt;">&lt;${'&amp;'}&gt;</p>`;
+    expect(p.id).toBe('a&b');
+    expect(p.getAttribute('title')).toBe('<&amp;>');
+    expect(p.textContent).toBe('<&amp;>');
+    // A line break from a reference right after <pre> is dropped too.
+    // prettier-ignore
+    expect(html`<div><pre>&#10;x</pre></div>`.textContent).toBe('x');
+    // SVG text is decoded, an SVG <style> too, as it isn't raw text.
+    // prettier-ignore
+    expect(html`<svg><text>&amp;</text><style>&amp;</style></svg>`.textContent).toBe('&&');
+  });
+
+  test('&#13; is a CR, not a LF, as in Chromium', () => {
+    // A browser's textarea.value turns CR into LF; happy-dom's doesn't, so
+    // give it the browser's.
+    const value = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value'
+    )!;
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'value', {
+      configurable: true,
+      get() {
+        return (value.get!.call(this) as string).replace(/\r\n?/g, '\n');
+      },
+      set: value.set,
+    });
+    try {
+      // Chromium: p["a\rb"], div[textarea["\rx"]]
+      // prettier-ignore
+      expect(html`<p>a&#13;b-${'v'}</p>`.textContent).toBe('a\rb-v');
+      // prettier-ignore
+      expect(html`<div><pre>&#13;x</pre></div>`.textContent).toBe('\rx');
+    } finally {
+      Object.defineProperty(HTMLTextAreaElement.prototype, 'value', value);
+    }
+  });
+
+  test('a static attribute part a value follows reads as if a letter came next, as in lit', () => {
+    // lit: title="&copyv" (its marker starts with a letter); a part no
+    // value follows decodes as before.
+    // prettier-ignore
+    const p = html`<p title="&copy${'v'}" lang="&copy x"></p>`;
+    expect(p.getAttribute('title')).toBe('&copyv');
+    expect(p.getAttribute('lang')).toBe('© x');
+  });
+
+  test('decoding is done once per static part, not at every build', () => {
+    const made = vi.spyOn(document, 'createElement');
+    const build = () => html`<p title="&amp;${'v'}">&lt;b&gt;</p>`;
+    build();
+    const first = made.mock.calls.length;
+    made.mockClear();
+    build();
+    const decoders = made.mock.calls.filter(
+      ([tag]) => tag === 'textarea' || tag === 'template'
+    );
+    made.mockRestore();
+    expect(first).toBeGreaterThan(0);
+    expect(decoders).toEqual([]);
   });
 });
 
