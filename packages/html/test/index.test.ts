@@ -71,8 +71,8 @@ describe('html', () => {
     expect(el.style.width).toBe('10px');
     // Unquoted, text and values run up to whitespace, > or />.
     // prettier-ignore
-    const bare = html`<a href=${'/base'}/x?q=${1} id=a${'b'}c data-x=${'p'}${'q'}/>`;
-    expect(bare.getAttribute('href')).toBe('/base/x?q=1');
+    const bare = html`<img src=${'/base'}/x?q=${1} id=a${'b'}c data-x=${'p'}${'q'}/>`;
+    expect(bare.getAttribute('src')).toBe('/base/x?q=1');
     expect(bare.id).toBe('abc');
     expect(bare.getAttribute('data-x')).toBe('pq');
     // prettier-ignore
@@ -110,7 +110,7 @@ describe('html', () => {
     // prettier-ignore
     const el = html`<p><img src=a.png/><br/><button
       onClick=${() => clicks++}
-    /></p>`;
+    ></button></p>`;
     expect(el.outerHTML).toBe('<p><img src="a.png"><br><button></button></p>');
     el.querySelector('button')!.click();
     expect(clicks).toBe(1);
@@ -418,7 +418,6 @@ describe('html tables', () => {
     ['whitespace in a <tr>', () => html`<table><tr>\n<td></td>\n</tr></table>`, 'table[tbody[tr["\\n",td[],"\\n"]]]'],
     ['<col> in <colgroup>', () => html`<table><colgroup> <col /> </colgroup></table>`, 'table[colgroup[" ",col[]," "]]'],
     ['<template> in a table and a row', () => html`<table><template></template><tr><template></template></tr></table>`, 'table[template[],tbody[tr[template[]]]]'],
-    ['a self-closed <tr>', () => html`<table><tr /></table>`, 'table[tbody[tr[]]]'],
     ['an explicit <tbody> gets no other', () => html`<TABLE><TBODY><TR></TR></TBODY></TABLE>`, 'table[tbody[tr[]]]'],
     ['a hidden <input> in a table', () => html`<table><input type="hidden" /></table>`, 'table[input[]]'],
     ['a hidden <input> after a row', () => html`<table><tr></tr><input TYPE="HIDDEN" /></table>`, 'table[tbody[tr[],input[]]]'],
@@ -1003,7 +1002,7 @@ describe('html form pointer', () => {
   test.each([
     ['two closed <form>s in a table', () => html`<table><form></form><form></form></table>`, 'table[form[],form[]]'],
     ['a self-closed <form /> and other elements', () => html`<div><table><form /></table><div><input /></div></div>`, 'div[table[form[]],div[input[]]]'],
-    ['nested <form>s in a <template>', () => html`<div><form /><template><form><form></form></form></template></div>`, 'div[form[],template[form[form[]]]]'],
+    ['nested <form>s in a <template>', () => html`<div><table><form /></table><template><form><form></form></form></template></div>`, 'div[table[form[]],template[form[form[]]]]'],
   ])('%s', (_, build, expected) => {
     expect(nsTree(build())).toBe(expected);
   });
@@ -1189,6 +1188,21 @@ describe('html raw text', () => {
   });
 });
 
+describe('html duplicate attributes', () => {
+  // Chromium keeps the first of each, and drops the second.
+  // prettier-ignore
+  test.each([
+    ['two static values', () => html`<div id="a" id="b"></div>`, "id= is written twice in <div>; HTML's parser keeps the first and drops the second, so write it once"],
+    ['a static value and a value', () => html`<div id="a" ID=${'b'}></div>`, 'id= and ID= are written twice in <div>'],
+    ['a mixed value and a static one', () => html`<div class="a ${'b'}" class="c"></div>`, 'class= is written twice'],
+    ['two boolean attributes', () => html`<input hidden hidden />`, 'hidden= is written twice in <input>'],
+    ['class and className', () => html`<div class="a" className="b"></div>`, 'class= and className= are written twice'],
+    ['SVG attributes in two cases', () => html`<svg viewBox="0 0 1 1" viewbox="0 0 2 2"></svg>`, 'viewBox= and viewbox= are written twice in <svg>'],
+  ])('throws on %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+});
+
 describe('html <template> content read as a table', () => {
   // What Chromium's parser gives instead is in each case's comment.
   // prettier-ignore
@@ -1264,6 +1278,34 @@ describe('html <select> content, as Chromium 115 parses it', () => {
     ['options, groups and a <template>', () => html`<select><option>a</option><optgroup><option></option></optgroup><template><div></div></template></select>`, 'select[option["a"],optgroup[option[]],template[div[]]]'],
     ['a <b> in an <option> outside a <select>', () => html`<div><option><b></b></option></div>`, 'div[option[b[]]]'],
   ])('%s', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+});
+
+describe('html />', () => {
+  // What Chromium's parser gives instead is in each case's comment.
+  // prettier-ignore
+  test.each([
+    // div[form[input[]]]
+    ['a self-closed <form>', () => html`<div><form /><input /></div>`, "<form /> is not closed; HTML's parser ignores the / in it, as <form> isn't a void element, so write <form></form>"],
+    // div[span[i[]]]
+    ['a self-closed <span>', () => html`<div><span /><i></i></div>`, '<span /> is not closed'],
+    // table[tbody[tr[]]]
+    ['a self-closed <tr>', () => html`<table><tr /></table>`, '<tr /> is not closed'],
+    ['a self-closed custom element', () => html`<div><my-element /></div>`, '<my-element /> is not closed'],
+  ])('throws on %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // Each tree is what Chromium's parser gives the same markup.
+  // prettier-ignore
+  test.each([
+    ['void elements', () => html`<div><input /><br /><img /><hr /></div>`, 'div[input[],br[],img[],hr[]]'],
+    ['SVG elements', () => html`<svg><g /><rect /></svg>`, 'svg:svg[svg:g[],svg:rect[]]'],
+    ['MathML elements', () => html`<math><mi /><mo /></math>`, 'math:math[math:mi[],math:mo[]]'],
+    ['an SVG root', () => html`<path />`, 'svg:path[]'],
+    ['a <form> in a table, which HTML closes at once', () => html`<table><form /><tr></tr></table>`, 'table[form[],tbody[tr[]]]'],
+  ])('builds %s', (_, build, expected) => {
     expect(nsTree(build())).toBe(expected);
   });
 });

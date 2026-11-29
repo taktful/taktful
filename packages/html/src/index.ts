@@ -518,6 +518,11 @@ const formatting = words(
 // raw text, where they are decoded.
 const rawText = words('script style xmp iframe noembed noframes');
 const escapableRawText = words('textarea title');
+// HTML elements with no end tag. On any other HTML element, HTML's parser
+// ignores the / of />.
+const voids = words(
+  'area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr'
+);
 // The start tags Chromium 115's parser keeps in a <select>, through its
 // <option>s and <optgroup>s: the last four close the <select>, which throws.
 const inSelect115 = words(
@@ -1058,12 +1063,34 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   };
   const selfClose = () => {
     place();
+    // HTML's parser ignores the / on an HTML element that isn't void, and
+    // leaves it open, unless it closes it at once in a table part.
+    if (
+      element.ns === HTML_NS &&
+      !voids.has(element.tag.toLowerCase()) &&
+      !element.empty
+    ) {
+      fail(
+        `<${element.tag} /> is not closed; HTML's parser ignores the / in it, as <${element.tag}> isn't a void element, so write <${element.tag}></${element.tag}>`
+      );
+    }
     pointTo('self-closed');
     finish(element);
     element = root;
     mode = 'text';
   };
   const setAttr = (value: unknown) => {
+    // Names match in any case, as HTML reads them; className is class.
+    const key = (name: string) =>
+      name.toLowerCase() === 'classname' ? 'class' : name.toLowerCase();
+    const twin = Object.keys(element.props).find(
+      (name) => key(name) === key(attr)
+    );
+    if (twin !== undefined) {
+      fail(
+        `${twin === attr ? `${attr}= is` : `${twin}= and ${attr}= are`} written twice in <${element.tag}>; HTML's parser keeps the first and drops the second, so write it once`
+      );
+    }
     element.props[attr] = value;
   };
   // A value alone is the attribute's value as given, as lit has it; with
@@ -1406,11 +1433,15 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * `false`, `null` or `undefined` to leave the attribute out. In a value that
  * mixes text and values (`class="box ${a}"`), each value is text, `null`
  * and `undefined` as `''`, and an object, array or function throws.
- * Whitespace around `=` is allowed, as in HTML. Character references
- * (`&amp;`, `&#65;`) in the template's own text and attribute values are
- * decoded, as HTML decodes them; values never are. Components and spread
- * attributes are not supported. Tags must be closed (`<img />`), and an
- * unclosed or mismatched tag throws.
+ * Whitespace around `=` is allowed, as in HTML. An attribute written
+ * twice, in any case, throws, as HTML keeps only the first. Character
+ * references (`&amp;`, `&#65;`) in the template's own text and attribute
+ * values are decoded, as HTML decodes them; values never are. Components
+ * and spread attributes are not supported. Every element but a void one
+ * (`<img />`, `<br />`) must have its end tag, and an unclosed or
+ * mismatched tag throws. `/>` on another HTML element, as `<div />`,
+ * throws, as HTML ignores the `/` and leaves the element open; in SVG and
+ * MathML, `/>` closes any element.
  *
  * Where HTML's parser would close an element the template left open, it
  * throws, naming both elements and what HTML would do: a `<div>`, `<p>`,
@@ -1421,7 +1452,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * A template that writes every end tag builds as written only where HTML
  * keeps its nesting too: `<p><div></div></p>` throws however it is closed.
  * A `<form>` in an open `<form>` throws, as HTML's parser drops it, and so
- * does any `<form>` after a self-closed `<form />` outside a `<template>`:
+ * does any `<form>` after a `<form />` in a table outside a `<template>`:
  * HTML ignores the `/`, so it never reads that form's end tag. In a
  * `<select>`, any element but an `<option>`, an `<optgroup>` or a
  * `<template>` throws, as Chromium 115, which vMix uses, drops it.
