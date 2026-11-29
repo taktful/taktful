@@ -742,3 +742,27 @@ describe('within', () => {
     );
   });
 });
+
+describe('html attributes', () => {
+  test('whitespace around = is allowed, as in HTML', () => {
+    // prettier-ignore
+    const el = html`<div class = "x" id= y title =z data-a = 'q' hidden data-v = ${'v'} data-m =\n"a ${'b'}"></div>`;
+    expect(el.getAttribute('class')).toBe('x');
+    expect(el.getAttribute('id')).toBe('y');
+    expect(el.getAttribute('title')).toBe('z');
+    expect(el.getAttribute('data-a')).toBe('q');
+    expect(el.hasAttribute('hidden')).toBe(true);
+    expect(el.getAttribute('data-v')).toBe('v');
+    expect(el.getAttribute('data-m')).toBe('a b');
+    expect(el.attributes).toHaveLength(7);
+    // A whole value after whitespace is given as it is.
+    const style = { color: 'red' };
+    // prettier-ignore
+    expect(html`<p style = ${style}></p>`.style.color).toBe('red');
+    // A boolean attribute before > or /> after whitespace.
+    // prettier-ignore
+    expect(html`<p><input disabled /></p>`.querySelector('input')!.disabled).toBe(true);
+    // prettier-ignore
+    expect(() => html`<div class ${'x'}></div>`).toThrow('must be a child or in an attribute value');
+  });
+});
