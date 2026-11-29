@@ -103,10 +103,12 @@ export {
 export {
   loadBudget,
   loadFont,
+  loadMedia,
   loadWithin,
   preloadImage,
   type FontSource,
   type LoadBudget,
   type LoadBudgetControl,
+  type LoadMediaOptions,
   type LoadWithinResult,
 } from './dom.ts';

@@ -34,6 +34,7 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
     'banner',
     'board',
     'fills',
+    'flick',
     'liar',
     'pane',
     'reel',
