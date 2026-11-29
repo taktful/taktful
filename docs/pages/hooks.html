@@ -258,13 +258,31 @@
       <code>&lt;table&gt;</code> gets a <code>&lt;tbody&gt;</code>, and content
       HTML wouldn't keep where it is written throws, such as text or a
       <code>&lt;div&gt;</code> in a <code>&lt;tr&gt;</code>, or a
-      <code>&lt;tr&gt;</code> in a <code>&lt;div&gt;</code>. Whitespace between
-      tags is text, as in HTML: inline elements on separate lines have a space
-      between them, while blocks and flex and grid items show none. Whitespace
-      around the root element is left out of the element returned; where the
-      template is a value in another template, it is text around the element
-      there, as in lit. The whitespace is kept with the element: wrapped in
-      several templates it takes the last one's, it brings it wherever it is
+      <code>&lt;tr&gt;</code> in a <code>&lt;div&gt;</code>. Where HTML would
+      close an element the template left open, such as a
+      <code>&lt;div&gt;</code> in an open <code>&lt;p&gt;</code> or an
+      <code>&lt;li&gt;</code> in an open <code>&lt;li&gt;</code>, it throws,
+      naming both. A template builds as written when it writes every end tag and
+      its nesting is one HTML keeps: <code>&lt;p&gt;&lt;div&gt;</code> throws
+      however it is closed. Inside an <code>&lt;svg&gt;</code>, every element is
+      SVG, but in a <code>&lt;foreignObject&gt;</code>,
+      <code>&lt;title&gt;</code> or <code>&lt;desc&gt;</code>, where HTML reads
+      HTML again, and tag and attribute names get SVG's case however they are
+      written (<code>viewbox</code> is <code>viewBox</code>); an HTML element
+      such as a <code>&lt;div&gt;</code> throws there, as HTML would end the
+      <code>&lt;svg&gt;</code>, and goes in a
+      <code>&lt;foreignObject&gt;</code>. A <code>&lt;template&gt;</code>'s
+      children are its <code>content</code>. A value in a
+      <code>&lt;script&gt;</code> or <code>&lt;style&gt;</code> throws.
+      <code>muted</code> mutes a <code>&lt;video&gt;</code> or
+      <code>&lt;audio&gt;</code>, and <code>is</code> makes a customized
+      built-in element, as they do in markup the browser parses. Whitespace
+      between tags is text, as in HTML: inline elements on separate lines have a
+      space between them, while blocks and flex and grid items show none.
+      Whitespace around the root element is left out of the element returned;
+      where the template is a value in another template, it is text around the
+      element there, as in lit. The whitespace is kept with the element: wrapped
+      in several templates it takes the last one's, it brings it wherever it is
       placed next, itself included, and a template wrapping a template that
       wraps it keeps only the outer one's. lit keeps each template's whitespace
       in that template.
@@ -276,7 +294,9 @@
       <code>{ row: [HTMLLIElement] }</code>, gives an array of every element the
       name marks, in document order, none included. A misspelt ref in the single
       form fails when the DOM is built, not when it is first animated; an array
-      ref that matches nothing is empty.
+      ref that matches nothing is empty. Neither it nor
+      <code>within</code> looks inside a <code>&lt;template&gt;</code>'s
+      content.
     </li>
     <li>
       <code>within(root)</code> gives <code>all(selector)</code> and

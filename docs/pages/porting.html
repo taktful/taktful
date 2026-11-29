@@ -400,6 +400,27 @@
         </td>
       </tr>
       <tr>
+        <td>
+          an end tag HTML leaves out, as <code>&lt;li&gt;a&lt;li&gt;b</code>, or
+          a <code>&lt;div&gt;</code> in a <code>&lt;p&gt;</code>
+        </td>
+        <td>
+          throws, naming both elements: write every end tag, and don't put a
+          block in a <code>&lt;p&gt;</code>. lit hands such markup to the
+          browser, which closes the elements for it.
+          <a href="#/hooks/dom">Building the DOM</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          a value in <code>&lt;script&gt;</code> or <code>&lt;style&gt;</code>
+        </td>
+        <td>
+          throws, as in lit's dev mode. A value in a
+          <code>&lt;textarea&gt;</code> or <code>&lt;title&gt;</code> is text.
+        </td>
+      </tr>
+      <tr>
         <td><code>unsafeHTML(svgString)</code></td>
         <td>
           the same, from <code>taktful</code>, as a child value only. The markup
