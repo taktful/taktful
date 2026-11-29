@@ -615,6 +615,26 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       ? htmlInSvg.has(open.name)
       : open.ns === MATHML &&
         (mathText.has(open.name) || open.name === 'annotation-xml');
+  // An end tag's name as Chromium matches it: given SVG's case when the
+  // current element is SVG, lower case otherwise, then matched exactly, in
+  // the foreign walk and in HTML's rules after it. Under a <math>,
+  // </foreignObject> matches no open <foreignObject>; under an <svg>,
+  // </clipPath> matches no HTML <clippath>.
+  const endName = (name: string) => {
+    const lower = name.toLowerCase();
+    return top().ns === SVG ? (svgTagCase.get(lower) ?? lower) : lower;
+  };
+  // The index of the open SVG or MathML element HTML's foreign-content rules
+  // would close on the end tag `name`: they walk up the open foreign
+  // elements, to the first HTML one, for one so named. -1 if none.
+  const foreignMatch = (name: string) => {
+    const target = endName(name);
+    for (let i = stack.length - 1; i > 0 && stack[i]!.ns !== HTML_NS; i--) {
+      if (stack[i]!.name === target) return i;
+    }
+    return -1;
+  };
+  const closesForeign = (name: string) => foreignMatch(name) > 0;
   const isSpecial = (open: Open) =>
     open === root ||
     (open.ns === HTML_NS
@@ -1022,10 +1042,21 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // element's.
   const endTag = (name: string) => {
     const lower = name.toLowerCase();
+    // In SVG or MathML, HTML's parser takes an end tag by its foreign-content
+    // rules: it closes the open foreign element so named and every element
+    // in it.
+    const foreign = foreignMatch(name);
+    if (foreign > 0) {
+      const closed = stack.slice(foreign).reverse().map(shown);
+      return `HTML's parser would close ${prose(closed)} there`;
+    }
+    // HTML's "any other end tag" rule matches HTML elements only; the open
+    // foreign elements above the first HTML one are foreignMatch()'s.
+    const target = endName(name);
     const matches = (open: Open) =>
       heading.test(lower) && open.ns === HTML_NS
         ? heading.test(open.name.toLowerCase())
-        : open.name.toLowerCase() === lower;
+        : open.ns === HTML_NS && open.name.toLowerCase() === target;
     let at = -1;
     if (scopedEnd.has(lower)) {
       at = inScope(
@@ -1062,6 +1093,14 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   };
   const openTag = () => {
     place();
+    // A void HTML element has no content and no end tag: <br> is closed as
+    // it is written, as <br /> is.
+    if (element.ns === HTML_NS && voids.has(element.tag.toLowerCase())) {
+      finish(element);
+      element = root;
+      mode = 'text';
+      return;
+    }
     pointTo('open');
     stack.push(element);
     mode = isRaw(element) ? 'raw' : 'text';
@@ -1233,6 +1272,24 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
               );
             }
             buffer = '';
+            // A void element's end tag, in HTML content or an element whose
+            // content HTML's parser reads as HTML (a <foreignObject>, an
+            // <mtext>): HTML's parser ignores it, but reads </br> as another
+            // <br> in most places.
+            if (
+              voids.has(name.toLowerCase()) &&
+              (top().ns === HTML_NS ||
+                (integration(top()) && !closesForeign(name)))
+            ) {
+              if (name.toLowerCase() === 'br') {
+                fail(
+                  `</${name}>; a <br> has no end tag, and HTML's parser reads </br> as another <br> in most places: write <br> or <br />`
+                );
+              }
+              element = root;
+              mode = 'text';
+              break;
+            }
             // Any end tag but </tbody> ends an implicit <tbody> first.
             if (top().implicit && name.toLowerCase() !== 'tbody') {
               finish(stack.pop()!);
@@ -1444,8 +1501,10 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * references (`&amp;`, `&#65;`) in the template's own text and attribute
  * values are decoded, as HTML decodes them; values never are. Components
  * and spread attributes are not supported. Every element but a void one
- * (`<img />`, `<br />`) must have its end tag, and an unclosed or
- * mismatched tag throws. `/>` on another HTML element, as `<div />`,
+ * must have its end tag, and an unclosed or mismatched tag throws. A void
+ * element (`<img>`, `<br>`) is closed as written, with or without `/>`;
+ * its end tag is ignored, as HTML ignores it, but `</br>` throws, as HTML
+ * reads it as another `<br>`. `/>` on another HTML element, as `<div />`,
  * throws, as HTML ignores the `/` and leaves the element open; in SVG and
  * MathML, `/>` closes any element.
  *
