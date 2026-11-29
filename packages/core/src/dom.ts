@@ -1,44 +1,5 @@
 import { maxTimeout } from './steps.ts';
 
-/** What `within()` rejects with when its time runs out. */
-const TIMED_OUT = Symbol('timed out');
-
-/**
- * `setTimeout(cb, ms)`, or no timer for a wait longer than a timer can keep
- * (24.8 days, or Infinity), which would fire at once.
- */
-function timeAfter(
-  ms: number,
-  cb: () => void
-): ReturnType<typeof setTimeout> | undefined {
-  return ms > maxTimeout ? undefined : setTimeout(cb, ms);
-}
-
-/** `promise`, rejected if it takes longer than `ms` or `signal` aborts. */
-function within(
-  promise: Promise<void>,
-  ms: number,
-  signal?: AbortSignal
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      // Its rejection handled, though no one waits for it.
-      promise.catch(() => {});
-      return reject(new Error('aborted'));
-    }
-    const timer = timeAfter(ms, () => settle(TIMED_OUT));
-    const abort = () => settle(new Error('aborted'));
-    signal?.addEventListener('abort', abort, { once: true });
-    promise.then(() => settle(), settle);
-    function settle(error?: unknown) {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
-      if (error === undefined) resolve();
-      else reject(error);
-    }
-  });
-}
-
 /**
  * One deadline for the loads of a graphic's `load()`: the fonts of `build()`
  * and the images of the `prepare()` that `load()` runs. It bounds their
@@ -98,6 +59,17 @@ export function loadBudget(ms = 2500): LoadBudgetControl {
 }
 
 /**
+ * `setTimeout(cb, ms)`, or no timer for a wait longer than a timer can keep
+ * (24.8 days, or Infinity), which would fire at once.
+ */
+function timeAfter(
+  ms: number,
+  cb: () => void
+): ReturnType<typeof setTimeout> | undefined {
+  return ms > maxTimeout ? undefined : setTimeout(cb, ms);
+}
+
+/**
  * How long a load waits: its own timeout (`own`, else `fallback`), or what
  * is left of `budget` if that is open and sooner. `byBudget` says which.
  */
@@ -115,6 +87,112 @@ function allowance(
 /** The warning for a load that `budget` gave up. */
 const overBudget = (what: string, budget: LoadBudget) =>
   `${what} not loaded within the load budget of ${budget.ms} ms`;
+
+/** What `loadWithin()` resolves to. */
+export type LoadWithinResult<T> =
+  | { ok: true; value: T }
+  | {
+      ok: false;
+      /**
+       * `'timeout'`: its time, or the budget, ran out first; `'aborted'`:
+       * `signal` aborted, before or during the wait; `'failed'`: the work
+       * rejected, with `error`.
+       */
+      reason: 'timeout' | 'aborted' | 'failed';
+      error?: unknown;
+    };
+
+/** One budgeted wait, as each loader runs it: see `loadWithin()`. */
+interface Waited<T> {
+  result: LoadWithinResult<T>;
+  /** The wait it was given, and whether the budget set it. */
+  wait: { ms: number; byBudget: boolean };
+}
+
+/**
+ * The one wait behind `loadWithin()`, `preloadImage()`, `loadFont()` and
+ * `loadMedia()`: `work`, given at most its allowance (own `timeoutMs`, else
+ * `fallback`, or the rest of an open `budget` when sooner) and no longer
+ * than `signal` allows. Never rejects; warns when the budget gives it up.
+ * A rejection of `work` after the wait is over is handled.
+ */
+function waitFor<T>(
+  work: Promise<T>,
+  what: string,
+  fallback: number,
+  {
+    timeoutMs,
+    signal,
+    budget,
+  }: { timeoutMs?: number; signal?: AbortSignal; budget?: LoadBudget }
+): Promise<Waited<T>> {
+  const wait = allowance(timeoutMs, fallback, budget);
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      // Its rejection handled, though no one waits for it.
+      work.catch(() => {});
+      return resolve({ result: { ok: false, reason: 'aborted' }, wait });
+    }
+    const timer = timeAfter(wait.ms, () => {
+      if (wait.byBudget) console.warn(overBudget(what, budget!));
+      settle({ ok: false, reason: 'timeout' });
+    });
+    const abort = () => settle({ ok: false, reason: 'aborted' });
+    signal?.addEventListener('abort', abort, { once: true });
+    work.then(
+      (value) => settle({ ok: true, value }),
+      (error: unknown) => settle({ ok: false, reason: 'failed', error })
+    );
+    let settled = false;
+    function settle(result: LoadWithinResult<T>) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      resolve({ result, wait });
+    }
+  });
+}
+
+/**
+ * Wait for `work`, at most `timeoutMs` (default 3000) and no longer than
+ * `signal` allows, as `preloadImage()` waits for an image: for anything
+ * else a graphic loads in `build()` or `prepare()`, such as a fetch or a
+ * decode of its own. Resolves to `{ ok: true, value }`, or to `{ ok: false,
+ * reason }`; never rejects. A rejection of `work` after the wait is over is
+ * handled.
+ *
+ * Given an open `budget` (`graphic.loadBudget`), it waits until the budget
+ * is spent instead (or `timeoutMs`, if given and sooner), and warns
+ * `${what} not loaded within the load budget of … ms` if the budget gives it
+ * up. A `timeoutMs` longer than 2^31 - 1 (24.8 days), or Infinity, is no
+ * time limit. The wait does not stop `work`: pass `signal` to it as well.
+ *
+ * @example
+ * const result = await loadWithin(
+ *   fetch(url, { signal }).then((response) => response.json()),
+ *   { what: `Scores ${url}`, signal, budget: graphic.loadBudget }
+ * );
+ * return result.ok ? result.value : undefined;
+ */
+export async function loadWithin<T>(
+  work: Promise<T>,
+  {
+    what,
+    timeoutMs,
+    signal,
+    budget,
+  }: {
+    /** What is loading, for the warning. */
+    what: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    budget?: LoadBudget;
+  }
+): Promise<LoadWithinResult<T>> {
+  return (await waitFor(work, what, 3000, { timeoutMs, signal, budget }))
+    .result;
+}
 
 /**
  * Load and decode one image, at most `timeoutMs` (default 3000) and no longer
@@ -137,16 +215,12 @@ export async function preloadImage(
   if (!url) return false;
   const image = new Image();
   image.src = url;
-  const wait = allowance(timeoutMs, 3000, budget);
-  try {
-    await within(image.decode(), wait.ms, signal);
-    return true;
-  } catch (error) {
-    if (error === TIMED_OUT && wait.byBudget) {
-      console.warn(overBudget(`Image ${url}`, budget!));
-    }
-    return false;
-  }
+  const { result } = await waitFor(image.decode(), `Image ${url}`, 3000, {
+    timeoutMs,
+    signal,
+    budget,
+  });
+  return result.ok;
 }
 
 export interface FontSource {
@@ -217,26 +291,19 @@ export async function loadFont({
   // Loaded already, by an earlier instance: no wait, even with a budget
   // that is spent.
   if (face.status === 'loaded') return face;
-  const wait = allowance(timeoutMs, 2000, budget);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<'timeout'>((resolve) => {
-    timer = timeAfter(wait.ms, () => resolve('timeout'));
+  const { result, wait } = await waitFor(face.load(), `Font ${family}`, 2000, {
+    timeoutMs,
+    budget,
   });
-  try {
-    const result = await Promise.race([face.load(), timeout]);
-    if (result === 'timeout') {
-      console.warn(
-        wait.byBudget
-          ? overBudget(`Font ${family}`, budget!)
-          : `Font ${family} not loaded within ${wait.ms} ms`
-      );
-      return undefined;
-    }
-    return face;
-  } catch (error) {
-    console.warn(`Font ${family} failed to load from ${String(url)}`, error);
-    return undefined;
-  } finally {
-    clearTimeout(timer);
+  if (result.ok) return face;
+  if (result.reason === 'failed') {
+    console.warn(
+      `Font ${family} failed to load from ${String(url)}`,
+      result.error
+    );
+  } else if (!wait.byBudget) {
+    // The budget's warning is waitFor()'s.
+    console.warn(`Font ${family} not loaded within ${wait.ms} ms`);
   }
+  return undefined;
 }

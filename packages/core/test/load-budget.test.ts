@@ -13,6 +13,7 @@ import { ografElement, type GraphicOptions } from '../src/create.ts';
 import {
   loadBudget,
   loadFont,
+  loadWithin,
   preloadImage,
   type LoadBudget,
   type LoadBudgetControl,
@@ -288,6 +289,109 @@ describe('the loaders without a budget', () => {
     );
     expect(image).toEqual({ value: true, ms: 5000 });
     expect(warnings()).toEqual([]);
+  });
+});
+
+describe('loadWithin', () => {
+  test('the value of work done in time', async () => {
+    const { value, ms } = await timed(
+      loadWithin(
+        after('https://x/ms-200').then(() => 7),
+        { what: 'Seven' }
+      )
+    );
+    expect(value).toEqual({ ok: true, value: 7 });
+    expect(ms).toBe(200);
+    expect(warnings()).toEqual([]);
+  });
+
+  test('3000 ms by default, or timeoutMs, then a timeout without a warning', async () => {
+    expect(
+      await timed(loadWithin(after('https://x/stall'), { what: 'Data' }))
+    ).toEqual({ value: { ok: false, reason: 'timeout' }, ms: 3000 });
+    expect(
+      await timed(
+        loadWithin(after('https://x/stall'), { what: 'Data', timeoutMs: 400 })
+      )
+    ).toEqual({ value: { ok: false, reason: 'timeout' }, ms: 400 });
+    expect(warnings()).toEqual([]);
+  });
+
+  test('work that rejects fails at once, with its error, never rejecting', async () => {
+    const error = new Error('404');
+    const { value, ms } = await timed(
+      loadWithin(Promise.reject(error), { what: 'Data' })
+    );
+    expect(value).toEqual({ ok: false, reason: 'failed', error });
+    expect(ms).toBe(0);
+    // A rejection with undefined is a failure too, not a success.
+    const odd = await timed(
+      loadWithin(Promise.reject(undefined), { what: 'Data' })
+    );
+    expect(odd.value).toEqual({
+      ok: false,
+      reason: 'failed',
+      error: undefined,
+    });
+    expect(warnings()).toEqual([]);
+  });
+
+  test('the budget gives it up with the warning, and a shorter timeoutMs wins', async () => {
+    const budget = loadBudget(1200);
+    const { value, ms } = await timed(
+      Promise.all([
+        loadWithin(after('https://x/stall'), { what: 'Scores', budget }),
+        loadWithin(after('https://x/ms-500'), { what: 'Names', budget }),
+        loadWithin(after('https://x/stall'), {
+          what: 'Flags',
+          timeoutMs: 300,
+          budget,
+        }),
+      ])
+    );
+    expect(ms).toBe(1200);
+    expect(value).toEqual([
+      { ok: false, reason: 'timeout' },
+      { ok: true, value: undefined },
+      { ok: false, reason: 'timeout' },
+    ]);
+    expect(warnings()).toEqual([
+      'Scores not loaded within the load budget of 1200 ms',
+    ]);
+  });
+
+  test('an abort before or during the wait, and a later rejection is handled', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let rejectLate!: (error: Error) => void;
+    const late = new Promise<void>((_, reject) => (rejectLate = reject));
+    expect(
+      await timed(loadWithin(late, { what: 'Data', signal: controller.signal }))
+    ).toEqual({ value: { ok: false, reason: 'aborted' }, ms: 0 });
+    rejectLate(new Error('late'));
+
+    const during = new AbortController();
+    setTimeout(() => during.abort(), 250);
+    const { value, ms } = await timed(
+      loadWithin(after('https://x/stall'), {
+        what: 'Data',
+        signal: during.signal,
+      })
+    );
+    expect(value).toEqual({ ok: false, reason: 'aborted' });
+    expect(ms).toBe(250);
+    // The wait's own timer is gone: nothing is left to fire.
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test('a timeoutMs past 2^31 - 1, or Infinity, is no time limit', async () => {
+    for (const timeoutMs of [2 ** 31, Infinity]) {
+      expect(
+        await timed(
+          loadWithin(after('https://x/ms-5000'), { what: 'Data', timeoutMs })
+        )
+      ).toEqual({ value: { ok: true, value: undefined }, ms: 5000 });
+    }
   });
 });
 
