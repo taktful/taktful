@@ -19,6 +19,7 @@ import {
   ografElement,
   ografSetup,
   preloadImage,
+  trialStyles,
   runningAnimations,
   timedAnimation,
   UnsupportedError,
