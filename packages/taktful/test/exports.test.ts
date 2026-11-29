@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { TrialStyle } from '../src/index.ts';
 
 // taktful holds no code: each entry is the values of the entries it
 // re-exports, the same bindings. ES modules drop a name two `export *`
@@ -65,8 +66,8 @@ describe('every entry re-exports the values of its sources', () => {
       expect(front[name], `${entry}: ${name}`).toBe(value);
     }
     if (entry === '.') {
-      // core 34 + tempo-adapter 5 + tempo 42 (docs/taktful-package.md §1.1)
-      expect(Object.keys(front)).toHaveLength(81);
+      // core 35 + tempo-adapter 5 + tempo 42 (docs/taktful-package.md §1.1)
+      expect(Object.keys(front)).toHaveLength(82);
     }
   });
 });
@@ -178,4 +179,13 @@ it('mirrors every entry of the scoped packages it re-exports', () => {
     '@taktful/tempo',
     '@taktful/tempo-adapter',
   ]);
+});
+
+it('re-exports the types of its sources: TrialStyle, from @taktful/core', () => {
+  expectTypeOf<TrialStyle>().toEqualTypeOf<
+    import('@taktful/core').TrialStyle
+  >();
+  expectTypeOf<TrialStyle>().toEqualTypeOf<
+    Readonly<Record<string, string | null>>
+  >();
 });

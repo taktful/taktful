@@ -57,3 +57,7 @@ export { replay, type ReplayParts } from './replay.ts';
 // This half is tempo's own and may change before a release.
 export type { Planner } from './plan.ts';
 export type { FrameState, Refused } from './schedule.ts';
+
+// trialStyles()'s bridge to a stage watch: the registry a watch adds itself
+// to while it observes, shared through the window by every copy of core.
+export { trialWatches, type TrialWatch } from './trial.ts';

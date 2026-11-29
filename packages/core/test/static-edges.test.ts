@@ -117,6 +117,7 @@ test('only a non-real-time load imports the schedule and the planner', () => {
     'replay.ts',
     'stage.ts',
     'steps.ts',
+    'trial.ts',
   ]);
   const edges = modules.flatMap((file) =>
     staticEdges(file, readFileSync(file, 'utf8')).map(

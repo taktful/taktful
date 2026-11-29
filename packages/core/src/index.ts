@@ -112,3 +112,5 @@ export {
   type LoadMediaOptions,
   type LoadWithinResult,
 } from './dom.ts';
+// A hook's measurement under a style the page doesn't have yet.
+export { trialStyles, type TrialStyle } from './trial.ts';
