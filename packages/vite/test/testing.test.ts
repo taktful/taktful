@@ -37,8 +37,10 @@ import {
   checkCanvases,
   exportFrameAt,
   frameOf,
+  mediaGuardMessage,
   mount,
   ografThumbnail,
+  playingMediaOf,
   recheckCanvases,
   renderThumbnail,
   type TempoProbeRecord,
@@ -971,6 +973,122 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
         })
       ).rejects.toThrow(
         "mount: tempo.checkpoints 'watch' watches the stage, so it cannot go with stageWatch: false"
+      );
+    });
+  });
+
+  // Issue 1, item 11: the media guard of non-real-time mounts.
+  describe("mount()'s media guard", () => {
+    /** What mount() hands the page for the guard, given `options`. */
+    const handed = async (options: Parameters<typeof mount>[2]) => {
+      let arg: { guard?: { id: string }; mediaGuard?: unknown } | undefined;
+      const page = {
+        goto: async () => null,
+        evaluate: async (_fn: unknown, a: typeof arg) => {
+          arg = a;
+          return { index: 0, loadResult: { statusCode: 200 }, selfDefined: [] };
+        },
+      } as unknown as Page;
+      await mount(page, id, { outDir, ...options });
+      // The option itself stays in Node.
+      expect(arg && 'mediaGuard' in arg).toBe(false);
+      return arg?.guard?.id;
+    };
+
+    it('is on in non-real time, off in real time and with mediaGuard: false', async () => {
+      expect(await handed({ renderType: 'non-realtime' })).toBe(id);
+      expect(
+        await handed({ renderType: 'non-realtime', mediaGuard: true })
+      ).toBe(id);
+      // Beside the stage watch's opt-out, which leaves it on.
+      expect(
+        await handed({
+          renderType: 'non-realtime',
+          tempo: { stageWatch: false },
+        })
+      ).toBe(id);
+      expect(
+        await handed({ renderType: 'non-realtime', mediaGuard: false })
+      ).toBeUndefined();
+      expect(await handed({})).toBeUndefined();
+      expect(await handed({ renderType: 'realtime' })).toBeUndefined();
+    });
+
+    /** A media element, playing or paused. */
+    const media = (
+      tag: 'video' | 'audio',
+      playing: boolean,
+      attributes: Record<string, string> = {}
+    ) => {
+      const el = document.createElement(tag);
+      for (const [name, value] of Object.entries(attributes)) {
+        el.setAttribute(name, value);
+      }
+      Object.defineProperty(el, 'paused', { get: () => !playing });
+      return el;
+    };
+
+    it('finds playing media in the element, its shadow root and the shadow roots inside', () => {
+      const graphic = document.createElement('div');
+      const root = graphic.attachShadow({ mode: 'open' });
+      const inner = document.createElement('div');
+      inner.className = 'card';
+      const nested = inner.attachShadow({ mode: 'open' });
+      const sourced = media('video', true, { class: 'wipe' });
+      const source = document.createElement('source');
+      source.setAttribute('src', '/assets/wipe.webm');
+      sourced.append(source);
+      nested.append(sourced);
+      // Two shadow roots down: both hosts are named.
+      const deep = document.createElement('span');
+      deep.id = 'deep';
+      deep
+        .attachShadow({ mode: 'open' })
+        .append(media('video', true, { src: 'deep.webm' }));
+      nested.append(deep);
+      root.append(
+        media('video', false, { src: 'still.webm' }),
+        media('video', true, {
+          id: 'bg',
+          class: 'loop wide',
+          src: 'a/b/loop.webm',
+        }),
+        inner
+      );
+      graphic.append(media('audio', true, { src: 'bed.ogg' }));
+      // Closed: not reached.
+      const shut = document.createElement('div');
+      shut.attachShadow({ mode: 'closed' }).append(media('audio', true));
+      root.append(shut);
+      expect(playingMediaOf(graphic)).toEqual([
+        '<audio> (bed.ogg)',
+        '<video#bg.loop.wide> (loop.webm)',
+        '<video.wipe> (wipe.webm) in the shadow root of <div.card>',
+        '<video> (deep.webm) in the shadow root of <span#deep> in the shadow root of <div.card>',
+      ]);
+      // As it runs in the page, from its source.
+      const fromSource = new Function(
+        `return (${playingMediaOf.toString()})`
+      )();
+      expect(fromSource(graphic)).toEqual(playingMediaOf(graphic));
+    });
+
+    it('finds nothing when every medium is paused', () => {
+      const graphic = document.createElement('div');
+      graphic
+        .attachShadow({ mode: 'open' })
+        .append(media('video', false), media('audio', false));
+      expect(playingMediaOf(graphic)).toEqual([]);
+    });
+
+    it('names the graphic, the seek and what to do', () => {
+      expect(mediaGuardMessage('flick', 250, ['<video> (clip.webm)'])).toBe(
+        'taktful/testing: "flick": <video> (clip.webm) is playing after the seek to 250 ms. ' +
+          'A seek in non-real time draws the frame its time gives, and playing media moves on a clock of its own, which no seek sets and the stage watch cannot see, so the export would show another frame than live. ' +
+          'Hold media paused in non-real time (the docs, "Video"), or mount with mediaGuard: false in a test that means it.'
+      );
+      expect(mediaGuardMessage('x', 0, ['<video>', '<audio>'])).toContain(
+        '<video>, <audio> are playing'
       );
     });
   });
