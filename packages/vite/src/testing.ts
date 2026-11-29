@@ -74,6 +74,23 @@ export interface MountOptions {
     probe?: boolean;
     stageWatch?: boolean;
   };
+  /**
+   * The media guard, on by default in a non-real-time mount, whatever
+   * drives the graphic: after each seek (`goToTime()`, also called on the
+   * element in `page.evaluate()`), every `<video>` and `<audio>` in the
+   * graphic, its shadow root and the shadow roots inside it must be paused.
+   * A playing one fails the seek, which answers 500 with the element named,
+   * as a stage-watch failure does. A playing video moves on its own clock,
+   * which no seek sets and the stage watch cannot see (`play()`, `pause()`
+   * and `currentTime` write no attribute), so the export would show another
+   * frame than live. Hold media paused in non-real time (the docs' "Video"
+   * section). Not checked: closed shadow roots, and media not in the page.
+   * There is no guard in production.
+   *
+   * `mediaGuard: false` turns it off, for a test that means a graphic to
+   * play media in non-real time.
+   */
+  mediaGuard?: boolean;
 }
 
 /** What a tempo graphic handed its probe: see MountOptions' `tempo`. */
@@ -386,6 +403,59 @@ export function frameOf(graphic: HTMLElement): string | Promise<string> {
   }
 }
 
+/**
+ * The `<video>` and `<audio>` elements that are playing in a graphic: in
+ * its element, its shadow root and the shadow roots inside them, open ones
+ * only. Each is named by its tag, id, classes and source, and where it is.
+ * Runs in the page, as its source, for the media guard (MountOptions'
+ * `mediaGuard`); exported for its tests.
+ */
+export function playingMediaOf(graphic: Element): string[] {
+  const playing: string[] = [];
+  const name = (el: Element) => {
+    const media = el as HTMLMediaElement;
+    const id = el.id ? `#${el.id}` : '';
+    const classes = [...el.classList].map((c) => `.${c}`).join('');
+    const src =
+      media.currentSrc ||
+      el.getAttribute('src') ||
+      el.querySelector('source')?.getAttribute('src') ||
+      '';
+    return `<${el.localName}${id}${classes}>${src ? ` (${src.split('/').pop()})` : ''}`;
+  };
+  const visit = (root: Element | ShadowRoot, where: string) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (
+        (el.localName === 'video' || el.localName === 'audio') &&
+        !(el as HTMLMediaElement).paused
+      ) {
+        playing.push(`${name(el)}${where}`);
+      }
+      if (el.shadowRoot) {
+        // Innermost host first, out to the graphic.
+        visit(el.shadowRoot, ` in the shadow root of ${name(el)}${where}`);
+      }
+    }
+  };
+  visit(graphic, '');
+  if (graphic.shadowRoot) visit(graphic.shadowRoot, '');
+  return playing;
+}
+
+/** Why the media guard fails a seek to `timestamp`: see `mediaGuard`. */
+export function mediaGuardMessage(
+  id: string,
+  timestamp: unknown,
+  playing: string[]
+): string {
+  const one = playing.length === 1;
+  return (
+    `taktful/testing: "${id}": ${playing.join(', ')} ${one ? 'is' : 'are'} playing after the seek to ${String(timestamp)} ms. ` +
+    'A seek in non-real time draws the frame its time gives, and playing media moves on a clock of its own, which no seek sets and the stage watch cannot see, so the export would show another frame than live. ' +
+    'Hold media paused in non-real time (the docs, "Video"), or mount with mediaGuard: false in a test that means it.'
+  );
+}
+
 const manifests = new Map<string, GraphicsManifest>();
 
 /**
@@ -415,7 +485,7 @@ type TempoHanded = Omit<NonNullable<MountOptions['tempo']>, 'stageWatch'> & {
 export async function mount(
   page: Page,
   id: string,
-  { outDir, append = false, ...options }: MountOptions = {}
+  { outDir, append = false, mediaGuard, ...options }: MountOptions = {}
 ): Promise<MountedGraphic> {
   if (options.frameMs !== undefined) {
     if (options.clock !== 'manual') {
@@ -442,10 +512,19 @@ export async function mount(
     !given.checkpoints
       ? { ...given, checkpoints: 'watch', hooksOnly: true }
       : given;
+  // The media guard: in non-real time, unless the test turns it off.
+  const guard =
+    options.renderType === 'non-realtime' && mediaGuard !== false
+      ? {
+          id,
+          playing: playingMediaOf.toString(),
+          message: mediaGuardMessage.toString(),
+        }
+      : undefined;
   const { main } = readManifest(id, outDir);
   if (!append) await page.goto('/');
   const { index, loadResult, selfDefined } = await page.evaluate(
-    async ({ main, clock: clockMode, frameMs, tempo, ...rest }) => {
+    async ({ main, clock: clockMode, frameMs, tempo, guard, ...rest }) => {
       // Not import(): emitting the published package, tsc wraps an import()
       // of a computed specifier in a helper of this module's, which the
       // page, where this function runs, does not have.
@@ -500,6 +579,45 @@ export async function mount(
         clock,
         characteristics,
       });
+      if (guard) {
+        // Each seek, however the test calls it, then the guard's check: a
+        // playing medium fails it as the stage watch's failure does, with
+        // 500 and the reason (MountOptions' mediaGuard).
+        const playingMediaOf = new Function(`return (${guard.playing})`)() as (
+          graphic: Element
+        ) => string[];
+        const message = new Function(`return (${guard.message})`)() as (
+          id: string,
+          timestamp: unknown,
+          playing: string[]
+        ) => string;
+        const element = mounted.element as unknown as HTMLElement & {
+          goToTime(params: { timestamp?: unknown }): Promise<unknown>;
+        };
+        const seek = element.goToTime;
+        Object.defineProperty(element, 'goToTime', {
+          configurable: true,
+          writable: true,
+          value: async function (
+            this: typeof element,
+            params: { timestamp?: unknown }
+          ) {
+            const result = (await seek.call(this, params)) as
+              { statusCode?: number; statusMessage?: string } | undefined;
+            const playing = playingMediaOf(this);
+            if (playing.length === 0) return result;
+            const why = message(guard.id, params?.timestamp, playing);
+            return result?.statusCode === 200 || !result
+              ? { ...result, statusCode: 500, statusMessage: why }
+              : {
+                  ...result,
+                  statusMessage: result.statusMessage
+                    ? `${result.statusMessage}; ${why}`
+                    : why,
+                };
+          },
+        });
+      }
       const win = window as TestWindow;
       win.__graphics ??= [];
       win.__graphics.push(mounted.element as never);
@@ -517,7 +635,7 @@ export async function mount(
         selfDefined,
       };
     },
-    { main, ...options, tempo }
+    { main, ...options, tempo, guard }
   );
 
   const call = (method: string, params: unknown = {}) =>
@@ -1278,6 +1396,10 @@ export async function exportFrameAt(
  * part of the render contract, so a schedule that reaches none (no stop
  * and new data before the next play, no retake with new data) cannot find
  * one. See packages/tempo-adapter/TEMPO.md.
+ *
+ * Every exported graphic has the media guard of a non-real-time mount
+ * (MountOptions' `mediaGuard`): a `<video>` or `<audio>` playing after a
+ * seek fails it.
  */
 export function ografLiveEqualsExport(
   test: TestType<any, any>,

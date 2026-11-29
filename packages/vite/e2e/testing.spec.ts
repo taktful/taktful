@@ -187,3 +187,78 @@ test.describe('the stage watch in non-real-time mounts (issue 1, item 52)', () =
     });
   });
 });
+
+test.describe('the media guard in non-real-time mounts (issue 1, item 11)', () => {
+  // The flick fixture: its take plays its video in real time only, or in
+  // non-real time too with misbehave.
+  const schedule = [
+    { timestamp: 0, action: { type: 'playAction', params: {} } },
+  ];
+  const paused = (g: Awaited<ReturnType<typeof mount>>) =>
+    g.eval('video', (el) => (el as HTMLVideoElement).paused);
+
+  test('a take that plays a video fails the seek, naming the video', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'flick', {
+      outDir,
+      renderType: 'non-realtime',
+      data: { misbehave: true },
+    });
+    await g.schedule(schedule);
+    const result = await g.goToTime(250);
+    expect(result).toMatchObject({ statusCode: 500 });
+    expect((result as { statusMessage: string }).statusMessage).toMatch(
+      /^taktful\/testing: "flick": <video> \(clip.*\.webm\) is playing after the seek to 250 ms\. /
+    );
+    expect(await paused(g)).toBe(false);
+  });
+
+  test('a seek called on the element in page.evaluate() is guarded too', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'flick', {
+      outDir,
+      renderType: 'non-realtime',
+      data: { misbehave: true },
+    });
+    await g.schedule(schedule);
+    const result = await page.evaluate(
+      (index) =>
+        (
+          window as unknown as {
+            __graphics: { goToTime(p: object): Promise<unknown> }[];
+          }
+        ).__graphics[index]!.goToTime({ timestamp: 250 }),
+      g.index
+    );
+    expect(result).toMatchObject({ statusCode: 500 });
+  });
+
+  test('mediaGuard: false turns it off', async ({ page }) => {
+    const g = await mount(page, 'flick', {
+      outDir,
+      renderType: 'non-realtime',
+      data: { misbehave: true },
+      mediaGuard: false,
+    });
+    await g.schedule(schedule);
+    expect(await g.goToTime(250)).toMatchObject({ statusCode: 200 });
+    expect(await paused(g)).toBe(false);
+  });
+
+  test('a video held paused in non-real time passes, and plays in real time', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'flick', {
+      outDir,
+      renderType: 'non-realtime',
+    });
+    await g.schedule(schedule);
+    expect(await g.goToTime(250)).toMatchObject({ statusCode: 200 });
+    expect(await paused(g)).toBe(true);
+    const live = await mount(page, 'flick', { outDir });
+    expect(await live.play()).toMatchObject({ statusCode: 200 });
+    expect(await paused(live)).toBe(false);
+  });
+});
