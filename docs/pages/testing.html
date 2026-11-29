@@ -109,6 +109,22 @@
     that needs a hook's write.
   </p>
   <p>
+    A non-real-time mount of any graphic also checks its media: after each seek,
+    every <code>&lt;video&gt;</code> and <code>&lt;audio&gt;</code> in the
+    graphic, its shadow root and the shadow roots inside it must be paused. A
+    playing one fails the seek, which answers 500 naming the element, as a
+    stage-watch failure does, and so fails <code>ografLiveEqualsExport()</code>.
+    The stage watch can't see <code>play()</code>, <code>pause()</code> or
+    <code>currentTime</code>, so without this check such a graphic passes every
+    test while its export shows another frame than live (<a
+      href="#/loading/video"
+      >Video</a
+    >). A seek called on the element in <code>page.evaluate()</code> is checked
+    too. <code>mediaGuard: false</code> turns the check off, for a test that
+    means a graphic to play media in non-real time. There is no such check in
+    production.
+  </p>
+  <p>
     Each call and read is a round trip to the page. A test that seeks and reads
     many times makes them in one <code>page.evaluate(fn, arg)</code> instead,
     with the handle's <code>index</code>: the graphic's place in

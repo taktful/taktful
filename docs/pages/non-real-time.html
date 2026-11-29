@@ -88,6 +88,12 @@
     </li>
   </ul>
   <p>
+    A <code>&lt;video&gt;</code> or <code>&lt;audio&gt;</code> runs on its own
+    clock, which no seek sets and the stage watch can't see. Hold it paused in
+    non-real time, or leave non-real time out for a clip timed to the animation
+    (<a href="#/loading/video">Video</a>).
+  </p>
+  <p>
     Hooks run more than once in non-real time: <code>update</code>,
     <code>stepCount</code> and <code>hold</code> are asked again as the schedule
     is planned. Let them decide from the data and the state, and build

@@ -1,4 +1,4 @@
-<h1>Data, fonts and images</h1>
+<h1>Data, fonts, images and video</h1>
 <p class="lede">
   A graphic loads what it needs before it goes on air: fonts once, in
   <code>build</code>, and what the data names, such as a logo, in
@@ -78,6 +78,114 @@
       <code>?url</code> imports, not with <code>url()</code> in its CSS.
     </li>
   </ul>
+</section>
+
+<section id="video">
+  <h2>Video</h2>
+  <p>
+    <code>loadMedia(video, { ready, signal, budget })</code> waits until a
+    <code>&lt;video&gt;</code> or <code>&lt;audio&gt;</code> is ready, so a take
+    never shows an empty frame. Like <code>preloadImage()</code>, it never
+    rejects: it resolves <code>false</code> on an error, on a failure before the
+    call, after 3 s or the budget, or when the signal aborts.
+  </p>
+  <ul>
+    <li>
+      <code>ready: 'frame'</code>, the default, waits for the current frame.
+      <code>'through'</code> waits until the browser judges it can play to the
+      end without a stall, for a clip that must not stop.
+    </li>
+    <li>
+      Pass the element the graphic shows. Another element with the same source
+      being ready doesn't make this one ready.
+    </li>
+    <li>
+      A <code>&lt;source&gt;</code> that fails while another is left to try is
+      not a failure; the last one failing is.
+    </li>
+    <li>
+      It writes nothing: no attribute, no <code>muted</code>, no
+      <code>play()</code>. It calls <code>load()</code> only on an element that
+      hasn't started loading, as <code>load()</code> starts a running one over.
+      An element with <code>preload="none"</code> doesn't load until it plays.
+    </li>
+  </ul>
+  <p>
+    A video runs on its own clock, which a seek in non-real time doesn't set, so
+    what a graphic does with one depends on what the video is for:
+  </p>
+  <ul>
+    <li>
+      <strong>A background loop</strong> plays in real time and stays paused at
+      its first frame in non-real time. <code>setup</code> picks by
+      <code>graphic.renderType</code>, and <code>take()</code> calls
+      <code>play()</code>, or <code>render()</code> for a video an update adds.
+      That <code>play()</code> is a write outside an animation, which the stage
+      watch can't see. It is allowed only because export holds the video still,
+      and the export then differs from live: a still where live has motion.
+    </li>
+    <li>
+      <strong>A wipe or another clip timed to the animation</strong> needs
+      <code>supportsNonRealTime: false</code> for now: export can't seek a video
+      yet. In real time its timing is best effort, as the video's clock and the
+      animation's are separate.
+    </li>
+    <li>
+      <strong>A live stream</strong> is real time only: either
+      <code>supportsNonRealTime: false</code>, or a still or a placeholder in
+      non-real time. Stopping the stream and releasing it is the graphic's job,
+      when it is disposed.
+    </li>
+  </ul>
+  <div data-file="docs/snippets/loading/video.ts"></div>
+  <p>
+    A small loop needs no video at all: a sprite sheet, its frames side by side
+    in one image, stepped by a tween with a <code>steps()</code> ease, is exact
+    in export today, as every tween is (<a href="#/easing/steps">steps()</a>).
+  </p>
+  <div data-file="docs/snippets/loading/sprite.ts"></div>
+  <ul>
+    <li>
+      <strong>Hold, don't rewind.</strong> In Chromium, a video that has played
+      and is sought back to its first frame can show a stale frame: the frame is
+      decoded right, but the old one stays on screen. So hold a non-real-time
+      video at its first frame from its load, and never play it and seek it
+      back.
+    </li>
+    <li>
+      <strong><code>muted</code>.</strong> Autoplay without a user gesture needs
+      a muted video. Set <code>video.muted = true</code> in code: the
+      <code>muted</code> attribute in an <code>html</code> template doesn't set
+      it yet. Never mute a clip whose sound is wanted.
+    </li>
+    <li>
+      <strong>Encoding.</strong> Give a clip that will be sought a short
+      keyframe interval. A seek decodes from the keyframe before it: at 1080p in
+      VP9 with alpha, that took about 450 ms on average.
+    </li>
+    <li>
+      <strong>Tests.</strong> A non-real-time mount in
+      <code>taktful/testing</code> fails a seek after which a video or audio is
+      playing (<a href="#/testing/mount">Mounting a graphic</a>). There is no
+      such check in production.
+    </li>
+  </ul>
+</section>
+
+<section id="other">
+  <h2>Anything else</h2>
+  <p>
+    <code>loadWithin(work, { what, timeoutMs, signal, budget })</code> waits for
+    any promise as <code>preloadImage()</code> waits for an image: at most 3 s,
+    or the rest of the budget, and no longer than the signal allows. It never
+    rejects. It resolves to <code>{ ok: true, value }</code>, or to
+    <code>{ ok: false, reason }</code> with <code>'timeout'</code>,
+    <code>'aborted'</code> or <code>'failed'</code> (and the
+    <code>error</code>). When the budget gives it up, it warns with
+    <code>what</code>. It doesn't stop the work itself: pass the signal to that
+    too.
+  </p>
+  <div data-file="docs/snippets/loading/within.ts"></div>
 </section>
 
 <section id="budget">
