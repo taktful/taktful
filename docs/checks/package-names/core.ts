@@ -14,6 +14,8 @@ import {
   html,
   loadBudget,
   loadFont,
+  loadMedia,
+  loadWithin,
   ografElement,
   ografSetup,
   preloadImage,

@@ -8,6 +8,8 @@ import {
   createTempoGraphic,
   html,
   loadFont,
+  loadMedia,
+  loadWithin,
   preloadImage,
   tempoElement,
   tempoSetup,

@@ -66,8 +66,8 @@ export const NAV: NavPart[] = [
           },
           {
             slug: 'loading',
-            title: 'Data, fonts and images',
-            imports: ['taktful'],
+            title: 'Data, fonts, images and video',
+            imports: ['taktful', 'taktful/schema'],
           },
           {
             slug: 'non-real-time',
