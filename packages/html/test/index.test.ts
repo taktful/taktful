@@ -316,11 +316,10 @@ text</textarea>` as unknown as HTMLTextAreaElement;
     expect(el.outerHTML).toBe('<p>cd</p>');
   });
 
-  test('HTML closing tags match in any case, SVG ones only in the same case', () => {
+  test('closing tags match in any case, SVG ones too, as in HTML', () => {
     expect(html`<DIV>text</div>`.outerHTML).toBe('<div>text</div>');
-    expect(() => html`<svg><clipPath></clippath></svg>`).toThrow(
-      '<clipPath> is closed by </clippath>'
-    );
+    // prettier-ignore
+    expect(html`<svg><clipPath></clippath></svg>`.firstElementChild!.localName).toBe('clipPath');
   });
 
   test('a no-break space is part of a bare attribute value', () => {
@@ -566,6 +565,50 @@ describe('unsafeHTML', () => {
     );
   });
 
+  test('inside MathML it parses as MathML, and as HTML where MathML has it', () => {
+    // happy-dom, which these tests run in, makes every element it parses
+    // HTML, MathML ones too, so this checks the markup html has the browser
+    // parse: in a <math>, and in the MathML element where that element's
+    // content is read as HTML, in part or whole. In Chromium 158 and 115 the
+    // case gives
+    // math[mi["x"],mi[b["b"],mglyph[]],annotation-xml[div[]],annotation-xml[svg[]]]
+    // with each element but the <b>, the <div> and the <svg> MathML.
+    const real = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      'innerHTML'
+    )!;
+    const parsed: string[] = [];
+    Object.defineProperty(HTMLTemplateElement.prototype, 'innerHTML', {
+      configurable: true,
+      set(this: HTMLTemplateElement, markup: string) {
+        parsed.push(markup);
+        real.set!.call(this, markup);
+      },
+    });
+    try {
+      // The issue's case, and the integration points.
+      // prettier-ignore
+      const math = html`<math>${unsafeHTML('<mi>x</mi>')}<mi>${unsafeHTML('<b>b</b><mglyph></mglyph>')}</mi><annotation-xml encoding="TEXT/HTML">${unsafeHTML('<div></div>')}</annotation-xml><annotation-xml>${unsafeHTML('<svg></svg>')}</annotation-xml><mrow>${unsafeHTML('<mi>y</mi>')}</mrow></math>`;
+      // Inner elements are built first, the <math>'s own children last.
+      expect(parsed).toEqual([
+        '<math><mi><b>b</b><mglyph></mglyph>',
+        '<math><annotation-xml encoding="text/html"><div></div>',
+        '<math><annotation-xml><svg></svg>',
+        '<math><mi>y</mi>',
+        '<math><mi>x</mi>',
+      ]);
+      // The nodes are the ones parsed inside the elements added.
+      expect(math.querySelector('mi')!.textContent).toBe('x');
+      expect(math.querySelector('annotation-xml')!.innerHTML).toBe(
+        '<div></div>'
+      );
+      expect(math.lastElementChild!.textContent).toBe('y');
+    } finally {
+      delete (HTMLTemplateElement.prototype as { innerHTML?: string })
+        .innerHTML;
+    }
+  });
+
   test('one value placed twice gives new nodes each time', () => {
     const value = unsafeHTML('<b>x</b>');
     const a = html`<p>${value}</p>`;
@@ -743,6 +786,22 @@ describe('within', () => {
   });
 });
 
+// A tree with namespaces: an SVG element as svg:name, a MathML one as
+// math:name, and a <template>'s content as its children.
+const nsTree = (node: Node): string => {
+  if (node instanceof Text) return JSON.stringify(node.data);
+  const el = node as Element;
+  const prefix =
+    el.namespaceURI === SVG
+      ? 'svg:'
+      : el.namespaceURI === 'http://www.w3.org/1998/Math/MathML'
+        ? 'math:'
+        : '';
+  const kids =
+    el instanceof HTMLTemplateElement ? el.content.childNodes : el.childNodes;
+  return `${prefix}${el.localName}[${[...kids].map(nsTree).join(',')}]`;
+};
+
 describe('html attributes', () => {
   test('whitespace around = is allowed, as in HTML', () => {
     // prettier-ignore
@@ -764,5 +823,109 @@ describe('html attributes', () => {
     expect(html`<p><input disabled /></p>`.querySelector('input')!.disabled).toBe(true);
     // prettier-ignore
     expect(() => html`<div class ${'x'}></div>`).toThrow('must be a child or in an attribute value');
+  });
+});
+
+describe('html SVG and MathML', () => {
+  // Each tree is what Chromium's parser gives the same markup.
+  // prettier-ignore
+  test.each([
+    // The issue's case.
+    ['a <tr> in an <svg>', () => html`<svg><tr></tr></svg>`, 'svg:svg[svg:tr[]]'],
+    ['cells and table parts in an <svg>', () => html`<svg><td></td><th></th><tbody></tbody><thead></thead><caption></caption><colgroup></colgroup><col /></svg>`, 'svg:svg[svg:td[],svg:th[],svg:tbody[],svg:thead[],svg:caption[],svg:colgroup[],svg:col[]]'],
+    ['a <tr> in a <math>', () => html`<math><tr></tr></math>`, 'math:math[math:tr[]]'],
+    ['a <tr> in an <svg> in a cell', () => html`<table><tr><td><svg><tr></tr></svg></td></tr></table>`, 'table[tbody[tr[td[svg:svg[svg:tr[]]]]]]'],
+    ['a <font> with no color, face or size', () => html`<svg><font></font></svg>`, 'svg:svg[svg:font[]]'],
+    ['a <font> whose color, face and size are left out', () => html`<svg><font color=${false} face=${null} size=${undefined}></font></svg>`, 'svg:svg[svg:font[]]'],
+    ['HTML in a <foreignObject>', () => html`<svg><foreignObject><div><p></p></div></foreignObject></svg>`, 'svg:svg[svg:foreignObject[div[p[]]]]'],
+    ['HTML in a MathML <mi>', () => html`<math><mi><div></div></mi></math>`, 'math:math[math:mi[div[]]]'],
+    ['an <mglyph> in an <mi>', () => html`<math><mi><mglyph></mglyph></mi></math>`, 'math:math[math:mi[math:mglyph[]]]'],
+    ['HTML in an HTML <annotation-xml>', () => html`<math><annotation-xml encoding="text/html"><div></div></annotation-xml></math>`, 'math:math[math:annotation-xml[div[]]]'],
+    ['an <svg> in an <annotation-xml>', () => html`<math><annotation-xml><svg></svg></annotation-xml></math>`, 'math:math[math:annotation-xml[svg:svg[]]]'],
+    ['any element in an <svg>', () => html`<svg><foo-bar></foo-bar></svg>`, 'svg:svg[svg:foo-bar[]]'],
+  ])('%s', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+
+  // What Chromium's parser gives instead is in each case's comment.
+  // prettier-ignore
+  test.each([
+    // svg[],table[]
+    ['a <table> in an <svg>', () => html`<div><svg><table></table></svg></div>`, `<table> in <svg>; HTML's parser would end the <svg> there, as <table> is an HTML element`],
+    // svg[g[]],div[]
+    ['a <div> in a <g>', () => html`<div><svg><g><div></div></g></svg></div>`, `<div> in <g>; HTML's parser would end the <svg> there`],
+    // svg[],p[]
+    ['a <p> in an <svg>', () => html`<div><svg><p></p></svg></div>`, '<p> in <svg>'],
+    // svg[],font[]
+    ['a <font color> in an <svg>', () => html`<div><svg><font color="red"></font></svg></div>`, '<font> in <svg>'],
+    // math[],table[]
+    ['a <table> in a <math>', () => html`<div><math><table></table></math></div>`, `HTML's parser would end the <math> there`],
+    // math[annotation-xml[]],div[]
+    ['a <div> in a plain <annotation-xml>', () => html`<div><math><annotation-xml><div></div></annotation-xml></math></div>`, `HTML's parser would end the <math> there`],
+    // g[],div[]
+    ['a <div> in an SVG root', () => html`<g><div></div></g>`, `<div> in <g>; HTML's parser would end the SVG there`],
+    // svg[foreignObject[]]
+    ['a <tr> in a <foreignObject>', () => html`<svg><foreignObject><tr></tr></foreignObject></svg>`, `<tr> can't be a child of <foreignObject>; HTML's parser wouldn't keep it here`],
+  ])('throws on %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  test('tag names in an <svg> get their SVG case, in any case written', () => {
+    // The issue's cases.
+    // prettier-ignore
+    expect(nsTree(html`<svg><TITLE>x</TITLE><foreignobject></foreignobject></svg>`)).toBe('svg:svg[svg:title["x"],svg:foreignObject[]]');
+    // prettier-ignore
+    expect(nsTree(html`<SVG><CLIPPATH></CLIPPATH><Rect /><feturbulence /></SVG>`)).toBe('svg:svg[svg:clipPath[],svg:rect[],svg:feTurbulence[]]');
+    // prettier-ignore
+    const title = html`<svg><TITLE>x</TITLE></svg>`.firstElementChild;
+    expect(title).toBeInstanceOf(SVGTitleElement);
+  });
+
+  test('attribute names on SVG and MathML elements get the names HTML gives them', () => {
+    // prettier-ignore
+    const svg = html`<svg viewbox="0 0 1 1" PRESERVEASPECTRATIO="none" data-Foo="1"><feturbulence basefrequency="1" /></svg>`;
+    expect([...svg.attributes].map((a) => a.name)).toEqual([
+      'viewBox',
+      'preserveAspectRatio',
+      'data-foo',
+    ]);
+    expect(svg.firstElementChild!.getAttribute('baseFrequency')).toBe('1');
+    // xlink: and xml: attributes are in their namespaces, as HTML puts them.
+    // prettier-ignore
+    const use = html`<svg><use xlink:href=${'#a'} /><text xml:space="preserve"></text></svg>`;
+    const href = use.firstElementChild!.attributes[0]!;
+    expect([href.namespaceURI, href.prefix, href.localName]).toEqual([
+      'http://www.w3.org/1999/xlink',
+      'xlink',
+      'href',
+    ]);
+    expect(use.lastElementChild!.attributes[0]!.namespaceURI).toBe(
+      'http://www.w3.org/XML/1998/namespace'
+    );
+    // prettier-ignore
+    const math = html`<math definitionurl="x"><mi MathVariant="bold"></mi></math>`;
+    expect(math.attributes[0]!.name).toBe('definitionURL');
+    expect(math.firstElementChild!.attributes[0]!.name).toBe('mathvariant');
+    // HTML elements are as before.
+    // prettier-ignore
+    expect(html`<div viewBox="1"></div>`.attributes[0]!.name).toBe('viewbox');
+  });
+
+  test("names that are an object's properties are plain names", () => {
+    // Chromium: svg(constructor) with no namespace on the attribute.
+    const svg = html`<svg constructor="x"></svg>`;
+    expect(svg.getAttribute('constructor')).toBe('x');
+    expect(svg.attributes[0]!.namespaceURI).toBe(null);
+    // div(constructor __proto__ tostring)
+    // prettier-ignore
+    const div = html`<div constructor="x" __proto__="y" toString="z"></div>`;
+    expect([...div.attributes].map((a) => a.name)).toEqual([
+      'constructor',
+      '__proto__',
+      'tostring',
+    ]);
+    // div[constructor["a",i[]]]
+    // prettier-ignore
+    expect(nsTree(html`<div><constructor>a<i></i></constructor></div>`)).toBe('div[constructor["a",i[]]]');
   });
 });
