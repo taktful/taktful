@@ -205,10 +205,15 @@ function h(
   props: Record<string, unknown>,
   children: unknown[]
 ): Element {
+  // HTML's parser makes a customized built-in element (is="…") as that
+  // element; setAttribute('is') afterwards wouldn't.
+  const is = ns === HTML_NS ? propOf(props, 'is') : undefined;
   const element =
     ns !== HTML_NS
       ? document.createElementNS(ns, type)
-      : document.createElement(type);
+      : is != null && is !== false
+        ? document.createElement(type, { is: is === true ? '' : String(is) })
+        : document.createElement(type);
 
   for (const [key, value] of Object.entries(props)) {
     if (value instanceof UnsafeHTML) {
@@ -227,6 +232,11 @@ function h(
     } else if (value != null && value !== false) {
       setAttribute(element, ns, key, value === true ? '' : String(value));
     }
+  }
+  // HTML's parser mutes a media element made with a muted attribute;
+  // setAttribute('muted') only sets defaultMuted.
+  if (element instanceof HTMLMediaElement && element.hasAttribute('muted')) {
+    element.muted = true;
   }
 
   for (const child of children.flat()) {
@@ -849,7 +859,10 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * template's root, is made as SVG, by its name.
  *
  * A value in a `<script>` or `<style>` throws, as in lit's dev
- * mode; in a `<textarea>` or `<title>` it is text.
+ * mode; in a `<textarea>` or `<title>` it is text. Attributes HTML's parser
+ * turns into state are set as it sets them: `muted` (or `muted=${true}`)
+ * mutes a `<video>` or `<audio>`, and `is` makes a customized built-in
+ * element.
  *
  * Tables are built as HTML's parser builds them: a `<tr>` directly in a
  * `<table>` gets a `<tbody>`, so `table > tbody > tr` matches. Content that
