@@ -773,8 +773,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     } else if (name === 'svg' || name === 'math') {
       element.ns = name === 'svg' ? SVG : MATHML;
       element.name = name;
-    } else if (isSvg(element.tag)) {
-      // An SVG element outside an <svg>, as a template's root.
+    } else if (parent === root && isSvg(element.tag)) {
+      // An SVG element as a template's root, to be placed in an <svg>.
+      // Inside an HTML element, HTML's parser makes it an HTML element.
       element.ns = SVG;
     }
   };
@@ -813,6 +814,11 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       if (dropped.has(name)) {
         fail(
           `<${element.tag}> is not supported; HTML's parser drops it from a template's markup, keeping what is in it`
+        );
+      }
+      if (name === 'image') {
+        fail(
+          `<${element.tag}> in <${parent.tag}>; HTML's parser makes an <img> of it outside an <svg>, so write <img>`
         );
       }
     }
@@ -1071,7 +1077,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       !element.empty
     ) {
       fail(
-        `<${element.tag} /> is not closed; HTML's parser ignores the / in it, as <${element.tag}> isn't a void element, so write <${element.tag}></${element.tag}>`
+        `<${element.tag} /> is not closed; HTML's parser ignores the / in it, as <${element.tag}> isn't a void element, so write <${element.tag}></${element.tag}>${isSvg(element.tag) ? `, or put it in an <svg>, where it is SVG` : ''}`
       );
     }
     pointTo('self-closed');
@@ -1466,8 +1472,10 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * with an HTML encoding is HTML again, as HTML's parser has it. An HTML
  * element that would end the `<svg>` there, such as a `<div>`, `<p>`,
  * `<span>` or `<table>`, throws; it goes in a `<foreignObject>`. An SVG
- * element written outside an `<svg>`, as a template's root, is made as SVG,
- * by its name.
+ * element as a template's root, to be placed in an `<svg>`, is made as SVG,
+ * by its name. Inside an HTML element it is HTML, as HTML's parser makes it
+ * (`<div><title>` is an HTML title), and an `<image>` there throws: HTML
+ * makes it an `<img>`.
  *
  * A `<template>`'s children and values are its `.content`, as HTML's parser
  * places them, and its first element sets how HTML reads the rest, as a
