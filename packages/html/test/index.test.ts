@@ -826,6 +826,24 @@ describe('html attributes', () => {
   });
 });
 
+describe('html <script> and <style>', () => {
+  // prettier-ignore
+  test.each([
+    // The issue's case.
+    ['<script>', () => html`<div><script>${'alert(1)'}</script></div>`, 'a value in <script> is not supported; text there is run as script'],
+    ['<style>', () => html`<div><style>${'p { color: red }'}</style></div>`, 'a value in <style> is not supported; text there is read as CSS'],
+    ['text and a value in <script>', () => html`<div><script>let a = ${1};</script></div>`, 'a value in <script>'],
+    ['an SVG <style>', () => html`<svg><style>${'*{}'}</style></svg>`, 'a value in <style>'],
+  ])('a value in %s throws', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  test('<textarea> and <title> take a text value, as their text is inert', () => {
+    expect(html`<textarea>${'<b>'}</textarea>`.textContent).toBe('<b>');
+    expect(html`<div><title>${'t'}</title></div>`.textContent).toBe('t');
+  });
+});
+
 describe('html SVG and MathML', () => {
   // Each tree is what Chromium's parser gives the same markup.
   // prettier-ignore

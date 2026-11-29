@@ -752,6 +752,14 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       case 'text': {
         flushText();
         if (top().empty) mustBeEmpty('a value');
+        const code = stack.find((open) =>
+          ['script', 'style'].includes(open.name.toLowerCase())
+        );
+        if (code) {
+          fail(
+            `a value in <${code.tag}> is not supported; text there is ${code.name.toLowerCase() === 'script' ? 'run as script' : 'read as CSS'}, so a value could inject code`
+          );
+        }
         top().children.push(value);
         break;
       }
@@ -839,6 +847,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * `<div>`, `<p>`, `<span>` or `<table>`, throws; it goes in a
  * `<foreignObject>`. An SVG element written outside an `<svg>`, as a
  * template's root, is made as SVG, by its name.
+ *
+ * A value in a `<script>` or `<style>` throws, as in lit's dev
+ * mode; in a `<textarea>` or `<title>` it is text.
  *
  * Tables are built as HTML's parser builds them: a `<tr>` directly in a
  * `<table>` gets a `<tbody>`, so `table > tbody > tr` matches. Content that
