@@ -53,7 +53,67 @@ const marginsOf = (el: Element): [string, string] | undefined => {
   return [(w?.[0] ?? '') + (o?.[0] ?? ''), (o?.[1] ?? '') + (w?.[1] ?? '')];
 };
 
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const SVG = 'http://www.w3.org/2000/svg';
+const MATHML = 'http://www.w3.org/1998/Math/MathML';
+
+/** A table of mixed-case names by their lowercase form. */
+const byLowercase = (names: string) =>
+  new Map(names.split(' ').map((name) => [name.toLowerCase(), name]));
+
+// The SVG tag names HTML's parser gives in mixed case: inside an <svg> it
+// lowercases a tag name, then looks it up here, so <foreignobject> is a
+// foreignObject.
+const svgTagCase = byLowercase(
+  'altGlyph altGlyphDef altGlyphItem animateColor animateMotion animateTransform clipPath feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence foreignObject glyphRef linearGradient radialGradient textPath'
+);
+
+// The same for SVG attribute names, so viewbox is viewBox.
+const svgAttributeCase = byLowercase(
+  'attributeName attributeType baseFrequency baseProfile calcMode clipPathUnits diffuseConstant edgeMode filterUnits glyphRef gradientTransform gradientUnits kernelMatrix kernelUnitLength keyPoints keySplines keyTimes lengthAdjust limitingConeAngle markerHeight markerUnits markerWidth maskContentUnits maskUnits numOctaves pathLength patternContentUnits patternTransform patternUnits pointsAtX pointsAtY pointsAtZ preserveAlpha preserveAspectRatio primitiveUnits refX refY repeatCount repeatDur requiredExtensions requiredFeatures specularConstant specularExponent spreadMethod startOffset stdDeviation stitchTiles surfaceScale systemLanguage tableValues targetX targetY textLength viewBox viewTarget xChannelSelector yChannelSelector zoomAndPan'
+);
+
+// The attributes HTML's parser puts in a namespace on an SVG or MathML
+// element.
+const XLINK = 'http://www.w3.org/1999/xlink';
+const XML = 'http://www.w3.org/XML/1998/namespace';
+const XMLNS = 'http://www.w3.org/2000/xmlns/';
+const foreignAttributes = new Map([
+  ['xlink:actuate', XLINK],
+  ['xlink:arcrole', XLINK],
+  ['xlink:href', XLINK],
+  ['xlink:role', XLINK],
+  ['xlink:show', XLINK],
+  ['xlink:title', XLINK],
+  ['xlink:type', XLINK],
+  ['xml:lang', XML],
+  ['xml:space', XML],
+  ['xmlns', XMLNS],
+  ['xmlns:xlink', XMLNS],
+]);
+
+/** Set an attribute on an element in `ns` under the name HTML's parser gives it. */
+function setAttribute(
+  element: Element,
+  ns: string,
+  key: string,
+  value: string
+) {
+  if (ns === HTML_NS) {
+    element.setAttribute(key, value);
+    return;
+  }
+  const name = key.toLowerCase();
+  const space = foreignAttributes.get(name);
+  if (space) element.setAttributeNS(space, name, value);
+  else if (ns === SVG)
+    element.setAttribute(svgAttributeCase.get(name) ?? name, value);
+  else
+    element.setAttribute(
+      name === 'definitionurl' ? 'definitionURL' : name,
+      value
+    );
+}
 
 /** Markup from `unsafeHTML()`, parsed where a template places it. */
 class UnsafeHTML {
@@ -73,10 +133,14 @@ class UnsafeHTML {
  * it gets HTML's own fix-ups, and anew wherever it is placed, so one value
  * can be placed twice. Inside an SVG element it parses as SVG, so `<path>`
  * markup works there, except in a `<foreignObject>`, `<title>` or `<desc>`,
- * where it parses as HTML, as HTML's parser has it. In SVG, an HTML element
- * such as a `<div>`, or a `</svg>`, ends the SVG, and markup from there on
- * is dropped. It is allowed only as a child value; in an attribute it
- * throws.
+ * where it parses as HTML, as HTML's parser has it. Inside a MathML element
+ * it parses as MathML, and as HTML where HTML's parser reads HTML there: in
+ * an `<mi>`, `<mo>`, `<mn>`, `<ms>` or `<mtext>` (but an `<mglyph>` or
+ * `<malignmark>`), and in an `<annotation-xml>` with an HTML encoding. In
+ * SVG or MathML, an HTML element such as a `<div>`, a `</svg>` or
+ * `</math>`, or the end tag of the MathML element it is placed in (`</mi>`
+ * in an `<mi>`), ends it, and markup from there on is dropped. It is allowed
+ * only as a child value; in an attribute it throws.
  */
 export function unsafeHTML(markup: string): UnsafeHTML {
   return new UnsafeHTML(String(markup));
@@ -84,18 +148,39 @@ export function unsafeHTML(markup: string): UnsafeHTML {
 
 // The SVG elements whose content HTML's parser reads as HTML.
 const htmlInSvg = new Set(['foreignObject', 'title', 'desc']);
+// The encodings that make a MathML <annotation-xml>'s content HTML.
+const htmlEncodings = ['text/html', 'application/xhtml+xml'];
 
 /** The nodes `markup` parses into as children of `parent`. */
 function parseMarkup(parent: Element, markup: string): DocumentFragment {
   const template = document.createElement('template');
-  const svg = parent.namespaceURI === SVG && !htmlInSvg.has(parent.localName);
-  if (!svg) {
+  const name = parent.localName;
+  // The elements to parse the markup in, as HTML's parser would read it in
+  // `parent`: an <svg>, a <math>, or a MathML element whose content is read
+  // as HTML, in part or whole.
+  let open: string[] = [];
+  if (parent.namespaceURI === SVG && !htmlInSvg.has(name)) open = ['svg'];
+  else if (parent.namespaceURI === MATHML) {
+    open = ['math'];
+    if (mathText.has(name)) open.push(name);
+    else if (name === 'annotation-xml') {
+      const encoding = (parent.getAttribute('encoding') ?? '').toLowerCase();
+      open.push(
+        htmlEncodings.includes(encoding)
+          ? `annotation-xml encoding="${encoding}"`
+          : name
+      );
+    }
+  }
+  if (!open.length) {
     template.innerHTML = markup;
     return template.content;
   }
-  template.innerHTML = `<svg>${markup}</svg>`;
+  template.innerHTML = `${open.map((tag) => `<${tag}>`).join('')}${markup}`;
+  let inner = template.content.firstChild!;
+  for (let depth = 1; depth < open.length; depth++) inner = inner.firstChild!;
   const fragment = document.createDocumentFragment();
-  fragment.append(...template.content.firstChild!.childNodes);
+  fragment.append(...inner.childNodes);
   return fragment;
 }
 
@@ -107,16 +192,25 @@ class Blank {
   }
 }
 
+/** Props with no prototype, so any attribute name is an own key. */
+const noProps = (): Record<string, unknown> => Object.create(null);
+
+/** A prop's value by its name in any case, as HTML reads attribute names. */
+const propOf = (props: Record<string, unknown>, name: string) =>
+  Object.entries(props).find(([key]) => key.toLowerCase() === name)?.[1];
+
 function h(
   type: string,
-  props: Record<string, unknown> | null,
-  ...children: unknown[]
+  ns: string,
+  props: Record<string, unknown>,
+  children: unknown[]
 ): Element {
-  const element = isSvg(type)
-    ? document.createElementNS(SVG, type)
-    : document.createElement(type);
+  const element =
+    ns !== HTML_NS
+      ? document.createElementNS(ns, type)
+      : document.createElement(type);
 
-  for (const [key, value] of Object.entries(props ?? {})) {
+  for (const [key, value] of Object.entries(props)) {
     if (value instanceof UnsafeHTML) {
       throw new Error(
         `html: unsafeHTML() in ${key}= in <${type}>; it is allowed only as a child value`
@@ -131,7 +225,7 @@ function h(
         value as EventListener
       );
     } else if (value != null && value !== false) {
-      element.setAttribute(key, value === true ? '' : String(value));
+      setAttribute(element, ns, key, value === true ? '' : String(value));
     }
   }
 
@@ -157,7 +251,11 @@ function h(
 
 /** An element whose closing tag the parser has not reached yet. */
 interface Open {
+  /** The tag name as written. */
   tag: string;
+  /** The element's name in its namespace, set when it is placed. */
+  name: string;
+  ns: string;
   props: Record<string, unknown>;
   children: unknown[];
   /** A <tbody> the markup leaves out, which HTML's parser adds. */
@@ -202,22 +300,25 @@ const newlineAfterStart = new Set(['pre', 'textarea', 'listing']);
 // an empty <form> stay too, outside a <colgroup>; see `place()`.
 const scripting = ['script', 'style', 'template'];
 const rows = new Set(['tr', ...scripting]);
-const tableContent: Record<string, Set<string>> = {
-  table: new Set([
-    'caption',
-    'colgroup',
-    'thead',
-    'tbody',
-    'tfoot',
-    'tr',
-    ...scripting,
-  ]),
-  thead: rows,
-  tbody: rows,
-  tfoot: rows,
-  tr: new Set(['td', 'th', ...scripting]),
-  colgroup: new Set(['col', 'template']),
-};
+const tableContent = new Map([
+  [
+    'table',
+    new Set([
+      'caption',
+      'colgroup',
+      'thead',
+      'tbody',
+      'tfoot',
+      'tr',
+      ...scripting,
+    ]),
+  ],
+  ['thead', rows],
+  ['tbody', rows],
+  ['tfoot', rows],
+  ['tr', new Set(['td', 'th', ...scripting])],
+  ['colgroup', new Set(['col', 'template'])],
+]);
 // The children of a <table> that end a <tbody> HTML's parser added.
 const tableParts = new Set(['caption', 'colgroup', 'thead', 'tbody', 'tfoot']);
 // Table elements, which HTML's parser keeps only in the table elements above
@@ -226,6 +327,14 @@ const tableParts = new Set(['caption', 'colgroup', 'thead', 'tbody', 'tfoot']);
 // value, they are placed as written, as lit places them.
 const tableTags = new Set([...tableParts, 'tr', 'td', 'th', 'col']);
 
+const words = (list: string) => new Set(list.split(' '));
+
+// MathML elements whose content HTML's parser reads as HTML.
+const mathText = words('mi mo mn ms mtext');
+// Start tags that end an <svg> or <math> in HTML's parser.
+const breakout = words(
+  'b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta nobr ol p pre ruby s small span strong strike sub sup table tt u ul var'
+);
 /**
  * Parse a template into the `h()` calls it makes and return the top-level
  * children. Text is kept as written, as HTML keeps it, whitespace and line
@@ -237,7 +346,13 @@ const tableTags = new Set([...tableParts, 'tr', 'td', 'th', 'col']);
  * when it is first built. Values in comments are ignored.
  */
 function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
-  const root: Open = { tag: '', props: {}, children: [] };
+  const root: Open = {
+    tag: '',
+    name: '',
+    ns: HTML_NS,
+    props: noProps(),
+    children: [],
+  };
   const stack = [root];
   let mode: Mode = 'text';
   let buffer = '';
@@ -258,7 +373,16 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // An element's tag as written; an added <tbody> is its <table>'s.
   const written = (open: Open) => (open.implicit ? 'table' : open.tag);
   const contentOf = (open: Open) =>
-    isSvg(open.tag) ? undefined : tableContent[open.tag.toLowerCase()];
+    open.ns === HTML_NS ? tableContent.get(open.name.toLowerCase()) : undefined;
+  // Whether `open` is an HTML element of one of `names`.
+  const isHtml = (open: Open, ...names: string[]) =>
+    open.ns === HTML_NS && names.includes(open.name.toLowerCase());
+  // The elements whose content HTML's parser reads as HTML, in SVG or MathML.
+  const integration = (open: Open) =>
+    open.ns === SVG
+      ? htmlInSvg.has(open.name)
+      : open.ns === MATHML &&
+        (mathText.has(open.name) || open.name === 'annotation-xml');
   const flushText = () => {
     let text = buffer;
     if (dropNewline && text[0] === '\n') text = text.slice(1);
@@ -285,18 +409,67 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // no <form> or <template> open around it.
   const keptEmpty = (name: string) => {
     if (name === 'form') {
-      return !stack.some((open) =>
-        ['form', 'template'].includes(open.tag.toLowerCase())
-      );
+      return !stack.some((open) => isHtml(open, 'form', 'template'));
     }
-    const type = Object.entries(element.props).find(
-      ([key]) => key.toLowerCase() === 'type'
-    )?.[1];
+    const type = propOf(element.props, 'type');
     return (
       name === 'input' &&
       typeof type === 'string' &&
       type.toLowerCase() === 'hidden'
     );
+  };
+  // Whether HTML's parser reads a start tag `name` in `parent` as HTML, not
+  // as SVG or MathML content.
+  const readsHtml = (parent: Open, name: string) => {
+    if (parent.ns === HTML_NS) return true;
+    if (parent.ns === SVG) return htmlInSvg.has(parent.name);
+    if (mathText.has(parent.name)) {
+      return name !== 'mglyph' && name !== 'malignmark';
+    }
+    if (parent.name !== 'annotation-xml') return false;
+    const encoding = String(propOf(parent.props, 'encoding') ?? '');
+    return name === 'svg' || htmlEncodings.includes(encoding.toLowerCase());
+  };
+  // Give `element` its namespace and name, as HTML's parser does in `parent`.
+  // In SVG or MathML, an HTML start tag that would end it throws.
+  const resolve = (parent: Open, name: string) => {
+    if (!readsHtml(parent, name)) {
+      // A <font> ends it only with one of these attributes written.
+      const font =
+        name === 'font' &&
+        ['color', 'face', 'size'].some((key) => {
+          const value = propOf(element.props, key);
+          return value != null && value !== false;
+        });
+      if (breakout.has(name) || font) {
+        let outer = stack.length - 1;
+        while (
+          outer > 1 &&
+          stack[outer - 1]!.ns !== HTML_NS &&
+          !integration(stack[outer - 1]!)
+        )
+          outer--;
+        // A template whose root is an SVG element, as <g>, has no <svg>.
+        const outermost = stack[outer]!;
+        const ended =
+          outermost.name === 'svg' || outermost.name === 'math'
+            ? `the <${outermost.tag}>`
+            : outermost.ns === SVG
+              ? 'the SVG'
+              : 'the MathML';
+        fail(
+          `<${element.tag}> in <${parent.tag}>; HTML's parser would end ${ended} there, as <${name}> is an HTML element`
+        );
+      }
+      element.ns = parent.ns;
+      element.name = parent.ns === SVG ? (svgTagCase.get(name) ?? name) : name;
+    } else if (name === 'svg' || name === 'math') {
+      element.ns = name === 'svg' ? SVG : MATHML;
+      element.name = name;
+    } else if (isSvg(element.tag)) {
+      // An SVG element outside an <svg>, as a template's root.
+      element.ns = SVG;
+    }
   };
   // Check a start tag against the element it is in, and add or close an
   // implicit <tbody> as HTML's parser does.
@@ -309,25 +482,32 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       finish(parent);
       parent = top();
     }
+    resolve(parent, name);
+    if (!readsHtml(parent, name)) return;
     const allowed = contentOf(parent);
     const into = written(parent);
-    const elsewhere = () =>
-      fail(
-        `<${element.tag}> can't be a child of <${into}>; HTML's parser wouldn't keep it here`
-      );
+    const elsewhere = (why = "HTML's parser wouldn't keep it here") =>
+      fail(`<${element.tag}> can't be a child of <${into}>; ${why}`);
     if (!allowed) {
       if (
         tableTags.has(name) &&
         parent !== root &&
-        parent.tag.toLowerCase() !== 'template'
+        !isHtml(parent, 'template')
       ) {
         elsewhere();
       }
       return;
     }
     if (allowed.has(name)) {
-      if (name === 'tr' && parent.tag.toLowerCase() === 'table') {
-        stack.push({ tag: 'tbody', props: {}, children: [], implicit: true });
+      if (name === 'tr' && isHtml(parent, 'table')) {
+        stack.push({
+          tag: 'tbody',
+          name: 'tbody',
+          ns: HTML_NS,
+          props: noProps(),
+          children: [],
+          implicit: true,
+        });
       }
     } else if (name === 'td' || name === 'th') {
       fail(
@@ -344,7 +524,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     }
   };
   const finish = (open: Open) =>
-    top().children.push(h(open.tag, open.props, ...open.children));
+    top().children.push(h(open.name, open.ns, open.props, open.children));
   const openTag = () => {
     place();
     stack.push(element);
@@ -430,7 +610,13 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             mode = 'close';
           } else if (space.test(char) || char === '>' || char === '/') {
             if (!buffer) fail(`"<" without a tag name`);
-            element = { tag: buffer, props: {}, children: [] };
+            element = {
+              tag: buffer,
+              name: buffer,
+              ns: HTML_NS,
+              props: noProps(),
+              children: [],
+            };
             buffer = '';
             if (char === '>') openTag();
             else mode = char === '/' ? 'slash' : 'attrs';
@@ -458,11 +644,10 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             }
             const open = top();
             if (open === root) fail(`</${name}> closes no element`);
-            // HTML tag names are case-insensitive, SVG ones are not.
-            const same = isSvg(open.tag)
-              ? open.tag === name
-              : open.tag.toLowerCase() === name.toLowerCase();
-            if (!same) fail(`<${open.tag}> is closed by </${name}>`);
+            // Tag names match in any case, SVG and MathML ones too.
+            if (open.name.toLowerCase() !== name.toLowerCase()) {
+              fail(`<${open.tag}> is closed by </${name}>`);
+            }
             stack.pop();
             finish(open);
             element = root;
@@ -564,11 +749,12 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     if (i === strings.length - 1) break;
     const value = values[i];
     switch (mode) {
-      case 'text':
+      case 'text': {
         flushText();
         if (top().empty) mustBeEmpty('a value');
         top().children.push(value);
         break;
+      }
       case 'comment':
         // Dashes on either side of a value are not adjacent.
         buffer = '';
@@ -644,6 +830,15 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * Whitespace around `=` is allowed, as in HTML. Components and spread
  * attributes are not supported. Tags must be closed (`<img />`), and an
  * unclosed or mismatched tag throws.
+ *
+ * Inside an `<svg>` or `<math>`, every element is SVG or MathML, a `<tr>`
+ * too, and SVG names get SVG's case however they are written: `<TITLE>` is
+ * an SVG title, `<foreignobject>` a foreignObject, `viewbox=` a viewBox
+ * attribute, and `xlink:href=` is in the XLink namespace, all as HTML has
+ * them. An HTML element that would end the `<svg>` there, such as a
+ * `<div>`, `<p>`, `<span>` or `<table>`, throws; it goes in a
+ * `<foreignObject>`. An SVG element written outside an `<svg>`, as a
+ * template's root, is made as SVG, by its name.
  *
  * Tables are built as HTML's parser builds them: a `<tr>` directly in a
  * `<table>` gets a `<tbody>`, so `table > tbody > tr` matches. Content that
