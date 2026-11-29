@@ -1163,6 +1163,7 @@ describe('html raw text', () => {
   test.each([
     ['markup in a <textarea>', () => html`<div><textarea><b>x</b></textarea></div>`, 'div[textarea["<b>x</b>"]]'],
     ['markup in a CSS string in a <style>', () => html`<div><style>p::after { content: "<b>" }</style></div>`, 'div[style["p::after { content: \\"<b>\\" }"]]'],
+    ['markup in a <title>', () => html`<div><title><b>x</b></title></div>`, 'div[title["<b>x</b>"]]'],
     ['markup in an <xmp>', () => html`<div><xmp><b>x</b></xmp></div>`, 'div[xmp["<b>x</b>"]]'],
     ['markup in an <iframe>', () => html`<div><iframe><b>x</b></iframe></div>`, 'div[iframe["<b>x</b>"]]'],
     ['markup in a <noembed>', () => html`<div><noembed><b>x</b></noembed></div>`, 'div[noembed["<b>x</b>"]]'],
@@ -1181,6 +1182,7 @@ describe('html raw text', () => {
   // prettier-ignore
   test.each([
     ['an element value in a <textarea>', () => html`<textarea>${html`<b></b>`}</textarea>`, "a node in <textarea>; HTML's parser reads its content as text, so a value there must be text"],
+    ['unsafeHTML() in a <title>', () => html`<div><title>${unsafeHTML('<b></b>')}</title></div>`, 'unsafeHTML() in <title>'],
     ['an element in an array in an <xmp>', () => html`<div><xmp>${['a', html`<b></b>`]}</xmp></div>`, 'a node in <xmp>'],
     ['an unclosed <textarea>', () => html`<div><textarea><b></b></div>`, '<textarea> is not closed'],
   ])('throws on %s', (_, build, message) => {
@@ -1292,6 +1294,8 @@ describe('html />', () => {
     ['a self-closed <span>', () => html`<div><span /><i></i></div>`, '<span /> is not closed'],
     // table[tbody[tr[]]]
     ['a self-closed <tr>', () => html`<table><tr /></table>`, '<tr /> is not closed'],
+    // div[path[]], an HTML element
+    ['a self-closed <path> outside an <svg>', () => html`<div><path /></div>`, 'so write <path></path>, or put it in an <svg>, where it is SVG'],
     ['a self-closed custom element', () => html`<div><my-element /></div>`, '<my-element /> is not closed'],
   ])('throws on %s', (_, build, message) => {
     expect(build).toThrow(message);
@@ -1311,9 +1315,25 @@ describe('html />', () => {
 });
 
 describe('html elements HTML makes in a template', () => {
+  // Each tree is what Chromium's parser gives the same markup.
+  // prettier-ignore
+  test.each([
+    ['a <title> in a <div>', () => html`<div><title>x</title></div>`, 'div[title["x"]]'],
+    ['a <text> in a <div>', () => html`<div><text>x</text></div>`, 'div[text["x"]]'],
+    ['a <path> in a <div>', () => html`<div><path></path></div>`, 'div[path[]]'],
+    ['a <title> in a <foreignObject>', () => html`<svg><foreignObject><title>t</title></foreignObject></svg>`, 'svg:svg[svg:foreignObject[title["t"]]]'],
+    ['a <title> as the root, to place in an <svg>', () => html`<title>x</title>`, 'svg:title["x"]'],
+  ])('%s', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+
   // What Chromium's parser gives instead is in each case's comment.
   // prettier-ignore
   test.each([
+    // div[img[]]
+    ['an <image> in a <div>', () => html`<div><image></image></div>`, "<image> in <div>; HTML's parser makes an <img> of it outside an <svg>, so write <img>"],
+    // svg[foreignObject[img[]]]
+    ['an <image> in a <foreignObject>', () => html`<svg><foreignObject><image></image></foreignObject></svg>`, 'so write <img>'],
     // div[script[]], which doesn't run
     ['a <script>', () => html`<div><script></script></div>`, "<script> in a template is not supported; html makes a <script> that runs once it is placed in the page, where a script HTML's parser reads into a <template>, as lit's templates are, never runs"],
     ['a <script> as the root', () => html`<script></script>`, '<script> in a template is not supported'],
