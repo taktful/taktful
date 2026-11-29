@@ -802,6 +802,107 @@ const nsTree = (node: Node): string => {
   return `${prefix}${el.localName}[${[...kids].map(nsTree).join(',')}]`;
 };
 
+describe('html implied end tags', () => {
+  // What Chromium's parser gives instead is in each case's comment.
+  // prettier-ignore
+  test.each([
+    // The issue's case. p[],div[],p[]
+    ['a <div> in a <p>', () => html`<p><div></div></p>`, `<div> in an open <p>; HTML's parser would close the <p> before the <div>, so close it first`],
+    // div[p[span[]],div[],p[]]
+    ['a <div> in a <span> in a <p>', () => html`<div><p><span><div></div></span></p></div>`, 'would close the <span> and the <p> before the <div>, so close them first'],
+    // div[p[],p[],p[]]
+    ['a <p> in a <p>', () => html`<div><p><p></p></p></div>`, '<p> in an open <p>'],
+    // div[p[],table[],p[]]
+    ['a <table> in a <p>', () => html`<div><p><table></table></p></div>`, '<table> in an open <p>; '],
+    // div[p[],hr[],p[]]
+    ['an <hr> in a <p>', () => html`<div><p><hr /></p></div>`, '<hr> in an open <p>'],
+    // div[p[],li[],p[]]
+    ['an <li> in a <p>', () => html`<div><p><li></li></p></div>`, '<li> in an open <p>'],
+    // ul[li[],li[]]
+    ['an <li> in an <li>', () => html`<ul><li><li></li></li></ul>`, '<li> in an open <li>; '],
+    // ul[li[span[]],li[]]
+    ['an <li> in a <span> in an <li>', () => html`<ul><li><span><li></li></span></li></ul>`, 'would close the <span> and the <li>'],
+    // ul[li[div[]],li[]]
+    ['an <li> in a <div> in an <li>', () => html`<ul><li><div><li></li></div></li></ul>`, 'would close the <div> and the <li>'],
+    // dl[dt[],dd[]]
+    ['a <dd> in a <dt>', () => html`<dl><dt><dd></dd></dt></dl>`, '<dd> in an open <dt>'],
+    // dl[dd[],dt[]]
+    ['a <dt> in a <dd>', () => html`<dl><dd><dt></dt></dd></dl>`, '<dt> in an open <dd>'],
+    // div[h1[],h2[]]
+    ['an <h2> in an <h1>', () => html`<div><h1><h2></h2></h1></div>`, '<h2> in an open <h1>'],
+    // select[option[],option[]]
+    ['an <option> in an <option>', () => html`<select><option><option></option></option></select>`, '<option> in an open <option>'],
+    // select[optgroup[],optgroup[]]
+    ['an <optgroup> in an <optgroup>', () => html`<select><optgroup><optgroup></optgroup></optgroup></select>`, '<optgroup> in an open <optgroup>'],
+    // select[option[],optgroup[]]
+    ['an <optgroup> in an <option>', () => html`<select><option><optgroup></optgroup></option></select>`, '<optgroup> in an open <option>'],
+    // select[option[],hr[]]; Chromium 115: select[option[]]
+    ['an <hr> in an <option>', () => html`<select><option><hr /></option></select>`, 'Chromium 115, which vMix uses, drops every element in a <select>'],
+    // select[]
+    ['a <select> in a <select>', () => html`<div><select><select></select></select></div>`, 'would close the <select> before the <select> and drop it'],
+    // select[],input[]
+    ['an <input> in a <select>', () => html`<div><select><input /></select></div>`, '<input> in an open <select>'],
+    // ruby[rt[],rt[]]
+    ['an <rt> in an <rt>', () => html`<ruby><rt><rt></rt></rt></ruby>`, '<rt> in an open <rt>'],
+    // ruby[rb[],rt[]]
+    ['an <rt> in an <rb>', () => html`<ruby><rb><rt></rt></rb></ruby>`, '<rt> in an open <rb>'],
+    // ruby[rt[],rtc[]]
+    ['an <rtc> in an <rt>', () => html`<ruby><rt><rtc></rtc></rt></ruby>`, '<rtc> in an open <rt>'],
+    // div[a[],a[]]
+    ['an <a> in an <a>', () => html`<div><a><a></a></a></div>`, '<a> in an open <a>'],
+    // div[button[],button[]]
+    ['a <button> in a <button>', () => html`<div><button><button></button></button></div>`, '<button> in an open <button>'],
+    // div[nobr[],nobr[]]
+    ['a <nobr> in a <nobr>', () => html`<div><nobr><nobr></nobr></nobr></div>`, '<nobr> in an open <nobr>'],
+    // div[form[]]
+    ['a <form> in a <form>', () => html`<div><form><form></form></form></div>`, `<form> in an open <form>; HTML's parser drops a <form> while another is open`],
+    // div[template[li[],li[]]]
+    ['an <li> in an <li> in a <template>', () => html`<div><template><li><li></li></li></template></div>`, '<li> in an open <li>'],
+    // td[p[],div[],p[]]
+    ['a <div> in a <p> in a cell', () => html`<table><tr><td><p><div></div></p></td></tr></table>`, '<div> in an open <p>'],
+    ['<plaintext>', () => html`<div><plaintext></plaintext></div>`, "HTML's parser reads everything after it as text"],
+  ])('throws on %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // An end tag that closes an outer element over an open inner one says
+  // what HTML's parser would do with it.
+  // prettier-ignore
+  test.each([
+    // ul[li["a"]]
+    ['</ul> over an <li>', () => html`<ul><li>a</ul>`, `<li> is closed by </ul>; HTML's parser would close the <li> there`],
+    // div[p[span[]]]
+    ['</p> over a <span>', () => html`<div><p><span></p></div>`, `<span> is closed by </p>; HTML's parser would close the <span> there`],
+    // div[h1[]]
+    ['</h2> over an <h1>', () => html`<div><h1></h2></div>`, `<h1> is closed by </h2>; HTML's parser would close the <h1> there`],
+    // td[span[]]: a <td> ends the <div>'s scope
+    ['</div> outside a cell', () => html`<div><table><tr><td><span></div>`, `<span> is closed by </div>; HTML's parser would ignore the </div>`],
+    // div[b[],div[b[]]]
+    ['a misnested </b>', () => html`<div><b><div></b></div></div>`, `<div> is closed by </b>; HTML's parser would close the <b> there, moving elements out of it where it must`],
+    // div[p[]]
+    ['a stray </p>', () => html`<div></p></div>`, `<div> is closed by </p>; HTML's parser would add an empty <p> there`],
+  ])('throws on %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // Each tree is what Chromium's parser gives the same markup.
+  // prettier-ignore
+  test.each([
+    ['a <p> after a <p>', () => html`<div><p></p><p></p></div>`, 'div[p[],p[]]'],
+    ['a <div> in a <button> in a <p>', () => html`<div><p><button><div></div></button></p></div>`, 'div[p[button[div[]]]]'],
+    ['a <div> in a <span>', () => html`<div><span><div></div></span></div>`, 'div[span[div[]]]'],
+    ['nested lists', () => html`<ul><li><ul><li></li></ul></li></ul>`, 'ul[li[ul[li[]]]]'],
+    ['an <h2> in a <span> in an <h1>', () => html`<div><h1><span><h2></h2></span></h1></div>`, 'div[h1[span[h2[]]]]'],
+    ['an <rt> in an <rtc>', () => html`<ruby><rtc><rt></rt></rtc></ruby>`, 'ruby[rtc[rt[]]]'],
+    ['<option>s outside a <select>, closed', () => html`<div><optgroup><optgroup></optgroup></optgroup></div>`, 'div[optgroup[optgroup[]]]'],
+    ['a <div> in a <template> in a <p>', () => html`<div><p><template><div></div></template></p></div>`, 'div[p[template[div[]]]]'],
+    ['a <div> in a <foreignObject> in a <p>', () => html`<div><p><svg><foreignObject><div></div></foreignObject></svg></p></div>`, 'div[p[svg:svg[svg:foreignObject[div[]]]]]'],
+    ['two <form>s, each closed', () => html`<div><form></form><form></form></div>`, 'div[form[],form[]]'],
+  ])('builds as before: %s', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+});
+
 describe('html attributes', () => {
   test('whitespace around = is allowed, as in HTML', () => {
     // prettier-ignore
@@ -880,6 +981,31 @@ describe('html <script> and <style>', () => {
   test('<textarea> and <title> take a text value, as their text is inert', () => {
     expect(html`<textarea>${'<b>'}</textarea>`.textContent).toBe('<b>');
     expect(html`<div><title>${'t'}</title></div>`.textContent).toBe('t');
+  });
+});
+
+describe('html form pointer', () => {
+  // What Chromium's parser gives instead is in each case's comment.
+  // prettier-ignore
+  test.each([
+    // The issue's case. table[form[]]
+    ['a second self-closed <form /> in a table', () => html`<table><form /><form /></table>`, `<form> can't be a child of <table>; HTML's parser drops a <form> in a table after a self-closed <form />`],
+    // table[form[],tbody[tr[td[]]]]
+    ['a <form> in a cell after a self-closed <form />', () => html`<table><form /><tr><td><form></form></td></tr></table>`, `<form> after a self-closed <form />; HTML's parser ignores the /, so it never reads that form's end tag, and drops every later <form>`],
+    // div[table[form[]]]
+    ['a <form> after the table', () => html`<div><table><form /></table><form></form></div>`, '<form> after a self-closed <form />'],
+  ])('throws on %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // Each tree is what Chromium's parser gives the same markup.
+  // prettier-ignore
+  test.each([
+    ['two closed <form>s in a table', () => html`<table><form></form><form></form></table>`, 'table[form[],form[]]'],
+    ['a self-closed <form /> and other elements', () => html`<div><table><form /></table><div><input /></div></div>`, 'div[table[form[]],div[input[]]]'],
+    ['nested <form>s in a <template>', () => html`<div><form /><template><form><form></form></form></template></div>`, 'div[form[],template[form[form[]]]]'],
+  ])('%s', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
   });
 });
 
@@ -1029,5 +1155,124 @@ describe('html parser-only state', () => {
     expect(button.getAttribute('is')).toBe('fancy-button');
     // prettier-ignore
     expect(html`<div><button is=${'fancy-button'}></button></div>`.firstElementChild).toBeInstanceOf(Fancy);
+  });
+});
+
+describe('html <template> content read as a table', () => {
+  // What Chromium's parser gives instead is in each case's comment.
+  // prettier-ignore
+  test.each([
+    // template[div[]]
+    ['a <tr> after a <div>', () => html`<div><template><div></div><tr></tr></template></div>`, "<tr> in a <template> whose content starts with a <div>; HTML's parser reads that content as body content, and would drop it"],
+    // template[td[]]
+    ['a <tr> after a <td>', () => html`<div><template><td></td><tr></tr></template></div>`, "<tr> in a <template> whose content starts with a <td>; HTML's parser reads that content as a row's cells, and would drop it"],
+    // template[col[]]
+    ['a <div> after a <col>', () => html`<div><template><col /><div></div></template></div>`, "<div> in a <template> whose content starts with a <col>; HTML's parser reads that content as a column group's columns, and would drop it"],
+    // template[col[]]
+    ['text after a <col>', () => html`<div><template><col />x</template></div>`, 'text "x" in a <template> whose content starts with a <col>'],
+    // template[tr[td[]],tr[td[]]]
+    ['a <td> after a <tr>', () => html`<div><template><tr><td></td></tr><td></td></template></div>`, "<td> in a <template> whose content starts with a <tr>; HTML's parser reads that content as a table's rows, and would add a <tr> around it"],
+    // template[tr[]]
+    ['a <caption> after a <tr>', () => html`<div><template><tr></tr><caption></caption></template></div>`, '<caption> in a <template> whose content starts with a <tr>'],
+    // template[caption[],tbody[tr[td[]]]]
+    ['a <td> after a <caption>', () => html`<div><template><caption></caption><td></td></template></div>`, "would add a <tbody> and a <tr> around it"],
+    // template[thead[],colgroup[col[]]]
+    ['a <col> after a <thead>', () => html`<div><template><thead></thead><col /></template></div>`, 'would add a <colgroup> around it'],
+    // template[caption[]]
+    ['a <table> after a <caption>', () => html`<div><template><caption></caption><table></table></template></div>`, '<table> in a <template> whose content starts with a <caption>'],
+    // template[caption[],div[]]
+    ['a <table> in a <div> after a <caption>', () => html`<div><template><caption></caption><div><table></table></div></template></div>`, '<table> in a <template> whose content starts with a <caption>'],
+    // template[td[],form[]]: the spec's parser drops it
+    ['a <form> after a <td>', () => html`<div><template><td></td><form></form></template></div>`, 'and would drop it, where Chromium keeps it, so html refuses it'],
+  ])('throws on %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // Each tree is what Chromium's parser gives the same markup.
+  // prettier-ignore
+  test.each([
+    ['a <tr> after a <caption> gets a <tbody>', () => html`<div><template><caption></caption><tr></tr></template></div>`, 'div[template[caption[],tbody[tr[]]]]'],
+    ['a <tr> after a <tbody> gets one', () => html`<div><template><tbody></tbody><tr></tr></template></div>`, 'div[template[tbody[],tbody[tr[]]]]'],
+    ['a <div> after an added <tbody>', () => html`<div><template><caption></caption><tr></tr><div></div></template></div>`, 'div[template[caption[],tbody[tr[]],div[]]]'],
+    ['text after an added <tbody>', () => html`<div><template><caption></caption><tr></tr>x</template></div>`, 'div[template[caption[],tbody[tr[]],"x"]]'],
+    ['a <caption> after an added <tbody>', () => html`<div><template><caption></caption><tr></tr><caption></caption></template></div>`, 'div[template[caption[],tbody[tr[]],caption[]]]'],
+    ['a <div> after a <caption>', () => html`<div><template><caption></caption><div></div></template></div>`, 'div[template[caption[],div[]]]'],
+    ['text after a <td>', () => html`<div><template><td></td>x<th></th></template></div>`, 'div[template[td[],"x",th[]]]'],
+    ['<col>s and a <template>', () => html`<div><template><col /><template></template><col /> </template></div>`, 'div[template[col[],template[],col[]," "]]'],
+    ['a <style> first, then cells', () => html`<div><template><style></style><td></td></template></div>`, 'div[template[style[],td[]]]'],
+    ['rows and a <template>', () => html`<div><template><tr></tr><template></template><tr></tr></template></div>`, 'div[template[tr[],template[],tr[]]]'],
+    ['a <table> in a <caption>', () => html`<div><template><caption></caption><caption><table></table></caption></template></div>`, 'div[template[caption[],caption[table[]]]]'],
+  ])('%s', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+});
+
+describe('html <select> content, as Chromium 115 parses it', () => {
+  // Chromium 115, which vMix uses, gives each <select> here with only its
+  // <option>s and <optgroup>s; Chromium 158 keeps the element.
+  // prettier-ignore
+  test.each([
+    // select[]
+    ['a <div> in a <select>', () => html`<select><div></div></select>`, "<div> in <select>; Chromium 115, which vMix uses, drops every element in a <select> but an <option>, an <optgroup>, a <script> or a <template> (newer Chromium, as 158, keeps it)"],
+    // select[option["x"]]
+    ['a <b> in an <option>', () => html`<select><option><b>x</b></option></select>`, '<b> in <option>; Chromium 115'],
+    // select[optgroup[]]
+    ['a <span> in an <optgroup>', () => html`<select><optgroup><span></span></optgroup></select>`, '<span> in <optgroup>; Chromium 115'],
+    // select[]
+    ['an <hr> in a <select>', () => html`<select><hr /></select>`, '<hr> in <select>; Chromium 115'],
+    // select[]
+    ['an <svg> in a <select>', () => html`<select><svg></svg></select>`, '<svg> in <select>; Chromium 115'],
+    // div[select[]]
+    ['a <button> in a <select>', () => html`<div><select><button></button></select></div>`, '<button> in <select>; Chromium 115'],
+  ])('throws on %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // prettier-ignore
+  test.each([
+    ['options, groups and a <template>', () => html`<select><option>a</option><optgroup><option></option></optgroup><template><div></div></template></select>`, 'select[option["a"],optgroup[option[]],template[div[]]]'],
+    ['a <b> in an <option> outside a <select>', () => html`<div><option><b></b></option></div>`, 'div[option[b[]]]'],
+  ])('%s', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+});
+
+describe('html end tags with attributes or a /', () => {
+  test('close their element, as HTML ignores the rest', () => {
+    // Chromium: div[span["a"], textarea["x"]]
+    // prettier-ignore
+    const div = html`<div><span>a</span x><textarea>x</textarea/></div>`;
+    expect(div.innerHTML).toBe('<span>a</span><textarea>x</textarea>');
+  });
+
+  test('a quoted > in an end tag throws: HTML reads on past it', () => {
+    // Chromium: div[span["a"], "b"], where html would end the tag at the
+    // quoted > and leave text behind.
+    // prettier-ignore
+    expect(() => html`<div><span>a</span x=">">b</div>`).toThrow('a quoted > in the end tag </span x=">; HTML\'s parser ignores attributes on an end tag');
+    // prettier-ignore
+    expect(() => html`<div><span>a</span x='>'>b</div>`).toThrow("a quoted > in the end tag </span x='>");
+    // prettier-ignore
+    expect(() => html`<div><span>a</span\nx\n=\n">">b</div>`).toThrow('a quoted > in the end tag');
+    // prettier-ignore
+    expect(() => html`<div><textarea>a</textarea title=">">b</div>`).toThrow('a quoted > in the end tag </textarea title=">');
+  });
+
+  test('quotes that hide no > close the element, as in Chromium', () => {
+    // Chromium: div[span["a"], "b"] for each.
+    for (const div of [
+      // prettier-ignore
+      html`<div><span>a</span a=b"c>b</div>`,
+      // prettier-ignore
+      html`<div><span>a</span a="bc">b</div>`,
+      // prettier-ignore
+      html`<div><span>a</span a"b>b</div>`,
+      // prettier-ignore
+      html`<div><span>a</span x='"' y="'">b</div>`,
+      // prettier-ignore
+      html`<div><span>a</span x=a'>b</div>`,
+    ]) {
+      expect(div.innerHTML).toBe('<span>a</span>b');
+    }
   });
 });
