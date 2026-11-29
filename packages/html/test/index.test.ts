@@ -947,3 +947,48 @@ describe('html SVG and MathML', () => {
     expect(nsTree(html`<div><constructor>a<i></i></constructor></div>`)).toBe('div[constructor["a",i[]]]');
   });
 });
+
+describe('html parser-only state', () => {
+  test('a muted attribute mutes a <video> or <audio>, as the parser does', () => {
+    // In a browser, muted is state of its own: setAttribute('muted') after
+    // the element is made leaves it false, where the parser, which makes
+    // the element with the attribute, sets it. happy-dom reads it from the
+    // attribute, so it is given the browser's behaviour here.
+    const proto = HTMLMediaElement.prototype;
+    const real = Object.getOwnPropertyDescriptor(proto, 'muted')!;
+    const muted = new WeakMap<HTMLMediaElement, boolean>();
+    Object.defineProperty(proto, 'muted', {
+      configurable: true,
+      get(this: HTMLMediaElement) {
+        return muted.get(this) ?? false;
+      },
+      set(this: HTMLMediaElement, value: boolean) {
+        muted.set(this, value);
+      },
+    });
+    try {
+      // The issue's case.
+      // prettier-ignore
+      expect((html`<video muted></video>` as HTMLVideoElement).muted).toBe(true);
+      // prettier-ignore
+      expect((html`<div><audio muted=${true}></audio></div>`.firstElementChild as HTMLAudioElement).muted).toBe(true);
+      // prettier-ignore
+      expect((html`<video MUTED=""></video>` as HTMLVideoElement).muted).toBe(true);
+      // prettier-ignore
+      expect((html`<video muted=${false}></video>` as HTMLVideoElement).muted).toBe(false);
+      expect((html`<video></video>` as HTMLVideoElement).muted).toBe(false);
+    } finally {
+      Object.defineProperty(proto, 'muted', real);
+    }
+  });
+
+  test('an is attribute makes a customized built-in element, as the parser does', () => {
+    class Fancy extends HTMLButtonElement {}
+    customElements.define('fancy-button', Fancy, { extends: 'button' });
+    const button = html`<button is="fancy-button"></button>`;
+    expect(button).toBeInstanceOf(Fancy);
+    expect(button.getAttribute('is')).toBe('fancy-button');
+    // prettier-ignore
+    expect(html`<div><button is=${'fancy-button'}></button></div>`.firstElementChild).toBeInstanceOf(Fancy);
+  });
+});
