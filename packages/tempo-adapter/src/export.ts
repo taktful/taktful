@@ -20,7 +20,13 @@ import {
   UnsupportedError,
   type InPlaceUpdate,
 } from '@taktful/core';
-import type { Planner, FrameState, Refused } from '@taktful/core/animator';
+import {
+  trialWatches,
+  type Planner,
+  type FrameState,
+  type Refused,
+  type TrialWatch,
+} from '@taktful/core/animator';
 import { statesFrom } from '@taktful/core/plan';
 import { checkpointsOff, FlagError, probeOf, refusal } from './common.ts';
 import type { PlannedSoFar, TempoHooks } from './tempo.ts';
@@ -148,6 +154,13 @@ const quiet = (result: unknown): void => {
  * watch kept to the hooks: a test's writes). `drain` drops what is
  * recorded (an end of planning or of a seek); `check` throws on what
  * arrived since, the stage element's own `style` (fit()) left out.
+ *
+ * A `trialStyles()` call inside a watched call is a trial (the watch is in
+ * core's registry of trial watches while it observes): at its entry the
+ * records so far are the hook's as usual; while it runs, a record taken of
+ * a `style` attribute on an element it named is dropped, and at its exit
+ * each named element's `style` must be what it was at the entry. Every
+ * other record in the trial stays the hook's write.
  */
 function stageWatch(stage: HTMLElement, id: string, between: () => boolean) {
   let kept: MutationRecord[] = [];
@@ -161,9 +174,17 @@ function stageWatch(stage: HTMLElement, id: string, between: () => boolean) {
     childList: true,
     characterData: true,
   });
+  /** The elements of each trial running now, outermost first. */
+  const trials: (readonly Element[])[] = [];
+  /** A trial's own record: `style` on an element a running trial named. */
+  const ofTrial = (r: MutationRecord): boolean =>
+    r.type === 'attributes' &&
+    r.attributeName === 'style' &&
+    trials.some((named) => named.includes(r.target as Element));
   const take = () => {
-    const records = kept.concat(observer.takeRecords());
+    let records = kept.concat(observer.takeRecords());
     kept = [];
+    if (trials.length > 0) records = records.filter((r) => !ofTrial(r));
     return records;
   };
   /** Throws on records that came between calls into the graphic. */
@@ -191,6 +212,38 @@ function stageWatch(stage: HTMLElement, id: string, between: () => boolean) {
    * hold()) hands what the outer one wrote before it back to that one.
    */
   const running: MutationRecord[][] = [];
+  const trialWatch: TrialWatch = {
+    enter(elements) {
+      // Outside a watched call (render(), a write between calls), nothing.
+      const call = running.at(-1);
+      // Only the elements this watch observes: another graphic's are its.
+      const named = elements.filter((el) => stage.contains(el));
+      if (!call || named.length === 0) return undefined;
+      // A write before the trial is the hook's, as usual.
+      call.push(...take());
+      const saved = named.map((el) => el.getAttribute('style'));
+      trials.push(named);
+      return () => {
+        // The trial's own records dropped, every other one the hook's.
+        call.push(...take());
+        trials.splice(trials.lastIndexOf(named), 1);
+        const changed = named.filter(
+          (el, i) => el.getAttribute('style') !== saved[i]
+        );
+        if (changed.length > 0) {
+          throw new StageWatchError(
+            `tempo: trialStyles() in a hook of "${id}" left the style attribute of ${changed
+              .map(nodeName)
+              .join(', ')} other than it was before the trial ` +
+              '(a write after the put-back, such as an attributeChangedCallback). See TEMPO.md, "The stage watch".'
+          );
+        }
+      };
+    },
+  };
+  // In the window's registry until disconnect(), which takes it out: a
+  // host removed without an unload or a teardown keeps it, and its stage.
+  trialWatches().add(trialWatch);
   return {
     /**
      * `run` watched under `name`. `animates`: the hook returns an animation
@@ -218,7 +271,8 @@ function stageWatch(stage: HTMLElement, id: string, between: () => boolean) {
               (animates
                 ? 'Hooks write the page only through the animations they return: write it in render(), and measure there too'
                 : 'It is called to plan and writes nothing: write the page in render()') +
-              ' (a write put back in the same call counts). See TEMPO.md, "The render contract".'
+              ' (a write put back in the same call counts). To measure under a style the page does not have, ' +
+              'call trialStyles(element, styles, read), which writes the styles and puts them back. See TEMPO.md, "The render contract".'
           );
         }
       }
@@ -231,6 +285,7 @@ function stageWatch(stage: HTMLElement, id: string, between: () => boolean) {
     },
     disconnect(): void {
       observer.disconnect();
+      trialWatches().delete(trialWatch);
       kept = [];
     },
   };
