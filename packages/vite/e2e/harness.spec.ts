@@ -40,6 +40,7 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
     'reel',
     'scrawl',
     'slate',
+    'squeeze',
     'ticket',
   ]);
   await picker.selectOption('board');
