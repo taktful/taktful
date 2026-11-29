@@ -176,6 +176,7 @@ type Mode =
   | 'close' // the name after `</`
   | 'attrs' // between attributes
   | 'name' // an attribute's name
+  | 'afterName' // whitespace after an attribute's name, before any `=`
   | 'value' // just after `=`
   | 'quoted'
   | 'bare' // an unquoted value, text or values
@@ -487,16 +488,31 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             attr = buffer;
             buffer = '';
             mode = 'value';
-          } else if (space.test(char) || char === '>' || char === '/') {
+          } else if (space.test(char)) {
+            // An = may still follow, after whitespace, as HTML allows.
+            attr = buffer;
+            buffer = '';
+            mode = 'afterName';
+          } else if (char === '>' || char === '/') {
             attr = buffer;
             buffer = '';
             setAttr(true);
             if (char === '>') openTag();
-            else mode = char === '/' ? 'slash' : 'attrs';
+            else mode = 'slash';
           } else if (char === '"' || char === "'") {
             fail(`unexpected ${char}${where()}`);
           } else {
             buffer += char;
+          }
+          break;
+
+        case 'afterName':
+          if (char === '=') {
+            mode = 'value';
+          } else if (!space.test(char)) {
+            setAttr(true);
+            mode = 'attrs';
+            j--; // read the character again, between attributes
           }
           break;
 
@@ -505,7 +521,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
           if (char === '"' || char === "'") {
             quote = char;
             mode = 'quoted';
-          } else if (space.test(char) || char === '>') {
+          } else if (space.test(char)) {
+            // Whitespace after =, as HTML allows.
+          } else if (char === '>') {
             fail(`${attr}= has no value${where()}`);
           } else {
             buffer = char;
@@ -623,8 +641,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * `false`, `null` or `undefined` to leave the attribute out. In a value that
  * mixes text and values (`class="box ${a}"`), each value is text, `null`
  * and `undefined` as `''`, and an object, array or function throws.
- * Components and spread attributes are not supported. Tags must be closed
- * (`<img />`), and an unclosed or mismatched tag throws.
+ * Whitespace around `=` is allowed, as in HTML. Components and spread
+ * attributes are not supported. Tags must be closed (`<img />`), and an
+ * unclosed or mismatched tag throws.
  *
  * Tables are built as HTML's parser builds them: a `<tr>` directly in a
  * `<table>` gets a `<tbody>`, so `table > tbody > tr` matches. Content that
