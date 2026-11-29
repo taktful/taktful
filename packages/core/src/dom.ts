@@ -223,6 +223,179 @@ export async function preloadImage(
   return result.ok;
 }
 
+// HTMLMediaElement's constants, as numbers: not every DOM puts them on the
+// class.
+const HAVE_CURRENT_DATA = 2;
+const HAVE_ENOUGH_DATA = 4;
+const NETWORK_EMPTY = 0;
+const NETWORK_NO_SOURCE = 3;
+
+/** The options of `loadMedia()`. */
+export interface LoadMediaOptions {
+  /**
+   * How ready to wait for: `'frame'` (default), the current frame
+   * (`HAVE_CURRENT_DATA`, `loadeddata`), enough to show it; `'through'`,
+   * enough to play to the end without a stall, as the browser judges it
+   * (`HAVE_ENOUGH_DATA`, `canplaythrough`).
+   */
+  ready?: 'frame' | 'through';
+  /**
+   * How long to wait, in ms. Default 3000, or the rest of `budget`. Longer
+   * than 2^31 - 1 ms (24.8 days), or Infinity: no time limit.
+   */
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  /**
+   * A load budget, in a graphic `graphic.loadBudget`: while it is open,
+   * wait until it is spent rather than 3000 ms (or `timeoutMs`, if given
+   * and sooner).
+   */
+  budget?: LoadBudget;
+}
+
+/** A media element's source, for the warning. */
+function sourceOf(media: HTMLMediaElement): string {
+  if (media.currentSrc) return media.currentSrc;
+  const src = media.getAttribute('src');
+  if (src) return src;
+  for (const child of media.children) {
+    if (child.localName === 'source') return child.getAttribute('src') ?? '';
+  }
+  return '(no source)';
+}
+
+/** Whether `media` has something to load: a `src`, a stream, a `<source>`. */
+function hasSource(media: HTMLMediaElement): boolean {
+  return (
+    media.hasAttribute('src') ||
+    (media.srcObject ?? null) !== null ||
+    [...media.children].some((child) => child.localName === 'source')
+  );
+}
+
+/** Whether a `<source>` comes after `source` in its media element. */
+function laterSource(source: Element): boolean {
+  for (
+    let next = source.nextElementSibling;
+    next;
+    next = next.nextElementSibling
+  ) {
+    if (next.localName === 'source') return true;
+  }
+  return false;
+}
+
+/**
+ * Wait until the `<video>` or `<audio>` a graphic shows is ready to show,
+ * at most `timeoutMs` (default 3000) and no longer than `signal` allows.
+ * Resolves to whether it is ready; never rejects. Useful in `prepare()`, so
+ * a take never shows an empty video.
+ *
+ * - **Ready:** at the current frame (`ready: 'frame'`, the default), or
+ *   with enough to play through (`ready: 'through'`), for a clip that must
+ *   play to its end without a stall. An element ready already is ready at
+ *   once.
+ * - **Not ready (false):** an `error` on the element or on its last
+ *   `<source>` (a `<source>` that fails with another still to try is not a
+ *   failure), an element that had failed before the call, the timeout, the
+ *   budget, or `signal` aborting.
+ * - **The element itself:** pass the element the graphic shows. Another
+ *   element with the same source being ready does not make it ready.
+ * - **What it writes:** nothing. It sets no attribute, never sets `muted`
+ *   and never calls `play()`; it calls `load()` only on an element whose
+ *   loading has not started (`networkState` `NETWORK_EMPTY`), since `load()`
+ *   starts a running element over. An element with `preload="none"` does
+ *   not load until it plays, so it is not ready in time.
+ *
+ * Given an open `budget`, it waits until the budget is spent instead (or
+ * `timeoutMs`, if given and sooner), and warns if the budget gives it up.
+ *
+ * In non-real time, keep a video paused: see the docs' "Video" section.
+ *
+ * @example
+ * prepare: async (data, signal) => {
+ *   video.src = graphic.assetUrl(data.clip);
+ *   return loadMedia(video, { signal, budget: graphic.loadBudget });
+ * },
+ */
+export async function loadMedia(
+  media: HTMLMediaElement,
+  { ready = 'frame', timeoutMs, signal, budget }: LoadMediaOptions = {}
+): Promise<boolean> {
+  const level = ready === 'through' ? HAVE_ENOUGH_DATA : HAVE_CURRENT_DATA;
+  // Every source tried and failed: NETWORK_NO_SOURCE on an element with
+  // something to load. A `<source>`'s failure sets no error on the element,
+  // and `currentSrc` may be empty (every type unsupported). Setting `src`
+  // (or calling `load()`) gives the same state for a moment, until resource
+  // selection goes on, so it counts as a failure only when it still holds
+  // two tasks later. Chromium runs resource selection from a 0 ms timer; a
+  // browser that ran it later than that would give a false failure here,
+  // not a wait, since no other signal tells the two apart. An element with
+  // nothing to load waits: a source may be given during the wait.
+  const noSource = () =>
+    media.networkState === NETWORK_NO_SOURCE && hasSource(media);
+  if (signal?.aborted || media.error !== null) return false;
+  if (media.readyState >= level) return true;
+  const what = `${media.localName === 'audio' ? 'Audio' : 'Video'} ${sourceOf(media)}`;
+  let resolve!: () => void;
+  let reject!: (error: unknown) => void;
+  const work = new Promise<void>((y, n) => {
+    resolve = y;
+    reject = n;
+  });
+  // The events after which the element may have become ready: `loadeddata`
+  // fires once per load, and a seek drops the ready state for a while.
+  const readyEvents = ['loadeddata', 'canplay', 'canplaythrough', 'seeked'];
+  const onReady = () => {
+    if (media.readyState >= level) resolve();
+  };
+  // Capturing: a failing `<source>` fires `error` on itself, not on the
+  // element, and the event does not bubble.
+  const onError = (event: Event) => {
+    const target = event.target as Element | null;
+    if (target === media) reject(media.error);
+    else if (
+      target?.localName === 'source' &&
+      target.parentNode === media &&
+      !laterSource(target)
+    ) {
+      reject(new Error(`${what}: its last <source> failed`));
+    }
+  };
+  for (const type of readyEvents) media.addEventListener(type, onReady);
+  media.addEventListener('error', onError, true);
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (media.networkState === NETWORK_EMPTY && hasSource(media)) media.load();
+    // Again, with the listeners in place: nothing missed in between.
+    if (media.error !== null) reject(media.error);
+    else if (media.readyState >= level) resolve();
+    else if (noSource()) {
+      // Two tasks: a source given in the same task after this call (a new
+      // `src`, `load()`, `srcObject`) re-posts Chromium's resource-selection
+      // timer after our first check, so the second check sees its result.
+      const check = (tasks: number) => {
+        if (media.error !== null) reject(media.error);
+        else if (noSource() && media.readyState < level) {
+          if (tasks > 1) settle = setTimeout(() => check(tasks - 1), 0);
+          else reject(new Error(`${what}: no source could be loaded`));
+        }
+      };
+      settle = setTimeout(() => check(2), 0);
+    }
+    const { result } = await waitFor(work, what, 3000, {
+      timeoutMs,
+      signal,
+      budget,
+    });
+    return result.ok;
+  } finally {
+    clearTimeout(settle);
+    for (const type of readyEvents) media.removeEventListener(type, onReady);
+    media.removeEventListener('error', onError, true);
+  }
+}
+
 export interface FontSource {
   /**
    * Family name to use in CSS. `document.fonts` is shared by every graphic
