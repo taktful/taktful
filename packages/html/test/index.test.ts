@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, test } from 'vitest';
+import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { collectRefs, html, unsafeHTML, within } from '@taktful/html';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -823,6 +823,45 @@ describe('html attributes', () => {
     expect(html`<p><input disabled /></p>`.querySelector('input')!.disabled).toBe(true);
     // prettier-ignore
     expect(() => html`<div class ${'x'}></div>`).toThrow('must be a child or in an attribute value');
+  });
+});
+
+describe('html <template>', () => {
+  test("its children are its content, as HTML's parser places them", () => {
+    // In a browser, append() on a <template> adds to the element itself, not
+    // its content; happy-dom adds to its content. So html must place
+    // children in .content, never with the template's own append().
+    const append = vi.spyOn(HTMLTemplateElement.prototype, 'append');
+    try {
+      // The issue's case, with a value and an element value.
+      // prettier-ignore
+      const template = html`<template><p>a</p><b>${'b'}</b>${html`<i></i>`}</template>`;
+      expect(template).toBeInstanceOf(HTMLTemplateElement);
+      expect(template.childNodes).toHaveLength(0);
+      const content = (template as HTMLTemplateElement).content;
+      expect(nsTree(template)).toBe('template[p["a"],b["b"],i[]]');
+      expect(content.querySelector('b')!.textContent).toBe('b');
+      // collectRefs and within don't look inside its content, as
+      // querySelectorAll doesn't.
+      // prettier-ignore
+      const root = html`<div data-ref="root"><template><p data-ref="row"></p></template></div>`;
+      expect(collectRefs(root, { row: [HTMLParagraphElement] }).row).toEqual(
+        []
+      );
+      expect(within(root).all('p')).toEqual([]);
+      expect(append).not.toHaveBeenCalled();
+    } finally {
+      append.mockRestore();
+    }
+  });
+
+  test('a <form> in a table in a <template> throws, saying why', () => {
+    // The issue's case: the spec's parser drops the <form>, Chromium keeps
+    // it, as template[table[form[]]].
+    // prettier-ignore
+    expect(() => html`<div><template><table><form></form></table></template></div>`).toThrow(
+      `<form> can't be a child of <table>; in a <template>, HTML's parser drops a <form> in a table, where Chromium keeps it, so html refuses it`
+    );
   });
 });
 

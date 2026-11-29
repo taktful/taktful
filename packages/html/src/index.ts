@@ -239,22 +239,25 @@ function h(
     element.muted = true;
   }
 
+  // A <template>'s children are its content, as HTML's parser places them.
+  const into =
+    element instanceof HTMLTemplateElement ? element.content : element;
   for (const child of children.flat()) {
     // Booleans render nothing, as in JSX, so `${cond && html`…`}` leaves the
     // element out when cond is false.
     if (child == null || typeof child === 'boolean') continue;
     if (child instanceof UnsafeHTML) {
-      element.append(parseMarkup(element, child.markup));
+      into.append(parseMarkup(element, child.markup));
       continue;
     }
     const margin = child instanceof Element && marginsOf(child);
     if (margin) {
       const [before, after] = margin;
       // An empty string would be an empty text node.
-      element.append(...[before, child as Element, after].filter((n) => n));
+      into.append(...[before, child as Element, after].filter((n) => n));
       continue;
     }
-    element.append(child instanceof Node ? child : String(child));
+    into.append(child instanceof Node ? child : String(child));
   }
   return element;
 }
@@ -387,6 +390,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // Whether `open` is an HTML element of one of `names`.
   const isHtml = (open: Open, ...names: string[]) =>
     open.ns === HTML_NS && names.includes(open.name.toLowerCase());
+  const inTemplate = () => stack.some((open) => isHtml(open, 'template'));
   // The elements whose content HTML's parser reads as HTML, in SVG or MathML.
   const integration = (open: Open) =>
     open.ns === SVG
@@ -529,6 +533,15 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       );
     } else if (into.toLowerCase() !== 'colgroup' && keptEmpty(name)) {
       element.empty = true;
+    } else if (
+      name === 'form' &&
+      into.toLowerCase() !== 'colgroup' &&
+      inTemplate()
+    ) {
+      // Chromium keeps it, where the spec's parser drops it.
+      elsewhere(
+        "in a <template>, HTML's parser drops a <form> in a table, where Chromium keeps it, so html refuses it"
+      );
     } else {
       elsewhere();
     }
@@ -858,7 +871,8 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * `<foreignObject>`. An SVG element written outside an `<svg>`, as a
  * template's root, is made as SVG, by its name.
  *
- * A value in a `<script>` or `<style>` throws, as in lit's dev
+ * A `<template>`'s children and values are its `.content`, as HTML's parser
+ * places them. A value in a `<script>` or `<style>` throws, as in lit's dev
  * mode; in a `<textarea>` or `<title>` it is text. Attributes HTML's parser
  * turns into state are set as it sets them: `muted` (or `muted=${true}`)
  * mutes a `<video>` or `<audio>`, and `is` makes a customized built-in
@@ -871,7 +885,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * `<colgroup>`, and a table element such as a `<tr>` in an element that
  * isn't a table part. A hidden `<input>` and an empty `<form>` in a table
  * stay, as in HTML. A table element as the template's root, and elements
- * given as values, are placed as they are, as lit places them.
+ * given as values, are placed as they are, as lit places them. A `<form>`
+ * in a table inside a `<template>` throws: the spec's parser drops it, but
+ * Chromium keeps it.
  *
  * @example
  * html`<div style=${{ color: 'red' }}>${name}</div>`
@@ -933,6 +949,8 @@ type Refs<T extends RefTypes> = {
  * throws, so a misspelt or misplaced ref in the single form fails when the
  * element is built rather than when it is first animated; an array ref
  * that matches nothing is empty.
+ *
+ * Like `querySelectorAll`, it doesn't look inside a `<template>`'s content.
  *
  * Use the array form for numbered refs: a computed name such as
  * `` [`row${i}`] `` gives an index-signature type, whose reads TypeScript
@@ -1007,7 +1025,9 @@ export interface Within {
  * only; a light-DOM root also matches inside a graphic nested in it, while
  * a graphic's own shadow root keeps its elements out of other graphics'
  * queries. Given an element type, as `one('img', HTMLImageElement)`, a
- * query returns that type and throws when a match is of another.
+ * query returns that type and throws when a match is of another. Like
+ * `querySelectorAll`, the queries don't look inside a `<template>`'s
+ * content.
  *
  * @example
  * const $ = within(shadowRoot);
