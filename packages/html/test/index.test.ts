@@ -471,7 +471,7 @@ describe('html tables', () => {
     ['<td> in <table>', () => html`<table><td></td></table>`, `<td> in <table> must be in a <tr>; HTML's parser would add one`],
     ['<th> in <thead>', () => html`<table><thead><th></th></thead></table>`, '<th> in <thead> must be in a <tr>'],
     ['<col> in <table>', () => html`<table><col /></table>`, `<col> in <table> must be in a <colgroup>; HTML's parser would add one`],
-    ['<script> in <colgroup>', () => html`<table><colgroup><script></script></colgroup></table>`, `<script> can't be a child of <colgroup>; HTML's parser wouldn't keep it here`],
+    ['<style> in <colgroup>', () => html`<table><colgroup><style></style></colgroup></table>`, `<style> can't be a child of <colgroup>; HTML's parser wouldn't keep it here`],
     ['<tbody> in <tbody>', () => html`<table><tbody><tbody></tbody></tbody></table>`, `<tbody> can't be a child of <tbody>`],
     ['<tr> in <tr>', () => html`<table><tr><tr></tr></tr></table>`, `<tr> can't be a child of <tr>`],
     ['a text <input> in a table', () => html`<table><input type="text" /></table>`, `<input> can't be a child of <table>`],
@@ -969,10 +969,10 @@ describe('html <template>', () => {
 describe('html <script> and <style>', () => {
   // prettier-ignore
   test.each([
-    // The issue's case.
-    ['<script>', () => html`<div><script>${'alert(1)'}</script></div>`, 'a value in <script> is not supported; text there is run as script'],
+    // The issue's case. A <script> throws as it is written, before its value.
+    ['<script>', () => html`<div><script>${'alert(1)'}</script></div>`, '<script> in a template is not supported'],
     ['<style>', () => html`<div><style>${'p { color: red }'}</style></div>`, 'a value in <style> is not supported; text there is read as CSS'],
-    ['text and a value in <script>', () => html`<div><script>let a = ${1};</script></div>`, 'a value in <script>'],
+    ['text and a value in <style>', () => html`<div><style>p { color: ${'red'} }</style></div>`, 'a value in <style>'],
     ['an SVG <style>', () => html`<svg><style>${'*{}'}</style></svg>`, 'a value in <style>'],
   ])('a value in %s throws', (_, build, message) => {
     expect(build).toThrow(message);
@@ -1158,6 +1158,35 @@ describe('html parser-only state', () => {
   });
 });
 
+describe('html raw text', () => {
+  // Each tree is what Chromium's parser gives the same markup.
+  // prettier-ignore
+  test.each([
+    ['markup in a <textarea>', () => html`<div><textarea><b>x</b></textarea></div>`, 'div[textarea["<b>x</b>"]]'],
+    ['markup in a CSS string in a <style>', () => html`<div><style>p::after { content: "<b>" }</style></div>`, 'div[style["p::after { content: \\"<b>\\" }"]]'],
+    ['markup in an <xmp>', () => html`<div><xmp><b>x</b></xmp></div>`, 'div[xmp["<b>x</b>"]]'],
+    ['markup in an <iframe>', () => html`<div><iframe><b>x</b></iframe></div>`, 'div[iframe["<b>x</b>"]]'],
+    ['markup in a <noembed>', () => html`<div><noembed><b>x</b></noembed></div>`, 'div[noembed["<b>x</b>"]]'],
+    ['markup in a <noframes>', () => html`<div><noframes><b>x</b></noframes></div>`, 'div[noframes["<b>x</b>"]]'],
+    ['a comment in a <textarea>', () => html`<div><textarea>a <!-- b --></textarea></div>`, 'div[textarea["a <!-- b -->"]]'],
+    ['its end tag in any case', () => html`<div><textarea>a </TEXTAREA></div>`, 'div[textarea["a "]]'],
+    ['an end tag with a longer name', () => html`<div><textarea>a </textareax></textarea></div>`, 'div[textarea["a </textareax>"]]'],
+    ['a <textarea> with whitespace in its end tag', () => html`<div><textarea>a</textarea ></div>`, 'div[textarea["a"]]'],
+    ['text and a value in a <textarea>', () => html`<div><textarea><i>${'<b>'}</i></textarea></div>`, 'div[textarea["<i>","<b>","</i>"]]'],
+  ])('%s', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+
+  // prettier-ignore
+  test.each([
+    ['an element value in a <textarea>', () => html`<textarea>${html`<b></b>`}</textarea>`, "a node in <textarea>; HTML's parser reads its content as text, so a value there must be text"],
+    ['an element in an array in an <xmp>', () => html`<div><xmp>${['a', html`<b></b>`]}</xmp></div>`, 'a node in <xmp>'],
+    ['an unclosed <textarea>', () => html`<div><textarea><b></b></div>`, '<textarea> is not closed'],
+  ])('throws on %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+});
+
 describe('html <template> content read as a table', () => {
   // What Chromium's parser gives instead is in each case's comment.
   // prettier-ignore
@@ -1234,6 +1263,26 @@ describe('html <select> content, as Chromium 115 parses it', () => {
     ['a <b> in an <option> outside a <select>', () => html`<div><option><b></b></option></div>`, 'div[option[b[]]]'],
   ])('%s', (_, build, expected) => {
     expect(nsTree(build())).toBe(expected);
+  });
+});
+
+describe('html elements HTML makes in a template', () => {
+  // What Chromium's parser gives instead is in each case's comment.
+  // prettier-ignore
+  test.each([
+    // div[script[]], which doesn't run
+    ['a <script>', () => html`<div><script></script></div>`, "<script> in a template is not supported; html makes a <script> that runs once it is placed in the page, where a script HTML's parser reads into a <template>, as lit's templates are, never runs"],
+    ['a <script> as the root', () => html`<script></script>`, '<script> in a template is not supported'],
+    ['an SVG <script>', () => html`<svg><script></script></svg>`, 'html makes an SVG <script> that runs'],
+    // div[]
+    ['an <html>', () => html`<div><html></html></div>`, "<html> is not supported; HTML's parser drops it from a template's markup, keeping what is in it"],
+    ['a <head>', () => html`<div><head></head></div>`, '<head> is not supported'],
+    ['a <body>', () => html`<div><body></body></div>`, '<body> is not supported'],
+    ['a <frame>', () => html`<div><frame /></div>`, '<frame> is not supported'],
+    ['a <frameset>', () => html`<div><frameset></frameset></div>`, '<frameset> is not supported'],
+    ['a <body> as the root', () => html`<body></body>`, '<body> is not supported'],
+  ])('throws on %s', (_, build, message) => {
+    expect(build).toThrow(message);
   });
 });
 
