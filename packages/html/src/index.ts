@@ -184,6 +184,49 @@ function parseMarkup(parent: Element, markup: string): DocumentFragment {
   return fragment;
 }
 
+/**
+ * Whether the attributes of a tag, read as HTML's tokenizer reads them up to
+ * here, leave a quoted value open: a `>` here would be part of the value.
+ */
+function quoteOpenIn(attributes: string): boolean {
+  let state:
+    'before' | 'name' | 'afterName' | 'value' | '"' | "'" | 'quoted' | 'bare' =
+    'before';
+  for (const char of attributes) {
+    const blank = /[ \t\n\f\r]/.test(char);
+    switch (state) {
+      case 'before':
+        if (!blank && char !== '/') state = 'name';
+        break;
+      case 'name':
+        if (blank) state = 'afterName';
+        else if (char === '/') state = 'before';
+        else if (char === '=') state = 'value';
+        break;
+      case 'afterName':
+        if (char === '/') state = 'before';
+        else if (char === '=') state = 'value';
+        else if (!blank) state = 'name';
+        break;
+      case 'value':
+        if (char === '"' || char === "'") state = char;
+        else if (!blank) state = 'bare';
+        break;
+      case '"':
+      case "'":
+        if (char === state) state = 'quoted';
+        break;
+      case 'quoted':
+        state = blank || char === '/' ? 'before' : 'name';
+        break;
+      case 'bare':
+        if (blank) state = 'before';
+        break;
+    }
+  }
+  return state === '"' || state === "'";
+}
+
 /** Whitespace outside every element of a template. */
 class Blank {
   text: string;
@@ -271,14 +314,35 @@ interface Open {
   ns: string;
   props: Record<string, unknown>;
   children: unknown[];
-  /** A <tbody> the markup leaves out, which HTML's parser adds. */
-  implicit?: boolean;
+  /**
+   * For a <tbody> the markup leaves out, which HTML's parser adds: the tag of
+   * the element it is added in, a <table> or a <template>.
+   */
+  implicit?: string;
+  /**
+   * For a <template>: how HTML's parser reads its content, set by the first
+   * start tag in it, and that tag.
+   */
+  mode?: TemplateMode;
+  first?: string;
   /**
    * An element HTML's parser closes as soon as it opens: a hidden <input>
    * or a <form> directly in a table part. It can have no children.
    */
   empty?: boolean;
 }
+
+/** How HTML's parser reads a <template>'s content, by its insertion mode. */
+type TemplateMode = 'body' | 'table' | 'table body' | 'row' | 'column group';
+
+// What HTML's parser reads a <template>'s content as, in each mode.
+const readAs: Record<TemplateMode, string> = {
+  body: 'body content',
+  table: "a table's parts",
+  'table body': "a table's rows",
+  row: "a row's cells",
+  'column group': "a column group's columns",
+};
 
 type Mode =
   | 'text'
@@ -342,12 +406,82 @@ const tableTags = new Set([...tableParts, 'tr', 'td', 'th', 'col']);
 
 const words = (list: string) => new Set(list.split(' '));
 
+// HTML's "special" elements: an end tag that isn't theirs, or a <li>, <dd> or
+// <dt> looking for an open one to close, stops at them.
+const special = words(
+  'address applet area article aside base basefont bgsound blockquote body br button caption center col colgroup dd details dir div dl dt embed fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html iframe img input keygen li link listing main marquee menu meta nav noembed noframes noscript object ol p param plaintext pre script search section select source style summary table tbody td template textarea tfoot th thead title tr track ul wbr xmp'
+);
+// The HTML elements that bound an element's scope, as HTML's parser has it.
+const scopeEdge = words(
+  'applet caption html table td th marquee object template'
+);
 // MathML elements whose content HTML's parser reads as HTML.
 const mathText = words('mi mo mn ms mtext');
+// Start tags that close an open <p> in button scope.
+const closesP = words(
+  'address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer header hgroup main menu nav ol p search section summary ul h1 h2 h3 h4 h5 h6 pre listing form li dd dt plaintext table hr xmp'
+);
+// The elements HTML's parser closes when it generates implied end tags.
+const impliedEnd = [
+  'dd',
+  'dt',
+  'li',
+  'optgroup',
+  'option',
+  'p',
+  'rb',
+  'rp',
+  'rt',
+  'rtc',
+];
+// End tags HTML's parser matches with an element in scope; any other end
+// tag closes the nearest open element of its name, unless a special element
+// comes first.
+const scopedEnd = words(
+  'address article aside blockquote button center details dialog dir div dl fieldset figcaption figure footer header hgroup listing main menu nav ol pre search section select summary ul li dd dt p h1 h2 h3 h4 h5 h6 applet marquee object template form a b big code em font i nobr s small strike strong tt u'
+);
 // Start tags that end an <svg> or <math> in HTML's parser.
 const breakout = words(
   'b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta nobr ol p pre ruby s small span strong strike sub sup table tt u ul var'
 );
+const heading = /^h[1-6]$/;
+// How HTML's parser mends a misnested formatting element.
+const adoption = ', moving elements out of it where it must';
+// The formatting elements, whose misnested end tag HTML's parser mends by
+// moving elements out of them (its adoption agency).
+const formatting = words(
+  'a b big code em font i nobr s small strike strong tt u'
+);
+// The start tags Chromium 115's parser keeps in a <select>, through its
+// <option>s and <optgroup>s: the last four close the <select>, which throws.
+const inSelect115 = words(
+  'option optgroup script template input keygen textarea select'
+);
+// The start tags after which a <template>'s content is read as a table's
+// parts, by the first of them; any other start tag but the ones in
+// `headTags` has it read as body content.
+const templateModes = new Map<string, TemplateMode>([
+  ['caption', 'table'],
+  ['colgroup', 'table'],
+  ['tbody', 'table'],
+  ['tfoot', 'table'],
+  ['thead', 'table'],
+  ['col', 'column group'],
+  ['tr', 'table body'],
+  ['td', 'row'],
+  ['th', 'row'],
+]);
+// Start tags that leave a <template>'s reading as it is.
+const headTags = words(
+  'base basefont bgsound link meta noframes script style template title'
+);
+
+/** The names as a list in prose: "the <a>, the <b> and the <c>". */
+const prose = (names: string[]) =>
+  names.length < 2
+    ? names.join('')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+
 /**
  * Parse a template into the `h()` calls it makes and return the top-level
  * children. Text is kept as written, as HTML keeps it, whitespace and line
@@ -355,8 +489,9 @@ const breakout = words(
  * value is a child (text position), a whole attribute value (`name=${…}`
  * or `name="${…}"`, given to `h()` as it is) or part of one, quoted or not
  * (`name="a ${…}"`, `name=a${…}`, turned into text); anywhere else it
- * throws, as do unclosed and mismatched tags, so a broken template fails
- * when it is first built. Values in comments are ignored.
+ * throws, as do unclosed and mismatched tags and tags HTML's parser would
+ * close or drop, so a broken template fails when it is first built. Values
+ * in comments are ignored.
  */
 function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   const root: Open = {
@@ -377,14 +512,18 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // Just inside a <pre>, <textarea> or <listing> start tag, where a line
   // break is dropped.
   let dropNewline = false;
+  // HTML's form element pointer: a <form> open, or one self-closed, which
+  // HTML's parser never closes, as it ignores the /.
+  let form: 'open' | 'self-closed' | null = null;
 
   const fail = (message: string): never => {
     throw new Error(`html: ${message}`);
   };
   const where = () => (element === root ? '' : ` in <${element.tag}>`);
   const top = () => stack[stack.length - 1]!;
-  // An element's tag as written; an added <tbody> is its <table>'s.
-  const written = (open: Open) => (open.implicit ? 'table' : open.tag);
+  // An element's tag as written; an added <tbody> is its <table>'s or
+  // <template>'s.
+  const written = (open: Open) => open.implicit ?? open.tag;
   const contentOf = (open: Open) =>
     open.ns === HTML_NS ? tableContent.get(open.name.toLowerCase()) : undefined;
   // Whether `open` is an HTML element of one of `names`.
@@ -397,11 +536,56 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       ? htmlInSvg.has(open.name)
       : open.ns === MATHML &&
         (mathText.has(open.name) || open.name === 'annotation-xml');
+  const isSpecial = (open: Open) =>
+    open === root ||
+    (open.ns === HTML_NS
+      ? special.has(open.name.toLowerCase())
+      : integration(open));
+  // The index in the stack of the nearest open element that `is`, if it is
+  // in scope: no element bounding scope, or one of `edge`, comes first.
+  const inScope = (is: (open: Open) => boolean, edge: string[] = []) => {
+    for (let i = stack.length - 1; i > 0; i--) {
+      const open = stack[i]!;
+      if (is(open)) return i;
+      if (
+        integration(open) ||
+        (open.ns === HTML_NS &&
+          (scopeEdge.has(open.name.toLowerCase()) ||
+            edge.includes(open.name.toLowerCase())))
+      ) {
+        return -1;
+      }
+    }
+    return -1;
+  };
+  // Where the open elements HTML's parser closes as it generates implied
+  // end tags start in the stack: its length when it closes none.
+  const impliedFrom = (except: string[] = []) => {
+    const names = impliedEnd.filter((name) => !except.includes(name));
+    let i = stack.length;
+    while (i > 1 && isHtml(stack[i - 1]!, ...names)) i--;
+    return i;
+  };
+  const shown = (open: Open) => `the <${open.implicit ? 'tbody' : open.tag}>`;
+  // A start tag before which HTML's parser closes the open elements from
+  // stack[i] on.
+  const closedBefore = (i: number, more = ''): never =>
+    fail(
+      `<${element.tag}> in an open <${stack[i]!.tag}>; HTML's parser would close ${prose(stack.slice(i).reverse().map(shown))} before the <${element.tag}>${more}, so close ${stack.length - i > 1 ? 'them' : 'it'} first`
+    );
   const flushText = () => {
     let text = buffer;
     if (dropNewline && text[0] === '\n') text = text.slice(1);
     dropNewline = false;
     if (text && top().empty) mustBeEmpty(`text ${JSON.stringify(text)}`);
+    // In a <template>, HTML's parser places text after a <tbody> it added
+    // in the template, not in the <tbody>.
+    if (text && top().implicit === 'template' && !blank.test(text)) {
+      finish(stack.pop()!);
+    }
+    if (text && top().mode === 'column group' && !blank.test(text)) {
+      byFirst(top(), `text ${JSON.stringify(text)}`);
+    }
     if (text && contentOf(top()) && !blank.test(text)) {
       fail(
         `text ${JSON.stringify(text)} in <${written(top())}>; HTML's parser would move it out of the table`
@@ -418,13 +602,38 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     fail(
       `${what} in <${top().tag}>; HTML's parser closes a <${top().tag}> directly in a table part as soon as it opens, so it must be empty`
     );
+  // A start tag or text that HTML's parser drops from a <template>'s content,
+  // as the template's first start tag has it read.
+  const byFirst = (template: Open, what: string, why = 'drop it'): never =>
+    fail(
+      `${what} in a <template> whose content starts with a <${template.first}>; HTML's parser reads that content as ${readAs[template.mode!]}, and would ${why}`
+    );
+  // The <template> whose content HTML's parser reads as a table's parts at
+  // the top of the stack, if any: no cell or caption comes first.
+  const tableTemplate = () => {
+    for (let i = stack.length - 1; i > 0; i--) {
+      const open = stack[i]!;
+      if (isHtml(open, 'td', 'th', 'caption')) return undefined;
+      if (isHtml(open, 'template')) {
+        return open.mode && open.mode !== 'body' && open.mode !== 'column group'
+          ? open
+          : undefined;
+      }
+    }
+    return undefined;
+  };
+  // Whether the top of the stack is in a <select>, through <option>s and
+  // <optgroup>s.
+  const inSelect = () => {
+    let i = stack.length - 1;
+    while (i > 0 && isHtml(stack[i]!, 'option', 'optgroup')) i--;
+    return i > 0 && isHtml(stack[i]!, 'select');
+  };
   // Whether HTML's parser keeps `element` in a table part, though it isn't
   // table content, and closes it at once: a hidden <input>, or a <form> with
   // no <form> or <template> open around it.
   const keptEmpty = (name: string) => {
-    if (name === 'form') {
-      return !stack.some((open) => isHtml(open, 'form', 'template'));
-    }
+    if (name === 'form') return !form && !inTemplate();
     const type = propOf(element.props, 'type');
     return (
       name === 'input' &&
@@ -485,19 +694,45 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       element.ns = SVG;
     }
   };
-  // Check a start tag against the element it is in, and add or close an
-  // implicit <tbody> as HTML's parser does.
+  // Check a start tag against the open elements, add or close an implicit
+  // <tbody> as HTML's parser does, and throw where HTML's parser would close
+  // an open element the template didn't close, or drop the tag.
   const place = () => {
     const name = element.tag.toLowerCase();
     let parent = top();
     if (parent.empty) mustBeEmpty(`<${element.tag}>`);
-    if (parent.implicit && tableParts.has(name)) {
+    // A table part ends a <tbody> HTML's parser added; in a <template>, so
+    // does anything but a row.
+    if (
+      parent.implicit &&
+      (tableParts.has(name) ||
+        (parent.implicit === 'template' && !rows.has(name)))
+    ) {
       stack.pop();
       finish(parent);
       parent = top();
     }
+    if (parent.ns === HTML_NS && inSelect() && !inSelect115.has(name)) {
+      fail(
+        `<${element.tag}> in <${parent.tag}>; Chromium 115, which vMix uses, drops every element in a <select> but an <option>, an <optgroup>, a <script> or a <template> (newer Chromium, as 158, keeps it)`
+      );
+    }
     resolve(parent, name);
     if (!readsHtml(parent, name)) return;
+    if (isHtml(parent, 'template')) inTemplateContent(parent, name);
+    if (
+      (name === 'table' || name === 'form') &&
+      element.ns === HTML_NS &&
+      tableTemplate()
+    ) {
+      byFirst(
+        tableTemplate()!,
+        `<${element.tag}>`,
+        name === 'form'
+          ? 'drop it, where Chromium keeps it, so html refuses it'
+          : 'drop it'
+      );
+    }
     const allowed = contentOf(parent);
     const into = written(parent);
     const elsewhere = (why = "HTML's parser wouldn't keep it here") =>
@@ -510,19 +745,18 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       ) {
         elsewhere();
       }
+      if (name === 'form' && form && !inTemplate()) {
+        fail(
+          form === 'open'
+            ? `<form> in an open <form>; HTML's parser drops a <form> while another is open`
+            : `<form> after a self-closed <form />; HTML's parser ignores the /, so it never reads that form's end tag, and drops every later <form>`
+        );
+      }
+      if (element.ns === HTML_NS) inBody(name);
       return;
     }
     if (allowed.has(name)) {
-      if (name === 'tr' && isHtml(parent, 'table')) {
-        stack.push({
-          tag: 'tbody',
-          name: 'tbody',
-          ns: HTML_NS,
-          props: noProps(),
-          children: [],
-          implicit: true,
-        });
-      }
+      if (name === 'tr' && isHtml(parent, 'table')) addTbody('table');
     } else if (name === 'td' || name === 'th') {
       fail(
         `<${element.tag}> in <${into}> must be in a <tr>; HTML's parser would add one`
@@ -542,20 +776,197 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       elsewhere(
         "in a <template>, HTML's parser drops a <form> in a table, where Chromium keeps it, so html refuses it"
       );
+    } else if (name === 'form' && into.toLowerCase() !== 'colgroup') {
+      elsewhere(
+        form === 'open'
+          ? "HTML's parser drops a <form> in a table while another <form> is open"
+          : "HTML's parser drops a <form> in a table after a self-closed <form />, whose end tag it never reads, as it ignores the /"
+      );
     } else {
       elsewhere();
     }
   };
+  // Push the <tbody> HTML's parser adds for a <tr> in a <table> or in a
+  // <template> read as a table's parts.
+  const addTbody = (within: string) =>
+    stack.push({
+      tag: 'tbody',
+      name: 'tbody',
+      ns: HTML_NS,
+      props: noProps(),
+      children: [],
+      implicit: within,
+    });
+  // A start tag `name` directly in a <template>: the first one but the
+  // `headTags` sets how HTML's parser reads the rest of its content, as a
+  // table's parts or as body content, and a later one it would drop or wrap
+  // in an element the markup doesn't have throws.
+  const inTemplateContent = (template: Open, name: string) => {
+    if (!template.mode && !headTags.has(name)) {
+      template.mode = templateModes.get(name) ?? 'body';
+      template.first = element.tag;
+    }
+    const tag = `<${element.tag}>`;
+    switch (template.mode) {
+      case 'body':
+        if (tableTags.has(name)) byFirst(template, tag);
+        break;
+      case 'column group':
+        if (name !== 'col' && name !== 'template') byFirst(template, tag);
+        break;
+      case 'table':
+        if (name === 'td' || name === 'th') {
+          byFirst(template, tag, 'add a <tbody> and a <tr> around it');
+        }
+        if (name === 'col')
+          byFirst(template, tag, 'add a <colgroup> around it');
+        if (name === 'tr') addTbody('template');
+        break;
+      case 'table body':
+        if (name === 'td' || name === 'th') {
+          byFirst(template, tag, 'add a <tr> around it');
+        }
+        if (tableParts.has(name) || name === 'col') byFirst(template, tag);
+        break;
+      case 'row':
+        if (tableTags.has(name) && name !== 'td' && name !== 'th') {
+          byFirst(template, tag);
+        }
+        break;
+    }
+  };
+  // The "in body" rules of HTML's parser for a start tag `name` that close
+  // open elements the template didn't close: each throws.
+  const inBody = (name: string) => {
+    if (name === 'plaintext') {
+      fail(
+        `<plaintext> is not supported; HTML's parser reads everything after it as text`
+      );
+    }
+    if (name === 'li' || name === 'dd' || name === 'dt') {
+      const same = name === 'li' ? ['li'] : ['dd', 'dt'];
+      for (let i = stack.length - 1; i > 0; i--) {
+        const open = stack[i]!;
+        if (isHtml(open, ...same)) closedBefore(i);
+        if (isSpecial(open) && !isHtml(open, 'address', 'div', 'p')) break;
+      }
+    }
+    if (closesP.has(name)) {
+      const p = inScope((open) => isHtml(open, 'p'), ['button']);
+      if (p > 0) {
+        closedBefore(
+          p,
+          name === 'table'
+            ? ' (in a page in no-quirks mode, as with <!doctype html>)'
+            : ''
+        );
+      }
+    }
+    if (
+      heading.test(name) &&
+      isHtml(top(), 'h1', 'h2', 'h3', 'h4', 'h5', 'h6')
+    ) {
+      closedBefore(stack.length - 1);
+    }
+    if (name === 'a') {
+      for (let i = stack.length - 1; i > 0; i--) {
+        const open = stack[i]!;
+        if (isHtml(open, 'a')) closedBefore(i, adoption);
+        if (
+          isHtml(
+            open,
+            'applet',
+            'object',
+            'marquee',
+            'template',
+            'td',
+            'th',
+            'caption'
+          )
+        )
+          break;
+      }
+    }
+    if (name === 'nobr' || name === 'button') {
+      const open = inScope((o) => isHtml(o, name));
+      if (open > 0) closedBefore(open, name === 'nobr' ? adoption : '');
+    }
+    const select = inScope((open) => isHtml(open, 'select')) > 0;
+    if (select && ['select', 'input', 'textarea', 'keygen'].includes(name)) {
+      closedBefore(
+        inScope((open) => isHtml(open, 'select')),
+        name === 'select'
+          ? ' and drop it'
+          : name === 'textarea'
+            ? ' (newer Chromium, as 158, keeps it in the <select>)'
+            : ''
+      );
+    }
+    let implied = stack.length;
+    if (name === 'option' || name === 'optgroup') {
+      if (select) implied = impliedFrom(name === 'option' ? ['optgroup'] : []);
+      else if (isHtml(top(), 'option')) implied = stack.length - 1;
+    }
+    if (
+      ['rb', 'rtc', 'rp', 'rt'].includes(name) &&
+      inScope((open) => isHtml(open, 'ruby')) > 0
+    ) {
+      implied = impliedFrom(name === 'rp' || name === 'rt' ? ['rtc'] : []);
+    }
+    if (implied < stack.length) closedBefore(implied);
+  };
+  // What HTML's parser does with an end tag `name` that isn't the open
+  // element's.
+  const endTag = (name: string) => {
+    const lower = name.toLowerCase();
+    const matches = (open: Open) =>
+      heading.test(lower) && open.ns === HTML_NS
+        ? heading.test(open.name.toLowerCase())
+        : open.name.toLowerCase() === lower;
+    let at = -1;
+    if (scopedEnd.has(lower)) {
+      at = inScope(
+        matches,
+        lower === 'p' ? ['button'] : lower === 'li' ? ['ol', 'ul'] : []
+      );
+    } else {
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (matches(stack[i]!)) {
+          at = i;
+          break;
+        }
+        if (isSpecial(stack[i]!)) break;
+      }
+    }
+    if (at > 0 && formatting.has(lower)) {
+      // Its adoption agency closes it, and moves elements out of it.
+      return `HTML's parser would close ${shown(stack[at]!)} there${adoption}`;
+    }
+    if (at > 0) {
+      const closed = stack.slice(at === stack.length - 1 ? at : at + 1);
+      return `HTML's parser would close ${prose(closed.reverse().map(shown))} there`;
+    }
+    if (lower === 'p') return "HTML's parser would add an empty <p> there";
+    if (lower === 'br') return "HTML's parser would read it as a <br>";
+    return `HTML's parser would ignore the </${name}>`;
+  };
   const finish = (open: Open) =>
     top().children.push(h(open.name, open.ns, open.props, open.children));
+  // Set the form element pointer for a <form> just placed, as HTML's parser
+  // does outside a <template>.
+  const pointTo = (state: 'open' | 'self-closed') => {
+    if (isHtml(element, 'form') && !inTemplate()) form = state;
+  };
   const openTag = () => {
     place();
+    pointTo('open');
     stack.push(element);
     mode = 'text';
     dropNewline = newlineAfterStart.has(element.tag.toLowerCase());
   };
   const selfClose = () => {
     place();
+    pointTo('self-closed');
     finish(element);
     element = root;
     mode = 'text';
@@ -659,7 +1070,18 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             if (space.test(buffer[0] ?? '')) {
               fail(`whitespace after </ in </${buffer}>`);
             }
-            const name = buffer.replace(/[ \t\n\f\r]+$/, '');
+            // The name ends at whitespace or a /: what follows (attributes,
+            // a /) HTML's parser ignores on an end tag.
+            const raw = buffer.replace(/[ \t\n\f\r]+$/, '');
+            const name = raw.split(/[ \t\n\f\r/]/)[0] || raw;
+            // HTML's parser reads past a > inside a quoted attribute value,
+            // so an end tag whose attributes leave a quote open here would
+            // end elsewhere.
+            if (quoteOpenIn(raw.slice(name.length))) {
+              fail(
+                `a quoted > in the end tag </${raw}>; HTML's parser ignores attributes on an end tag, but reads on past a > inside quotes: write </${name}>`
+              );
+            }
             buffer = '';
             // Any end tag but </tbody> ends an implicit <tbody> first.
             if (top().implicit && name.toLowerCase() !== 'tbody') {
@@ -669,9 +1091,10 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             if (open === root) fail(`</${name}> closes no element`);
             // Tag names match in any case, SVG and MathML ones too.
             if (open.name.toLowerCase() !== name.toLowerCase()) {
-              fail(`<${open.tag}> is closed by </${name}>`);
+              fail(`<${open.tag}> is closed by </${name}>; ${endTag(name)}`);
             }
             stack.pop();
+            if (isHtml(open, 'form') && !inTemplate()) form = null;
             finish(open);
             element = root;
             mode = 'text';
@@ -862,21 +1285,41 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * attributes are not supported. Tags must be closed (`<img />`), and an
  * unclosed or mismatched tag throws.
  *
+ * Where HTML's parser would close an element the template left open, it
+ * throws, naming both elements and what HTML would do: a `<div>`, `<p>`,
+ * `<ul>` or `<table>` in an open `<p>`, an `<li>` in an open `<li>`, a
+ * `<dd>` in a `<dt>`, an `<option>` in an `<option>`, an `<rt>` in an
+ * `<rt>`, an `<h2>` in an `<h1>`, an `<a>` in an `<a>`, a `<button>` in a
+ * `<button>`, and an end tag over an open element, as in `<ul><li>a</ul>`.
+ * A template that writes every end tag builds as written only where HTML
+ * keeps its nesting too: `<p><div></div></p>` throws however it is closed.
+ * A `<form>` in an open `<form>` throws, as HTML's parser drops it, and so
+ * does any `<form>` after a self-closed `<form />` outside a `<template>`:
+ * HTML ignores the `/`, so it never reads that form's end tag. In a
+ * `<select>`, any element but an `<option>`, an `<optgroup>` or a
+ * `<template>` throws, as Chromium 115, which vMix uses, drops it.
+ *
  * Inside an `<svg>` or `<math>`, every element is SVG or MathML, a `<tr>`
  * too, and SVG names get SVG's case however they are written: `<TITLE>` is
  * an SVG title, `<foreignobject>` a foreignObject, `viewbox=` a viewBox
  * attribute, and `xlink:href=` is in the XLink namespace, all as HTML has
- * them. An HTML element that would end the `<svg>` there, such as a
- * `<div>`, `<p>`, `<span>` or `<table>`, throws; it goes in a
- * `<foreignObject>`. An SVG element written outside an `<svg>`, as a
- * template's root, is made as SVG, by its name.
+ * them. The content of a `<foreignObject>`, an SVG `<title>` or `<desc>`, a
+ * MathML `<mi>`, `<mo>`, `<mn>`, `<ms>` or `<mtext>`, or an `<annotation-xml>`
+ * with an HTML encoding is HTML again, as HTML's parser has it. An HTML
+ * element that would end the `<svg>` there, such as a `<div>`, `<p>`,
+ * `<span>` or `<table>`, throws; it goes in a `<foreignObject>`. An SVG
+ * element written outside an `<svg>`, as a template's root, is made as SVG,
+ * by its name.
  *
  * A `<template>`'s children and values are its `.content`, as HTML's parser
- * places them. A value in a `<script>` or `<style>` throws, as in lit's dev
- * mode; in a `<textarea>` or `<title>` it is text. Attributes HTML's parser
- * turns into state are set as it sets them: `muted` (or `muted=${true}`)
- * mutes a `<video>` or `<audio>`, and `is` makes a customized built-in
- * element.
+ * places them, and its first element sets how HTML reads the rest, as a
+ * table's parts after a `<caption>`, `<tr>`, `<td>` or `<col>`, or as body
+ * content: a table element after a `<div>`, or a `<tr>` after a `<td>`,
+ * throws, as HTML drops it. A value in a `<script>` or `<style>` throws, as
+ * in lit's dev mode; in a `<textarea>` or `<title>` it is text. Attributes
+ * HTML's parser turns into state are set as it sets them: `muted` (or
+ * `muted=${true}`) mutes a `<video>` or `<audio>`, and `is` makes a
+ * customized built-in element.
  *
  * Tables are built as HTML's parser builds them: a `<tr>` directly in a
  * `<table>` gets a `<tbody>`, so `table > tbody > tr` matches. Content that
