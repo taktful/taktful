@@ -1,5 +1,5 @@
-import { mount } from '@taktful/vite/testing';
-import { expect, test } from '@playwright/test';
+import { mount, ografLiveEqualsExport } from '@taktful/vite/testing';
+import { expect, test, type Page } from '@playwright/test';
 
 const outDir = 'e2e/fixture/dist';
 
@@ -260,5 +260,965 @@ test.describe('the media guard in non-real-time mounts (issue 1, item 11)', () =
     const live = await mount(page, 'flick', { outDir });
     expect(await live.play()).toMatchObject({ statusCode: 200 });
     expect(await paused(live)).toBe(false);
+  });
+});
+
+test.describe('trialStyles() in a hook (issue 1, item 74)', () => {
+  // The squeeze measures its text under trial letter spacings: two passes
+  // in its take, one in an update's in(), each from the spacing the last
+  // one left. A new text updates in place, a new width retakes.
+  ografLiveEqualsExport(test, expect, 'squeeze', {
+    outDir,
+    actions: [
+      [1010, 'playAction'],
+      [1610, 'updateAction', { data: { text: 'Short' } }],
+      [2510, 'updateAction', { data: { text: 'A text that is wider still' } }],
+      [3410, 'updateAction', { data: { width: 400 } }],
+      [4210, 'stopAction'],
+      [4610, 'updateAction', { data: { text: 'Off air, then taken again' } }],
+      [4810, 'playAction'],
+    ],
+    until: 5600,
+  });
+
+  test('a transition on the trial property: the take reads the trial spacing, the same as without one', async ({
+    page,
+  }) => {
+    const spacings: number[] = [];
+    for (const eased of [true, false]) {
+      const g = await mount(page, 'squeeze', {
+        outDir,
+        renderType: 'non-realtime',
+        data: { eased },
+      });
+      await g.schedule([
+        { timestamp: 0, action: { type: 'playAction', params: {} } },
+      ]);
+      expect(await g.goToTime(200)).toMatchObject({ statusCode: 200 });
+      spacings.push(
+        await g.eval('.label', (el) =>
+          parseFloat((el as HTMLElement).style.letterSpacing)
+        )
+      );
+    }
+    expect(spacings[0]).toBeLessThan(0);
+    expect(spacings[0]).toBe(spacings[1]);
+  });
+
+  test('without a transition the same mount draws, squeezed', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'squeeze', {
+      outDir,
+      renderType: 'non-realtime',
+    });
+    await g.schedule([
+      { timestamp: 0, action: { type: 'playAction', params: {} } },
+    ]);
+    expect(await g.goToTime(200)).toMatchObject({ statusCode: 200 });
+    const spacing = await g.eval('.label', (el) =>
+      parseFloat((el as HTMLElement).style.letterSpacing)
+    );
+    expect(spacing).toBeLessThan(0);
+    const width = await g.eval(
+      '.label',
+      (el) => el.getBoundingClientRect().width
+    );
+    expect(width).toBeLessThanOrEqual(320);
+  });
+
+  /**
+   * In the page, after a mount of the squeeze: `css` in a style element,
+   * `markup` in a div in the body, each flushed, then `trial` run with the
+   * helper (it may return a promise). Returns its result, or its error's
+   * message as `{ error }`.
+   */
+  const tryTrial = async (
+    page: Page,
+    css: string,
+    markup: string,
+    trial: string
+  ): Promise<unknown> => {
+    await mount(page, 'squeeze', { outDir });
+    return page.evaluate(
+      async ({ css, markup, trial }) => {
+        const style = document.createElement('style');
+        style.textContent = css;
+        document.head.append(style);
+        const root = document.createElement('div');
+        root.innerHTML = markup;
+        document.body.append(root);
+        for (const el of root.querySelectorAll('*')) {
+          el.getBoundingClientRect();
+          el.getAnimations();
+        }
+        const trialStyles = (window as unknown as { __trialStyles: unknown })
+          .__trialStyles;
+        const frame = () =>
+          new Promise((done) => requestAnimationFrame(() => done(undefined)));
+        try {
+          const AsyncFunction = Object.getPrototypeOf(async () => undefined)
+            .constructor as FunctionConstructor;
+          // eslint-disable-next-line @typescript-eslint/no-implied-eval
+          return (await new AsyncFunction(
+            'trialStyles',
+            'root',
+            'frame',
+            trial
+          )(trialStyles, root, frame)) as unknown;
+        } catch (error) {
+          return { error: (error as Error).message };
+        }
+      },
+      { css, markup, trial }
+    );
+  };
+
+  /** A trial of `styles` on `.w` that reads `.w`'s or `.m`'s width. */
+  const widthUnder = (styles: string, measured = '.w') =>
+    `const el = root.querySelector('.w');
+    const m = root.querySelector('${measured}');
+    return trialStyles(el, ${styles}, () => m.getBoundingClientRect().width);`;
+
+  const W = '.w { width: 20px; height: 4px; transition: width 1s linear; }';
+
+  for (const [name, css, markup, trial, expected] of [
+    [
+      'width under transition: width',
+      W,
+      '<div class="w"></div>',
+      widthUnder("{ width: '40px' }"),
+      40,
+    ],
+    [
+      'inline-size under transition: width',
+      W,
+      '<div class="w"></div>',
+      widthUnder("{ inlineSize: '40px' }"),
+      40,
+    ],
+    [
+      'a width through var()',
+      '.w { --w: 20px; width: var(--w); height: 4px; transition: width 1s linear; }',
+      '<div class="w"></div>',
+      widthUnder("{ '--w': '40px' }"),
+      40,
+    ],
+    [
+      '::before with a transition on its inherited font-size',
+      `.w { display: inline-block; font-size: 10px; }
+      .w::before { content: ''; display: block; width: 1em; height: 1em; transition: font-size 1s linear; }`,
+      '<div class="w"></div>',
+      widthUnder("{ 'font-size': '20px' }"),
+      20,
+    ],
+    [
+      'all: initial over a child’s font-size transition',
+      `.w { font-size: 10px; }
+      .w b { display: block; width: 1em; height: 1em; transition: font-size 1s linear; }`,
+      '<div class="w"><b class="m"></b></div>',
+      widthUnder("{ all: 'initial', display: 'block' }", '.m'),
+      16,
+    ],
+    [
+      'a container query',
+      `.w { container-type: inline-size; width: 100px; }
+      .w b { display: block; width: 10px; height: 4px; transition: width 1s linear; }
+      @container (min-width: 200px) { .w b { width: 50px; } }`,
+      '<div class="w"><b class="m"></b></div>',
+      widthUnder("{ width: '300px' }", '.m'),
+      50,
+    ],
+    [
+      'an inherited letter-spacing under a transition on a child',
+      `.w { display: inline-block; font: 20px/1 monospace; }
+      .w span { transition: letter-spacing 1s linear; }`,
+      '<p class="w"><span>abcd</span></p>',
+      `const el = root.querySelector('.w');
+      const plain = el.getBoundingClientRect().width;
+      return trialStyles(el, { letterSpacing: '5px' }, () => el.getBoundingClientRect().width - plain);`,
+      20,
+    ],
+    [
+      'null removes a property for the trial',
+      '.w { height: 4px; transition: width 1s linear; }',
+      '<div class="w" style="width: 20px; color: red"></div>',
+      `const el = root.querySelector('.w');
+      const read = trialStyles(el, { width: null }, () => [el.getBoundingClientRect().width > 20, el.style.color]);
+      return [...read, el.getAttribute('style')];`,
+      [true, 'red', 'width: 20px; color: red'],
+    ],
+    [
+      'an unused !important duration in a list (Sol, round 3)',
+      '',
+      '<div class="w" style="width: 20px; height: 4px; transition-property: width; transition-duration: 0s, 1s !important"></div>',
+      widthUnder("{ width: '40px' }"),
+      40,
+    ],
+  ] as const) {
+    test(`reads the trial value: ${name}`, async ({ page }) => {
+      expect(await tryTrial(page, css, markup, trial)).toEqual(expected);
+    });
+  }
+
+  // A trial at normal priority ranks below these, and read the value under
+  // it with no error (Opus, round 4).
+  for (const [name, css, markup, trial, expected] of [
+    [
+      'a Web Animation filled forwards on the property (a waapi hook)',
+      '.w { display: inline-block; font: 20px/1 monospace; }',
+      '<p class="w">abcd</p>',
+      `const el = root.querySelector('.w');
+      const plain = el.getBoundingClientRect().width;
+      el.animate([{ letterSpacing: '0px' }], { fill: 'forwards' });
+      return trialStyles(el, { letterSpacing: '5px' }, () => el.getBoundingClientRect().width - plain);`,
+      20,
+    ],
+    [
+      'a CSS animation filled forwards on the property',
+      `@keyframes to100 { to { width: 100px; } }
+      .w { width: 20px; height: 4px; animation: to100 0s forwards; }`,
+      '<div class="w"></div>',
+      widthUnder("{ width: '300px' }"),
+      300,
+    ],
+    [
+      'an author !important rule on the property',
+      '.w { width: 20px !important; height: 4px; }',
+      '<div class="w"></div>',
+      widthUnder("{ width: '300px' }"),
+      300,
+    ],
+    [
+      'an !important rule from :host on an element inside the host’s shadow root, not the host',
+      '',
+      '<div class="w"></div>',
+      `const el = root.querySelector('.w');
+      el.attachShadow({ mode: 'open' }).innerHTML =
+        '<style>:host { display: block; height: 4px; } :host .in { width: 100px !important; }</style><i class="in"></i>';
+      el.getBoundingClientRect();
+      return trialStyles(el, { width: '300px' }, () => el.getBoundingClientRect().width);`,
+      300,
+    ],
+  ] as const) {
+    test(`reads the trial value over ${name}`, async ({ page }) => {
+      expect(await tryTrial(page, css, markup, trial)).toEqual(expected);
+    });
+  }
+
+  for (const [name, setup, styles, expected] of [
+    [
+      ':host',
+      `const host = document.createElement('div');
+      host.className = 'w';
+      root.append(host);
+      host.attachShadow({ mode: 'open' }).innerHTML =
+        '<style>:host(.w) { display: block; width: 100px !important; height: 4px; }</style>';`,
+      "{ width: '300px' }",
+      'trialStyles(): an !important rule from a shadow root outranks the trial on div.w (width in ":host(.w)", in the shadow root of div.w), so the read would not see the trial. Drop the !important from it',
+    ],
+    [
+      ':host, through a shorthand the trial sets',
+      `const host = document.createElement('div');
+      host.className = 'w';
+      root.append(host);
+      host.attachShadow({ mode: 'open' }).innerHTML =
+        '<style>@media screen { :host { font-size: 10px !important; } }</style>';`,
+      "{ font: '30px serif' }",
+      'trialStyles(): an !important rule from a shadow root outranks the trial on div.w (font-size in ":host"',
+    ],
+    [
+      '::slotted',
+      `const h = document.createElement('div');
+      h.className = 'h';
+      h.innerHTML = '<span class="w">abcd</span>';
+      root.append(h);
+      h.attachShadow({ mode: 'open' }).innerHTML =
+        '<style>::slotted(.w) { display: block; height: 4px; width: 100px !important; }</style><slot></slot>';`,
+      "{ width: '300px' }",
+      'trialStyles(): an !important rule from a shadow root outranks the trial on span.w (width in "::slotted(.w)", in the shadow root of div.h)',
+    ],
+    [
+      ':host with a logical twin of the written property (round 5)',
+      `const host = document.createElement('div');
+      host.className = 'w';
+      root.append(host);
+      host.attachShadow({ mode: 'open' }).innerHTML =
+        '<style>:host { display: block; inline-size: 100px !important; height: 4px; }</style>';`,
+      "{ width: '300px' }",
+      'inline-size in ":host"',
+    ],
+    [
+      ':host with the physical twin of a written logical property (round 5)',
+      `const host = document.createElement('div');
+      host.className = 'w';
+      root.append(host);
+      host.attachShadow({ mode: 'open' }).innerHTML =
+        '<style>:host { display: block; width: 100px !important; height: 4px; }</style>';`,
+      "{ inlineSize: '300px' }",
+      'width in ":host"',
+    ],
+    [
+      '::slotted with a logical twin (round 5)',
+      `const h = document.createElement('div');
+      h.className = 'h';
+      h.innerHTML = '<span class="w">abcd</span>';
+      root.append(h);
+      h.attachShadow({ mode: 'open' }).innerHTML =
+        '<style>::slotted(.w) { display: block; height: 4px; inline-size: 100px !important; }</style><slot></slot>';`,
+      "{ width: '300px' }",
+      'inline-size in "::slotted(.w)"',
+    ],
+    [
+      ':host with all: initial !important (round 5)',
+      `const host = document.createElement('div');
+      host.className = 'w';
+      root.append(host);
+      host.attachShadow({ mode: 'open' }).innerHTML =
+        '<style>:host { all: initial !important; display: block !important; }</style>';`,
+      "{ width: '300px' }",
+      'outranks the trial on div.w',
+    ],
+    [
+      'a trial of all under a :host !important width (round 5)',
+      `const host = document.createElement('div');
+      host.className = 'w';
+      root.append(host);
+      host.attachShadow({ mode: 'open' }).innerHTML =
+        '<style>:host { display: block; width: 100px !important; height: 4px; }</style>';`,
+      "{ all: 'initial' }",
+      'outranks the trial on div.w',
+    ],
+  ] as const) {
+    test(`an !important rule from ${name} would outrank the trial: throws before anything is written`, async ({
+      page,
+    }) => {
+      expect(
+        await tryTrial(
+          page,
+          '',
+          '',
+          `${setup}
+          const el = root.querySelector('.w');
+          el.getBoundingClientRect();
+          const observer = new MutationObserver(() => undefined);
+          observer.observe(document, { subtree: true, attributes: true });
+          let error;
+          let ran = false;
+          try {
+            trialStyles(el, ${styles}, () => (ran = true));
+          } catch (e) {
+            error = e.message;
+          }
+          const records = observer.takeRecords().length;
+          observer.disconnect();
+          return { error, ran, records };`
+        )
+      ).toEqual({
+        error: expect.stringContaining(expected),
+        ran: false,
+        records: 0,
+      });
+    });
+  }
+
+  test('a value the browser drops throws before anything is written, though the property is inline already (Sol, round 4)', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        '.w { height: 4px; }',
+        '<div class="w" style="letter-spacing: 2px; width: 20px"></div>',
+        `const el = root.querySelector('.w');
+        const observer = new MutationObserver(() => undefined);
+        observer.observe(document, { subtree: true, attributes: true });
+        const message = (f) => { try { f(); } catch (e) { return e.message; } };
+        let ran = 0;
+        const errors = [
+          message(() => trialStyles(el, { letterSpacing: '-1.5' }, () => ran++)),
+          message(() => trialStyles(el, { width: '40px !important' }, () => ran++)),
+        ];
+        const records = observer.takeRecords().length;
+        observer.disconnect();
+        return { errors, ran, records, style: el.getAttribute('style') };`
+      )
+    ).toEqual({
+      errors: [
+        "trialStyles(): div.w doesn't take letter-spacing: -1.5 (the browser dropped it), so the read would not see it. Give a value the property takes, without !important",
+        "trialStyles(): div.w doesn't take width: 40px !important (the browser dropped it), so the read would not see it. Give a value the property takes, without !important",
+      ],
+      ran: 0,
+      records: 0,
+      style: 'letter-spacing: 2px; width: 20px',
+    });
+  });
+
+  test('a then getter on what read returns that writes and puts back throws (Sol, round 4)', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        W,
+        '<div class="w"></div><div class="side"></div>',
+        `const el = root.querySelector('.w');
+        const side = root.querySelector('.side');
+        return trialStyles(el, { width: '40px' }, () => ({
+          get then() {
+            side.style.width = '1px';
+            side.removeAttribute('style');
+            return undefined;
+          },
+        }));`
+      )
+    ).toEqual({
+      error:
+        'trialStyles(): read changed the page (style on div.side); trialStyles() writes the trial, and read only reads',
+    });
+  });
+
+  test('read throwing while the put-back starts a transition: both errors reach the caller (Opus, round 4)', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `@layer a {
+          .m { width: 20px; height: 4px; transition: width 1s linear !important; }
+          .w[style] + .m { width: 40px; transition: none !important; }
+        }`,
+        '<div class="w"></div><div class="m"></div>',
+        `const el = root.querySelector('.w');
+        const boom = new Error('boom');
+        try {
+          trialStyles(el, { color: 'red' }, () => { throw boom; });
+        } catch (e) {
+          return {
+            name: e.name,
+            message: e.message,
+            first: e.errors?.[0] === boom,
+            second: e.errors?.[1]?.message,
+          };
+        }`
+      )
+    ).toEqual({
+      name: 'AggregateError',
+      message: expect.stringMatching(
+        /^trialStyles\(\): boom; and putting the styles back started a CSS transition on width of div\.m/
+      ),
+      first: true,
+      second: expect.stringMatching(
+        /^trialStyles\(\): putting the styles back started a CSS transition on width of div\.m/
+      ),
+    });
+  });
+
+  test('several elements in one call, one flush: each reads its trial', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `${W} .v { width: 20px; height: 4px; }`,
+        '<div class="w"></div><div class="v"></div>',
+        `const el = root.querySelector('.w');
+        const v = root.querySelector('.v');
+        return trialStyles([[el, { width: '40px' }], [v, { width: '60px' }]], () =>
+          [el, v].map((e) => e.getBoundingClientRect().width));`
+      )
+    ).toEqual([40, 60]);
+  });
+
+  test('a transition on the property the trial changes is cancelled, and the read sees the trial value', async ({
+    page,
+  }) => {
+    const result = (await tryTrial(
+      page,
+      `${W} .w.wide { width: 100px; }`,
+      '<div class="w"></div>',
+      `const el = root.querySelector('.w');
+      const events = [];
+      el.addEventListener('transitionend', () => events.push('end'));
+      el.classList.add('wide');
+      el.getBoundingClientRect();
+      const before = el.getAnimations().length;
+      const read = trialStyles(el, { width: '40px' }, () => el.getBoundingClientRect().width);
+      await frame();
+      await frame();
+      return { before, read, after: el.getBoundingClientRect().width, running: el.getAnimations().length, events };`
+    )) as Record<string, unknown>;
+    expect(result).toEqual({
+      before: 1,
+      read: 40,
+      after: 100,
+      running: 0,
+      events: [],
+    });
+  });
+
+  test('a transition running inside a named element whose end value is the trial value throws (Sol, round 3)', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        '.w { width: 20px; height: 4px; transition: width 10s linear; }',
+        '<div class="w"></div>',
+        `const el = root.querySelector('.w');
+        el.style.width = '100px';
+        el.getBoundingClientRect();
+        await frame();
+        await frame();
+        return trialStyles(el, { width: '100px' }, () => el.getBoundingClientRect().width);`
+      )
+    ).toEqual({
+      error: expect.stringContaining(
+        'trialStyles(): a CSS transition on width of div.w is running inside the elements named, and the trial styles did not cancel it'
+      ),
+    });
+  });
+
+  test('a transition running on a child that the trial reaches without naming its property (em) throws', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `.w { font-size: 10px; }
+        .w b { display: block; height: 4px; width: 10em; transition: width 10s linear; }`,
+        '<div class="w"><b></b></div>',
+        `const el = root.querySelector('.w');
+        el.style.fontSize = '20px';
+        el.getBoundingClientRect();
+        await frame();
+        await frame();
+        return trialStyles(el, { fontSize: '20px' }, () => el.querySelector('b').getBoundingClientRect().width);`
+      )
+    ).toEqual({
+      error: expect.stringContaining(
+        'a CSS transition on width of b is running inside the elements named'
+      ),
+    });
+  });
+
+  test('read only reads: a temporary inline !important transition written and taken off in read throws (Sol, round 3)', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        '.w { width: 20px; height: 4px; }',
+        '<div class="w"></div>',
+        `const el = root.querySelector('.w');
+        return trialStyles(el, { width: '40px' }, () => {
+          el.style.setProperty('transition', 'width 1s linear', 'important');
+          el.getBoundingClientRect();
+          el.style.width = '100px';
+          const w = el.getBoundingClientRect().width;
+          el.style.setProperty('width', '40px', 'important');
+          el.style.removeProperty('transition');
+          return w;
+        });`
+      )
+    ).toEqual({
+      error:
+        'trialStyles(): read changed the page (style on div.w); trialStyles() writes the trial, and read only reads',
+    });
+  });
+
+  test('read only reads: a class written and taken off on another element throws', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `${W} .p.x .w { width: 90px; }`,
+        '<div class="p"><div class="w"></div></div>',
+        `const el = root.querySelector('.w');
+        return trialStyles(el, { width: '40px' }, () => {
+          el.parentElement.classList.add('x');
+          el.parentElement.classList.remove('x');
+          return 1;
+        });`
+      )
+    ).toEqual({
+      error: expect.stringContaining(
+        'trialStyles(): read changed the page (class on div.p)'
+      ),
+    });
+  });
+
+  test('a transition property among the trial styles throws, and so does a value the browser drops', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        W,
+        '<div class="w"></div>',
+        `const el = root.querySelector('.w');
+        const message = (f) => { try { f(); } catch (e) { return e.message; } };
+        return [
+          message(() => trialStyles(el, { transition: 'none', width: '40px' }, () => 1)),
+          message(() => trialStyles(el, { letterSpacing: '-1.5' }, () => 1)),
+          message(() => trialStyles(el, { letterSpacing: '-1px !important' }, () => 1)),
+          el.getAttribute('style'),
+        ];`
+      )
+    ).toEqual([
+      'trialStyles(): transition for div.w is a transition property, and a trial may not change transitions',
+      expect.stringContaining(
+        "trialStyles(): div.w doesn't take letter-spacing: -1.5 (the browser dropped it)"
+      ),
+      expect.stringContaining(
+        "trialStyles(): div.w doesn't take letter-spacing: -1px !important"
+      ),
+      null,
+    ]);
+  });
+
+  for (const [name, css, markup] of [
+    [
+      'an inline !important (Sol, round 3)',
+      '',
+      '<div class="w" style="width: 20px; height: 4px; transition: width 1s linear !important"></div>',
+    ],
+    [
+      'an !important in an @layer',
+      '@layer a { .w { width: 20px; height: 4px; transition: width 1s linear !important; } }',
+      '<div class="w"></div>',
+    ],
+    [
+      'an !important duration list repeated to the property list (Sol, round 3)',
+      '',
+      '<div class="w" style="width: 20px; height: 4px; transition-property: height, left, top, width; transition-duration: 0s, 1s !important; transition-delay: 0s, -1s, -1s !important"></div>',
+    ],
+  ] as const) {
+    test(`a transition with ${name} outranks the hold and throws before read, leaving nothing running`, async ({
+      page,
+    }) => {
+      expect(
+        await tryTrial(
+          page,
+          css,
+          markup,
+          `const el = root.querySelector('.w');
+          const saved = el.getAttribute('style');
+          let error;
+          let ran = false;
+          try {
+            trialStyles(el, { width: '40px' }, () => (ran = true));
+          } catch (e) {
+            error = e.message;
+          }
+          await frame();
+          return { error, ran, back: el.getAttribute('style') === saved, running: el.getAnimations().length, width: el.getBoundingClientRect().width };`
+        )
+      ).toEqual({
+        error: expect.stringContaining(
+          'trialStyles(): writing the trial styles started a CSS transition on width of div.w, so the read would see it mid-way. An !important transition outranks the hold'
+        ),
+        ran: false,
+        back: true,
+        running: 0,
+        width: 20,
+      });
+    });
+  }
+
+  test('a transition from :host … !important outranks the hold and throws', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        '',
+        '<div class="w"></div>',
+        `const el = root.querySelector('.w');
+        el.attachShadow({ mode: 'open' }).innerHTML =
+          '<style>:host { display: block; width: 20px; height: 4px; transition: width 1s linear !important; }</style>';
+        el.getBoundingClientRect();
+        return trialStyles(el, { width: '40px' }, () => el.getBoundingClientRect().width);`
+      )
+    ).toEqual({
+      error: expect.stringContaining(
+        'started a CSS transition on width of div.w'
+      ),
+    });
+  });
+
+  test('a sibling reached through [style] + with a layered !important transition throws (Sol, round 3)', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `@layer a { .m { width: 20px; height: 4px; transition: width 1s linear !important; } }
+        .w[style] + .m { width: 40px; }`,
+        '<div class="w"></div><div class="m"></div>',
+        widthUnder("{ color: 'red' }", '.m')
+      )
+    ).toEqual({
+      error: expect.stringContaining(
+        'trialStyles(): writing the trial styles started a CSS transition on width of div.m'
+      ),
+    });
+  });
+
+  test('a transition the put-back starts, from a layered !important the trial took off, throws', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `@layer a {
+          .m { width: 20px; height: 4px; transition: width 1s linear !important; }
+          .w[style] + .m { width: 40px; transition: none !important; }
+        }`,
+        '<div class="w"></div><div class="m"></div>',
+        widthUnder("{ color: 'red' }", '.m')
+      )
+    ).toEqual({
+      error: expect.stringContaining(
+        'trialStyles(): putting the styles back started a CSS transition on width of div.m'
+      ),
+    });
+  });
+
+  test('a running width transition on an element the trial doesn’t touch keeps running, the same object at the same time', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `${W} .u { width: 20px; height: 4px; transition: width 1s linear; } .u.wide { width: 100px; }`,
+        '<div class="u"></div><div class="w"></div>',
+        `const u = root.querySelector('.u');
+        u.classList.add('wide');
+        u.getBoundingClientRect();
+        await frame();
+        await frame();
+        const [t] = u.getAnimations();
+        const time = t.currentTime;
+        const el = root.querySelector('.w');
+        const read = trialStyles(el, { width: '40px' }, () => el.getBoundingClientRect().width);
+        const [same] = u.getAnimations();
+        const kept = same === t && t.currentTime === time && t.playState === 'running';
+        await frame();
+        return { read, kept, later: t.playState, moved: t.currentTime > time };`
+      )
+    ).toEqual({ read: 40, kept: true, later: 'running', moved: true });
+  });
+
+  test('the put-back starts no transition, a frame later', async ({ page }) => {
+    expect(
+      await tryTrial(
+        page,
+        W,
+        '<div class="w"></div>',
+        `const el = root.querySelector('.w');
+        const read = trialStyles(el, { width: '40px' }, () => el.getBoundingClientRect().width);
+        await frame();
+        return { read, width: el.getBoundingClientRect().width, transitions: el.getAnimations().length };`
+      )
+    ).toEqual({ read: 40, width: 20, transitions: 0 });
+  });
+
+  test('nested trials adopt the sheet once and take it away once', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        W,
+        '<div class="w"></div>',
+        `const el = root.querySelector('.w');
+        let owner = Object.getPrototypeOf(document);
+        while (!Object.getOwnPropertyDescriptor(owner, 'adoptedStyleSheets')) owner = Object.getPrototypeOf(owner);
+        const real = Object.getOwnPropertyDescriptor(owner, 'adoptedStyleSheets');
+        let sets = 0;
+        Object.defineProperty(document, 'adoptedStyleSheets', {
+          configurable: true,
+          get: () => real.get.call(document),
+          set: (v) => { sets++; real.set.call(document, v); },
+        });
+        const seen = [];
+        const read = trialStyles(el, { width: '30px' }, () => {
+          seen.push(document.adoptedStyleSheets.length);
+          const inner = trialStyles(el, { width: '40px' }, () => {
+            seen.push(document.adoptedStyleSheets.length);
+            return el.getBoundingClientRect().width;
+          });
+          seen.push(document.adoptedStyleSheets.length);
+          return [el.getBoundingClientRect().width, inner];
+        });
+        delete document.adoptedStyleSheets;
+        await frame();
+        return { read, seen, sets, left: document.adoptedStyleSheets.length, transitions: el.getAnimations().length };`
+      )
+    ).toEqual({
+      read: [30, 40],
+      seen: [1, 1, 1],
+      sets: 2,
+      left: 0,
+      transitions: 0,
+    });
+  });
+
+  test('a change made before the trial, on a second named element, starts its own transition as at the next frame, and throws as running inside it', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `${W} .b { width: 20px; height: 4px; transition: width 1s linear; } .b.wide { width: 100px; }`,
+        '<div class="w"></div><div class="b"></div>',
+        `const el = root.querySelector('.w');
+        const b = root.querySelector('.b');
+        b.classList.add('wide');
+        let error;
+        try {
+          trialStyles([[el, { width: '40px' }], [b, { height: '5px' }]], () => el.getBoundingClientRect().width);
+        } catch (e) {
+          error = e.message;
+        }
+        const running = b.getAnimations().map((a) => a.transitionProperty);
+        await frame();
+        return { error, running, mid: b.getBoundingClientRect().width < 100 };`
+      )
+    ).toEqual({
+      error: expect.stringContaining(
+        'a CSS transition on width of div.b.wide is running inside the elements named'
+      ),
+      running: ['width'],
+      mid: true,
+    });
+  });
+
+  test('showing a hidden element to measure it passes, though a CSS animation starts under it', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `@keyframes pulse { from { opacity: 1; } to { opacity: 0.2; } }
+        .box { display: none; width: 120px; }
+        .dot { display: block; height: 4px; animation: pulse 1s infinite; }`,
+        '<div class="box"><i class="dot"></i></div>',
+        `const box = root.querySelector('.box');
+        const width = trialStyles(box, { display: 'block' }, () => box.getBoundingClientRect().width);
+        return { width, style: box.getAttribute('style'), animations: box.getAnimations({ subtree: true }).length };`
+      )
+    ).toEqual({ width: 120, style: null, animations: 0 });
+  });
+
+  test('a transition on another property than the trial writes passes', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `.t { display: inline-block; font: 20px monospace; transition: opacity 1s linear; }
+        .t span { transition: opacity 1s linear, color 1s; }`,
+        '<p class="t"><span>Some text</span></p>',
+        `const el = root.querySelector('.t');
+        const plain = el.getBoundingClientRect().width;
+        const squeezed = trialStyles(el, { letterSpacing: '-2px' }, () => el.getBoundingClientRect().width);
+        return squeezed < plain && el.getAttribute('style') === null;`
+      )
+    ).toBe(true);
+  });
+
+  test('a slotted label inherits the trial from a named box in a shadow root: the page is held, the read is right, and nothing runs after (Opus, round 3)', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        '.lab { transition: letter-spacing 1s linear; }',
+        '<div class="h"><span class="lab">abcd</span></div>',
+        `const host = root.querySelector('.h');
+        const shadow = host.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<style>.box { display: inline-block; font: 20px/1 monospace; }</style><div class="box"><slot></slot></div>';
+        const box = shadow.querySelector('.box');
+        const plain = box.getBoundingClientRect().width;
+        const read = trialStyles(box, { letterSpacing: '5px' }, () => [
+          box.getBoundingClientRect().width - plain,
+          document.adoptedStyleSheets.length,
+        ]);
+        await frame();
+        const lab = host.querySelector('.lab');
+        return { read, running: lab.getAnimations().length + shadow.getAnimations().length, sheets: document.adoptedStyleSheets.length };`
+      )
+    ).toEqual({ read: [20, 1], running: 0, sheets: 0 });
+  });
+
+  test('a graphic in a shadow root with nothing slotted in holds its own root, not the page', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        '',
+        '<div class="h"></div>',
+        `const host = root.querySelector('.h');
+        const shadow = host.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<div class="box">x</div>';
+        const box = shadow.querySelector('.box');
+        return trialStyles(box, { width: '10px' }, () => [document.adoptedStyleSheets.length, shadow.adoptedStyleSheets.length]);`
+      )
+    ).toEqual([0, 1]);
+  });
+
+  test('a named element in an offscreen content-visibility: auto subtree reads right, and nothing runs after (Opus, round 3)', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `.spacer { height: 5000px; }
+        .cv { content-visibility: auto; contain-intrinsic-size: auto 50px; }
+        .w { display: inline-block; font: 20px monospace; transition: letter-spacing 1s linear; }`,
+        '<div class="spacer"></div><div class="cv"><span class="w">abcd</span></div>',
+        `const el = root.querySelector('.w');
+        const plain = el.getBoundingClientRect().width;
+        const read = trialStyles(el, { letterSpacing: '5px' }, () => el.getBoundingClientRect().width - plain);
+        await frame();
+        return { read, running: el.getAnimations().length, style: el.getAttribute('style') };`
+      )
+    ).toEqual({ read: 20, running: 0, style: null });
+  });
+  test('a change pending on a second named element in an offscreen content-visibility: auto subtree starts at the flush, not under the hold (Opus, round 3)', async ({
+    page,
+  }) => {
+    // One layout read on the first element would leave the second's
+    // subtree out: its change would be computed under the hold, the read
+    // would see 100 at once, and no transition would start.
+    expect(
+      await tryTrial(
+        page,
+        `.spacer { height: 5000px; }
+        .cv { content-visibility: auto; contain-intrinsic-size: auto 50px; }
+        .w, .b { display: block; width: 20px; height: 4px; transition: width 1s linear; }
+        .b.wide { width: 100px; }`,
+        '<div class="w"></div><div class="spacer"></div><div class="cv"><div class="b"></div></div>',
+        `const el = root.querySelector('.w');
+        const b = root.querySelector('.b');
+        b.classList.add('wide');
+        let error;
+        try {
+          trialStyles([[el, { width: '40px' }], [b, { height: '5px' }]], () => b.getBoundingClientRect().width);
+        } catch (e) {
+          error = e.message;
+        }
+        return { error, running: b.getAnimations().map((a) => a.transitionProperty) };`
+      )
+    ).toEqual({
+      error: expect.stringContaining(
+        'a CSS transition on width of div.b.wide is running inside the elements named'
+      ),
+      running: ['width'],
+    });
   });
 });
