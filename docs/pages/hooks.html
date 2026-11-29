@@ -265,8 +265,10 @@
       <code>&lt;li&gt;</code> in an open <code>&lt;li&gt;</code>, it throws,
       naming both. A template builds as written when it writes every end tag and
       its nesting is one HTML keeps: <code>&lt;p&gt;&lt;div&gt;</code>
-      throws however it is closed. Only a void element, such as
-      <code>&lt;img /&gt;</code>, closes with <code>/&gt;</code>;
+      throws however it is closed. A void element, such as
+      <code>&lt;img&gt;</code> or <code>&lt;br&gt;</code>, needs no end tag,
+      with or without <code>/&gt;</code>, and <code>&lt;/br&gt;</code> throws,
+      as HTML reads it as another <code>&lt;br&gt;</code>;
       <code>&lt;div /&gt;</code> throws, as HTML ignores the <code>/</code>. An
       attribute written twice throws, and character references such as
       <code>&amp;amp;</code> are decoded in the template's own text and

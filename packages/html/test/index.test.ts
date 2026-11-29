@@ -479,7 +479,8 @@ describe('html tables', () => {
     ['whitespace in a <form> in a table', () => html`<table><form> </form></table>`, `text " " in <form>; HTML's parser closes a <form> directly in a table part as soon as it opens, so it must be empty`],
     ['an element in a <form> in a table', () => html`<table><tr><form><input /></form></tr></table>`, '<input> in <form>; '],
     ['a value in a <form> in a table', () => html`<table><form>${'x'}</form></table>`, 'a value in <form>; '],
-    ['text in a hidden <input> in a table', () => html`<table><input type="hidden">x</input></table>`, 'text "x" in <input>; '],
+    // An <input> is void, so the text is the table's.
+    ['text after a hidden <input> in a table', () => html`<table><input type="hidden">x</input></table>`, 'text "x" in <table>; '],
     ['an unclosed table', () => html`<table><tr></tr>`, '<table> is not closed'],
     ['a table closed by </div>', () => html`<div><table><tr></tr></div>`, '<table> is closed by </div>'],
   ])('throws on %s', (_, build, message) => {
@@ -1418,6 +1419,76 @@ describe('html character references', () => {
     made.mockRestore();
     expect(first).toBeGreaterThan(0);
     expect(decoders).toEqual([]);
+  });
+});
+
+describe('html void elements', () => {
+  test('are closed as written, with or without />, and their end tag is ignored, as HTML does', () => {
+    // Chromium: div[br, "a", img, "b", hr, input]
+    // prettier-ignore
+    const div = html`<div><br>a<img src="x.png">b<hr></hr><input></input></div>`;
+    expect(div.innerHTML).toBe('<br>a<img src="x.png">b<hr><input>');
+    // prettier-ignore
+    expect(html`<div><br></div>`.innerHTML).toBe('<br>');
+  });
+
+  test('</br> throws: HTML reads it as another <br>', () => {
+    // Chromium: div[br, br]
+    // prettier-ignore
+    expect(() => html`<div><br></br></div>`).toThrow("</br>; a <br> has no end tag");
+    // prettier-ignore
+    expect(() => html`<div><br />a</br></div>`).toThrow("</br>; a <br> has no end tag");
+  });
+
+  test('their end tag is ignored where SVG or MathML content is read as HTML too', () => {
+    // Chromium: svg[foreignObject[input]], svg[title[img]], math[mtext[hr]]
+    // prettier-ignore
+    const svg = html`<svg><foreignObject><input type="hidden"></input></foreignObject><title><img></img></title></svg>`;
+    expect(svg.innerHTML).toBe(
+      '<foreignObject><input type="hidden"></foreignObject><title><img></title>'
+    );
+    // prettier-ignore
+    const math = html`<math><mtext><hr></hr></mtext></math>`;
+    expect(math.innerHTML).toBe('<mtext><hr></mtext>');
+    // prettier-ignore
+    expect(() => html`<svg><foreignObject><br></br></foreignObject></svg>`).toThrow("</br>; a <br> has no end tag");
+  });
+
+  test('at an integration point, an end tag that closes an open SVG or MathML element so named throws', () => {
+    // Chromium: svg[svg:input[svg:foreignObject[]], "x"]: the </input>
+    // closes the SVG <input> and the <foreignObject> in it.
+    // prettier-ignore
+    expect(() => html`<svg><input><foreignObject></input>x</foreignObject></input></svg>`).toThrow("<foreignObject> is closed by </input>; HTML's parser would close the <foreignObject> and the <input> there");
+    // prettier-ignore
+    expect(() => html`<math><mrow><input><mtext></input>x</mtext></input></mrow></math>`).toThrow("<mtext> is closed by </input>; HTML's parser would close the <mtext> and the <input> there");
+    // An integration point's own end tag, with an HTML element open in it:
+    // HTML's in-body rule matches HTML elements only, so it is ignored.
+    // Chromium: svg[desc[span["X"],"Y"],"Z"]
+    // prettier-ignore
+    expect(() => html`<svg><desc><span></desc></span></desc></svg>`).toThrow("<span> is closed by </desc>; HTML's parser would ignore the </desc>");
+    // Under a <math>, the end tag keeps its lower case and matches no
+    // SVG <foreignObject>, so it is ignored. Chromium (158 and 115):
+    // svg[foreignObject[math["x"]]]; under an <svg>, it closes them.
+    // prettier-ignore
+    expect(() => html`<svg><foreignObject><math></foreignObject></math></foreignObject></svg>`).toThrow("<math> is closed by </foreignObject>; HTML's parser would ignore the </foreignObject>");
+    // prettier-ignore
+    expect(() => html`<svg><foreignObject><svg><g></foreignObject></g></svg></foreignObject></svg>`).toThrow("<g> is closed by </foreignObject>; HTML's parser would close the <g>, the <svg> and the <foreignObject> there");
+    // After the foreign walk, HTML's rules match the SVG-cased name too: an
+    // HTML <clippath> (in a <foreignObject>) isn't closed by </clipPath>
+    // written under an <svg>. Chromium: …clippath[svg[g["X","Y"]]]…
+    // prettier-ignore
+    expect(() => html`<svg><foreignObject><clipPath><svg><g></clipPath></g></svg></clipPath></foreignObject></svg>`).toThrow("<g> is closed by </clipPath>; HTML's parser would ignore the </clipPath>");
+    // A non-void end tag in SVG takes the same rules.
+    // prettier-ignore
+    expect(() => html`<svg><g><foreignObject></g></foreignObject></svg>`).toThrow("<foreignObject> is closed by </g>; HTML's parser would close the <foreignObject> and the <g> there");
+  });
+
+  test('in SVG, a name that is void in HTML is an element like any other', () => {
+    // prettier-ignore
+    const svg = html`<svg><source></source></svg>`;
+    expect(svg.firstElementChild?.namespaceURI).toBe(
+      'http://www.w3.org/2000/svg'
+    );
   });
 });
 
