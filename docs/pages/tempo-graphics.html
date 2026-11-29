@@ -96,7 +96,13 @@
     </li>
     <li>
       Hooks write the page only through the animations they return. Split text
-      into spans in <code>render</code>, and measure there too.
+      into spans in <code>render</code>, and measure there too. One exception: a
+      hook that must measure under a style the page doesn't have calls
+      <a href="#/tempo-graphics/trial"
+        ><code>trialStyles(element, styles, read)</code></a
+      >. taktful writes the styles on the element, <code>read</code> reads the
+      layout, and taktful puts the <code>style</code> attribute back as it was
+      before it returns. The hook's animation writes what it found.
     </li>
     <li>
       A <code>reset()</code> hook is the exception: what it writes depends only
@@ -109,7 +115,8 @@
     <li>
       What a hook returns or reads depends only on its data, the prepared data,
       the state, what is fixed for the schedule, values fixed in
-      <code>setup()</code>, and the page at its time.
+      <code>setup()</code>, and the page at its time. A read inside
+      <code>trialStyles()</code> counts as reading the page at the hook's time.
     </li>
     <li>
       State a render or a hook keeps for later ones (a counter in a closure, a
@@ -136,6 +143,85 @@
     <li>
       <code>hold()</code>, <code>update()</code> and <code>prepare()</code> are
       called to plan: they write nothing, and keep nothing later calls read.
+    </li>
+  </ul>
+</section>
+
+<section id="trial">
+  <h2>Measuring under a trial style</h2>
+  <p>
+    A text squeezed to fit is measured under a letter spacing, starting from the
+    spacing the last update left, which <code>render(data)</code> can't know.
+    The hook measures with <code>trialStyles()</code> and writes the spacing it
+    found through its animation:
+  </p>
+  <div data-file="docs/snippets/tempo-graphics/squeeze.ts"></div>
+  <ul>
+    <li>
+      <code>trialStyles()</code> comes from <code>taktful</code> and works in
+      any hook and in <code>render()</code>, on any engine. When the result can
+      be known from the data, measure in <code>render()</code> as before.
+    </li>
+    <li>
+      The styles are an object: each key a property, camelCase, kebab-case or
+      custom (<code>--gap</code>), and each value a string, or
+      <code>null</code> to remove it for the trial. A transition property, a
+      value the browser drops and <code>!important</code> throw, before anything
+      is written.
+    </li>
+    <li>
+      Each style is written <code>!important</code>, so it outranks a CSS
+      animation or a Web Animation in effect (a waapi hook's fill) and your own
+      <code>!important</code> rules. An <code>!important</code> rule from a
+      shadow root under a named element would still outrank it: a
+      <code>:host</code> rule in its own shadow root, or a
+      <code>::slotted</code> rule where it is slotted. One that sets a property
+      the trial sets throws, whatever its selector's argument; a logical
+      property counts for its physical twins (<code>inline-size</code> for
+      <code>width</code>) and <code>all</code> for every property. Rules under
+      <code>@scope</code> in such a shadow root aren't read.
+    </li>
+    <li>
+      <code>read</code> runs synchronously and only reads. A thenable it returns
+      throws, and so does a write while it runs, even one it puts back. A pass
+      that tries another value is another call: the squeeze above makes two in
+      its take and one in an update. Batch the elements of one pass in one call,
+      <code>trialStyles([[a, styles], [b, styles]], read)</code>, since each
+      call costs style recalculations.
+    </li>
+    <li>
+      <code>style</code> attributes go back to the letter, through the
+      attribute, even when <code>read</code> throws. Calls may nest.
+    </li>
+    <li>
+      While the trial styles are on, CSS transitions are held at zero inside the
+      elements named, so a trial measures the settled layout. A transition
+      running on a property the trial changes is cancelled: no
+      <code>transitionend</code>. One still running inside the elements named
+      after the styles are written throws, since the read would see it mid-way.
+      So does a transition the trial starts outside them: an
+      <code>!important</code> one that outranks the hold, or one on the page
+      reached through a selector or a container query. Transitions elsewhere
+      keep running. A closed shadow root isn't reached.
+    </li>
+    <li>
+      A transition inside a measured element throws only when an update finds it
+      running, so a graphic with one can fail on air now and then. Keep CSS
+      transitions off measured elements and their contents.
+    </li>
+    <li>
+      When <code>read</code> throws and putting the styles back starts a
+      transition, both errors are thrown in an <code>AggregateError</code>,
+      <code>read</code>'s first.
+    </li>
+    <li>
+      The stage watch passes over the trial's own <code>style</code> records on
+      the elements it names, and only those.
+    </li>
+    <li>
+      Your own <code>MutationObserver</code>s and
+      <code>attributeChangedCallback</code>s see the trial's
+      <code>style</code> records, the put-back included.
     </li>
   </ul>
 </section>

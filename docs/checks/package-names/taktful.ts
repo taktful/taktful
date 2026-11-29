@@ -11,6 +11,7 @@ import {
   loadMedia,
   loadWithin,
   preloadImage,
+  trialStyles,
   tempoElement,
   tempoSetup,
   timeline,
