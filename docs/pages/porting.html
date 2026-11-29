@@ -413,10 +413,23 @@
       </tr>
       <tr>
         <td>
+          <code>&lt;div /&gt;</code>, or an attribute written twice, as
+          <code>id="a" id="b"</code>
+        </td>
+        <td>
+          throws: write <code>&lt;div&gt;&lt;/div&gt;</code>, and each attribute
+          once. lit hands the markup to the browser, which ignores the
+          <code>/</code> and keeps the first attribute.
+          <a href="#/hooks/dom">Building the DOM</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
           a value in <code>&lt;script&gt;</code> or <code>&lt;style&gt;</code>
         </td>
         <td>
-          throws, as in lit's dev mode. A value in a
+          throws, as in lit's dev mode, and a <code>&lt;script&gt;</code> throws
+          on its own, as html's would run. A value in a
           <code>&lt;textarea&gt;</code> or <code>&lt;title&gt;</code> is text.
         </td>
       </tr>

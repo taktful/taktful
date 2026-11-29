@@ -248,7 +248,8 @@
       <code>unsafeHTML(markup)</code> places trusted markup, such as an icon
       package's SVG string, as a child: the browser parses it, as SVG inside an
       SVG element other than <code>&lt;foreignObject&gt;</code>,
-      <code>&lt;title&gt;</code> and <code>&lt;desc&gt;</code>. It is not
+      <code>&lt;title&gt;</code> and <code>&lt;desc&gt;</code>, and as MathML
+      inside a MathML element, where HTML would read MathML. It is not
       sanitised, so it must never come from data: a <code>&lt;script&gt;</code>
       in it doesn't run, but event handler attributes and
       <code>javascript:</code> URLs do. An attribute value can mix text and
@@ -263,17 +264,30 @@
       <code>&lt;div&gt;</code> in an open <code>&lt;p&gt;</code> or an
       <code>&lt;li&gt;</code> in an open <code>&lt;li&gt;</code>, it throws,
       naming both. A template builds as written when it writes every end tag and
-      its nesting is one HTML keeps: <code>&lt;p&gt;&lt;div&gt;</code> throws
-      however it is closed. Inside an <code>&lt;svg&gt;</code>, every element is
-      SVG, but in a <code>&lt;foreignObject&gt;</code>,
+      its nesting is one HTML keeps: <code>&lt;p&gt;&lt;div&gt;</code>
+      throws however it is closed. Only a void element, such as
+      <code>&lt;img /&gt;</code>, closes with <code>/&gt;</code>;
+      <code>&lt;div /&gt;</code> throws, as HTML ignores the <code>/</code>. An
+      attribute written twice throws, and character references such as
+      <code>&amp;amp;</code> are decoded in the template's own text and
+      attributes, never in values. Inside an <code>&lt;svg&gt;</code>, every
+      element is SVG, but in a <code>&lt;foreignObject&gt;</code>,
       <code>&lt;title&gt;</code> or <code>&lt;desc&gt;</code>, where HTML reads
-      HTML again, and tag and attribute names get SVG's case however they are
-      written (<code>viewbox</code> is <code>viewBox</code>); an HTML element
+      HTML again; tag and attribute names get SVG's case however they are
+      written (<code>viewbox</code> is <code>viewBox</code>). An HTML element
       such as a <code>&lt;div&gt;</code> throws there, as HTML would end the
       <code>&lt;svg&gt;</code>, and goes in a
-      <code>&lt;foreignObject&gt;</code>. A <code>&lt;template&gt;</code>'s
-      children are its <code>content</code>. A value in a
-      <code>&lt;script&gt;</code> or <code>&lt;style&gt;</code> throws.
+      <code>&lt;foreignObject&gt;</code>. An SVG name such as
+      <code>&lt;title&gt;</code> is SVG at a template's root, and HTML inside an
+      HTML element. A <code>&lt;template&gt;</code>'s children are its
+      <code>content</code>, read as HTML reads them after its first element. The
+      content of a <code>&lt;textarea&gt;</code>, <code>&lt;title&gt;</code> or
+      <code>&lt;style&gt;</code> is text, markup included. A value in a
+      <code>&lt;style&gt;</code> throws, and so does a
+      <code>&lt;script&gt;</code>, which would run, where lit's never does. In a
+      <code>&lt;select&gt;</code>, an element other than an
+      <code>&lt;option&gt;</code>, <code>&lt;optgroup&gt;</code> or
+      <code>&lt;template&gt;</code> throws, as vMix's Chromium 115 drops it.
       <code>muted</code> mutes a <code>&lt;video&gt;</code> or
       <code>&lt;audio&gt;</code>, and <code>is</code> makes a customized
       built-in element, as they do in markup the browser parses. Whitespace
