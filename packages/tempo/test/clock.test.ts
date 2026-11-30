@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { defaultClock as DefaultClock } from '../src/clock.ts';
+import type { Clock, defaultClock as DefaultClock } from '../src/clock.ts';
 import { nextUp } from '../src/index.ts';
 
 // §5.7: the default clock's frame times. The first rAF after a main-thread
@@ -489,5 +489,133 @@ describe("the default clock's timeouts", () => {
     expect(o.x).toBe(0);
     vi.advanceTimersByTime(1);
     expect(o.x).toBe(1);
+  });
+});
+
+describe("the player's long waits, on a clock built on plain setTimeout", () => {
+  // A custom clock need not chain waits over 2^31 - 1 ms: the player does
+  // (issue 1, item 32).
+  const DAY = 86_400_000;
+  const LONGEST = 2 ** 31 - 1;
+
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'performance'],
+    });
+  });
+
+  afterEach(() => {
+    // Spies on the fake timers go first, or restoring them puts a fake back.
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  /**
+   * A clock whose `timeout` is setTimeout as browsers have it: a delay over
+   * 2^31 - 1 ms fires at once, or, with `refuses`, throws. No frames.
+   * `offset` is added to its time (a fraction, as performance.now() has).
+   */
+  const plainClock = (refuses: boolean, offset = 0): Clock => ({
+    now: () => performance.now() + offset,
+    frame: () => () => {},
+    timeout(at, cb) {
+      let delay = Math.max(0, at - (performance.now() + offset));
+      if (delay > LONGEST) {
+        if (refuses) throw new RangeError(`setTimeout: ${delay} ms`);
+        delay = 1;
+      }
+      const id = setTimeout(cb, delay);
+      return () => clearTimeout(id);
+    },
+  });
+
+  for (const [what, refuses] of [
+    ['fires a long wait at once', false],
+    ['refuses a long wait', true],
+  ] as const) {
+    test(`a 30-day playback plays to its end and ends at it, on a clock that ${what}`, async () => {
+      const { createPlayer, to } = await import('../src/index.ts');
+      const player = createPlayer({ clock: plainClock(refuses) });
+      const o = { x: 0 };
+      const start = performance.now();
+      const pb = player.play(to(o, { x: 1, duration: 30 * DAY }));
+      const ended = vi.fn();
+      void player.after(pb, ended);
+      const later = vi.fn();
+      void player.after(start + 40 * DAY, later);
+      vi.advanceTimersByTime(1);
+      expect(o.x).toBe(0);
+      vi.advanceTimersByTime(30 * DAY - 2);
+      expect(o.x).toBe(0);
+      expect(pb.state).toBe('running');
+      expect(ended).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(o.x).toBe(1);
+      expect(pb.state).toBe('ended');
+      expect(ended).toHaveBeenCalledWith(start + 30 * DAY);
+      vi.advanceTimersByTime(10 * DAY - 1);
+      expect(later).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(later).toHaveBeenCalledWith(start + 40 * DAY);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  }
+
+  test('a playback cancelled mid-chain stops there, and so does an after() at a time when the player is disposed mid-chain', async () => {
+    const { createPlayer, to } = await import('../src/index.ts');
+    const player = createPlayer({ clock: plainClock(false) });
+    const o = { x: 0 };
+    const start = performance.now();
+    const pb = player.play(to(o, { x: 1, duration: 90 * DAY }));
+    const later = vi.fn();
+    void player.after(start + 90 * DAY, later);
+    // Past the first wait, into the second.
+    vi.advanceTimersByTime(30 * DAY);
+    expect(vi.getTimerCount()).toBe(2);
+    pb.cancel();
+    expect(pb.state).toBe('cancelled');
+    const frozen = o.x;
+    expect(frozen).toBeGreaterThan(0);
+    expect(frozen).toBeLessThan(1);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(30 * DAY);
+    player.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60 * DAY);
+    expect(o.x).toBe(frozen);
+    expect(later).not.toHaveBeenCalled();
+  });
+
+  test('a step is never further off than 2^31 - 1 ms on a clock whose time has a fraction', async () => {
+    // now + (2^31 - 1) - now rounds to just over 2^31 - 1 for many fractions.
+    const { createPlayer, to } = await import('../src/index.ts');
+    for (const offset of [0.123, 100.123, 0.1, 1e6 + 0.7]) {
+      const player = createPlayer({ clock: plainClock(true, offset) });
+      const o = { x: 0 };
+      const pb = player.play(to(o, { x: 1, duration: 30 * DAY }));
+      void player.after(pb, () => {});
+      vi.advanceTimersByTime(30 * DAY);
+      expect(o.x).toBe(1);
+      player.dispose();
+    }
+  });
+
+  test("defaultClock()'s timeout never asks setTimeout for more than 2^31 - 1 ms when the time has a fraction", () => {
+    const real = performance.now.bind(performance);
+    vi.spyOn(performance, 'now').mockImplementation(() => real() + 100.123);
+    const delays: number[] = [];
+    const set = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      cb: () => void,
+      ms?: number
+    ) => {
+      delays.push(ms ?? 0);
+      return set(cb, ms);
+    }) as typeof setTimeout);
+    const fired = vi.fn();
+    defaultClock().timeout(performance.now() + 30 * DAY, fired);
+    vi.advanceTimersByTime(30 * DAY);
+    expect(fired).toHaveBeenCalledOnce();
+    expect(Math.max(...delays)).toBeLessThanOrEqual(LONGEST);
   });
 });

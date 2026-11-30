@@ -28,11 +28,13 @@
         <td><code>timeout(at, cb)</code></td>
         <td>
           Calls <code>cb</code> at <code>at</code>, and returns a cancel
-          function. <code>at</code> can be more than 2<sup>31</sup> − 1 ms (24.8
-          days) away, past what <code>setTimeout</code> takes: a clock built on
-          <code>setTimeout</code> waits in shorter steps, as
-          <code>defaultClock()</code> does. It must not run between a frame
-          callback and its paint. The player uses it to settle playbacks and run
+          function. The player waits for a time more than 2<sup>31</sup> − 1 ms
+          (24.8 days) off, past what <code>setTimeout</code> takes, in shorter
+          steps itself, so a clock built on plain
+          <code>setTimeout</code> needn't. (<code>defaultClock()</code>'s
+          <code>timeout</code> takes any <code>at</code>, for other callers.) It
+          must not run between a frame callback and its paint. The player uses
+          it to settle playbacks and run
           <code>after</code>
           callbacks when no frames come, as in a hidden tab.
         </td>
