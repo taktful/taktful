@@ -293,6 +293,27 @@
         </td>
       </tr>
       <tr>
+        <td>
+          GSAP's numbers rounded to 4 decimals, in a <code>clip-path</code>, a
+          transform, a colour, <code>opacity</code>
+        </td>
+        <td>
+          rounded the same way by default: tempo writes 4 decimals too, so a
+          <code>clip-path</code>, an <code>opacity</code> or a length is the
+          same string, an inset <code>20.31%</code>, not
+          <code>20.310034%</code>. A value map that rounds to 4 decimals to
+          match GSAP is no longer needed. Colours and transforms are spelt
+          differently: GSAP writes <code>rgba()</code> with whole channels and a
+          <code>transform</code>, tempo <code>oklab()</code> and the individual
+          properties. Near the end of a <code>scaleX</code> to 0 tempo writes
+          <code>scale: 0 1</code>, not <code>scale: 0.000004 1</code>. An end
+          given as a string is written as given on the last frame:
+          <code>left: '20.310034%'</code> stays <code>20.310034%</code> there.
+          <code>precision</code> sets other decimals, on a tween or a property.
+          <a href="#/tween-options/precision">precision</a>
+        </td>
+      </tr>
+      <tr>
         <td>GSAP <code>SplitText</code> with <code>mask</code></td>
         <td>
           <code>split(el, { by, mask: true })</code> from

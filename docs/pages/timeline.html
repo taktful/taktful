@@ -220,15 +220,15 @@
     Defaults hold tween options only: <code>duration</code>, <code>delay</code>,
     <code>ease</code>, <code>iterations</code>, <code>yoyo</code>,
     <code>gap</code>, <code>stagger</code>, <code>compose</code>,
-    <code>fill</code> and <code>optional</code> (see
+    <code>fill</code>, <code>optional</code> and <code>precision</code> (see
     <a href="#/tween-options">Tween options</a>). They are checked when the
     timeline is made. A property name, a misspelt option or
     <code>keyframes</code> is an error:
   </p>
   <pre><code>timeline({ defaults: { durration: 100 } });
 // timeline defaults: unknown option "durration"; it takes duration, delay,
-// ease, iterations, yoyo, gap, stagger, compose, fill, optional; defaults
-// hold tween options, not properties or keyframes</code></pre>
+// ease, iterations, yoyo, gap, stagger, compose, fill, optional, precision;
+// defaults hold tween options, not properties or keyframes</code></pre>
   <p>Some defaults apply only where they can act:</p>
   <ul>
     <li>
