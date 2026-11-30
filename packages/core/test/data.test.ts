@@ -369,6 +369,18 @@ describe('GraphicData: defaults inside a nested object', () => {
     expect(data.clock).toEqual({ start: 1, stop: 5 });
   });
 
+  test('a root default of {} gives the defaults no root default gives', () => {
+    const team = gdd.object({ code: gdd.singleLine() });
+    const rooted = new GraphicData(gdd.object({ team }, { default: {} }));
+    const plain = new GraphicData(gdd.object({ team }));
+    expect(rooted.defaults).toEqual({ team: { code: '' } });
+    expect(rooted.defaults).toEqual(plain.defaults);
+    // A given object still gets declared defaults only.
+    const { data, problems } = rooted.merge(rooted.defaults, { team: {} });
+    expect(problems).toEqual(['team.code is required, kept {"code":""}']);
+    expect(data).toEqual(rooted.defaults);
+  });
+
   test('an optional nested object left out stays out', () => {
     const optional = new GraphicData(
       gdd.object({

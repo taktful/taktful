@@ -361,13 +361,21 @@ export const ignoredKeywords = (schema: unknown, at = 'schema'): string[] =>
 /**
  * A value for `schema` made of its defaults: an object gets every property
  * with a default and every required one, missing values filled with the
- * empty value of their type.
+ * empty value of their type. An object with a default gets the same: what
+ * its default leaves out takes the defaults inside it (fillDefaults(), the
+ * enclosing default first), and a required property none of them gives
+ * the empty value of its type, at every depth.
  */
 export function createDefault(schema: JsonSchema): unknown {
   // An object's default, with the defaults of what it leaves out, as a
-  // given object gets them (fillDefaults()).
+  // given object gets them (fillDefaults()); then what is still missing and
+  // required is made up as it is without that default, so a default of {}
+  // gives what no default gives.
   if (schema.default !== undefined) {
-    return fillDefaults(schema, structuredClone(schema.default));
+    return fillRequired(
+      schema,
+      fillDefaults(schema, structuredClone(schema.default))
+    );
   }
   if (schema.const !== undefined) return schema.const;
   if (schema.enum?.length) return schema.enum[0];
@@ -408,7 +416,9 @@ export function createDefault(schema: JsonSchema): unknown {
  * `default`; a required object property with none of them is made of its
  * own properties' defaults. A property the object has that is an object is
  * filled in the same way, by every one of those that has it, at every depth.
- * So a field given in part gets what a field left out gets (createDefault()).
+ * So a field given in part gets the defaults a field left out gets
+ * (createDefault()), but not the value createDefault() makes for a required
+ * field no default gives.
  * A given value is never replaced, null included; any other property without
  * a default stays missing, so a required one is still refused. Arrays are
  * left as they are, their items too, as are the branches of anyOf and oneOf.
@@ -444,6 +454,24 @@ export function fillDefaults(
     } else if (required.has(key) && sub.properties) {
       setOwn(object, key, fillDefaults(sub, {}));
     }
+  }
+  return value;
+}
+
+/**
+ * Give each required property `value` lacks createDefault()'s value for it,
+ * inside every object `value` has, at every depth, for createDefault():
+ * fillDefaults() has already given what the defaults give, so what is
+ * missing has none. Arrays are left as they are. Changes `value` and
+ * returns it.
+ */
+function fillRequired(schema: JsonSchema, value: unknown): unknown {
+  const object = plainObject(value);
+  if (!object || !schema.properties) return value;
+  const required = new Set(schema.required ?? []);
+  for (const [key, sub] of Object.entries(schema.properties)) {
+    if (Object.hasOwn(object, key)) fillRequired(sub, object[key]);
+    else if (required.has(key)) setOwn(object, key, createDefault(sub));
   }
   return value;
 }

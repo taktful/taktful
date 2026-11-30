@@ -75,7 +75,11 @@
       With a <code>clock</code> of <code>start</code> and <code>stop</code>,
       both defaulting to 0, <code>{ clock: { stop: 5 } }</code> gives
       <code>{ start: 0, stop: 5 }</code>, whatever <code>start</code> was. A
-      required field with no default is still refused.
+      required field with no default is still refused. In the defaults
+      themselves, such a field gets the empty value of its type
+      (<code>''</code>, the minimum or 0, <code>false</code>, <code>[]</code>,
+      or a select's first value), whether or not an enclosing object has a
+      <code>default</code> that leaves it out.
     </li>
     <li>
       Defaults are not filled in inside a list, so an object in a

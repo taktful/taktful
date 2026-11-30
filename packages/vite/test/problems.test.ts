@@ -70,6 +70,22 @@ describe('graphicProblems', () => {
     ]);
   });
 
+  it('reports a required nested field a root default of {} leaves out as it does without one', () => {
+    const graphic = (options: { default?: object }) =>
+      defineGraphic({
+        id: 'card',
+        name: 'Card',
+        schema: gdd.object(
+          { team: gdd.object({ code: gdd.string({ minLength: 1 }) }) },
+          options
+        ),
+      });
+    const problem =
+      'the defaults do not match the schema: team.code must be at least 1 characters';
+    expect(graphicProblems(graphic({}), dir)).toEqual([problem]);
+    expect(graphicProblems(graphic({ default: {} }), dir)).toEqual([problem]);
+  });
+
   it('checks the manifest with the thumbnails it would list', () => {
     copyFileSync(
       new URL('./fixtures/size.jpg', import.meta.url),

@@ -376,6 +376,43 @@ describe('createDefault', () => {
   test('matches TypeBox', () => {
     expect(createDefault(json)).toEqual(Value.Create(schema));
   });
+
+  test('a root default of {} gives what no root default gives', () => {
+    const team = gdd.object({ code: gdd.string() });
+    const without = gdd.object({ team }) as unknown as JsonSchema;
+    const empty = gdd.object(
+      { team },
+      { default: {} }
+    ) as unknown as JsonSchema;
+    expect(createDefault(without)).toEqual({ team: { code: '' } });
+    expect(createDefault(empty)).toEqual({ team: { code: '' } });
+  });
+
+  test("what a default doesn't give, a required field's own defaults fill in, the default's first", () => {
+    const schema = gdd.object(
+      {
+        team: gdd.object(
+          {
+            name: gdd.string(),
+            code: gdd.string(),
+            colors: gdd.object({ main: gdd.colorRRGGBB() }),
+            size: gdd.integer({ default: 3 }),
+            note: Type.Optional(gdd.string()),
+          },
+          { default: { code: 'T', colors: {} } }
+        ),
+      },
+      { default: { team: { name: 'Root' } } }
+    ) as unknown as JsonSchema;
+    expect(createDefault(schema)).toEqual({
+      team: {
+        name: 'Root',
+        code: 'T',
+        colors: { main: '' },
+        size: 3,
+      },
+    });
+  });
 });
 
 describe('convert', () => {
