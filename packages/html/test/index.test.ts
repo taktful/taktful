@@ -1850,3 +1850,25 @@ describe('html end-tag messages name every element HTML closes', () => {
     expect(() => html`<div><math><annotation-xml encoding="text/html"></br></annotation-xml></math></div>`).toThrow("</br>; a <br> has no end tag");
   });
 });
+
+describe('html SVG names at a template root', () => {
+  test('get the case HTML gives them in an <svg>', () => {
+    // An invented name keeps no capitals, as it isn't in SVG's case table.
+    // Chromium (158 and 115), in an <svg>: svg:fefoo, svg:animatefoo,
+    // svg:feDropShadow, svg:animateMotion.
+    // prettier-ignore
+    expect(nsTree(html`<feFoo></feFoo>`)).toBe('svg:fefoo[]');
+    // prettier-ignore
+    expect(nsTree(html`<animateFoo></animateFoo>`)).toBe('svg:animatefoo[]');
+    // prettier-ignore
+    expect(nsTree(html`<feDropShadow></feDropShadow>`)).toBe('svg:feDropShadow[]');
+    // prettier-ignore
+    expect(nsTree(html`<animateMotion />`)).toBe('svg:animateMotion[]');
+  });
+
+  test("an end tag's message says what HTML does with an invented name", () => {
+    // The issue's case. Chromium, in an <svg>: svg[fefoo[g[]],"x"]
+    // prettier-ignore
+    expect(() => html`<feFoo><g></feFoo></g></feFoo>`).toThrow("<g> is closed by </feFoo>; HTML's parser would close the <g> and the <feFoo> there");
+  });
+});
