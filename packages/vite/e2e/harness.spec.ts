@@ -32,6 +32,7 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
   // By id, not by folder: the banner's is src/promo/banner.
   await expect(picker.locator('option')).toHaveText([
     'banner',
+    'blend',
     'board',
     'fills',
     'flick',
