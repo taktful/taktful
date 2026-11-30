@@ -31,10 +31,11 @@ export interface MergeResult<T> {
  *   merged with it. What it leaves out takes the schema's defaults, at
  *   every depth (see fillDefaults()).
  * - A field set to `null` goes back to its default (an optional field
- *   without one is cleared), unless its schema allows `null` (`type:
- *   ["string", "null"]`, which the GDD text describes for optional fields;
- *   the GDD schema itself allows one `type` only, so no manifest built
- *   here has one): then `null` is the value.
+ *   without one is cleared), unless its schema allows `null`: then `null` is
+ *   the value. Only a hand-written schema can: OGraf's GDD schema gives
+ *   each field one `type` and no union, so `type: ["string", "null"]` (which
+ *   the GDD text describes for optional fields) and `Type.Union([…,
+ *   Type.Null()])` fail validateManifest(), and the build refuses them.
  * - A field that does not match its schema, after converting what can be
  *   converted ("5" to 5, at every depth), keeps its previous value and is
  *   reported. On air, the last good value is better than nothing.

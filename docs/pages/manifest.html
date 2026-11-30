@@ -63,7 +63,10 @@
     returns a TypeBox schema, so the data's type is inferred from it.
   </p>
   <ul>
-    <li>Every field is required: give each a <code>default</code>.</li>
+    <li>
+      Every field is required, unless wrapped in
+      <code>Type.Optional()</code> (below): give each a <code>default</code>.
+    </li>
     <li>
       The data is merged by top-level field: a field an update leaves out keeps
       its value, and one the load leaves out takes its default. A field that is
@@ -99,7 +102,47 @@
       nothing. Fields the schema doesn't know are ignored and reported the same
       way.
     </li>
-    <li>A field set to <code>null</code> goes back to its default.</li>
+    <li>
+      A top-level field is kept or replaced whole. One bad item keeps the whole
+      list as it was: with <code>info</code> a list of objects with a
+      <code>text</code>, an update with
+      <code>info: [{ text: 'a' }, null]</code> keeps the old <code>info</code>,
+      and answers 200 with <code>info[1] must be object</code> in
+      <code>statusMessage</code>. A list item can't be declared nullable either
+      (below).
+    </li>
+    <li>
+      A top-level field set to <code>null</code> goes back to its default, and
+      an optional field without one is cleared. Inside a nested object or a
+      list, <code>null</code> is a value like any other, which a GDD schema
+      refuses.
+    </li>
+    <li>
+      A field can't be nullable. OGraf's GDD schema gives each field and each
+      list's items one <code>type</code>, though the GDD text describes
+      <code>type: ['string', 'null']</code> for an optional field. The build's
+      check against it refuses that and a
+      <code>Type.Union([…, Type.Null()])</code>, which taktful's data check
+      would take, and defaults aren't filled in inside a union, so its nested
+      defaults are lost. For "none", write one of these:
+      <ul>
+        <li>
+          An optional field with no default,
+          <code>Type.Optional(gdd.object(…))</code>: absent in the defaults and
+          until the data gives it. At the top level, <code>null</code> clears it
+          again, and an update that leaves it out keeps it; inside an object,
+          leaving it out clears it, since the object replaces the one before.
+        </li>
+        <li>
+          A <code>gdd.boolean()</code> beside the field that says whether it is
+          shown.
+        </li>
+        <li>
+          An empty value that means none: <code>''</code> for a text,
+          <code>[]</code> for a list.
+        </li>
+      </ul>
+    </li>
   </ul>
   <p>
     "At least one of" is <code>anyOf</code> in the options of
