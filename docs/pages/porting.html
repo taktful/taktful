@@ -69,6 +69,10 @@
         <td>GSAP <code>CustomEase.create('id', 'M0,0 C…')</code></td>
         <td>
           <code>customEase('M0,0 C…')</code> from <code>taktful/ease</code>.
+          Close, not frame-exact: GSAP samples the curve into a lookup table and
+          reads between its entries, so it is a little off the true curve, more
+          where the curve is steep. <code>customEase()</code> solves it exactly,
+          so some frames differ at 4 decimals.
           <a href="#/easing/custom-ease">customEase</a>
         </td>
       </tr>
@@ -80,7 +84,11 @@
         <td>
           <code>cubicBezier(0.3, 0, 0, 1)</code>: the four numbers are
           <code>x1, y1, x2, y2</code>. <code>customEase()</code> takes path data
-          only, and refuses them.
+          only, and refuses them. Close, not frame-exact: GSAP samples the curve
+          into a lookup table and reads between its entries, and
+          <code>cubicBezier()</code> solves it exactly. For this curve GSAP is
+          up to 0.0007 off, at x 0.2297 (GSAP's 0.4764 against the curve's
+          0.4771), so some frames differ at 4 decimals.
           <a href="#/easing/cubic-bezier">cubicBezier</a>
         </td>
       </tr>
@@ -149,6 +157,25 @@
       </tr>
       <tr>
         <td>
+          a colour tween to or from a transparent colour, such as
+          <code>rgba(0,0,0,0)</code>
+        </td>
+        <td>
+          tempo mixes with premultiplied alpha, in OKLab and with
+          <code>space: 'srgb'</code>; GSAP mixes each channel. From
+          <code>rgb(20,100,200)</code> to <code>rgba(0,0,0,0)</code>, halfway is
+          the same colour at alpha 0.5 in tempo (<code
+            >rgb(20 100 200 / 0.5)</code
+          >
+          with <code>space: 'srgb'</code>): the colour fades and keeps its hue.
+          In GSAP it is <code>rgba(10,50,100,0.5)</code>: it darkens towards the
+          black as it fades. A transparent end's channels don't count in tempo's
+          mix, so changing them doesn't help.
+          <a href="#/properties/colours">Colours</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
           GSAP <code>stagger: 0.1</code>, anime.js
           <code>delay: stagger(100)</code>
         </td>
@@ -180,6 +207,25 @@
       </tr>
       <tr>
         <td>
+          GSAP's <code>force3D: 'auto'</code>, the default, on a transform tween
+        </td>
+        <td>
+          no layer of its own. While the tween runs, GSAP writes
+          <code>translate3d(0px, 0px, 0px)</code> in front of the transform,
+          which puts the element on its own compositing layer, and drops it at
+          the end. tempo writes the plain <code>scale</code> property, and a
+          zero <code>z</code> as a 2D <code>translate</code>. Where the element
+          is behind other content (<code>z-index: -1</code>), the layer changes
+          how the content beside it is drawn. Set the layer around the tween:
+          <code
+            >seq(set(el, { willChange: 'transform' }), to(el, { scaleX: 0.3,
+            duration: 500 }), set(el, { willChange: 'auto' }))</code
+          >.
+          <a href="#/combinators/seq">seq</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
           GSAP's whole pixels (<code>autoRound</code>) on <code>left</code>,
           <code>top</code>, <code>width</code> and other px properties
         </td>
@@ -189,6 +235,18 @@
           <code>left: { from: 150, to: 0, map: Math.round, unit: 'px' }</code>.
           GSAP doesn't round <code>x</code> and <code>y</code> to whole pixels.
           <a href="#/value-maps/unit">Value maps: unit</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          a rem value, in a GSAP tween (<code>'2rem'</code>) or the graphic's
+          stylesheet
+        </td>
+        <td>
+          the value in px at the source page's root font size: 44 for
+          <code>'2rem'</code> on a page whose root is 22 px. A graphic's DOM is
+          in a shadow root, where rem is the host page's root font size, not the
+          source page's.
         </td>
       </tr>
       <tr>
@@ -239,6 +297,19 @@
         <td>
           <code>warp(tl, duration, ease)</code>, with the speed summed up into
           the ease. <a href="#/porting/time-scale">A speed ramp</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <code>gsap.to(tl, { timeScale: 0.7 }, 0.2)</code>: a number as the
+          third argument
+        </td>
+        <td>
+          <code>speed(tl, 0.7)</code> from the start: not a ramp. The number is
+          a position on GSAP's global timeline, usually long past when the
+          graphic plays, so the tween jumps to its end and <code>tl</code>
+          plays at 0.7 throughout.
+          <a href="#/combinators/speed">speed()</a>
         </td>
       </tr>
       <tr>
@@ -311,6 +382,33 @@
           <code>left: '20.310034%'</code> stays <code>20.310034%</code> there.
           <code>precision</code> sets other decimals, on a tween or a property.
           <a href="#/tween-options/precision">precision</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          a long linear tween whose value map rounds down: a clock counting
+          seconds over a year
+        </td>
+        <td>
+          add a microsecond before rounding down:
+          <code>map: (ms) =&gt; Math.floor((ms + 0.001) / 1000)</code>. Over a
+          long duration the value at a frame on a whole second can come out a
+          hair under it, so <code>Math.floor</code> gives the second before. The
+          4 decimals don't help: they round what the map returns, not what it is
+          given. <a href="#/value-maps">Value maps</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          the first frames of a timeline or tween made while GSAP's ticker runs,
+          compared frame by frame
+        </td>
+        <td>
+          tempo starts it at <code>player.play()</code> and draws its start at
+          once. GSAP places a new timeline at the global timeline's last tick,
+          up to a frame before the call that made it, and draws a
+          <code>to()</code> tween from the next tick. Only a frame-exact
+          comparison against GSAP sees it.
         </td>
       </tr>
       <tr>
@@ -417,6 +515,22 @@
           object, an array or an event handler must be the whole value (<code
             >style=${{ color }}</code
           >), where lit takes <code>styleMap</code> and <code>@click</code>.
+          <a href="#/hooks/dom">Building the DOM</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          text with values in it, <code>&lt;p&gt;${a} of ${b}&lt;/p&gt;</code>,
+          changed in a render
+        </td>
+        <td>
+          the template splits it as lit does, each value a text node of its own,
+          but a render that writes the whole text,
+          <code>p.textContent = `${a} of ${b}`</code>, makes it one node.
+          Chromium lays out the same text up to 1/64 px wider or narrower
+          depending on how it is split into text nodes, which moves what follows
+          it by a level in a column. For exact pixels, keep lit's split, not
+          only its whitespace: write each value into its own node.
           <a href="#/hooks/dom">Building the DOM</a>
         </td>
       </tr>
