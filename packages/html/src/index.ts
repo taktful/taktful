@@ -656,15 +656,45 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
           htmlEncodings.includes(
             String(propOf(open.props, 'encoding') ?? '').toLowerCase()
           ))));
+  // Where the open elements HTML's foreign-content rules close on a </p> or
+  // </br> start in the stack, before they take it by HTML's rules: they
+  // close SVG and MathML elements down to an HTML element, a MathML text
+  // element (<mi>, <mtext>) or an element whose content is read as HTML
+  // (<foreignObject>, an <annotation-xml> with an HTML encoding). Its
+  // length when they close none.
+  const breakoutFrom = () => {
+    let i = stack.length;
+    for (; i > 1; i--) {
+      const open = stack[i - 1]!;
+      if (
+        open.ns === HTML_NS ||
+        (open.ns === SVG && htmlInSvg.has(open.name)) ||
+        (open.ns === MATHML &&
+          (mathText.has(open.name) ||
+            (open.name === 'annotation-xml' &&
+              htmlEncodings.includes(
+                String(propOf(open.props, 'encoding') ?? '').toLowerCase()
+              ))))
+      ) {
+        break;
+      }
+    }
+    return i;
+  };
   const isSpecial = (open: Open) =>
     open === root ||
     (open.ns === HTML_NS
       ? special.has(open.name.toLowerCase())
       : integration(open));
   // The index in the stack of the nearest open element that `is`, if it is
-  // in scope: no element bounding scope, or one of `edge`, comes first.
-  const inScope = (is: (open: Open) => boolean, edge: string[] = []) => {
-    for (let i = stack.length - 1; i > 0; i--) {
+  // in scope: no element bounding scope, or one of `edge`, comes first. The
+  // walk starts at `from`, the top of the stack by default.
+  const inScope = (
+    is: (open: Open) => boolean,
+    edge: string[] = [],
+    from = stack.length - 1
+  ) => {
+    for (let i = from; i > 0; i--) {
       const open = stack[i]!;
       if (is(open)) return i;
       if (
@@ -754,6 +784,19 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       }
     }
     return undefined;
+  };
+  // The index of the cell or caption whose rules HTML's parser takes an end
+  // tag by, if any: the nearest open <td>, <th> or <caption>, with no
+  // <table>, table part or <template> before it. -1 if none.
+  const tableCell = () => {
+    for (let i = stack.length - 1; i > 0; i--) {
+      const open = stack[i]!;
+      if (isHtml(open, 'td', 'th', 'caption')) return i;
+      if (isHtml(open, 'table', 'tbody', 'thead', 'tfoot', 'tr', 'template')) {
+        return -1;
+      }
+    }
+    return -1;
   };
   // Whether the top of the stack is in a <select>, through <option>s and
   // <optgroup>s.
@@ -1071,13 +1114,110 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // element's.
   const endTag = (name: string) => {
     const lower = name.toLowerCase();
-    // In SVG or MathML, HTML's parser takes an end tag by its foreign-content
-    // rules: it closes the open foreign element so named and every element
-    // in it.
-    const foreign = foreignMatch(name);
+    // A </p> or </br> in SVG or MathML closes foreign elements first, then
+    // HTML's rules take it from the element below them.
+    const from =
+      lower === 'p' || lower === 'br' ? breakoutFrom() : stack.length;
+    const first =
+      from < stack.length
+        ? `close ${prose(stack.slice(from).reverse().map(shown))}, then `
+        : '';
+    // In SVG or MathML, HTML's parser takes any other end tag by its
+    // foreign-content rules: it closes the open foreign element so named and
+    // every element in it.
+    const foreign = from < stack.length ? -1 : foreignMatch(name);
     if (foreign > 0) {
       const closed = stack.slice(foreign).reverse().map(shown);
       return `HTML's parser would close ${prose(closed)} there`;
+    }
+    // In a cell, HTML's parser takes a </tr>, </tbody>, </thead>, </tfoot>
+    // or </table> whose element is in table scope by closing the cell, then
+    // that element; in a caption, a </table> by closing the caption, then
+    // the table. It ignores the others there.
+    if (['table', 'tbody', 'thead', 'tfoot', 'tr'].includes(lower)) {
+      const cell = tableCell();
+      if (cell > 0) {
+        let at = -1;
+        if (!isHtml(stack[cell]!, 'caption') || lower === 'table') {
+          for (let i = cell - 1; i > 0; i--) {
+            if (isHtml(stack[i]!, lower)) at = i;
+            if (at > 0 || isHtml(stack[i]!, 'table', 'template')) break;
+          }
+        }
+        if (at < 0) return `HTML's parser would ignore the </${name}>`;
+        const closed = stack.slice(at).reverse().map(shown);
+        return `HTML's parser would close ${prose(closed)} there`;
+      }
+    }
+    // A </td>, </th> or </caption> whose element is in table scope (no other
+    // cell or caption, table or template comes first) closes it and every
+    // element in it, special ones too; HTML's parser ignores it otherwise.
+    if (lower === 'td' || lower === 'th' || lower === 'caption') {
+      let at = -1;
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (isHtml(stack[i]!, lower)) at = i;
+        if (
+          at > 0 ||
+          isHtml(stack[i]!, 'td', 'th', 'caption', 'table', 'template')
+        ) {
+          break;
+        }
+      }
+      if (at < 0) return `HTML's parser would ignore the </${name}>`;
+      const closed = stack.slice(at).reverse().map(shown);
+      return `HTML's parser would close ${prose(closed)} there`;
+    }
+    // A </template> closes the nearest open <template> and every element in
+    // it, in any scope; with none open, HTML's parser ignores it.
+    if (lower === 'template') {
+      let at = stack.length - 1;
+      while (at > 0 && !isHtml(stack[at]!, 'template')) at--;
+      if (at < 1) return `HTML's parser would ignore the </${name}>`;
+      const closed = stack.slice(at).reverse().map(shown);
+      return `HTML's parser would close ${prose(closed)} there`;
+    }
+    // In a <select>, through its <option>s and <optgroup>s, HTML's parser
+    // takes an end tag by its "in select" rules: a </select> closes the
+    // <select>, a </optgroup> an <option> in an <optgroup> and the
+    // <optgroup>; it ignores the others, but for a </p>, which newer
+    // Chromium, with its customizable <select>, takes as elsewhere. The
+    // table end tags were taken above, in a cell or caption.
+    if (inSelect()) {
+      if (lower === 'select' || lower === 'optgroup') {
+        let at = stack.length - 1;
+        while (!isHtml(stack[at]!, 'select')) at--;
+        if (lower === 'optgroup') {
+          const n = stack.length;
+          at =
+            isHtml(stack[n - 1]!, 'option') && isHtml(stack[n - 2]!, 'optgroup')
+              ? n - 2
+              : -1;
+        }
+        if (at > 0) {
+          const closed = stack.slice(at).reverse().map(shown);
+          return `HTML's parser would close ${prose(closed)} there`;
+        }
+      }
+      if (lower === 'p') {
+        return `Chromium 115, which vMix uses, would ignore the </p> in a <select>, and newer Chromium, as 158, add an empty <p> in ${shown(top())}`;
+      }
+      return `HTML's parser would ignore the </${name}> in a <select>`;
+    }
+    // Outside a <template>, a </form> takes the open <form> off the stack of
+    // open elements, after closing the ones it closes on implied end tags,
+    // and leaves the elements in it open.
+    if (lower === 'form' && !inTemplate()) {
+      const at = inScope((open) => isHtml(open, 'form'));
+      if (form !== 'open' || at < 0) {
+        return `HTML's parser would ignore the </${name}>`;
+      }
+      const implied = impliedFrom();
+      const closed = stack.slice(implied).reverse().map(shown);
+      const left = stack.slice(at + 1, implied);
+      if (!left.length) {
+        return `HTML's parser would close ${prose([...closed, shown(stack[at]!)])} there`;
+      }
+      return `HTML's parser would ${closed.length ? `close ${prose(closed)}, then ` : ''}take the <${stack[at]!.tag}> off its open elements and leave ${prose(left.map(shown))} open in it, so what follows goes in ${shown(stack[implied - 1]!)}`;
     }
     // HTML's "any other end tag" rule matches HTML elements only; the open
     // foreign elements above the first HTML one are foreignMatch()'s.
@@ -1090,9 +1230,10 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     if (scopedEnd.has(lower)) {
       at = inScope(
         matches,
-        lower === 'p' ? ['button'] : lower === 'li' ? ['ol', 'ul'] : []
+        lower === 'p' ? ['button'] : lower === 'li' ? ['ol', 'ul'] : [],
+        from - 1
       );
-    } else {
+    } else if (lower !== 'br') {
       for (let i = stack.length - 1; i > 0; i--) {
         if (matches(stack[i]!)) {
           at = i;
@@ -1105,12 +1246,17 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       // Its adoption agency closes it, and moves elements out of it.
       return `HTML's parser would close ${shown(stack[at]!)} there${adoption}`;
     }
+    // It closes the element it matches, and every element in it.
     if (at > 0) {
-      const closed = stack.slice(at === stack.length - 1 ? at : at + 1);
-      return `HTML's parser would close ${prose(closed.reverse().map(shown))} there`;
+      const closed = stack.slice(at).reverse().map(shown);
+      return `HTML's parser would close ${prose(closed)} there`;
     }
-    if (lower === 'p') return "HTML's parser would add an empty <p> there";
-    if (lower === 'br') return "HTML's parser would read it as a <br>";
+    if (lower === 'p') {
+      return `HTML's parser would ${first}add an empty <p> there`;
+    }
+    if (lower === 'br') {
+      return `HTML's parser would ${first}read it as a <br> there`;
+    }
     return `HTML's parser would ignore the </${name}>`;
   };
   const finish = (open: Open) =>
@@ -1390,12 +1536,20 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             // A void element's end tag, in HTML content or an element whose
             // content HTML's parser reads as HTML (a <foreignObject>, an
             // <mtext>): HTML's parser ignores it, but reads </br> as another
-            // <br> in most places.
+            // <br> in most places. Under other SVG or MathML elements, a
+            // </br> closes them first, which endTag() says.
             if (
               voids.has(name.toLowerCase()) &&
-              (top().ns === HTML_NS ||
-                (integration(top()) && !closesForeign(name)))
+              (name.toLowerCase() === 'br'
+                ? breakoutFrom() === stack.length
+                : top().ns === HTML_NS ||
+                  (integration(top()) && !closesForeign(name)))
             ) {
+              if (name.toLowerCase() === 'br' && inSelect()) {
+                fail(
+                  `</${name}> in <${top().tag}>; a <br> has no end tag, and Chromium 115, which vMix uses, ignores a </br> in a <select>, where newer Chromium, as 158, reads it as a <br>: leave it out`
+                );
+              }
               if (name.toLowerCase() === 'br') {
                 fail(
                   `</${name}>; a <br> has no end tag, and HTML's parser reads </br> as another <br> in most places: write <br> or <br />`

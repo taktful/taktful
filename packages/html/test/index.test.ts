@@ -880,9 +880,9 @@ describe('html implied end tags', () => {
   // prettier-ignore
   test.each([
     // ul[li["a"]]
-    ['</ul> over an <li>', () => html`<ul><li>a</ul>`, `<li> is closed by </ul>; HTML's parser would close the <li> there`],
+    ['</ul> over an <li>', () => html`<ul><li>a</ul>`, `<li> is closed by </ul>; HTML's parser would close the <li> and the <ul> there`],
     // div[p[span[]]]
-    ['</p> over a <span>', () => html`<div><p><span></p></div>`, `<span> is closed by </p>; HTML's parser would close the <span> there`],
+    ['</p> over a <span>', () => html`<div><p><span></p></div>`, `<span> is closed by </p>; HTML's parser would close the <span> and the <p> there`],
     // div[h1[]]
     ['</h2> over an <h1>', () => html`<div><h1></h2></div>`, `<h1> is closed by </h2>; HTML's parser would close the <h1> there`],
     // td[span[]]: a <td> ends the <div>'s scope
@@ -1295,6 +1295,76 @@ describe('html <select> content, as Chromium 115 parses it', () => {
   });
 });
 
+describe('html end tags in a <select>', () => {
+  // HTML's parser takes an end tag in a <select> by its "in select" rules.
+  // What Chromium's parser gives instead is in each case's comment, the same
+  // in 158 and 115 unless both are given.
+  // prettier-ignore
+  test.each([
+    // The review's case. div[form[select[option["x"]]]]
+    ['</form> over an <option>', () => html`<div><form><select><option></form>x</option></select></form></div>`, "<option> is closed by </form>; HTML's parser would ignore the </form> in a <select>"],
+    // div[form[select["x"]]]
+    ['</form> over a <select>', () => html`<div><form><select></form>x</select></form></div>`, "<select> is closed by </form>; HTML's parser would ignore the </form> in a <select>"],
+    // div[form[select[optgroup[option["x"]]]]]
+    ['</form> over an <optgroup>', () => html`<div><form><select><optgroup><option></form>x</option></optgroup></select></form></div>`, "<option> is closed by </form>; HTML's parser would ignore the </form> in a <select>"],
+    // div[template[form[select[option["x"]]]]]
+    ['</form> in a <template>', () => html`<div><template><form><select><option></form>x</option></select></form></template></div>`, "<option> is closed by </form>; HTML's parser would ignore the </form> in a <select>"],
+    // div[select[option["x"]]]
+    ['</div>', () => html`<div><select><option></div>x</option></select></div>`, "<option> is closed by </div>; HTML's parser would ignore the </div> in a <select>"],
+    // div[select[option[]]]
+    ['</div> over a <select>', () => html`<div><select><option></option></div></select></div>`, "<select> is closed by </div>; HTML's parser would ignore the </div> in a <select>"],
+    // div[b[select[option["x"]]]]
+    ['</b> over a <select> in a <b>', () => html`<div><b><select><option></b>x</option></select></b></div>`, "<option> is closed by </b>; HTML's parser would ignore the </b> in a <select>"],
+    // div[ul[li[select[option["x"]]]]]
+    ['</li> over a <select> in a <li>', () => html`<div><ul><li><select><option></li>x</option></select></li></ul></div>`, "<option> is closed by </li>; HTML's parser would ignore the </li> in a <select>"],
+    // 158: div[p[select[option[p[],"x"]]]]; 115: div[p[select[option["x"]]]]
+    ['</p>', () => html`<div><p><select><option></p>x</option></select></p></div>`, "<option> is closed by </p>; Chromium 115, which vMix uses, would ignore the </p> in a <select>, and newer Chromium, as 158, add an empty <p> in the <option>"],
+    // 158: div[select[p[],"x"]]; 115: div[select["x"]]
+    ['</p> right in a <select>', () => html`<div><select></p>x</select></div>`, "<select> is closed by </p>; Chromium 115, which vMix uses, would ignore the </p> in a <select>, and newer Chromium, as 158, add an empty <p> in the <select>"],
+    // 158: div[table[tbody[tr[td[select[option[p[],"x"]]]]]]]; 115: div[table[tbody[tr[td[select[option["x"]]]]]]]
+    ['</p> in a <select> in a cell', () => html`<div><table><tr><td><select><option></p>x</option></select></td></tr></table></div>`, "<option> is closed by </p>; Chromium 115, which vMix uses, would ignore the </p>"],
+    // 158: div[select[option[br[],"x"]]]; 115: div[select[option["x"]]]
+    ['</br>', () => html`<div><select><option></br>x</option></select></div>`, "</br> in <option>; a <br> has no end tag, and Chromium 115, which vMix uses, ignores a </br> in a <select>, where newer Chromium, as 158, reads it as a <br>: leave it out"],
+    // div[select[optgroup[option[]],"x"]]
+    ['</optgroup> over an <option> in it', () => html`<div><select><optgroup><option></optgroup>x</select></div>`, "<option> is closed by </optgroup>; HTML's parser would close the <option> and the <optgroup> there"],
+    // div[select[option["x"]]]
+    ['</optgroup> with none open', () => html`<div><select><option></optgroup>x</option></select></div>`, "<option> is closed by </optgroup>; HTML's parser would ignore the </optgroup> in a <select>"],
+    // div[select[optgroup["x"]]]
+    ['</option> over an <optgroup>', () => html`<div><select><optgroup></option>x</optgroup></select></div>`, "<optgroup> is closed by </option>; HTML's parser would ignore the </option> in a <select>"],
+    // div[select[optgroup[option[]]],"x"]
+    ['</select>', () => html`<div><select><optgroup><option></select>x</div>`, "<option> is closed by </select>; HTML's parser would close the <option>, the <optgroup> and the <select> there"],
+    // div[select[option["x"]]]
+    ['</td> outside a table', () => html`<div><select><option></td>x</option></select></div>`, "<option> is closed by </td>; HTML's parser would ignore the </td>"],
+    // div[table[tbody[tr[td[select[option["x"]]]]]]]
+    ['</div> in a <select> in a cell', () => html`<div><table><tr><td><select><option></div>x</option></select></td></tr></table></div>`, "<option> is closed by </div>; HTML's parser would ignore the </div> in a <select>"],
+    // div["x",table[tbody[tr[td[select[option[]]]]]]]
+    ['</tr> in a <select> in a cell', () => html`<div><table><tr><td><select><option></tr>x</option></select></td></tr></table></div>`, "<option> is closed by </tr>; HTML's parser would close the <option>, the <select>, the <td> and the <tr> there"],
+    // div[template[select[option[]]],"x"]
+    ['</template>', () => html`<div><template><select><option></template>x</div>`, "<option> is closed by </template>; HTML's parser would close the <option>, the <select> and the <template> there"],
+    // div[svg[foreignObject[select[option["x"]]]]]
+    ['</foreignObject>', () => html`<div><svg><foreignObject><select><option></foreignObject>x</option></select></foreignObject></svg></div>`, "<option> is closed by </foreignObject>; HTML's parser would ignore the </foreignObject> in a <select>"],
+  ])('%s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+});
+
+describe('html </template>', () => {
+  // A </template> closes the nearest open <template>, in any scope. What
+  // Chromium's parser gives instead is in each case's comment, the same in
+  // 158 and 115.
+  // prettier-ignore
+  test.each([
+    // div[template[table[tbody[tr[td[span[]]]]]],"x"]
+    ['in a cell', () => html`<div><template><table><tr><td><span></template>x</span></td></tr></table></template></div>`, "<span> is closed by </template>; HTML's parser would close the <span>, the <td>, the <tr>, the <tbody>, the <table> and the <template> there"],
+    // div[template[svg[foreignObject[span[]]]],"x"]
+    ['in a <foreignObject>', () => html`<div><template><svg><foreignObject><span></template>x</span></foreignObject></svg></template></div>`, "<span> is closed by </template>; HTML's parser would close the <span>, the <foreignObject>, the <svg> and the <template> there"],
+    // div[select[option["x"]]]
+    ['with none open', () => html`<div><select><option></template>x</option></select></div>`, "<option> is closed by </template>; HTML's parser would ignore the </template>"],
+  ])('%s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+});
+
 describe('html />', () => {
   // What Chromium's parser gives instead is in each case's comment.
   // prettier-ignore
@@ -1662,5 +1732,121 @@ describe('html text around an ignored end tag or a comment', () => {
     // Chromium: table[form[],#comment("a")]
     // prettier-ignore
     expect(() => html`<table><form><!--a--></form></table>`).toThrow("a comment in <form>; HTML's parser closes a <form> directly in a table part as soon as it opens, so it must be empty");
+  });
+});
+
+describe('html end-tag messages name every element HTML closes', () => {
+  // What Chromium's parser gives instead is in each case's comment, the same
+  // in 158 and 115 (a <template>'s innerHTML, with "x" after the end tag).
+  // prettier-ignore
+  test.each([
+    // The issue's case. svg[foreignObject[clippath[span[]],"x"]]
+    ['an HTML element under the one an end tag matches', () => html`<svg><foreignObject><clippath><span></clipPath></span></clippath></foreignObject></svg>`, "<span> is closed by </clipPath>; HTML's parser would close the <span> and the <clippath> there"],
+    // div[span[i[]],"x"]
+    ['an any-other end tag over an element', () => html`<div><span><i></span></i></span></div>`, "<i> is closed by </span>; HTML's parser would close the <i> and the <span> there"],
+    // div[svg[g[]],p[],"x"]
+    ['</p> in SVG', () => html`<div><svg><g></p></g></svg></div>`, "<g> is closed by </p>; HTML's parser would close the <g> and the <svg>, then add an empty <p> there"],
+    // div[svg[g[]],br[],"x"]
+    ['</br> in SVG', () => html`<div><svg><g></br></g></svg></div>`, "<g> is closed by </br>; HTML's parser would close the <g> and the <svg>, then read it as a <br> there"],
+    // p[svg[g[]]],"x"
+    ['</p> in SVG in a <p>', () => html`<div><p><svg><g></p></g></svg></p></div>`, "<g> is closed by </p>; HTML's parser would close the <g>, the <svg> and the <p> there"],
+    // p[math[annotation-xml[]]],"x": a plain <annotation-xml> is closed too
+    ['</p> in a plain <annotation-xml> in a <p>', () => html`<div><p><math><annotation-xml></p></annotation-xml></math></p></div>`, "<annotation-xml> is closed by </p>; HTML's parser would close the <annotation-xml>, the <math> and the <p> there"],
+    // div[math[annotation-xml[]],br[],"x"]
+    ['</br> in a plain <annotation-xml>', () => html`<div><math><annotation-xml></br></annotation-xml></math></div>`, "<annotation-xml> is closed by </br>; HTML's parser would close the <annotation-xml> and the <math>, then read it as a <br> there"],
+    // div[math[mi[svg[g[]],p[],"x"]]]: they stop at the <mi>
+    ['</p> in SVG in an <mi>', () => html`<div><math><mi><svg><g></p></g></svg></mi></math></div>`, "<g> is closed by </p>; HTML's parser would close the <g> and the <svg>, then add an empty <p> there"],
+    // svg[foreignObject[p[],"x"]]: nothing to close first
+    ['</p> in a <foreignObject>', () => html`<svg><foreignObject><div></div></p></foreignObject></svg>`, "<foreignObject> is closed by </p>; HTML's parser would add an empty <p> there"],
+  ])('%s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // In a cell or caption, HTML closes it before a table end tag it takes.
+  // What Chromium's parser gives instead is in each case's comment, the same
+  // in 158 and 115.
+  // prettier-ignore
+  test.each([
+    // The review's case. div["x",table[tbody[tr[td[span[]]]]]]
+    ['</tr> in a cell', () => html`<div><table><tr><td><span></tr></span></td></tr></table></div>`, "<span> is closed by </tr>; HTML's parser would close the <span>, the <td> and the <tr> there"],
+    // div["x",table[tbody[tr[th[]]]]]
+    ['</tr> right in a cell', () => html`<div><table><tr><th></tr></th></tr></table></div>`, "<th> is closed by </tr>; HTML's parser would close the <th> and the <tr> there"],
+    // div["x",table[tbody[tr[td[span[]]]]]]
+    ['</tbody> in a cell', () => html`<div><table><tbody><tr><td><span></tbody></span></td></tr></tbody></table></div>`, "<span> is closed by </tbody>; HTML's parser would close the <span>, the <td>, the <tr> and the <tbody> there"],
+    // div[table[tbody[tr[td[span[]]]]],"x"]
+    ['</table> in a cell', () => html`<div><table><tr><td><span></table></span></td></tr></table></div>`, "<span> is closed by </table>; HTML's parser would close the <span>, the <td>, the <tr>, the <tbody> and the <table> there"],
+    // div["x",table[thead[tr[td[span[]]]]]]
+    ['</thead> in a cell in a <thead>', () => html`<div><table><thead><tr><td><span></thead></span></td></tr></thead></table></div>`, "<span> is closed by </thead>; HTML's parser would close the <span>, the <td>, the <tr> and the <thead> there"],
+    // div["x",table[tbody[tr[td[svg[g[]]]]]]]
+    ['</tr> in SVG in a cell', () => html`<div><table><tr><td><svg><g></tr></g></svg></td></tr></table></div>`, "<g> is closed by </tr>; HTML's parser would close the <g>, the <svg>, the <td> and the <tr> there"],
+    // div[table[caption[span[]]],"x"]
+    ['</table> in a caption', () => html`<div><table><caption><span></table></span></caption></table></div>`, "<span> is closed by </table>; HTML's parser would close the <span>, the <caption> and the <table> there"],
+    // div[table[tbody[tr[td[span["x"]]]]]]: no <thead> in table scope
+    ['</thead> in a cell in a <tbody>', () => html`<div><table><tr><td><span></thead></span></td></tr></table></div>`, "<span> is closed by </thead>; HTML's parser would ignore the </thead>"],
+    // div[table[caption[span["x"]]]]
+    ['</tr> in a caption', () => html`<div><table><caption><span></tr></span></caption></table></div>`, "<span> is closed by </tr>; HTML's parser would ignore the </tr>"],
+    // div[table[tbody[tr[td[template[span["x"]]]]]]]
+    ['</tr> in a <template> in a cell', () => html`<div><table><tr><td><template><span></tr></span></template></td></tr></table></div>`, "<span> is closed by </tr>; HTML's parser would ignore the </tr>"],
+    // div[table[tbody[tr[td[table[caption[span["x"]]]]]]]]
+    ['</tr> in a caption in a cell', () => html`<div><table><tr><td><table><caption><span></tr></span></caption></table></td></tr></table></div>`, "<span> is closed by </tr>; HTML's parser would ignore the </tr>"],
+  ])('%s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // A </td>, </th> or </caption> closes its element and every element in
+  // it, special ones too, if no other cell or caption, table or template
+  // comes first. What Chromium's parser gives instead is in each case's
+  // comment, the same in 158 and 115.
+  // prettier-ignore
+  test.each([
+    // The review's case. div["x",table[tbody[tr[td[div[]]]]]]
+    ['</td> over a <div>', () => html`<div><table><tr><td><div></td>x</div></td></tr></table></div>`, "<div> is closed by </td>; HTML's parser would close the <div> and the <td> there"],
+    // div["x",table[tbody[tr[td[ul[li[]]]]]]]
+    ['</td> over a <li>', () => html`<div><table><tr><td><ul><li></td>x</li></ul></td></tr></table></div>`, "<li> is closed by </td>; HTML's parser would close the <li>, the <ul> and the <td> there"],
+    // div["x",table[tbody[tr[td[button[]]]]]]
+    ['</td> over a <button>', () => html`<div><table><tr><td><button></td>x</button></td></tr></table></div>`, "<button> is closed by </td>; HTML's parser would close the <button> and the <td> there"],
+    // div["x",p[],table[tbody[tr[td[p[]]]]]]
+    ['</td> over a <p>', () => html`<div><table><tr><td><p></td>x</p></td></tr></table></div>`, "<p> is closed by </td>; HTML's parser would close the <p> and the <td> there"],
+    // div["x",table[tbody[tr[th[div[]]]]]]
+    ['</th> over a <div>', () => html`<div><table><tr><th><div></th>x</div></th></tr></table></div>`, "<div> is closed by </th>; HTML's parser would close the <div> and the <th> there"],
+    // div["x",table[caption[div[]]]]
+    ['</caption> over a <div>', () => html`<div><table><caption><div></caption>x</div></caption></table></div>`, "<div> is closed by </caption>; HTML's parser would close the <div> and the <caption> there"],
+    // div["x",table[tbody[tr[td[select[option[]]]]]]]
+    ['</td> over a <select>', () => html`<div><table><tr><td><select><option></td>x</option></select></td></tr></table></div>`, "<option> is closed by </td>; HTML's parser would close the <option>, the <select> and the <td> there"],
+    // div[table[tbody[tr[th[div["x"]]]]]]
+    ['</td> in a <th>', () => html`<div><table><tr><th><div></td>x</div></th></tr></table></div>`, "<div> is closed by </td>; HTML's parser would ignore the </td>"],
+    // div[table[tbody[tr[td[table[caption[div["x"]]]]]]]]
+    ['</td> in a caption in a cell', () => html`<div><table><tr><td><table><caption><div></td>x</div></caption></table></td></tr></table></div>`, "<div> is closed by </td>; HTML's parser would ignore the </td>"],
+    // div[table[tbody[tr[td[table[tbody[tr[th[div["x"]]]]]]]]]]
+    ['</td> in a <th> in a cell', () => html`<div><table><tr><td><table><tr><th><div></td>x</div></th></tr></table></td></tr></table></div>`, "<div> is closed by </td>; HTML's parser would ignore the </td>"],
+  ])('%s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // Outside a <template>, a </form> takes the <form> off the open elements
+  // and leaves the elements in it open. What Chromium's parser gives instead
+  // is in each case's comment, the same in 158 and 115.
+  // prettier-ignore
+  test.each([
+    // The review's case. div[form[span["x"]]]
+    ['</form> over a <span>', () => html`<div><form><span></form></span></form></div>`, "<span> is closed by </form>; HTML's parser would take the <form> off its open elements and leave the <span> open in it, so what follows goes in the <span>"],
+    // div[form[div[span["x"]]]]
+    ['</form> over two elements', () => html`<div><form><div><span></form></span></div></form></div>`, "<span> is closed by </form>; HTML's parser would take the <form> off its open elements and leave the <div> and the <span> open in it, so what follows goes in the <span>"],
+    // div[form[span[p[],"x"]]]
+    ['</form> over a <p> in a <span>', () => html`<div><form><span><p></form></p></span></form></div>`, "<p> is closed by </form>; HTML's parser would close the <p>, then take the <form> off its open elements and leave the <span> open in it, so what follows goes in the <span>"],
+    // div[form[p[]],"x"]
+    ['</form> over a <p>', () => html`<div><form><p></form></p></form></div>`, "<p> is closed by </form>; HTML's parser would close the <p> and the <form> there"],
+    // div[form[table[tbody[tr[td[span["x"]]]]]]]: no <form> in scope
+    ['</form> in a cell', () => html`<div><form><table><tr><td><span></form></span></td></tr></table></form></div>`, "<span> is closed by </form>; HTML's parser would ignore the </form>"],
+    // div[template[form[span[]],"x"]]: in a <template>, it closes them
+    ['</form> in a <template>', () => html`<div><template><form><span></form></span></form></template></div>`, "<span> is closed by </form>; HTML's parser would close the <span> and the <form> there"],
+  ])('%s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  test('</br> in an <annotation-xml> with an HTML encoding is read as a <br>, as elsewhere in HTML', () => {
+    // Chromium: div[math[annotation-xml[br[],"x"]]]
+    // prettier-ignore
+    expect(() => html`<div><math><annotation-xml encoding="text/html"></br></annotation-xml></math></div>`).toThrow("</br>; a <br> has no end tag");
   });
 });
