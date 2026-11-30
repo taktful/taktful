@@ -1650,14 +1650,14 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
           break;
 
         case 'bare':
-          if (
-            space.test(char) ||
-            char === '>' ||
-            (char === '/' && s[j + 1] === '>')
-          ) {
+          if (char === '/' && s[j + 1] === '>') {
+            fail(
+              `/> right after the unquoted value of ${attr}= in <${element.tag}>; HTML's parser reads the / as part of the value, so quote the value, or put a space before the />`
+            );
+          } else if (space.test(char) || char === '>') {
             endValue();
             if (char === '>') openTag();
-            else mode = char === '/' ? 'slash' : 'attrs';
+            else mode = 'attrs';
           } else {
             buffer += char;
           }
@@ -1795,7 +1795,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * reads it as another `<br>`. `/>` on another HTML element, as `<div />`,
  * throws, as HTML ignores the `/` and leaves the element open; in SVG and
  * MathML, `/>` closes any element. A `/` in a tag that no `>` follows is
- * ignored, as HTML ignores it: `<br/ >` is a `<br>`.
+ * ignored, as HTML ignores it: `<br/ >` is a `<br>`. A `/>` right after an
+ * unquoted value throws, as HTML reads the `/` as part of the value:
+ * `<img src=x.png/>` has the `src` `x.png/`.
  *
  * Where HTML's parser would close an element the template left open, it
  * throws, naming both elements and what HTML would do: a `<div>`, `<p>`,

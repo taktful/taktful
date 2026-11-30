@@ -69,9 +69,9 @@ describe('html', () => {
     expect(el.getAttribute('data-n')).toBe('0px');
     expect(el.style.color).toBe('red');
     expect(el.style.width).toBe('10px');
-    // Unquoted, text and values run up to whitespace, > or />.
+    // Unquoted, text and values run up to whitespace or >.
     // prettier-ignore
-    const bare = html`<img src=${'/base'}/x?q=${1} id=a${'b'}c data-x=${'p'}${'q'}/>`;
+    const bare = html`<img src=${'/base'}/x?q=${1} id=a${'b'}c data-x=${'p'}${'q'} />`;
     expect(bare.getAttribute('src')).toBe('/base/x?q=1');
     expect(bare.id).toBe('abc');
     expect(bare.getAttribute('data-x')).toBe('pq');
@@ -105,10 +105,10 @@ describe('html', () => {
     expect(build).toThrow(message);
   });
 
-  test('self-closing tags, bare values before />, and event handlers', () => {
+  test('self-closing tags and event handlers', () => {
     let clicks = 0;
     // prettier-ignore
-    const el = html`<p><img src=a.png/><br/><button
+    const el = html`<p><img src="a.png"/><br/><button
       onClick=${() => clicks++}
     ></button></p>`;
     expect(el.outerHTML).toBe('<p><img src="a.png"><br><button></button></p>');
@@ -1407,6 +1407,43 @@ describe('html />', () => {
     ['a / right before a name', () => html`<div a="x"/b /x></div>`, '<div a="x" b="" x=""></div>'],
     ['a / in SVG', () => html`<svg><g/ ></g><rect/ x="1"/></svg>`, '<svg><g></g><rect x="1"></rect></svg>'],
   ])('ignores a / not followed by >: %s', (_, build, expected) => {
+    expect(build().outerHTML).toBe(expected);
+  });
+
+  // An unquoted value runs up to whitespace or >, so HTML reads the / of a
+  // /> right after it as part of it. What Chromium's parser gives instead
+  // is in each case's comment (158 and 115).
+  // prettier-ignore
+  test.each([
+    // The review's case. div[img(src="x.png/")]
+    ['a value', () => html`<div><img src=x.png/></div>`, "/> right after the unquoted value of src= in <img>; HTML's parser reads the / as part of the value, so quote the value, or put a space before the />"],
+    // div[br(a="1/")]
+    ['a value on a <br>', () => html`<div><br a=1/></div>`, '/> right after the unquoted value of a= in <br>'],
+    // div[input(value="a/")]
+    ['a value on an <input>', () => html`<div><input value=a/></div>`, '/> right after the unquoted value of value= in <input>'],
+    // div[div(a="1/")]
+    ['a value on a <div>', () => html`<div><div a=1/></div></div>`, '/> right after the unquoted value of a= in <div>'],
+    // svg[path(d="M0/")]
+    ['a value in SVG', () => html`<svg><path d=M0/></svg>`, '/> right after the unquoted value of d= in <path>'],
+    // div[img(src="xv/")]
+    ['text and a value', () => html`<div><img src=x${'v'}/></div>`, '/> right after the unquoted value of src= in <img>'],
+    // div[img(src="u/")]
+    ['a whole value', () => html`<div><img src=${'u'}/></div>`, '/> right after the unquoted value of src= in <img>'],
+    // svg[path(d="M0/")]
+    ['a whole value in SVG', () => html`<svg><path d=${'M0'}/></svg>`, '/> right after the unquoted value of d= in <path>'],
+  ])('throws on /> right after an unquoted value: %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // Each outerHTML is what Chromium's parser gives the same markup.
+  // prettier-ignore
+  test.each([
+    ['a space before the />', () => html`<div><img src=x.png /></div>`, '<div><img src="x.png"></div>'],
+    ['a quoted value', () => html`<div><img src="x.png"/></div>`, '<div><img src="x.png"></div>'],
+    ['a / in a value', () => html`<div><img src=x/y></div>`, '<div><img src="x/y"></div>'],
+    ['a / in a value after a value', () => html`<div><img src=${'a'}/b></div>`, '<div><img src="a/b"></div>'],
+    ['a value that is a /', () => html`<div><img src=/></div>`, '<div><img src="/"></div>'],
+  ])('keeps a / in an unquoted value: %s', (_, build, expected) => {
     expect(build().outerHTML).toBe(expected);
   });
 });
