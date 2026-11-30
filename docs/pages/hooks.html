@@ -231,7 +231,16 @@
     <code>graphic.stage</code> is where the graphic's DOM goes. It is laid out
     at the manifest's resolution, and scaled to the size the renderer gives the
     element. It sits in the element's shadow root, so the page's styles don't
-    reach it, and other graphics' queries don't find its elements.
+    reach it, and other graphics' queries don't find its elements. At the
+    manifest's own resolution the stage has no inline transform; at any other
+    size it has an inline <code>transform</code> that scales and centres it, so
+    the stage's <code>transform</code> is taktful's: one from the graphic's
+    stylesheet applies only at its own size. At every size the stage is a
+    stacking context (<code>isolation: isolate</code>), so
+    <code>z-index</code> and <code>mix-blend-mode</code> inside it stay inside
+    it, and the containing block of <code>position: fixed</code> elements (<code
+      >contain: layout</code
+    >), so they are placed and clipped by the stage.
   </p>
   <ul>
     <li>
