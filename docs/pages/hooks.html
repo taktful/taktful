@@ -278,8 +278,10 @@
       <code>&lt;img&gt;</code> or <code>&lt;br&gt;</code>, needs no end tag,
       with or without <code>/&gt;</code>, and <code>&lt;/br&gt;</code> throws,
       as HTML reads it as another <code>&lt;br&gt;</code>;
-      <code>&lt;div /&gt;</code> throws, as HTML ignores the <code>/</code>. An
-      attribute written twice throws, and character references such as
+      <code>&lt;div /&gt;</code> throws, as HTML ignores the <code>/</code>. A
+      <code>/</code> that no <code>&gt;</code> follows is ignored, as in HTML:
+      <code>&lt;br/ &gt;</code> is a <code>&lt;br&gt;</code>. An attribute
+      written twice throws, and character references such as
       <code>&amp;amp;</code> are decoded in the template's own text and
       attributes, never in values. Inside an <code>&lt;svg&gt;</code>, every
       element is SVG, but in a <code>&lt;foreignObject&gt;</code>,

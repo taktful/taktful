@@ -1313,6 +1313,22 @@ describe('html />', () => {
   ])('builds %s', (_, build, expected) => {
     expect(nsTree(build())).toBe(expected);
   });
+
+  // A / not followed by > is ignored, as HTML's tokenizer ignores it. Each
+  // outerHTML is what Chromium's parser gives the same markup.
+  // prettier-ignore
+  test.each([
+    // The issue's case.
+    ['<br/ >', () => html`<div><br/ ></div>`, '<div><br></div>'],
+    ['<input/ / >', () => html`<div><input/ / ></div>`, '<div><input></div>'],
+    ['an attribute after the /', () => html`<div/ class="x"></div>`, '<div class="x"></div>'],
+    ['a value after the /', () => html`<div/ class=${'x'}></div>`, '<div class="x"></div>'],
+    ['a / between attributes', () => html`<div class="a"/ id="b"></div>`, '<div class="a" id="b"></div>'],
+    ['a / right before a name', () => html`<div a="x"/b /x></div>`, '<div a="x" b="" x=""></div>'],
+    ['a / in SVG', () => html`<svg><g/ ></g><rect/ x="1"/></svg>`, '<svg><g></g><rect x="1"></rect></svg>'],
+  ])('ignores a / not followed by >: %s', (_, build, expected) => {
+    expect(build().outerHTML).toBe(expected);
+  });
 });
 
 describe('html elements HTML makes in a template', () => {

@@ -416,7 +416,7 @@ type Mode =
   | 'value' // just after `=`
   | 'quoted'
   | 'bare' // an unquoted value, text or values
-  | 'slash'; // after the `/` of `/>`
+  | 'slash'; // after a `/` in a tag, as in `/>`
 
 // HTML's ASCII whitespace, which separates attributes: a no-break space is
 // part of a bare value, not a separator. A CR never reaches the parser, as
@@ -1393,8 +1393,14 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
           break;
 
         case 'slash':
-          if (char !== '>') fail(`expected > after /${where()}`);
-          selfClose();
+          if (char === '>') {
+            selfClose();
+          } else {
+            // A / not followed by > is ignored, as HTML's tokenizer ignores
+            // it: <br/ > is a <br>, and <div/ class="x"> has its class.
+            mode = 'attrs';
+            j--; // read the character again, between attributes
+          }
           break;
       }
     }
@@ -1506,7 +1512,8 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * its end tag is ignored, as HTML ignores it, but `</br>` throws, as HTML
  * reads it as another `<br>`. `/>` on another HTML element, as `<div />`,
  * throws, as HTML ignores the `/` and leaves the element open; in SVG and
- * MathML, `/>` closes any element.
+ * MathML, `/>` closes any element. A `/` in a tag that no `>` follows is
+ * ignored, as HTML ignores it: `<br/ >` is a `<br>`.
  *
  * Where HTML's parser would close an element the template left open, it
  * throws, naming both elements and what HTML would do: a `<div>`, `<p>`,
