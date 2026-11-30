@@ -30,13 +30,22 @@ export type Value =
   | PathValue;
 
 /**
+ * How many decimals the numbers of a value are written with (§5.3.1): the
+ * `precision` of the track that gave it, or `DEFAULT_PRECISION` when it has
+ * none. Text a value keeps as given is written as is.
+ */
+interface Precise {
+  readonly precision?: number;
+}
+
+/**
  * A value that can lie outside the range a track's ends span: from eased
  * progress outside [0, 1], from such a value (a capture, an end), an `add`
  * sum, or a `calc()` end or baseline. A CSS property the page refuses it
  * for gets it in the first form of the write chain the page accepts
  * (§5.3.4).
  */
-interface MaybeBeyond {
+interface MaybeBeyond extends Precise {
   readonly beyond?: true;
   /**
    * The last step of the write chain: the nearer end of its track at the
@@ -72,7 +81,7 @@ export interface AngleValue extends MaybeBeyond {
   readonly text?: string;
 }
 
-export interface ColorValue {
+export interface ColorValue extends Precise {
   readonly type: 'color';
   readonly c: Rgba;
   /** The OKLab coordinates of a mixed colour, written as `oklab()`. */
@@ -135,7 +144,7 @@ export interface StructValue extends MaybeBeyond {
   readonly text?: string;
 }
 
-export interface DiscreteValue {
+export interface DiscreteValue extends Precise {
   readonly type: 'discrete';
   readonly v: string | number | boolean;
   readonly text?: string;
@@ -153,11 +162,11 @@ export interface HeldSubpath {
 /**
  * A morph's value between its ends (§5.12): the paired numbers at that
  * progress, unrounded, in the written structure, with each subpath's `Z` and
- * closure. A capture of it is taken as already normalised. Written at 6
- * decimals, inside `path()` on CSS, with the `to` value's fill rule and
+ * closure. A capture of it is taken as already normalised. Written with its
+ * precision's decimals, inside `path()` on CSS, with the `to` value's fill rule and
  * geometry box. Never outside its range for §5.3.4.
  */
-export interface PathValue {
+export interface PathValue extends Precise {
   readonly type: 'path';
   readonly subpaths: readonly HeldSubpath[];
   /** On CSS: the `path()` around the data; null for path data alone. */
@@ -175,22 +184,29 @@ export interface PathCss {
   readonly boxFirst: boolean;
 }
 
-/** A morph's value as path data: `M`, then one `C` per segment, `Z` (§5.12). */
-export function formatPathData(subpaths: readonly HeldSubpath[]): string {
+/**
+ * A morph's value as path data: `M`, then one `C` per segment, `Z` (§5.12),
+ * its numbers written with `p` decimals.
+ */
+export function formatPathData(
+  subpaths: readonly HeldSubpath[],
+  p = DEFAULT_PRECISION
+): string {
   let s = '';
+  const w = (n: number) => fmt(n, p);
   for (const sp of subpaths) {
     const f = sp.segs[0]!;
-    s += `M${fmt(f[0]!)} ${fmt(f[1]!)}`;
+    s += `M${w(f[0]!)} ${w(f[1]!)}`;
     for (const c of sp.segs) {
-      s += `C${fmt(c[2]!)} ${fmt(c[3]!)} ${fmt(c[4]!)} ${fmt(c[5]!)} ${fmt(c[6]!)} ${fmt(c[7]!)}`;
+      s += `C${w(c[2]!)} ${w(c[3]!)} ${w(c[4]!)} ${w(c[5]!)} ${w(c[6]!)} ${w(c[7]!)}`;
     }
     if (sp.z) s += 'Z';
   }
   return s;
 }
 
-function formatPath(v: PathValue): string {
-  const data = formatPathData(v.subpaths);
+function formatPath(v: PathValue, p = precisionOf(v)): string {
+  const data = formatPathData(v.subpaths, p);
   const css = v.css;
   if (!css) return data;
   const fn = `path(${css.rule ? `${css.rule}, ` : ''}"${data}")`;
@@ -233,11 +249,25 @@ export function isAngleUnit(unit: string): boolean {
 /**
  * What a value map's number is written as (§4.3): a bare number when
  * `unit` is null, else the number as the writer writes one followed by the
- * unit (`12.5%`). An angle keeps its degrees for interpolation after it.
+ * unit (`12.5%`), with `precision` decimals, its track's. An angle keeps its
+ * degrees for interpolation after it.
  */
-export function mappedValue(n: number, unit: string | null): Value {
+export function mappedValue(
+  n: number,
+  unit: string | null,
+  precision?: number
+): Value {
+  const v = mappedText(n, unit, precision);
+  return precision === undefined ? v : { ...v, precision };
+}
+
+function mappedText(
+  n: number,
+  unit: string | null,
+  precision: number | undefined
+): Value {
   if (unit === null) return num(n);
-  const text = `${fmt(n)}${unit}`;
+  const text = `${fmt(n, precision)}${unit}`;
   if (isAngleUnit(unit)) return angle(n * ANGLE_UNITS[unit]!, text);
   return unitLength(unit, n, text);
 }
@@ -590,11 +620,46 @@ function identName(w: string): string {
 const NUMBER_START_RE =
   /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?(?:%|[a-z]*)/i;
 
-/** Formats a number for CSS: at most 6 decimals, no `-0`. */
-export function fmt(n: number): string {
-  const r = Math.round(n * 1e6) / 1e6;
+/**
+ * How many decimals tempo writes a number with where its track gives no
+ * `precision` (§5.3.1).
+ */
+export const DEFAULT_PRECISION = 4;
+
+/** The most decimals a `precision` takes (§4.3). */
+export const MAX_PRECISION = 10;
+
+const SCALES = Array.from({ length: MAX_PRECISION + 1 }, (_, i) => 10 ** i);
+
+/**
+ * Formats a number for CSS: rounded to `p` decimals (`DEFAULT_PRECISION`
+ * unless given), no `-0`, no trailing zeros. A number too large to scale
+ * has no decimals to round and is written as it is.
+ */
+export function fmt(n: number, p = DEFAULT_PRECISION): string {
+  const k = SCALES[p] ?? 10 ** p;
+  const x = n * k;
+  const r = Number.isFinite(x) ? Math.round(x) / k : n;
   if (Object.is(r, -0) || r === 0) return '0';
   return String(r);
+}
+
+/** The decimals a value's numbers are written with (§5.3.1). */
+export function precisionOf(v: Value): number {
+  return v.precision ?? DEFAULT_PRECISION;
+}
+
+/**
+ * `v` written with `p` decimals, its track's `precision` (undefined for
+ * the default): `v` itself when it already is, else a copy.
+ */
+export function withPrecision<V extends Value>(v: V, p: number | undefined): V {
+  if (v.precision === p) return v;
+  if (p === undefined) {
+    const { precision: _, ...rest } = v;
+    return rest as V;
+  }
+  return { ...v, precision: p };
 }
 
 export function num(n: number, text?: string): NumberValue {
@@ -1370,9 +1435,13 @@ export function withPathRead(
 
 /**
  * Whether two readings of a value have the same tokens, numbers rounded as
- * written (6 decimals) and path data marks included.
+ * written (`p` decimals) and path data marks included.
  */
-function sameReading(a: readonly Token[], b: readonly Token[]): boolean {
+function sameReading(
+  a: readonly Token[],
+  b: readonly Token[],
+  p: number
+): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     const x = a[i]!;
@@ -1381,7 +1450,7 @@ function sameReading(a: readonly Token[], b: readonly Token[]): boolean {
     if (x.k === 'num') {
       const z = y as typeof x;
       if (
-        Number(fmt(x.n)) !== z.n ||
+        Number(fmt(x.n, p)) !== z.n ||
         x.unit !== z.unit ||
         Object.hasOwn(x, 'path') !== Object.hasOwn(z, 'path') ||
         x.flag !== z.flag ||
@@ -1395,8 +1464,9 @@ function sameReading(a: readonly Token[], b: readonly Token[]): boolean {
 
 /**
  * A structured value's tokens read again from its text (§5.3.3), with its
- * own unrounded numbers: the text is written with 6 decimals, so a value
- * without text is read again from a spelling with its numbers in full,
+ * own unrounded numbers: the text is written with its precision's
+ * decimals, so a value without text is read again from a spelling with its
+ * numbers in full,
  * where that spelling gives the same tokens, path data and all, as the
  * written text (as `heldStruct` keeps a morph's numbers). A value without
  * text keeps its arc flags (`readWritten`).
@@ -1405,12 +1475,16 @@ function readAgain(v: StructValue): StructValue {
   let out = readAgainCache.get(v);
   if (!out) {
     if (v.text === undefined) {
-      const read: StructValue = { ...v, tokens: readWritten(v.tokens, fmt) };
+      const p = precisionOf(v);
+      const read: StructValue = {
+        ...v,
+        tokens: readWritten(v.tokens, p, (n) => fmt(n, p)),
+      };
       const full: StructValue = {
         ...v,
-        tokens: readWritten(v.tokens, (n) => `${n}`),
+        tokens: readWritten(v.tokens, p, (n) => `${n}`),
       };
-      out = sameReading(full.tokens, read.tokens) ? full : read;
+      out = sameReading(full.tokens, read.tokens, p) ? full : read;
     } else out = { ...v, tokens: tokenize(v.text) };
     readAgainCache.set(v, out);
   }
@@ -1426,6 +1500,7 @@ function readAgain(v: StructValue): StructValue {
  */
 function readWritten(
   tokens: readonly Token[],
+  p: number,
   num: (n: number) => string
 ): Token[] {
   const flags = new Set<number>();
@@ -1436,7 +1511,7 @@ function readWritten(
         ? t.s
         : t.k === 'num'
           ? `${num(t.n)}${t.unit}`
-          : formatColor(t),
+          : formatColor(t, p),
     (t, at) => {
       if (t.k === 'num' && t.flag) flags.add(at);
     }
@@ -1532,15 +1607,23 @@ function heldStruct(v: PathValue): StructValue | null {
   }
   let i = 0;
   let ok = true;
-  const tokens = tokenize(formatPath(v)).map((t): Token => {
+  const p = precisionOf(v);
+  const tokens = tokenize(formatPath(v, p)).map((t): Token => {
     if (t.k !== 'num') return t;
     const x = nums[i++];
-    const shown = x === undefined ? NaN : Number(fmt(x));
+    const shown = x === undefined ? NaN : Number(fmt(x, p));
     if (t.n === shown) return { ...t, n: x! };
     ok = false;
     return t;
   });
-  out = ok && i === nums.length ? { type: 'struct', tokens } : null;
+  out =
+    ok && i === nums.length
+      ? {
+          type: 'struct',
+          tokens,
+          ...(v.precision !== undefined && { precision: v.precision }),
+        }
+      : null;
   heldTokens.set(v, out);
   return out;
 }
@@ -1784,9 +1867,15 @@ export function withoutText(v: Value): Value {
 
 /**
  * `v` with every negative number made 0, for slots like `fr` that refuse
- * negatives even inside `calc()`; `v` itself when none is negative.
+ * negatives even inside `calc()`; `v` itself when none is negative. The
+ * replacement keeps `v`'s precision (§5.3.1).
  */
 export function clampNegative(v: Value): Value {
+  const r = clampedNegative(v);
+  return r === v ? v : withPrecision(r, v.precision);
+}
+
+function clampedNegative(v: Value): Value {
   switch (v.type) {
     case 'number':
       return v.n < 0 ? num(0) : v;
@@ -1825,6 +1914,11 @@ export interface InterpolateOptions {
   srgb?: boolean;
   /** Format of a `text` counter, carried to the result. */
   format?: (n: number) => unknown;
+  /**
+   * The decimals a colour inside a structured value is written with, its
+   * track's precision (§5.3.1); the start's when not given.
+   */
+  precision?: number;
 }
 
 /**
@@ -1873,6 +1967,7 @@ function mix(
   const s0 = asStruct(a);
   const s1 = asStruct(b);
   if (s0 && s1) {
+    const precision = options.precision ?? precisionOf(a);
     const [sa, sb] = withPathRead(s0, s1);
     let over = false;
     const tokens = sa.tokens.map((x, i): Token => {
@@ -1898,7 +1993,7 @@ function mix(
       }
       if (x.k === 'color' && y.k === 'color') {
         const c = colorFromMix(x.c, y.c, clamp01(ep), !!options.srgb);
-        return { k: 'color', c: c.c, text: formatColor(c) };
+        return { k: 'color', c: c.c, text: formatColor(c, precision) };
       }
       return x;
     });
@@ -2015,44 +2110,52 @@ export function offsetValue(
   if (!compatible(base, d) || !addable(base) || !addable(d)) return null;
   // A relative end is checked against the page at bind, as a written one
   // is; it lies beyond the range only when its base does.
-  const r = markBeyond(sum(base, d, false), isBeyond(base), base);
+  // It is written as its base is, with the base's precision (§5.3.1).
+  const r = withPrecision(
+    markBeyond(sum(base, d, false), isBeyond(base), base),
+    base.precision
+  );
   return base.type === 'number' && base.format
     ? ({ ...r, format: base.format } as Value)
     : r;
 }
 
-function formatColor(v: {
-  c: Rgba;
-  text?: string;
-  srgb?: boolean;
-  oklab?: Oklab;
-}): string {
+function formatColor(
+  v: {
+    c: Rgba;
+    text?: string;
+    srgb?: boolean;
+    oklab?: Oklab;
+  },
+  p: number
+): string {
   if (v.text !== undefined) return v.text;
+  const f = (n: number) => fmt(n, p);
   if (v.srgb) {
     const { r, g, b, alpha } = v.c;
-    const ch = (x: number) => fmt(Math.min(255, Math.max(0, x * 255)));
+    const ch = (x: number) => f(Math.min(255, Math.max(0, x * 255)));
     return alpha === 1
       ? `rgb(${ch(r)} ${ch(g)} ${ch(b)})`
-      : `rgb(${ch(r)} ${ch(g)} ${ch(b)} / ${fmt(alpha)})`;
+      : `rgb(${ch(r)} ${ch(g)} ${ch(b)} / ${f(alpha)})`;
   }
   const ok = v.oklab ?? rgbToOklab(v.c);
   return ok.alpha === 1
-    ? `oklab(${fmt(ok.L)} ${fmt(ok.a)} ${fmt(ok.b)})`
-    : `oklab(${fmt(ok.L)} ${fmt(ok.a)} ${fmt(ok.b)} / ${fmt(ok.alpha)})`;
+    ? `oklab(${f(ok.L)} ${f(ok.a)} ${f(ok.b)})`
+    : `oklab(${f(ok.L)} ${f(ok.a)} ${f(ok.b)} / ${f(ok.alpha)})`;
 }
 
-function formatLength(v: LengthValue): string {
+function formatLength(v: LengthValue, p: number): string {
   if (v.text !== undefined) return v.text;
   const entries = Object.entries(v.terms).filter(([, n]) => n !== 0);
   if (entries.length === 0) return '0px';
   if (entries.length === 1) {
     const [u, n] = entries[0]!;
-    return `${fmt(n)}${u}`;
+    return `${fmt(n, p)}${u}`;
   }
   let s = '';
   entries.forEach(([u, n], i) => {
-    if (i === 0) s = `${fmt(n)}${u}`;
-    else s += n < 0 ? ` - ${fmt(-n)}${u}` : ` + ${fmt(n)}${u}`;
+    if (i === 0) s = `${fmt(n, p)}${u}`;
+    else s += n < 0 ? ` - ${fmt(-n, p)}${u}` : ` + ${fmt(n, p)}${u}`;
   });
   return `calc(${s})`;
 }
@@ -2156,18 +2259,23 @@ function joinTokens(
   return s;
 }
 
-/** Writes a value as a CSS or attribute string. */
+/**
+ * Writes a value as a CSS or attribute string, its numbers with its
+ * precision's decimals (§5.3.1). Text a value keeps as given (an authored
+ * end, a capture) is written as is.
+ */
 export function formatValue(v: Value): string {
+  const p = precisionOf(v);
   switch (v.type) {
     case 'number':
       if (v.format) return String(v.format(v.n));
-      return v.text ?? fmt(v.n);
+      return v.text ?? fmt(v.n, p);
     case 'length':
-      return formatLength(v);
+      return formatLength(v, p);
     case 'angle':
-      return v.text ?? `${fmt(v.deg)}deg`;
+      return v.text ?? `${fmt(v.deg, p)}deg`;
     case 'color':
-      return formatColor(v);
+      return formatColor(v, p);
     case 'struct':
       return (
         v.text ??
@@ -2175,14 +2283,14 @@ export function formatValue(v: Value): string {
           t.k === 'str'
             ? t.s
             : t.k === 'num'
-              ? `${fmt(t.n)}${t.unit}`
-              : formatColor(t)
+              ? `${fmt(t.n, p)}${t.unit}`
+              : formatColor(t, p)
         )
       );
     case 'discrete':
       return v.text ?? String(v.v);
     case 'path':
-      return v.text ?? formatPath(v);
+      return v.text ?? formatPath(v, p);
   }
 }
 
@@ -2203,16 +2311,18 @@ export function formatInCalc(v: Value): string | null {
       const s = formatValue(v);
       return s.startsWith('calc(') ? null : `calc(${s})`;
     }
-    case 'struct':
+    case 'struct': {
+      const p = precisionOf(v);
       return joinTokens(v.tokens, (t) =>
         t.k === 'str'
           ? t.s
           : t.k === 'num'
-            ? t.unit === '' && fmt(t.n) === '0'
+            ? t.unit === '' && fmt(t.n, p) === '0'
               ? '0'
-              : `calc(${fmt(t.n)}${t.unit})`
-            : formatColor(t)
+              : `calc(${fmt(t.n, p)}${t.unit})`
+            : formatColor(t, p)
       );
+    }
     default:
       return null;
   }

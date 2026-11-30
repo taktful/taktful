@@ -106,10 +106,12 @@ test('a bouncing ball squashes on the ground at the impacts, its bottom kept the
     };
   });
   const H = [1, 0.25, 0.0625];
+  // The scale is written with 4 decimals (0.98125 as 0.9813), so a size is
+  // within 0.002 px of its exact value.
   r.impacts.forEach((im, j) => {
     expect(im.bottom).toBeCloseTo(240, 3);
-    expect(im.height).toBeCloseTo(40 * (1 - 0.3 * H[j]!), 3);
-    expect(im.width).toBeCloseTo(40 * (1 + 0.3 * H[j]!), 3);
+    expect(im.height).toBeCloseTo(40 * (1 - 0.3 * H[j]!), 2);
+    expect(im.width).toBeCloseTo(40 * (1 + 0.3 * H[j]!), 2);
   });
   // transform-origin at the bottom: the ball never sinks into the ground.
   expect(r.lowest).toBeLessThanOrEqual(240.001);

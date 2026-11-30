@@ -603,6 +603,25 @@ describe("a value map's values between the ends: the first CSS target", () => {
       expect(thrown(() => place(new Built([first, second])))).toMatch(refused);
     });
 
+    // Precision review round 1, finding 5: the probe writes the map's
+    // values with the track's precision, so the key holds it.
+    test('a built tree reusing both ends with another precision: each probed', () => {
+      zIndexes();
+      const [a, b] = els(2, 'position: relative');
+      // Whole at the ends; 0.1 at 0.3, written 0 with precision 0.
+      const map = (v: number) => (v === 0 || v === 1 ? v : v / 3);
+      const first = track(
+        to(a!, { zIndex: { from: 0, to: 1, map }, precision: 0 }).node
+      );
+      expect(first.spec.precision).toBe(0);
+      const { precision: _, ...spec } = first.spec;
+      const second: TrackNode = { ...first, spec: { ...spec, target: b } };
+      expect(second.spec.end).toBe(first.spec.end);
+      const refused = /the page does not accept 0\.1 at progress 0\.3/;
+      expect(thrown(() => place(new Built([second])))).toMatch(refused);
+      expect(thrown(() => place(new Built([first, second])))).toMatch(refused);
+    });
+
     test("a function end's copy: the tree as before", () => {
       const [a] = els(1);
       const n = to(a!, { zIndex: { from: 0, to: () => 10 } }).node;

@@ -1932,7 +1932,7 @@ describe("timeline()'s options: defaults alone (§4.3)", () => {
   );
 
   const TWEEN_KEYS =
-    'duration, delay, ease, iterations, yoyo, gap, stagger, compose, fill, optional';
+    'duration, delay, ease, iterations, yoyo, gap, stagger, compose, fill, optional, precision';
   const HOLD = 'defaults hold tween options, not properties or keyframes';
 
   test.each([
@@ -2161,6 +2161,7 @@ describe("timeline()'s options: defaults alone (§4.3)", () => {
       compose: 'replace',
       fill: 'forwards',
       optional: true,
+      precision: 2,
     };
     expect(Object.keys(all).join(', ')).toBe(TWEEN_KEYS);
     for (const [k, v] of Object.entries(all)) {
@@ -2184,7 +2185,7 @@ describe("timeline()'s options: defaults alone (§4.3)", () => {
 
 describe('property and stagger options refuse an unknown key (§4.3)', () => {
   const PROPERTY_KEYS =
-    'to, from, duration, delay, ease, switch, space, format, map, unit, morph, captured, compose, fill';
+    'to, from, duration, delay, ease, switch, space, format, map, unit, morph, captured, compose, fill, precision';
   const STAGGER_KEYS =
     'each, amount, from, grid, axis, ease, seed, iterations, yoyo, gap';
   const two = () => [{ x: 0 }, { x: 0 }];

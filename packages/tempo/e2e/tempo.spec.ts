@@ -1105,33 +1105,33 @@ test('values beyond the ends that the page refuses are written in calc() or by t
   expect(result.unwritten).toEqual([]);
   const f = result.frames;
   // Frame i of 50 is at i / 50 of the scene: 5 is 10 of 100, 10 is 20.
-  expect(f['width inBack']![10]).toBe('calc(-4.64506px) | 0px');
+  expect(f['width inBack']![10]).toBe('calc(-4.6451px) | 0px');
   expect(f['padding outElastic']![5]).toBe('calc(-5px) | 0px');
   // Plain when the page accepts it: CSS clamps opacity itself.
-  expect(f['opacity outBack']![40]).toBe('-0.046451 | 0');
+  expect(f['opacity outBack']![40]).toBe('-0.0465 | 0');
   // Integer properties round first, then the page clamps.
   expect(f['column-count inElastic']![45]).toBe('calc(0) | 1');
-  expect(f['x inOutBack']![5]).toBe('-3.75185px | -3.75185px');
+  expect(f['x inOutBack']![5]).toBe('-3.7519px | -3.7519px');
   // Round 9, finding 1: from the capture at 20 (-4.645056px) to the new end.
-  expect(f['interrupt to 10px']![10]).toBe('calc(-4.05925px) | 0px');
-  expect(f['interrupt to +=1px']![50]).toBe('calc(-3.64506px) | 0px');
-  expect(f['interrupt to -=1px']![50]).toBe('calc(-5.64506px) | 0px');
-  expect(f['from() ending at the capture']![20]).toBe('calc(-1.30062px) | 0px');
-  expect(f['flex-grow']![20]).toBe('calc(-0.033444) | 0');
-  expect(f['blur']![20]).toBe('blur(calc(-0.334444px)) | blur(0px)');
+  expect(f['interrupt to 10px']![10]).toBe('calc(-4.0593px) | 0px');
+  expect(f['interrupt to +=1px']![50]).toBe('calc(-3.6451px) | 0px');
+  expect(f['interrupt to -=1px']![50]).toBe('calc(-5.6451px) | 0px');
+  expect(f['from() ending at the capture']![20]).toBe('calc(-1.3006px) | 0px');
+  expect(f['flex-grow']![20]).toBe('calc(-0.0334) | 0');
+  expect(f['blur']![20]).toBe('blur(calc(-0.3344px)) | blur(0px)');
   expect(f['font-weight']![20]).toBe('calc(-29.0665) | 1');
   // Round 9, finding 2: a unitless 0 stays plain inside calc() forms.
   expect(f['box-shadow']![29]).toMatch(
-    / 0px 0px calc\(-2\.00008px\) \| .* 0px 0px 0px 0px$/
+    / 0px 0px calc\(-2\.0001px\) \| .* 0px 0px 0px 0px$/
   );
   expect(f['text-shadow']![29]).toMatch(
-    / 0px 0px calc\(-0\.400016px\) \| .* 0px 0px 0px$/
+    / 0px 0px calc\(-0\.4px\) \| .* 0px 0px 0px$/
   );
   expect(f['drop-shadow']![29]).toMatch(
-    /^drop-shadow\(.* 0px 0px calc\(-0\.800032px\)\) \| drop-shadow\(.* 0px 0px 0px\)$/
+    /^drop-shadow\(.* 0px 0px calc\(-0\.8px\)\) \| drop-shadow\(.* 0px 0px 0px\)$/
   );
   expect(f['inset round']![29]).toBe(
-    'inset(0px round calc(-1.00004px)) | inset(0px)'
+    'inset(0px round calc(-1px)) | inset(0px)'
   );
   // fr refuses negatives even in calc(): they are made 0.
   expect(f['fr down']![30]).toBe('0fr 1fr | 0fr 1fr');
@@ -1239,9 +1239,9 @@ test('values beyond the ends that the page refuses are written in calc() or by t
   // Round 11, finding 4: the frames with flattened fallbacks.
   const at = (name: string, is: number[]) => is.map((i) => f[name]![i]);
   expect(at('width interrupts beyond the range', [21, 32, 40])).toEqual([
-    'calc(-1.06653px) | 0px',
-    'calc(-2.99302px) | 0px',
-    '0.406421px | 0.40625px',
+    'calc(-1.0665px) | 0px',
+    'calc(-2.993px) | 0px',
+    '0.4064px | 0.40625px',
   ]);
   // x1 beyond 1 in frames 3, 13, 22 and 41: the first accepted fallback.
   expect(
@@ -1251,11 +1251,11 @@ test('values beyond the ends that the page refuses are written in calc() or by t
     )
   ).toEqual([
     'cubic-bezier(1, 0, 0, 1) | cubic-bezier(1, 0, 0, 1)',
-    'cubic-bezier(0.970291, 0, 0.029709, 1) | cubic-bezier(0.970291, 0, 0.029709, 1)',
+    'cubic-bezier(0.9703, 0, 0.0297, 1) | cubic-bezier(0.9703, 0, 0.0297, 1)',
     'cubic-bezier(1, 0, 0, 1) | cubic-bezier(1, 0, 0, 1)',
     'cubic-bezier(1, 0, 0, 1) | cubic-bezier(1, 0, 0, 1)',
     'cubic-bezier(1, 0, 0, 1) | cubic-bezier(1, 0, 0, 1)',
-    'cubic-bezier(0.997271, 0, 0.002729, 1) | cubic-bezier(0.997271, 0, 0.002729, 1)',
+    'cubic-bezier(0.9973, 0, 0.0027, 1) | cubic-bezier(0.9973, 0, 0.0027, 1)',
   ]);
   const moved = f['relative end over a capture moved by a release']!;
   expect([moved[12], moved[13], moved[26], moved[35], moved[50]]).toEqual([
@@ -1854,12 +1854,12 @@ test('a capture mid-overshoot, an add sum and a structured value beyond the rang
     expect([name, result[name]!.mismatches]).toEqual([name, []]);
   // The capture is the start, written in calc(); at 30, a tenth of the way
   // to 50px, the page accepts 0.8194496px, so it is written plain.
-  expect(result.capture!.frames[2]).toBe('calc(-4.64506px) | 0px');
-  expect(result.capture!.frames[4]).toMatch(/^0\.81945px \| /);
+  expect(result.capture!.frames[2]).toBe('calc(-4.6451px) | 0px');
+  expect(result.capture!.frames[4]).toMatch(/^0\.8194px \| /);
   // At 50 the sum is 900; from about 67 on it is above 1000.
   expect(result.add!.frames[5]).toBe('900 | 900');
   expect(result.add!.frames[10]).toBe('calc(1200) | 1000');
-  expect(result.struct!.frames[8]).toBe('blur(calc(-0.185802px)) | blur(0px)');
+  expect(result.struct!.frames[8]).toBe('blur(calc(-0.1858px)) | blur(0px)');
 });
 
 test('a relative end that resolves to a value the page refuses is a bind error (round 8)', async ({
@@ -2182,4 +2182,105 @@ test('a sample depends only on the entries: the round and beyond decisions live 
   const message =
     '<div> gridRowStart: the page does not accept span 1.5 between the ends, so it cannot interpolate; set switch to make it discrete';
   expect(result.binds).toEqual([message, message]);
+});
+
+// Precision review round 1: what bind checks goes by the track's precision,
+// in Chromium's own rules.
+test('precision: integer rounding, negatives made 0, a number end', async ({
+  page,
+}) => {
+  await open(page);
+  const result = await page.evaluate(() => {
+    const { createProgram, fromTo, set } = (
+      window as unknown as { tempo: Tempo }
+    ).tempo;
+    const stage = document.getElementById('stage')!;
+    const div = (style = '') => {
+      const el = document.createElement('div');
+      el.style.cssText = style;
+      stage.append(el);
+      return el;
+    };
+    // Finding 1: grid-row-start refuses 0. With precision 0 the values still
+    // round, so -0.5 at 75 goes down the write chain to 1, from either side.
+    // So do ends that are whole only as written (-1.4 is written -1).
+    const grid = (first: number, from = 1, to = -1, at = 75) => {
+      const el = div();
+      const p = createProgram();
+      p.place(
+        fromTo(
+          el,
+          { gridRowStart: from },
+          { gridRowStart: to, duration: 100, ease: 'linear', precision: 0 }
+        ),
+        { at: 0 }
+      );
+      p.write(first);
+      p.write(at);
+      const out = { at75: el.style.gridRowStart, check: p.check().length };
+      el.remove();
+      return out;
+    };
+    // Finding 2: fr refuses a negative even in calc(), so the first track
+    // is made 0; the second keeps the precision.
+    const fr = div('display: grid');
+    const q = createProgram();
+    q.place(
+      fromTo(
+        fr,
+        { gridTemplateColumns: '0fr 0.333333fr' },
+        {
+          gridTemplateColumns: '1fr 0.333333fr',
+          duration: 100,
+          ease: 'inBack',
+          precision: 2,
+        }
+      ),
+      { at: 0 }
+    );
+    q.write(30);
+    const columns = fr.style.gridTemplateColumns;
+    // Finding 4: a number end is checked as it is written.
+    const z = div('position: relative');
+    const r = createProgram();
+    r.place(set(z, { zIndex: 1 / 3, precision: 0 }), { at: 0 });
+    r.write(0);
+    const zIndex = z.style.zIndex;
+    let refused = '';
+    try {
+      createProgram().place(set(div(), { zIndex: 1 / 3 }), { at: 0 });
+    } catch (e) {
+      refused = (e as Error).message;
+    }
+    return {
+      fromStart: grid(0),
+      fromEnd: grid(100),
+      wholeAsWritten: [
+        grid(0, 3, -1.4, 70),
+        grid(100, 3, -1.4, 70),
+        grid(0, 1.01, -1.01, 50),
+        grid(100, 1.01, -1.01, 50),
+        grid(0, 1.2, -0.8, 55),
+        grid(100, 1.2, -0.8, 55),
+      ],
+      columns,
+      zIndex,
+      refused,
+    };
+  });
+  expect(result).toEqual({
+    fromStart: { at75: '1', check: 0 },
+    fromEnd: { at75: '1', check: 0 },
+    wholeAsWritten: [
+      { at75: '1', check: 0 },
+      { at75: '1', check: 0 },
+      { at75: '1', check: 0 },
+      { at75: '1', check: 0 },
+      { at75: '1', check: 0 },
+      { at75: '1', check: 0 },
+    ],
+    columns: '0fr 0.33fr',
+    zIndex: '0',
+    refused: '<div> zIndex: the page does not accept 0.3333',
+  });
 });

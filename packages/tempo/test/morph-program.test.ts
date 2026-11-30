@@ -599,7 +599,7 @@ describe("a plain tween over a morph's held value (Astra, Sol; Opus N4, Fable N5
   });
 
   test('its unrounded numbers, a negative first number and CSS path() too', () => {
-    // The held value at a third is unrounded: 20/3 is written 6.666667.
+    // The held value at a third is unrounded: 20/3 is written 6.6667.
     const t = { d: P0 };
     const p = createProgram();
     p.place(lower(t), { at: 0 });
@@ -608,7 +608,7 @@ describe("a plain tween over a morph's held value (Astra, Sol; Opus N4, Fable N5
     const rec = [...third.captures.values()][0]!;
     expect(rec.value.type).toBe('path');
     // Half way from 20/3 to 30 is 55/3, exactly as from the unrounded value.
-    const y = (20 / 3 + (30 - 20 / 3) * 0.5).toFixed(6).replace(/0+$/, '');
+    const y = (20 / 3 + (30 - 20 / 3) * 0.5).toFixed(4).replace(/0+$/, '');
     expect(d(p, 1000 / 3 + 500, t)).toBe(`M0 ${y}C10 ${y} 20 ${y} 30 ${y}`);
     // A first number that changes sign: M-15 and M5 have one structure.
     const u = { d: 'M-20 0C-10 0 0 0 10 0' };
@@ -761,22 +761,22 @@ describe("a plain tween over a morph's held value (Astra, Sol; Opus N4, Fable N5
   });
 
   test('a capture read again keeps its unrounded numbers (Sol, round 4)', () => {
-    const t = { d: 'M0 0.0000004 0 2e39' };
+    const t = { d: 'M0 0.00004 0 2e39' };
     const p = createProgram();
     p.place(
       fromTo(
         t,
-        { d: 'M0 0.0000004 0 2e39' },
-        { d: 'M0 0.0000004 0 -2e39', duration: 1000, ...lin }
+        { d: 'M0 0.00004 0 2e39' },
+        { d: 'M0 0.00004 0 -2e39', duration: 1000, ...lin }
       ),
       { at: 0 }
     );
-    p.place(to(t, { d: 'M0 0.0000008 0 20', duration: 1000, ...lin }), {
+    p.place(to(t, { d: 'M0 0.00008 0 20', duration: 1000, ...lin }), {
       at: 500,
     });
-    // Half way from 4e-7 to 8e-7 is 6e-7, written 0.000001; from the
-    // capture's text, rounded to 0, it would be 4e-7, written 0.
-    expect(d(p, 1000, t)).toBe('M0 0.000001L0 10');
+    // Half way from 4e-5 to 8e-5 is 6e-5, written 0.0001; from the
+    // capture's text, rounded to 0, it would be 4e-5, written 0.
+    expect(d(p, 1000, t)).toBe('M0 0.0001L0 10');
     // A text whose start is a word as CSS reads it: `M0e-` is an ident
     // (§5.3.3), so the capture's text, `M0e- 0 0 A…`, is no path data and
     // does not match path data (with path data reading `M0` as a command,
@@ -1524,7 +1524,7 @@ describe('progress past the ends', () => {
       const both = place(true);
       const alone = place(false);
       expect(d(both.p, 250, both.t)).toBe(
-        'M0 0C8.333333 0 16.666667 0 25 0C25 8.333333 25 16.666667 25 25C16.666667 16.666667 8.333333 8.333333 0 0Z'
+        'M0 0C8.3333 0 16.6667 0 25 0C25 8.3333 25 16.6667 25 25C16.6667 16.6667 8.3333 8.3333 0 0Z'
       );
       expect(d(both.p, 250, both.t)).toBe(d(alone.p, 250, alone.t));
       // In the spike both are left out, each with its own warning.

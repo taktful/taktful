@@ -1007,6 +1007,12 @@ export function motionPath(
   return vars;
 }
 
+/**
+ * The decimals drawPath() writes its dash with: the path's length is 1, and
+ * a segment shorter than 1e-6 counts as length 0, for the dash and the cap.
+ */
+const DRAW_PRECISION = 6;
+
 /** A segment `'a% b%'` or `[a, b]`, its ends snapped within 1e-6 of 0 and 1. */
 function segment(which: string, v: unknown): [number, number] {
   const fn = 'drawPath';
@@ -1096,8 +1102,23 @@ export function drawPath(
   const dash = (len: number) => `${len} 10`;
   const offset = (a: number) => (a === 0 ? 0 : -a);
   const vars: Record<string, PropertyOptions> = {
-    strokeDasharray: { from: dash(len0), to: dash(len1), ...common },
-    strokeDashoffset: { from: offset(a0), to: offset(a1), ...common },
+    // The dash is in units of the whole path (pathLength 1), so it is
+    // written with 6 decimals whatever the tween's precision (§4.3): a step
+    // of 1e-6 of the path, and a dash written 0 exactly while it is shorter
+    // than the 1e-6 the cap's switch goes by, so a round or square cap
+    // never draws a dot.
+    strokeDasharray: {
+      from: dash(len0),
+      to: dash(len1),
+      ...common,
+      precision: DRAW_PRECISION,
+    },
+    strokeDashoffset: {
+      from: offset(a0),
+      to: offset(a1),
+      ...common,
+      precision: DRAW_PRECISION,
+    },
     'attr:pathLength': { from: 1, to: 1, ...common },
   };
   if (caps !== 'butt') {

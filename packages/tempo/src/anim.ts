@@ -73,6 +73,11 @@ export interface TrackSpec {
    */
   readonly defaultFill?: true;
   readonly switchAt?: number;
+  /**
+   * How many decimals the track's numbers are written with (§4.3); absent
+   * for the default, `DEFAULT_PRECISION`.
+   */
+  readonly precision?: number;
   readonly srgb?: boolean;
   readonly format?: (n: number) => unknown;
   /** A value map (§4.3): the track's value is `map(parameter, index, count)`. */

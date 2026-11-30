@@ -25,6 +25,8 @@ import {
   compatible,
   fallbackOf,
   fmt,
+  precisionOf,
+  withPrecision,
   interpolate,
   isBeyond,
   isZeroNumber,
@@ -127,15 +129,16 @@ const pastBound = new WeakMap<PathValue, boolean>();
 /**
  * Whether `v` is a morph's held value with a number written past the path
  * grammar's bound of 1e38 (§5.3.3): its text is no path data, so a track
- * without `morph` does not match it. Each number is tested as written, at
- * 6 decimals, as the grammar would read it.
+ * without `morph` does not match it. Each number is tested as written,
+ * with the value's precision, as the grammar would read it.
  */
 export function heldPastBound(v: Value): boolean {
   if (v.type !== 'path') return false;
   let out = pastBound.get(v);
   if (out !== undefined) return out;
+  const p = precisionOf(v);
   const past = (n: number | undefined) =>
-    !(Math.abs(Number(fmt(n!))) <= PATH_NUMBER_MAX);
+    !(Math.abs(Number(fmt(n!, p))) <= PATH_NUMBER_MAX);
   out = v.subpaths.some(
     (sp) =>
       past(sp.segs[0]![0]) ||
@@ -336,7 +339,8 @@ export function mapAt(part: BPart, ep: number): Value | null {
     return null;
   }
   if (typeof r !== 'number' || !Number.isFinite(r)) return null;
-  const v = mappedValue(r, m.unit);
+  // Rounded to the track's precision after the map runs (§4.3).
+  const v = mappedValue(r, m.unit, part.spec.precision);
   if (part.chan.kind !== 'css' || part.compose === 'add') return v;
   const near = ep < 0.5 ? part.start : part.end;
   return markBeyond(v, true, near.k === 'v' ? near.v : undefined);
@@ -377,12 +381,17 @@ export function evalPart(
     return C;
   };
   // A counter writes every number through its format, a captured endpoint
-  // included (§4.3).
+  // included (§4.3). Every value is written with the track's precision
+  // (§5.3.1), a captured or relative end's too.
   const fmt = part.format;
+  const prec = part.spec.precision;
+  const pr = (v: Value): Value => withPrecision(v, prec);
   const out = (v: Value): Value =>
-    fmt && v.type === 'number' && v.format !== fmt
-      ? { type: 'number', n: v.n, format: fmt }
-      : v;
+    pr(
+      fmt && v.type === 'number' && v.format !== fmt
+        ? { type: 'number', n: v.n, format: fmt }
+        : v
+    );
   if (part.start.k === 'c+' || part.end.k === 'c+') {
     const c = getC()!;
     if (brokenRelative(part, c)) {
@@ -390,8 +399,11 @@ export function evalPart(
       return out(c);
     }
   }
-  const startOf = () => endValue(part.start, getC, () => undefined);
-  const endOf = () => endValue(part.end, getC, startOf)!;
+  const startOf = () => {
+    const v = endValue(part.start, getC, () => undefined);
+    return v && pr(v);
+  };
+  const endOf = () => pr(endValue(part.end, getC, startOf)!);
   if (s === e) {
     if (t >= s || part.start.k === 'none') return out(endOf());
     return out(startOf() ?? endOf());
@@ -418,9 +430,11 @@ export function evalPart(
     }
     if (ep === 0) return start;
     if (ep === 1) return end;
-    return part.morph.binding.at(
-      morphPairing(part, start, end, m.checked, fresh),
-      ep
+    return pr(
+      part.morph.binding.at(
+        morphPairing(part, start, end, m.checked, fresh),
+        ep
+      )
     );
   }
   const matched =
@@ -435,6 +449,7 @@ export function evalPart(
     ...(switchAt !== undefined && { switchAt }),
     ...(part.srgb && { srgb: true }),
     ...(part.format && { format: part.format }),
+    ...(prec !== undefined && { precision: prec }),
   });
   // The ease or a switch can pick an endpoint, a captured one included,
   // which still goes through the format. A rounded value can be one the page
@@ -894,7 +909,8 @@ export function composeKind(
       if (it.part) warn?.(it.part, 'add');
       continue;
     }
-    base = addValue(b, delta, chan.isScale);
+    // A sum is written with the precision of the track that adds (§5.3.1).
+    base = withPrecision(addValue(b, delta, chan.isScale), delta.precision);
     if (isZeroNumber(kind)) kind = dKind;
   }
   return { v: base, kind: base === BASELINE ? chan.base : kind };
@@ -1059,14 +1075,21 @@ export class Evaluator {
       } else {
         v = this.#wrapperCapture(P, part, slot.wrap, lower, fz);
       }
+      // The capture is kept as this track writes it, with its precision
+      // (§5.3.1), so what accepts it and what reads it again go by that.
+      const prec = part.spec.precision;
       const taken = flattenFallback(
         part.chan,
-        v === BASELINE ? (part.chan.base ?? fallbackValue(part)) : v
+        withPrecision(
+          v === BASELINE ? (part.chan.base ?? fallbackValue(part)) : v,
+          prec
+        )
       );
       // A captured keyword's stand-in replaces it here, before anything
       // reads the capture: the checks, rounding, a morph, writes and fills
       // all see the stand-in (§4.3).
-      const value = keywordStart(part, taken);
+      const stand = keywordStart(part, taken);
+      const value = stand === taken ? taken : withPrecision(stand, prec);
       const rec: StoredCapture = {
         value,
         ...(value !== taken && { keyword: taken }),
