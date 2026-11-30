@@ -34,7 +34,8 @@ import type { NonRealTime } from './export.ts';
  *
  * - Hooks return tempo animations (`timeline()`, `to()`, …), built from
  *   what is rendered, as with GSAP; tempo reads the page when it places
- *   them.
+ *   them (in non-real time, in the build that first places them: see
+ *   TempoHooks).
  * - The stylesheet is the rest state. A reset puts back every channel tempo
  *   wrote (`player.reset()`); `rest()` gives an animation for a rest state
  *   the stylesheet does not have.
@@ -68,10 +69,10 @@ import type { NonRealTime } from './export.ts';
  * - Second part, for checkpoints: what a hook returns or reads depends
  *   only on the event's data and state, the prepared data, what is fixed
  *   for the schedule (`planned()` and `stateAt()` once planning is done)
- *   and in `setup()`, and the page at its time; state a render or a hook
- *   keeps for later ones is rebuilt by the render from its data; a
- *   render's refusal does not depend on the page it starts from or on
- *   earlier events.
+ *   and in `setup()`, and the page at its time (the build that first
+ *   places it, below); state a render or a hook keeps for later ones is
+ *   rebuilt by the render from its data; a render's refusal does not depend
+ *   on the page it starts from or on earlier events.
  * - Reading the plan: export plans in stretches, only as far as the seeks
  *   need. Whether a hook, a render or a bind (a function value tempo calls
  *   when it binds an animation a hook returns) reads `graphic.planned()`
@@ -108,6 +109,15 @@ import type { NonRealTime } from './export.ts';
  * what finds a graphic that breaks the second part; it fails on a drop
  * (something threw after a start-over) and names a hook that writes the
  * stage. Its stage watch sees only synchronous writes inside the stage.
+ *
+ * In non-real time, a hook reads the page as the build that first places
+ * its action left it. Later seeks reuse what that build placed, forward or
+ * back. A seek builds again from a checkpoint, and calls the hooks of the
+ * actions after it again, only after a seek back past a render, a seek past
+ * a later checkpoint, a new schedule, or a seek after one that threw;
+ * actions before that checkpoint keep what they were placed with. So a hook
+ * that measures the page must not depend on changes the host makes to the
+ * page between seeks.
  */
 export interface TempoHooks<
   D extends GraphicDescriptor,

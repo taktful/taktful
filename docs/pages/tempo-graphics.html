@@ -80,9 +80,20 @@
     as frames need it), then builds the frame asked for from the latest
     <strong>export checkpoint</strong> at or before that time: a render with
     nothing placed since the last reset, such as the load, or new data off air
-    after a takeout. A seek back builds only the events since then. A build from
-    a checkpoint skips everything before it, so the frame is real time's only
-    when the graphic keeps these rules.
+    after a takeout. A seek back that must build again builds only the events
+    since then. A build from a checkpoint skips everything before it, so the
+    frame is real time's only when the graphic keeps these rules.
+  </p>
+  <p>
+    In non-real time, a hook reads the page as the build that first places its
+    action left it. Later seeks reuse what that build placed, forward or back. A
+    seek builds again from a checkpoint, and calls the hooks of the actions
+    after it again, only after a seek back past a render, a seek past a later
+    checkpoint, or a new schedule; actions before that checkpoint keep what they
+    were placed with. So a hook that measures the page must not depend on
+    changes the host makes to the page between seeks. A take that measures a
+    container the host hides for one seek and shows for the next can keep the
+    measurement from the hidden one.
   </p>
   <h3>Every export needs</h3>
   <ul>
@@ -115,8 +126,9 @@
     <li>
       What a hook returns or reads depends only on its data, the prepared data,
       the state, what is fixed for the schedule, values fixed in
-      <code>setup()</code>, and the page at its time. A read inside
-      <code>trialStyles()</code> counts as reading the page at the hook's time.
+      <code>setup()</code>, and the page at its time (the build that first
+      places it, above). A read inside <code>trialStyles()</code> counts as
+      reading the page at the hook's time.
     </li>
     <li>
       State a render or a hook keeps for later ones (a counter in a closure, a

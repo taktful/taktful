@@ -312,9 +312,13 @@ to(card, { label: 'Top 20', live: true, duration: 400 }); // both switch at ease
   <div data-demo="properties-function"></div>
   <p>
     Because it runs at placement, a function value may read the page (a data
-    attribute, a measured size). A value used by two keyframe segments, or an
-    animation that appears twice in one placement, sees one result. A function
-    that returns anything else is a bind error, as
+    attribute, a measured size). In a graphic's non-real-time export, that is
+    the build that first places the tween, which later seeks reuse (<a
+      href="#/tempo-graphics/contract"
+      >The render contract</a
+    >). A value used by two keyframe segments, or an animation that appears
+    twice in one placement, sees one result. A function that returns anything
+    else is a bind error, as
     <code>&lt;div&gt; x: a function value returned null</code>.
   </p>
   <p>

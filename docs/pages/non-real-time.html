@@ -72,7 +72,8 @@
       draws what real time would have shown, animations cut short by the next
       action included (<a href="#/tempo-graphics/contract"
         >The render contract</a
-      >).
+      >). Later frames reuse what a build placed, so a hook that measures the
+      page sees it as it was at that build, not at the frame.
     </li>
     <li>
       GSAP and Web Animations replay the hooks as real time would have played
