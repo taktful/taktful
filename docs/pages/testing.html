@@ -70,7 +70,9 @@
     <li>
       <code>frame()</code>: what the graphic shows, as a string: every
       attribute, inline style, animated computed value, text and canvas pixels.
-      Screenshots aren't exact enough to compare frames;
+      An empty <code>style</code> attribute (nothing but whitespace and
+      semicolons) counts as none. Screenshots aren't exact enough to compare
+      frames;
     </li>
     <li>
       <code>timed()</code>: a call's result, how long it took, and the longest
@@ -222,6 +224,14 @@
     <li>
       Every action must have ended by <code>until</code>: the clock stops there,
       and the test fails naming each action still running.
+    </li>
+    <li>
+      Frames are compared as <code>frame()</code> gives them, so an empty
+      <code>style</code> attribute counts as none: a render that sets an inline
+      property and clears it leaves <code>style=""</code>, and export, which
+      renders later data first, can have that where live has no attribute.
+      Nothing on screen differs, unless a stylesheet selects
+      <code>[style]</code>.
     </li>
     <li>
       <code>statuses</code> gives each action's expected status, to compare a
