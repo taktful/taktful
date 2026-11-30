@@ -2007,6 +2007,46 @@ describe('html SVG names at a template root', () => {
   });
 });
 
+describe('html lowercases only A to Z in a tag name', () => {
+  // HTML's tokenizer lowercases A to Z in a tag name and nothing else, so a
+  // Kelvin sign (U+212A) or an Ä stays. Each tree is what Chromium's parser
+  // (158 and 115) gives the same markup in a <template>'s innerHTML.
+  const kelvin = '\u212a';
+  test.each([
+    // Chromium: div[linK["x"]]
+    [`<div><lin${kelvin}>x</lin${kelvin}></div>`, `div[lin${kelvin}["x"]]`],
+    // Chromium: div[tracK["x"]]
+    [`<div><trac${kelvin}>x</trac${kelvin}></div>`, `div[trac${kelvin}["x"]]`],
+    // Chromium: svg[masK["x"]]
+    [
+      `<svg><mas${kelvin}>x</mas${kelvin}></svg>`,
+      `svg:svg[svg:mas${kelvin}["x"]]`,
+    ],
+    // Chromium: svg[rÄ[]]
+    ['<svg><rÄ></rÄ></svg>', 'svg:svg[svg:rÄ[]]'],
+    // Chromium: math[mÄ[]]
+    ['<math><mÄ></mÄ></math>', 'math:math[math:mÄ[]]'],
+  ])('%s', (markup, expected) => {
+    const strings = Object.assign([markup], { raw: [markup] });
+    expect(nsTree(html(strings))).toBe(expected);
+  });
+
+  test('a name with a Kelvin sign is not a void element, nor is a stray end tag with it', () => {
+    const kelvin = '\u212a';
+    // A </linK> where no linK is open is no void element's end tag, which
+    // HTML would ignore, but another element's. Chromium: div["x"]
+    const markup = `<div>x</lin${kelvin}></div>`;
+    expect(() => html(Object.assign([markup], { raw: [markup] }))).toThrow(
+      `<div> is closed by </lin${kelvin}>; HTML's parser would ignore the </lin${kelvin}>`
+    );
+    // A <linK /> is no void element, so its / is ignored.
+    const selfClosed = `<div><lin${kelvin} /></div>`;
+    expect(() =>
+      html(Object.assign([selfClosed], { raw: [selfClosed] }))
+    ).toThrow(`<lin${kelvin} /> is not closed`);
+  });
+});
+
 describe('html NUL characters', () => {
   // Each tree is what Chromium's parser gives the same markup in a
   // <template>'s innerHTML (158 and 115): HTML drops a NUL in text, and

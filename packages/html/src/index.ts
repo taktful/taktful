@@ -262,7 +262,7 @@ function parseMarkup(parent: Element, markup: string): DocumentFragment {
     open = ['math'];
     if (mathText.has(name)) open.push(name);
     else if (name === 'annotation-xml') {
-      const encoding = (parent.getAttribute('encoding') ?? '').toLowerCase();
+      const encoding = asciiLower(parent.getAttribute('encoding') ?? '');
       open.push(
         htmlEncodings.includes(encoding)
           ? `annotation-xml encoding="${encoding}"`
@@ -398,7 +398,7 @@ const noProps = (): Record<string, unknown> => Object.create(null);
 
 /** A prop's value by its name in any case, as HTML reads attribute names. */
 const propOf = (props: Record<string, unknown>, name: string) =>
-  Object.entries(props).find(([key]) => key.toLowerCase() === name)?.[1];
+  Object.entries(props).find(([key]) => asciiLower(key) === name)?.[1];
 
 function h(
   type: string,
@@ -704,16 +704,16 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // <template>'s.
   const written = (open: Open) => open.implicit ?? open.tag;
   const contentOf = (open: Open) =>
-    open.ns === HTML_NS ? tableContent.get(open.name.toLowerCase()) : undefined;
+    open.ns === HTML_NS ? tableContent.get(asciiLower(open.name)) : undefined;
   // Whether `open` is an HTML element of one of `names`.
   const isHtml = (open: Open, ...names: string[]) =>
-    open.ns === HTML_NS && names.includes(open.name.toLowerCase());
+    open.ns === HTML_NS && names.includes(asciiLower(open.name));
   const inTemplate = () => stack.some((open) => isHtml(open, 'template'));
   // Whether HTML's parser reads `open`'s content as text, up to its end tag.
   const isRaw = (open: Open) =>
     open.ns === HTML_NS &&
-    (rawText.has(open.name.toLowerCase()) ||
-      escapableRawText.has(open.name.toLowerCase()));
+    (rawText.has(asciiLower(open.name)) ||
+      escapableRawText.has(asciiLower(open.name)));
   // The elements whose content HTML's parser reads as HTML, in SVG or MathML.
   const integration = (open: Open) =>
     open.ns === SVG
@@ -726,7 +726,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // </foreignObject> matches no open <foreignObject>; under an <svg>,
   // </clipPath> matches no HTML <clippath>.
   const endName = (name: string) => {
-    const lower = name.toLowerCase();
+    const lower = asciiLower(name);
     return top().ns === SVG ? (svgTagCase.get(lower) ?? lower) : lower;
   };
   // The index of the open SVG or MathML element HTML's foreign-content rules
@@ -751,7 +751,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       (mathText.has(open.name) ||
         (open.name === 'annotation-xml' &&
           htmlEncodings.includes(
-            String(propOf(open.props, 'encoding') ?? '').toLowerCase()
+            asciiLower(String(propOf(open.props, 'encoding') ?? ''))
           ))));
   // Where the open elements HTML's foreign-content rules close on a </p> or
   // </br> start in the stack, before they take it by HTML's rules: they
@@ -767,7 +767,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   const isSpecial = (open: Open) =>
     open === root ||
     (open.ns === HTML_NS
-      ? special.has(open.name.toLowerCase())
+      ? special.has(asciiLower(open.name))
       : integration(open));
   // The index in the stack of the nearest open element that `is`, if it is
   // in scope: no element bounding scope, or one of `edge`, comes first. The
@@ -783,8 +783,8 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       if (
         integration(open) ||
         (open.ns === HTML_NS &&
-          (scopeEdge.has(open.name.toLowerCase()) ||
-            edge.includes(open.name.toLowerCase())))
+          (scopeEdge.has(asciiLower(open.name)) ||
+            edge.includes(asciiLower(open.name))))
       ) {
         return -1;
       }
@@ -813,7 +813,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     // and dropped elsewhere, as HTML's rules drop it: after decoding, as a
     // NUL ends a reference, so &am\0p; is &amp;, not &.
     let text =
-      top().ns === HTML_NS && rawText.has(top().name.toLowerCase())
+      top().ns === HTML_NS && rawText.has(asciiLower(top().name))
         ? buffer
         : decodeText(buffer);
     text = text.replace(
@@ -904,7 +904,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     return (
       name === 'input' &&
       typeof type === 'string' &&
-      type.toLowerCase() === 'hidden'
+      asciiLower(type) === 'hidden'
     );
   };
   // Whether HTML's parser reads a start tag `name` in `parent` as HTML, not
@@ -917,7 +917,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     }
     if (parent.name !== 'annotation-xml') return false;
     const encoding = String(propOf(parent.props, 'encoding') ?? '');
-    return name === 'svg' || htmlEncodings.includes(encoding.toLowerCase());
+    return name === 'svg' || htmlEncodings.includes(asciiLower(encoding));
   };
   // Give `element` its namespace and name, as HTML's parser does in `parent`.
   // In SVG or MathML, an HTML start tag that would end it throws.
@@ -968,7 +968,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // <tbody> as HTML's parser does, and throw where HTML's parser would close
   // an open element the template didn't close, or drop the tag.
   const place = () => {
-    const name = element.tag.toLowerCase();
+    const name = asciiLower(element.tag);
     let parent = top();
     if (parent.empty) mustBeEmpty(`<${element.tag}>`);
     // A table part ends a <tbody> HTML's parser added; in a <template>, so
@@ -1049,22 +1049,22 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       fail(
         `<${element.tag}> in <${into}> must be in a <tr>; HTML's parser would add one`
       );
-    } else if (name === 'col' && into.toLowerCase() === 'table') {
+    } else if (name === 'col' && asciiLower(into) === 'table') {
       fail(
         `<${element.tag}> in <${into}> must be in a <colgroup>; HTML's parser would add one`
       );
-    } else if (into.toLowerCase() !== 'colgroup' && keptEmpty(name)) {
+    } else if (asciiLower(into) !== 'colgroup' && keptEmpty(name)) {
       element.empty = true;
     } else if (
       name === 'form' &&
-      into.toLowerCase() !== 'colgroup' &&
+      asciiLower(into) !== 'colgroup' &&
       inTemplate()
     ) {
       // Chromium keeps it, where the spec's parser drops it.
       elsewhere(
         "in a <template>, HTML's parser drops a <form> in a table, where Chromium keeps it, so html refuses it"
       );
-    } else if (name === 'form' && into.toLowerCase() !== 'colgroup') {
+    } else if (name === 'form' && asciiLower(into) !== 'colgroup') {
       elsewhere(
         form === 'open'
           ? "HTML's parser drops a <form> in a table while another <form> is open"
@@ -1206,7 +1206,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // What HTML's parser does with an end tag `name` that isn't the open
   // element's.
   const endTag = (name: string) => {
-    const lower = name.toLowerCase();
+    const lower = asciiLower(name);
     // A </p> or </br> in SVG or MathML closes foreign elements first, then
     // HTML's rules take it from the element below them.
     const from =
@@ -1317,8 +1317,8 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     const target = endName(name);
     const matches = (open: Open) =>
       heading.test(lower) && open.ns === HTML_NS
-        ? heading.test(open.name.toLowerCase())
-        : open.ns === HTML_NS && open.name.toLowerCase() === target;
+        ? heading.test(asciiLower(open.name))
+        : open.ns === HTML_NS && asciiLower(open.name) === target;
     let at = -1;
     if (scopedEnd.has(lower)) {
       at = inScope(
@@ -1363,7 +1363,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     place();
     // A void HTML element has no content and no end tag: <br> is closed as
     // it is written, as <br /> is.
-    if (element.ns === HTML_NS && voids.has(element.tag.toLowerCase())) {
+    if (element.ns === HTML_NS && voids.has(asciiLower(element.tag))) {
       finish(element);
       element = root;
       mode = 'text';
@@ -1372,7 +1372,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     pointTo('open');
     stack.push(element);
     mode = isRaw(element) ? 'raw' : 'text';
-    dropNewline = newlineAfterStart.has(element.tag.toLowerCase());
+    dropNewline = newlineAfterStart.has(asciiLower(element.tag));
   };
   const selfClose = () => {
     place();
@@ -1380,7 +1380,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     // leaves it open, unless it closes it at once in a table part.
     if (
       element.ns === HTML_NS &&
-      !voids.has(element.tag.toLowerCase()) &&
+      !voids.has(asciiLower(element.tag)) &&
       !element.empty
     ) {
       fail(
@@ -1438,7 +1438,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             : `${written} in <${open.tag}> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text, as written, so write the text, with & and < as &amp; and &lt;`
       );
     }
-    if (s.slice(j + 1, j + 8).toLowerCase() === 'doctype') {
+    if (asciiLower(s.slice(j + 1, j + 8)) === 'doctype') {
       fail(
         `${written} is not supported; HTML's parser drops a <!DOCTYPE> from a template's markup, so leave it out`
       );
@@ -1546,7 +1546,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
           const tail = buffer.slice(-end.length);
           if (
             (space.test(char) || char === '/' || char === '>') &&
-            tail.toLowerCase() === end.toLowerCase()
+            asciiLower(tail) === asciiLower(end)
           ) {
             buffer = buffer.slice(0, -end.length);
             flushText();
@@ -1663,18 +1663,18 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             // <br> in most places. Under other SVG or MathML elements, a
             // </br> closes them first, which endTag() says.
             if (
-              voids.has(name.toLowerCase()) &&
-              (name.toLowerCase() === 'br'
+              voids.has(asciiLower(name)) &&
+              (asciiLower(name) === 'br'
                 ? breakoutFrom() === stack.length
                 : top().ns === HTML_NS ||
                   (integration(top()) && !closesForeign(name)))
             ) {
-              if (name.toLowerCase() === 'br' && inSelect()) {
+              if (asciiLower(name) === 'br' && inSelect()) {
                 fail(
                   `</${name}> in <${top().tag}>; a <br> has no end tag, and Chromium 115, which vMix uses, ignores a </br> in a <select>, where newer Chromium, as 158, reads it as a <br>: leave it out`
                 );
               }
-              if (name.toLowerCase() === 'br') {
+              if (asciiLower(name) === 'br') {
                 fail(
                   `</${name}>; a <br> has no end tag, and HTML's parser reads </br> as another <br> in most places: write <br> or <br />`
                 );
@@ -1684,13 +1684,13 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
               break;
             }
             // Any end tag but </tbody> ends an implicit <tbody> first.
-            if (top().implicit && name.toLowerCase() !== 'tbody') {
+            if (top().implicit && asciiLower(name) !== 'tbody') {
               finish(stack.pop()!);
             }
             const open = top();
             if (open === root) fail(`</${name}> closes no element`);
             // Tag names match in any case, SVG and MathML ones too.
-            if (open.name.toLowerCase() !== name.toLowerCase()) {
+            if (asciiLower(open.name) !== asciiLower(name)) {
               fail(`<${open.tag}> is closed by </${name}>; ${endTag(name)}`);
             }
             stack.pop();
@@ -1806,11 +1806,11 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
         flushText();
         if (top().empty) mustBeEmpty('a value');
         const code = stack.find((open) =>
-          ['script', 'style'].includes(open.name.toLowerCase())
+          ['script', 'style'].includes(asciiLower(open.name))
         );
         if (code) {
           fail(
-            `a value in <${code.tag}> is not supported; text there is ${code.name.toLowerCase() === 'script' ? 'run as script' : 'read as CSS'}, so a value could inject code`
+            `a value in <${code.tag}> is not supported; text there is ${asciiLower(code.name) === 'script' ? 'run as script' : 'read as CSS'}, so a value could inject code`
           );
         }
         if (mode === 'raw' && !isText(value)) {
