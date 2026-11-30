@@ -866,9 +866,11 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       element.ns = name === 'svg' ? SVG : MATHML;
       element.name = name;
     } else if (parent === root && isSvg(element.tag)) {
-      // An SVG element as a template's root, to be placed in an <svg>.
+      // An SVG element as a template's root, to be placed in an <svg>, named
+      // as HTML's parser names it there: an invented <feFoo> is a <fefoo>.
       // Inside an HTML element, HTML's parser makes it an HTML element.
       element.ns = SVG;
+      element.name = svgTagCase.get(name) ?? name;
     }
   };
   // Check a start tag against the open elements, add or close an implicit
@@ -1819,7 +1821,8 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * element that would end the `<svg>` there, such as a `<div>`, `<p>`,
  * `<span>` or `<table>`, throws; it goes in a `<foreignObject>`. An SVG
  * element as a template's root, to be placed in an `<svg>`, is made as SVG,
- * by its name. Inside an HTML element it is HTML, as HTML's parser makes it
+ * by its name, and named as HTML names it there (an invented `<feFoo>` is a
+ * `<fefoo>`). Inside an HTML element it is HTML, as HTML's parser makes it
  * (`<div><title>` is an HTML title), and an `<image>` there throws: HTML
  * makes it an `<img>`.
  *
