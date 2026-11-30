@@ -421,8 +421,9 @@ export function createDefault(schema: JsonSchema): unknown {
  * field no default gives.
  * A given value is never replaced, null included; any other property without
  * a default stays missing, so a required one is still refused. Arrays are
- * left as they are, their items too, as are the branches of anyOf and oneOf.
- * Changes `value`, which must be the caller's own copy, and returns it.
+ * left as they are, their items too, as are the branches of anyOf and oneOf,
+ * so a union's nested defaults are lost. Changes `value`, which must be the
+ * caller's own copy, and returns it.
  */
 export function fillDefaults(
   schema: JsonSchema,

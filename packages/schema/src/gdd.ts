@@ -264,7 +264,11 @@ export const gdd = {
     return Type.Boolean({ ...titled(options) });
   },
 
-  /** An array of `item`s. */
+  /**
+   * An array of `item`s. GDD gives the items one `type`: a union, such as
+   * one with `Type.Null()`, fails the manifest check, so an item can't be
+   * nullable.
+   */
   list<T extends TSchema>(
     item: T,
     options: GddListOptions<unknown> = {}
@@ -274,8 +278,11 @@ export const gdd = {
 
   /**
    * An object of fields: the data schema of a graphic, a custom action's
-   * payload, or an item of a list. Every field is required; give each a
-   * default.
+   * payload, or an item of a list. Every field is required, unless wrapped
+   * in `Type.Optional()`; give each a default. GDD has no nullable field: a
+   * field of `type: [X, 'null']` or a `Type.Union([…, Type.Null()])` fails
+   * the manifest check. For "none", use `Type.Optional()`, a boolean beside
+   * the field, or an empty value.
    */
   object<P extends TProperties>(
     properties: P,
