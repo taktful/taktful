@@ -1,5 +1,7 @@
-// Filter primitives (fe…) and animation elements (animate…) by pattern.
-const svgTags = new Set([
+// The SVG element names a template's root is made as SVG by, with SVG's
+// mixed-case names (svgTagCase below); invented filter primitives (feFoo)
+// and animation elements (animateFoo) by pattern.
+const svgTags = [
   'svg',
   'path',
   'rect',
@@ -27,11 +29,8 @@ const svgTags = new Set([
   'title',
   'desc',
   'filter',
-]);
-
-/** Whether `type` is made in the SVG namespace. */
-const isSvg = (type: string) =>
-  svgTags.has(type) || /^(fe[A-Z]|animate)[A-Za-z]*$/.test(type);
+  'animate',
+];
 
 /**
  * The whitespace written around a template's root element, by the element:
@@ -95,6 +94,19 @@ const foreignAttributes = new Map([
 /** `name` with A to Z lowercased, as HTML lowercases a name; `Ä` stays. */
 const asciiLower = (name: string) =>
   name.replace(/[A-Z]+/g, (upper) => upper.toLowerCase());
+
+// The names above, and SVG's mixed-case ones, lower-cased.
+const svgNames = new Set(
+  [...svgTags, ...svgTagCase.values()].map((name) => name.toLowerCase())
+);
+
+/**
+ * Whether a template's root `type` is made in the SVG namespace: an SVG
+ * name in any case, as HTML's parser matches one in an <svg>, or an
+ * invented feFoo or animateFoo, written so.
+ */
+const isSvg = (type: string) =>
+  svgNames.has(asciiLower(type)) || /^(fe[A-Z]|animate)[A-Za-z]*$/.test(type);
 
 /**
  * Set an attribute by its name, as HTML's parser makes it. An older
@@ -892,8 +904,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       element.name = name;
     } else if (parent === root && isSvg(element.tag)) {
       // An SVG element as a template's root, to be placed in an <svg>, named
-      // as HTML's parser names it there: an invented <feFoo> is a <fefoo>.
-      // Inside an HTML element, HTML's parser makes it an HTML element.
+      // as HTML's parser names it there: <FeGaussianBlur> is a
+      // feGaussianBlur, and an invented <feFoo> a <fefoo>. Inside an HTML
+      // element, HTML's parser makes it an HTML element.
       element.ns = SVG;
       element.name = svgTagCase.get(name) ?? name;
     }
@@ -1863,8 +1876,11 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * element that would end the `<svg>` there, such as a `<div>`, `<p>`,
  * `<span>` or `<table>`, throws; it goes in a `<foreignObject>`. An SVG
  * element as a template's root, to be placed in an `<svg>`, is made as SVG,
- * by its name, and named as HTML names it there (an invented `<feFoo>` is a
- * `<fefoo>`). Inside an HTML element it is HTML, as HTML's parser makes it
+ * by its name in any case, and named as HTML names it there
+ * (`<FeGaussianBlur>` is a `feGaussianBlur`); an invented one only written
+ * as `<feFoo>` or `<animateFoo>`, which is a `<fefoo>` or `<animatefoo>`. A
+ * root `<a>`, `<style>` or `<script>` is HTML, in any case. Inside an HTML
+ * element an SVG name is HTML, as HTML's parser makes it
  * (`<div><title>` is an HTML title), and an `<image>` there throws: HTML
  * makes it an `<img>`.
  *

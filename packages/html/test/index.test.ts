@@ -1925,6 +1925,50 @@ describe('html SVG names at a template root', () => {
     // prettier-ignore
     expect(() => html`<feFoo><g></feFoo></g></feFoo>`).toThrow("<g> is closed by </feFoo>; HTML's parser would close the <g> and the <feFoo> there");
   });
+
+  // A root SVG name in any case is the element Chromium's parser (158 and
+  // 115) makes of it in an <svg>: each tree is what a <template>'s innerHTML
+  // gives the same markup after an <svg>. A name that is HTML's and SVG's
+  // stays HTML at the root where its lower-case form does (<A>, <Style>); a
+  // root <title> or <image> is SVG, so <Title> and <Image> are too. An
+  // invented name is SVG only written as feFoo or animateFoo.
+  // prettier-ignore
+  test.each([
+    // The issue's case.
+    ['<FeGaussianBlur>', () => html`<FeGaussianBlur stdDeviation="2"></FeGaussianBlur>`, 'svg:feGaussianBlur[]'],
+    ['<fegaussianblur>', () => html`<fegaussianblur></fegaussianblur>`, 'svg:feGaussianBlur[]'],
+    ['<CLIPPATH>', () => html`<CLIPPATH></CLIPPATH>`, 'svg:clipPath[]'],
+    ['<foreignobject>', () => html`<foreignobject></foreignobject>`, 'svg:foreignObject[]'],
+    ['<altglyph>', () => html`<altglyph></altglyph>`, 'svg:altGlyph[]'],
+    ['<ANIMATEMOTION />', () => html`<ANIMATEMOTION />`, 'svg:animateMotion[]'],
+    ['<Animate>', () => html`<Animate></Animate>`, 'svg:animate[]'],
+    ['<G> with a <Rect /> in it', () => html`<G><Rect /></G>`, 'svg:g[svg:rect[]]'],
+    ['<Title>', () => html`<Title>x</Title>`, 'svg:title["x"]'],
+    ['<Image>', () => html`<Image></Image>`, 'svg:image[]'],
+    ['<A>', () => html`<A></A>`, 'a[]'],
+    ['<Style>', () => html`<Style></Style>`, 'style[]'],
+    ['<FEFOO>', () => html`<FEFOO></FEFOO>`, 'fefoo[]'],
+    ['<feature>', () => html`<feature></feature>`, 'feature[]'],
+  ])('%s at the root is named as HTML names it in an <svg>', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+
+  test('a root SVG name in another case gets SVG attribute names', () => {
+    // Chromium, in an <svg>: svg:feGaussianBlur{stdDeviation="2"}
+    // prettier-ignore
+    const el = html`<FeGaussianBlur stddeviation="2"></FeGaussianBlur>`;
+    expect(el.attributes[0]?.name).toBe('stdDeviation');
+  });
+
+  test('an SVG name in another case inside an HTML element is HTML', () => {
+    // Chromium: div[rect[],title["x"]]
+    // prettier-ignore
+    expect(nsTree(html`<div><Rect></Rect><Title>x</Title></div>`)).toBe('div[rect[],title["x"]]');
+    // prettier-ignore
+    expect(() => html`<div><Rect /></div>`).toThrow("<Rect /> is not closed; HTML's parser ignores the / in it, as <Rect> isn't a void element, so write <Rect></Rect>, or put it in an <svg>, where it is SVG");
+    // prettier-ignore
+    expect(() => html`<div><Image></Image></div>`).toThrow("<Image> in <div>; HTML's parser makes an <img> of it outside an <svg>, so write <img>");
+  });
 });
 
 describe('html NUL characters', () => {

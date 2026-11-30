@@ -298,12 +298,16 @@
       <code>&lt;div&gt;</code> throws there, as HTML would end the
       <code>&lt;svg&gt;</code>, and goes in a
       <code>&lt;foreignObject&gt;</code>. An SVG name such as
-      <code>&lt;title&gt;</code> is SVG at a template's root, and HTML inside an
-      HTML element. A <code>&lt;template&gt;</code>'s children are its
-      <code>content</code>, read as HTML reads them after its first element. The
-      content of a <code>&lt;textarea&gt;</code>, <code>&lt;title&gt;</code> or
-      <code>&lt;style&gt;</code> is text, markup included. A value in a
-      <code>&lt;style&gt;</code> throws, and so does a
+      <code>&lt;title&gt;</code> is SVG at a template's root, written in any
+      case, and named as in an <code>&lt;svg&gt;</code>: a root
+      <code>&lt;FeGaussianBlur&gt;</code> is a <code>feGaussianBlur</code>. A
+      root <code>&lt;a&gt;</code>, <code>&lt;style&gt;</code> or
+      <code>&lt;script&gt;</code> stays HTML, in any case. Inside an HTML
+      element an SVG name is HTML. A <code>&lt;template&gt;</code>'s children
+      are its <code>content</code>, read as HTML reads them after its first
+      element. The content of a <code>&lt;textarea&gt;</code>,
+      <code>&lt;title&gt;</code> or <code>&lt;style&gt;</code> is text, markup
+      included. A value in a <code>&lt;style&gt;</code> throws, and so does a
       <code>&lt;script&gt;</code>, which would run, where lit's never does. In a
       <code>&lt;select&gt;</code>, an element other than an
       <code>&lt;option&gt;</code>, <code>&lt;optgroup&gt;</code> or
