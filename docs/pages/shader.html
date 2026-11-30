@@ -247,9 +247,10 @@ uniform vec2 resolution;  // the canvas size in px, set at every draw
   <p>
     Every number, in a uniform or a vector, must be finite, and finite as a
     32-bit float, which is what GLSL gets: <code>1e39</code> is refused. While a
-    tween interpolates a vector, its numbers are written rounded to 6 decimals;
-    the endpoints are written as given. An interpolated colour is written as
-    <code>oklab()</code> text, far finer than an 8-bit step.
+    tween interpolates a vector, its numbers are written rounded to the
+    property's <a href="#/tween-options/precision">precision</a>, 4 decimals by
+    default; the endpoints are written as given. An interpolated colour is
+    written as <code>oklab()</code> text, far finer than an 8-bit step.
   </p>
 </section>
 
@@ -298,8 +299,9 @@ uniform vec2 resolution;  // the canvas size in px, set at every draw
     names are never properties (<code>duration</code>, <code>delay</code>,
     <code>ease</code>, <code>iterations</code>, <code>yoyo</code>,
     <code>gap</code>, <code>stagger</code>, <code>compose</code>,
-    <code>fill</code>, <code>optional</code>, <code>keyframes</code>);
-    <code>then</code>, which would make the shader thenable; a member of
+    <code>fill</code>, <code>optional</code>, <code>precision</code>,
+    <code>keyframes</code>); <code>then</code>, which would make the shader
+    thenable; a member of
     <code>Object.prototype</code> (<code>constructor</code>,
     <code>toString</code>, <code>__proto__</code> and the rest); or the shader's
     own members: <code>canvas</code>, <code>stats</code>, <code>failure</code>,

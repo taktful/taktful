@@ -190,7 +190,10 @@
     stroke's <code>strokeDasharray</code>, <code>strokeDashoffset</code> and a
     <code>pathLength</code> of 1, each with its own <code>from</code> and
     <code>to</code>, so nothing is measured. Give the tween a duration and
-    spread the result in.
+    spread the result in. The dash and its offset are fractions of the whole
+    path, so they carry their own
+    <a href="#/tween-options/precision"><code>precision: 6</code></a
+    >, which a tween's <code>precision</code> does not change.
   </p>
   <div data-demo="paths-draw"></div>
   <p>

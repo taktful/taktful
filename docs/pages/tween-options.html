@@ -89,6 +89,13 @@
         <td><code>false</code></td>
         <td><code>true</code> or <code>false</code></td>
       </tr>
+      <tr>
+        <td>
+          <a href="#/tween-options/precision"><code>precision</code></a>
+        </td>
+        <td>4</td>
+        <td>decimals, a whole number from 0 to 10</td>
+      </tr>
     </tbody>
   </table>
   <p>
@@ -310,6 +317,52 @@
   <pre><code>to([$.one('.title'), $.one('.subtitle')], { opacity: 1, optional: true });</code></pre>
 </section>
 
+<section id="precision">
+  <h2>precision</h2>
+  <p>
+    Every number tempo writes is rounded to 4 decimals: in a CSS value, a
+    transform, a colour, a <code>clip-path</code>, path data, an attribute and a
+    plain object's string. A frame between <code>scaleX: 1</code> and
+    <code>scaleX: 0</code> is written <code>scale: 0 1</code> near the end, not
+    <code>0.000004 1</code>, and an inset <code>20.3467%</code>, not
+    <code>20.346667%</code>. No <code>-0</code> and no trailing zeros are
+    written.
+  </p>
+  <p>
+    <code>precision</code> sets another number of decimals for every value the
+    tween writes, and a property's own <code>precision</code> wins over the
+    tween's:
+  </p>
+  <pre><code>// From inset(0% 0% 0% 0%) and opacity 0, a third of the way:
+to(el, {
+  clipPath: { to: 'inset(0% 0% 0% 100%)', precision: 2 }, // inset(0% 0% 0% 33.33%)
+  opacity: 1, // 0.333333
+  precision: 6,
+  duration: 450,
+  ease: 'linear',
+});</code></pre>
+  <p>
+    It takes a whole number from 0 to 10; anything else is a build error that
+    names where it was given,
+    <code
+      >to clipPath: precision must be a whole number from 0 to 10, got 2.5</code
+    >. A timeline's <code>defaults</code> may hold it. A value given as text,
+    such as an end or a captured value, is written as it is; the frames between
+    are rounded. A value map's number is rounded after the map runs (see
+    <a href="#/value-maps/unit">Value maps: unit</a>). A
+    <code>text</code> counter writes its number with its <code>format</code>, a
+    plain object's number property gets the number itself, and a shader's number
+    uniforms are numbers, not text.
+  </p>
+  <p>
+    Whatever checks a value against the page reads it as it is written, with the
+    same precision: a value between the ends, a relative end, a value map's ends
+    and the form an overshot value is written in. With
+    <code>compose: 'add'</code>, a sum is written with the precision of the
+    tween that adds.
+  </p>
+</section>
+
 <section id="per-property">
   <h2>Per-property options</h2>
   <p>
@@ -338,7 +391,7 @@
         <td>the property's own timing, from the target's start</td>
       </tr>
       <tr>
-        <td><code>compose</code>, <code>fill</code></td>
+        <td><code>compose</code>, <code>fill</code>, <code>precision</code></td>
         <td>as the tween options</td>
       </tr>
       <tr>
@@ -393,7 +446,8 @@
     the list of keys:
     <code
       >to x: unknown option "eas"; it takes to, from, duration, delay, ease,
-      switch, space, format, map, unit, morph, captured, compose, fill</code
+      switch, space, format, map, unit, morph, captured, compose, fill,
+      precision</code
     >.
   </p>
 </section>
