@@ -68,10 +68,12 @@
       The data is merged by top-level field: a field an update leaves out keeps
       its value, and one the load leaves out takes its default. A field that is
       an object replaces the one before, whole, and what it leaves out takes its
-      defaults, at every depth: its value in the object's <code>default</code>,
-      else its own <code>default</code>, as when the field is left out. With a
-      <code>clock</code> of <code>start</code> and <code>stop</code>, both
-      defaulting to 0, <code>{ clock: { stop: 5 } }</code> gives
+      defaults, at every depth, as when the field is left out. An enclosing
+      object's <code>default</code> comes before a nested object's own, the
+      outermost first: a <code>clock.time.s</code> left out takes its value in
+      <code>clock</code>'s default, else in <code>time</code>'s, else its own.
+      With a <code>clock</code> of <code>start</code> and <code>stop</code>,
+      both defaulting to 0, <code>{ clock: { stop: 5 } }</code> gives
       <code>{ start: 0, stop: 5 }</code>, whatever <code>start</code> was. A
       required field with no default is still refused.
     </li>
