@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, test, vi } from 'vitest';
 import { collectRefs, html, unsafeHTML, within } from '@taktful/html';
 
 const SVG = 'http://www.w3.org/2000/svg';
+const MATHML = 'http://www.w3.org/1998/Math/MathML';
 
 describe('html', () => {
   test('makes SVG filter primitives and animation elements in the SVG namespace', () => {
@@ -2055,6 +2056,180 @@ describe('html NUL characters', () => {
             `html: the attribute ${name}=`
           );
         }
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  // A NUL in a tag name is a U+FFFD, as HTML's tokenizer replaces it. Each
+  // tree is what Chromium's parser (158 and 115) gives the same markup in a
+  // <template>'s innerHTML.
+  // prettier-ignore
+  test.each([
+    // The issue's case.
+    ['a root element', () => html`<di\0v></di\0v>`, 'di\ufffdv[]'],
+    ['an element in a <div>', () => html`<div><sp\0an>x</sp\0an></div>`, 'div[sp\ufffdan["x"]]'],
+    ['a name in capitals', () => html`<div><DI\0V></di\0v></div>`, 'div[di\ufffdv[]]'],
+    ['an element after the name', () => html`<div><b\0>x</b\0></div>`, 'div[b\ufffd["x"]]'],
+    ['an SVG element', () => html`<svg><re\0ct></re\0ct></svg>`, 'svg:svg[svg:re\ufffdct[]]'],
+    ['a MathML element', () => html`<math><m\0i></m\0i></math>`, 'math:math[math:m\ufffdi[]]'],
+    ['a custom element name', () => html`<div><x-\0></x-\0></div>`, 'div[x-\ufffd[]]'],
+  ])('a NUL in a tag name is a U+FFFD: %s', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+
+  // What Chromium's parser gives instead is in each case's comment, the same
+  // in 158 and 115.
+  // prettier-ignore
+  test.each([
+    // div[sp�an["x"]]: </span> isn't its end tag
+    ['an end tag without the NUL', () => html`<div><sp\0an>x</span></div>`, "<sp\ufffdan> is closed by </span>; HTML's parser would ignore the </span>"],
+    // div[i["x"]]: </i�> is ignored
+    ['a NUL in an end tag only', () => html`<div><i>x</i\0></div>`, "<i> is closed by </i\ufffd>; HTML's parser would ignore the </i\ufffd>"],
+    // div[br�[]]: not a void element
+    ['<br\0>', () => html`<div><br\0></div>`, "<br\ufffd> is closed by </div>; HTML's parser would close the <br\ufffd> and the <div> there"],
+    // div[#comment("�b")]
+    ['</\0b>', () => html`<div></\0b></div>`, `</\ufffdb> is not supported; HTML's parser makes it a comment with the text "\ufffdb"`],
+  ])('a NUL in a tag name: %s throws', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  test("an element name an older browser's createElement() refuses is made as HTML's parser makes it", () => {
+    // Chromium 115's createElement() and createElementNS() refuse a name
+    // that isn't an XML name, which its parser makes: <di\0v> is a di�v and
+    // <a<b> an a<b in 158 and 115. happy-dom accepts them, so this refuses
+    // them as 115 does, but in the parse of the <template> html takes the
+    // element from.
+    const owner = (object: object, key: string): object => {
+      let proto = object;
+      while (!Object.prototype.hasOwnProperty.call(proto, key)) {
+        proto = Object.getPrototypeOf(proto) as object;
+      }
+      return proto;
+    };
+    const documentProto = owner(document, 'createElement') as Document;
+    const templateProto = owner(
+      document.createElement('template'),
+      'innerHTML'
+    ) as HTMLTemplateElement;
+    const createElement = documentProto.createElement;
+    const createElementNS = documentProto.createElementNS;
+    const setInnerHTML = Object.getOwnPropertyDescriptor(
+      templateProto,
+      'innerHTML'
+    )!.set!;
+    let parsing = false;
+    const refuse = (name: string) => {
+      if (!parsing && !/^[A-Za-z_][\w.:-]*$/.test(name)) {
+        throw new DOMException('not a valid name', 'InvalidCharacterError');
+      }
+    };
+    const spies = [
+      vi.spyOn(templateProto, 'innerHTML', 'set').mockImplementation(function (
+        this: Element,
+        markup: string
+      ) {
+        parsing = true;
+        try {
+          setInnerHTML.call(this, markup);
+        } finally {
+          parsing = false;
+        }
+      }),
+      vi.spyOn(documentProto, 'createElement').mockImplementation(function (
+        this: Document,
+        name: string,
+        options?: ElementCreationOptions
+      ) {
+        refuse(name);
+        return createElement.call(this, name, options);
+      }),
+      vi.spyOn(documentProto, 'createElementNS').mockImplementation(function (
+        this: Document,
+        ns: string | null,
+        name: string
+      ) {
+        refuse(name);
+        return createElementNS.call(this, ns, name);
+      } as typeof createElementNS),
+    ];
+    // The spies refuse such a name outside a parse.
+    expect(() => document.createElement('a<b')).toThrow(DOMException);
+    try {
+      // prettier-ignore
+      expect(nsTree(html`<div><di\0v class="c">x</di\0v><a<b></a<b></div>`)).toBe('div[di\ufffdv["x"],a<b[]]');
+      // prettier-ignore
+      expect(html`<div><di\0v class="c"></di\0v></div>`.firstElementChild!.getAttribute('class')).toBe('c');
+      // prettier-ignore
+      expect(nsTree(html`<svg><re\0ct></re\0ct></svg>`)).toBe('svg:svg[svg:re\ufffdct[]]');
+      // happy-dom's parser makes no MathML element, so the fallback throws
+      // html's own error for one, where Chromium 115 gives math[m�i].
+      // prettier-ignore
+      expect(() => html`<math><m\0i></m\0i></math>`).toThrow("html: the element <m\ufffdi>; HTML's parser makes it, but this browser's createElement() refuses the name");
+      // prettier-ignore
+      expect(html`<div><di\0v is="x-y"></di\0v></div>`.firstElementChild!.getAttribute('is')).toBe('x-y');
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  test('an SVG or MathML name with a : is a local name with no prefix, as HTML makes it', () => {
+    // HTML's parser makes the whole name the local name, with no prefix:
+    // in Chromium (158 and 115), <svg><a:b> has the local name "a:b". Its
+    // createElementNS() splits the name into the prefix "a" and the local
+    // name "b" (158), or refuses it (115, and xml:foo in both), so html
+    // takes the element from a parse. happy-dom's parser splits the name
+    // too, so html throws its own error here.
+    // prettier-ignore
+    expect(() => html`<svg><a:b>x</a:b></svg>`).toThrow('html: the element <a:b>; HTML\'s parser makes it with the local name "a:b" and no prefix, but this browser makes another element of the name');
+    // With a parse that gives what Chromium's does, html takes the element
+    // from it.
+    const owner = (object: object, key: string): object => {
+      let proto = object;
+      while (!Object.prototype.hasOwnProperty.call(proto, key)) {
+        proto = Object.getPrototypeOf(proto) as object;
+      }
+      return proto;
+    };
+    const templateProto = owner(
+      document.createElement('template'),
+      'innerHTML'
+    ) as HTMLTemplateElement;
+    const setInnerHTML = Object.getOwnPropertyDescriptor(
+      templateProto,
+      'innerHTML'
+    )!.set!;
+    const spy = vi
+      .spyOn(templateProto, 'innerHTML', 'set')
+      .mockImplementation(function (this: HTMLTemplateElement, markup) {
+        setInnerHTML.call(this, markup);
+        const match = /^<(svg|math)><([^>]*)>$/.exec(markup);
+        const child = this.content.firstChild?.firstChild;
+        if (match && child) {
+          const ns = match[1] === 'svg' ? SVG : MATHML;
+          for (const [key, value] of [
+            ['namespaceURI', ns],
+            ['localName', match[2]],
+            ['prefix', null],
+          ] as const) {
+            Object.defineProperty(child, key, { value });
+          }
+        }
+      });
+    try {
+      // prettier-ignore
+      const cases: [Element, string][] = [
+        [html`<svg><a:b>x</a:b></svg>`, 'svg:a:b'],
+        [html`<svg><a\0:b>x</a\0:b></svg>`, 'svg:a\ufffd:b'],
+        [html`<svg><xml:foo>x</xml:foo></svg>`, 'svg:xml:foo'],
+        [html`<math><a:b>x</a:b></math>`, 'math:a:b'],
+        [html`<math><a\0:b>x</a\0:b></math>`, 'math:a\ufffd:b'],
+      ];
+      for (const [built, name] of cases) {
+        const el = built.firstElementChild!;
+        expect(el.prefix).toBe(null);
+        expect(nsTree(el)).toBe(`${name}["x"]`);
       }
     } finally {
       spy.mockRestore();
