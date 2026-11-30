@@ -92,6 +92,41 @@ const foreignAttributes = new Map([
   ['xmlns:xlink', XMLNS],
 ]);
 
+/** `name` with A to Z lowercased, as HTML lowercases a name; `Ä` stays. */
+const asciiLower = (name: string) =>
+  name.replace(/[A-Z]+/g, (upper) => upper.toLowerCase());
+
+/**
+ * Set an attribute by its name, as HTML's parser makes it. An older
+ * browser's setAttribute(), as Chromium 115's, refuses a name that isn't an
+ * XML name, as `@click`, `✓` or one with a U+FFFD, which HTML's parser
+ * makes; such a name is set from an attribute HTML's parser made.
+ */
+function setNamed(element: Element, name: string, value: string) {
+  try {
+    element.setAttribute(name, value);
+  } catch (error) {
+    // HTML's whitespace is ASCII; a U+00A0 or U+2028 is part of a name.
+    if (!(error instanceof DOMException) || /[\t\n\f\r />="'\0]/.test(name)) {
+      throw error;
+    }
+    const template = document.createElement('template');
+    template.innerHTML = `<i ${name}></i>`;
+    const attr = (template.content.firstChild as Element).attributes[0];
+    // HTML's parser lowercases a name, as setAttribute() does on an HTML
+    // element; in SVG or MathML, a name here is lower case already.
+    const lower = asciiLower(name);
+    if (attr?.name !== lower) {
+      throw new Error(
+        `html: the attribute ${name}= in <${element.localName}>; HTML's parser makes it, but this browser's setAttribute() refuses the name`
+      );
+    }
+    const parsed = attr.cloneNode() as Attr;
+    parsed.value = value;
+    element.setAttributeNode(parsed);
+  }
+}
+
 /** Set an attribute on an element in `ns` under the name HTML's parser gives it. */
 function setAttribute(
   element: Element,
@@ -100,19 +135,16 @@ function setAttribute(
   value: string
 ) {
   if (ns === HTML_NS) {
-    element.setAttribute(key, value);
+    setNamed(element, key, value);
     return;
   }
-  const name = key.toLowerCase();
+  const name = asciiLower(key);
   const space = foreignAttributes.get(name);
   if (space) element.setAttributeNS(space, name, value);
   else if (ns === SVG)
-    element.setAttribute(svgAttributeCase.get(name) ?? name, value);
+    setNamed(element, svgAttributeCase.get(name) ?? name, value);
   else
-    element.setAttribute(
-      name === 'definitionurl' ? 'definitionURL' : name,
-      value
-    );
+    setNamed(element, name === 'definitionurl' ? 'definitionURL' : name, value);
 }
 
 /** Markup from `unsafeHTML()`, parsed where a template places it. */
@@ -664,21 +696,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // length when they close none.
   const breakoutFrom = () => {
     let i = stack.length;
-    for (; i > 1; i--) {
-      const open = stack[i - 1]!;
-      if (
-        open.ns === HTML_NS ||
-        (open.ns === SVG && htmlInSvg.has(open.name)) ||
-        (open.ns === MATHML &&
-          (mathText.has(open.name) ||
-            (open.name === 'annotation-xml' &&
-              htmlEncodings.includes(
-                String(propOf(open.props, 'encoding') ?? '').toLowerCase()
-              ))))
-      ) {
-        break;
-      }
-    }
+    while (i > 1 && !textAsHtml(stack[i - 1]!)) i--;
     return i;
   };
   const isSpecial = (open: Open) =>
@@ -725,11 +743,18 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     );
   const flushText = () => {
     // Character references are decoded, as HTML's parser decodes them,
-    // except in raw text.
-    let text = buffer;
-    if (!(top().ns === HTML_NS && rawText.has(top().name.toLowerCase()))) {
-      text = decodeText(text);
-    }
+    // except in raw text. Then a NUL is a U+FFFD in raw text and in SVG or
+    // MathML, where HTML's tokenizer or foreign-content rules replace it,
+    // and dropped elsewhere, as HTML's rules drop it: after decoding, as a
+    // NUL ends a reference, so &am\0p; is &amp;, not &.
+    let text =
+      top().ns === HTML_NS && rawText.has(top().name.toLowerCase())
+        ? buffer
+        : decodeText(buffer);
+    text = text.replace(
+      /\0/g,
+      mode === 'raw' || !textAsHtml(top()) ? '\ufffd' : ''
+    );
     if (dropNewline && text[0] === '\n') text = text.slice(1);
     dropNewline = false;
     if (text && top().empty) mustBeEmpty(`text ${JSON.stringify(text)}`);
@@ -1360,9 +1385,11 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     );
   };
   const setAttr = (value: unknown) => {
+    // A NUL in a name is a U+FFFD, as HTML's tokenizer replaces it.
+    attr = attr.replace(/\0/g, '\ufffd');
     // Names match in any case, as HTML reads them; className is class.
     const key = (name: string) =>
-      name.toLowerCase() === 'classname' ? 'class' : name.toLowerCase();
+      asciiLower(name) === 'classname' ? 'class' : asciiLower(name);
     const twin = Object.keys(element.props).find(
       (name) => key(name) === key(attr)
     );
@@ -1382,12 +1409,16 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     if (parts.length === 1 && typeof only === 'object') {
       setAttr(only.value);
     } else {
-      // Static text is decoded as HTML's parser decodes it; values never.
+      // Static text is decoded as HTML's parser decodes it, a NUL as a
+      // U+FFFD, as HTML's tokenizer replaces it; values never.
       setAttr(
         parts
           .map((part, i) =>
             typeof part === 'string'
-              ? decodeAttribute(part, typeof parts[i + 1] === 'object')
+              ? decodeAttribute(
+                  part.replace(/\0/g, '\ufffd'),
+                  typeof parts[i + 1] === 'object'
+                )
               : text(part.value)
           )
           .join('')
@@ -1474,7 +1505,12 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
           if (top().empty) mustBeEmpty('a comment');
           // A comment outside every element is left out, as whitespace is.
           if (top() !== root) {
-            top().children.push(document.createComment(comment.slice(0, end)));
+            // A NUL is a U+FFFD, as HTML's tokenizer replaces it.
+            top().children.push(
+              document.createComment(
+                comment.slice(0, end).replace(/\0/g, '\ufffd')
+              )
+            );
           }
           mode = 'text';
           break;
@@ -1785,9 +1821,13 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * mixes text and values (`class="box ${a}"`), each value is text, `null`
  * and `undefined` as `''`, and an object, array or function throws.
  * Whitespace around `=` is allowed, as in HTML. An attribute written
- * twice, in any case, throws, as HTML keeps only the first. Character
+ * twice, in any case, throws, as HTML keeps only the first. A name HTML
+ * makes, as `@click` or `✓`, is set also where the browser's
+ * setAttribute() refuses it, as Chromium 115's does. Character
  * references (`&amp;`, `&#65;`) in the template's own text and attribute
- * values are decoded, as HTML decodes them; values never are. Components
+ * values are decoded, as HTML decodes them; values never are. A NUL in the
+ * template is dropped from text, and is a U+FFFD in raw text, SVG and
+ * MathML text, attributes and comments, as HTML has it. Components
  * and spread attributes are not supported. Every element but a void one
  * must have its end tag, and an unclosed or mismatched tag throws. A void
  * element (`<img>`, `<br>`) is closed as written, with or without `/>`;
