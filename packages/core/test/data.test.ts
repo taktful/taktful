@@ -438,6 +438,49 @@ describe('GraphicData: defaults inside a nested object', () => {
   });
 });
 
+describe('GraphicData: at least one of two fields', () => {
+  const nameOrTitle = gdd.object(
+    {
+      name: gdd.singleLine({ default: 'Name' }),
+      title: gdd.singleLine({ default: '' }),
+    },
+    {
+      anyOf: [
+        { required: ['name'], properties: { name: { minLength: 1 } } },
+        { required: ['title'], properties: { title: { minLength: 1 } } },
+      ],
+    }
+  );
+  const store = new GraphicData(nameOrTitle);
+
+  test('either one filled in is taken', () => {
+    const title = store.merge(store.defaults, { name: '', title: 'T' });
+    expect(title.problems).toEqual([]);
+    expect(title.data).toEqual({ name: '', title: 'T' });
+  });
+
+  test('neither filled in keeps the data before', () => {
+    const { data, problems } = store.merge(store.defaults, { name: '' });
+    expect(problems).toEqual([
+      'value matches none of the alternatives, kept the data before',
+    ]);
+    expect(data).toEqual(store.defaults);
+  });
+
+  test('a payload with neither filled in is refused', () => {
+    const payloads = new PayloadChecker([
+      { id: 'set', name: 'Set', schema: nameOrTitle },
+    ]);
+    expect(() => payloads.check('set', { name: '' })).toThrow(
+      new UnsupportedError('payload matches none of the alternatives')
+    );
+    expect(payloads.check('set', { name: '', title: 'T' })).toEqual({
+      name: '',
+      title: 'T',
+    });
+  });
+});
+
 describe('PayloadChecker', () => {
   const payloads = new PayloadChecker([
     { id: 'flash', name: 'Flash', schema: null },

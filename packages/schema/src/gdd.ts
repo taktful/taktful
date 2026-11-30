@@ -115,6 +115,60 @@ export interface GddListOptions<T> extends GddCommon<T[]> {
   maxItems?: number;
 }
 
+/**
+ * Limits on one field inside an alternative of `anyOf`: the keywords
+ * taktful's data check applies to a value.
+ */
+export interface GddFieldLimits {
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+  minimum?: number;
+  maximum?: number;
+  exclusiveMinimum?: number;
+  exclusiveMaximum?: number;
+  multipleOf?: number;
+  minItems?: number;
+  maxItems?: number;
+  uniqueItems?: boolean;
+  minProperties?: number;
+  maxProperties?: number;
+  const?: unknown;
+  enum?: readonly unknown[];
+}
+
+/**
+ * One alternative of an object's `anyOf`, over the object's own fields. OGraf
+ * checks an `anyOf` against JSON Schema only (GDD's rules reach the nodes
+ * under `properties` and `items`, not these), so an alternative needs no
+ * `type`; this is the part of JSON Schema taktful's data check applies to an
+ * object.
+ */
+export interface GddObjectAlternative<P extends TProperties> {
+  /** Fields that must be present. */
+  required?: readonly (keyof P & string)[];
+  /** Limits a field must meet in this alternative, when present. */
+  properties?: { [K in keyof P & string]?: GddFieldLimits };
+  minProperties?: number;
+  maxProperties?: number;
+  dependentRequired?: {
+    [K in keyof P & string]?: readonly (keyof P & string)[];
+  };
+}
+
+export interface GddObjectOptions<
+  P extends TProperties,
+> extends GddCommon<unknown> {
+  /**
+   * At least one of these must hold, as JSON Schema's `anyOf`: "at least one
+   * of", such as one of two text fields filled in. A form sends an empty text
+   * field as `''`, which is present, so give such a field `minLength: 1` in
+   * its alternative: `[{ required: ['a'], properties: { a: { minLength: 1 } }
+   * }, { required: ['b'], properties: { b: { minLength: 1 } } }]`.
+   */
+  anyOf?: readonly [GddObjectAlternative<P>, ...GddObjectAlternative<P>[]];
+}
+
 export const gdd = {
   singleLine(options: GddStringOptions = {}): TString {
     return Type.String({ ...titled(options), gddType: 'single-line' });
@@ -225,7 +279,7 @@ export const gdd = {
    */
   object<P extends TProperties>(
     properties: P,
-    options: GddCommon<unknown> = {}
+    options: GddObjectOptions<NoInfer<P>> = {}
   ): TObject<P> {
     return Type.Object(properties, { ...titled(options) });
   },
