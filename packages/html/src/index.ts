@@ -139,6 +139,60 @@ function setNamed(element: Element, name: string, value: string) {
   }
 }
 
+/**
+ * Make an element in `ns` named `name`, as HTML's parser names it, with
+ * `is` as a customized built-in element. An older browser's createElement(),
+ * as Chromium 115's, refuses a name that isn't an XML name, as one with a
+ * U+FFFD (from a NUL) or a <, which HTML's parser makes; and
+ * createElementNS() splits a name with a : into a prefix and a local name,
+ * or refuses it, where HTML's parser makes the whole name the local name,
+ * with no prefix. Such an element is taken from a parse.
+ */
+function createNamed(ns: string, name: string, is?: string): Element {
+  // HTML's parser lowercases A to Z in a name, as createElement() does in
+  // HTML; an SVG or MathML name here has the case HTML's parser gives.
+  const localName = ns === HTML_NS ? asciiLower(name) : name;
+  const asParsed = (node: unknown): node is Element =>
+    node instanceof Element &&
+    node.namespaceURI === ns &&
+    node.localName === localName &&
+    node.prefix === null;
+  let made: Element | undefined;
+  try {
+    made =
+      ns !== HTML_NS
+        ? document.createElementNS(ns, name)
+        : is === undefined
+          ? document.createElement(name)
+          : document.createElement(name, { is });
+  } catch (error) {
+    // A name never has HTML's whitespace, a / or a >; a NUL is a U+FFFD.
+    if (!(error instanceof DOMException) || /[\t\n\f\r />\0]/.test(name)) {
+      throw error;
+    }
+  }
+  if (asParsed(made)) return made;
+  const template = document.createElement('template');
+  const within = ns === SVG ? 'svg' : ns === MATHML ? 'math' : '';
+  const isAttribute =
+    is === undefined
+      ? ''
+      : ` is="${is.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`;
+  template.innerHTML = within
+    ? `<${within}><${name}>`
+    : `<${name}${isAttribute}>`;
+  let parsed = template.content.firstChild;
+  if (within) parsed = parsed?.firstChild ?? null;
+  if (!asParsed(parsed)) {
+    throw new Error(
+      made
+        ? `html: the element <${name}>; HTML's parser makes it with the local name ${JSON.stringify(localName)} and no prefix, but this browser makes another element of the name`
+        : `html: the element <${name}>; HTML's parser makes it, but this browser's createElement() refuses the name`
+    );
+  }
+  return document.adoptNode(parsed);
+}
+
 /** Set an attribute on an element in `ns` under the name HTML's parser gives it. */
 function setAttribute(
   element: Element,
@@ -355,12 +409,11 @@ function h(
   // HTML's parser makes a customized built-in element (is="…") as that
   // element; setAttribute('is') afterwards wouldn't.
   const is = ns === HTML_NS ? propOf(props, 'is') : undefined;
-  const element =
-    ns !== HTML_NS
-      ? document.createElementNS(ns, type)
-      : is != null && is !== false
-        ? document.createElement(type, { is: is === true ? '' : String(is) })
-        : document.createElement(type);
+  const element = createNamed(
+    ns,
+    type,
+    is != null && is !== false ? (is === true ? '' : String(is)) : undefined
+  );
 
   for (const [key, value] of Object.entries(props)) {
     if (value instanceof UnsafeHTML) {
@@ -1551,9 +1604,11 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             mode = 'text';
             if (char !== '\0') j--; // read the character again, as text
           } else if (space.test(char) || char === '>' || char === '/') {
+            // A NUL in a tag name is a U+FFFD, as HTML's tokenizer replaces it.
+            const tag = buffer.replace(/\0/g, '\ufffd');
             element = {
-              tag: buffer,
-              name: buffer,
+              tag,
+              name: tag,
               ns: HTML_NS,
               props: noProps(),
               children: [],
@@ -1574,13 +1629,16 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             if (!/^[A-Za-z]/.test(buffer)) {
               fail(
                 buffer
-                  ? `</${buffer}> is not supported; HTML's parser makes it a comment with the text ${JSON.stringify(buffer.replace(/\0/g, '\ufffd'))}, so write a comment as <!-- … -->`
+                  ? `</${buffer.replace(/\0/g, '\ufffd')}> is not supported; HTML's parser makes it a comment with the text ${JSON.stringify(buffer.replace(/\0/g, '\ufffd'))}, so write a comment as <!-- … -->`
                   : `</> is not supported; HTML's parser drops it, so leave it out`
               );
             }
             // The name ends at whitespace or a /: what follows (attributes,
-            // a /) HTML's parser ignores on an end tag.
-            const raw = buffer.replace(/[ \t\n\f\r]+$/, '');
+            // a /) HTML's parser ignores on an end tag. A NUL is a U+FFFD, as
+            // HTML's tokenizer replaces it.
+            const raw = buffer
+              .replace(/\0/g, '\ufffd')
+              .replace(/[ \t\n\f\r]+$/, '');
             const name = raw.split(/[ \t\n\f\r/]/)[0] || raw;
             // HTML's parser reads past a > inside a quoted attribute value,
             // so an end tag whose attributes leave a quote open here would
@@ -1850,23 +1908,24 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * mixes text and values (`class="box ${a}"`), each value is text, `null`
  * and `undefined` as `''`, and an object, array or function throws.
  * Whitespace around `=` is allowed, as in HTML. An attribute written
- * twice, in any case, throws, as HTML keeps only the first. A name HTML
- * makes, as `@click` or `✓`, is set also where the browser's
- * setAttribute() refuses it, as Chromium 115's does. Character
- * references (`&amp;`, `&#65;`) in the template's own text and attribute
- * values are decoded, as HTML decodes them; values never are. A NUL in the
- * template is dropped from text, and is a U+FFFD in raw text, SVG and
- * MathML text, attributes and comments, as HTML has it. Components
- * and spread attributes are not supported. Every element but a void one
- * must have its end tag, and an unclosed or mismatched tag throws. A void
- * element (`<img>`, `<br>`) is closed as written, with or without `/>`;
- * its end tag is ignored, as HTML ignores it, but `</br>` throws, as HTML
- * reads it as another `<br>`. `/>` on another HTML element, as `<div />`,
- * throws, as HTML ignores the `/` and leaves the element open; in SVG and
- * MathML, `/>` closes any element. A `/` in a tag that no `>` follows is
- * ignored, as HTML ignores it: `<br/ >` is a `<br>`. A `/>` right after an
- * unquoted value throws, as HTML reads the `/` as part of the value:
- * `<img src=x.png/>` has the `src` `x.png/`.
+ * twice, in any case, throws, as HTML keeps only the first. An attribute
+ * or element name HTML makes, as `@click`, `✓` or `a<b`, is made also where
+ * the browser's setAttribute() or createElement() refuses it, as Chromium
+ * 115's do. Character references (`&amp;`, `&#65;`) in the template's own
+ * text and attribute values are decoded, as HTML decodes them; values never
+ * are. A NUL in the template is dropped from text, and is a U+FFFD in raw
+ * text, SVG and MathML text, tag and attribute names, attribute values and
+ * comments, and right after a `<` read as text, as Chromium has it.
+ * Components and spread attributes are not supported. Every element but a
+ * void one must have its end tag, and an unclosed or mismatched tag throws.
+ * A void element (`<img>`, `<br>`) is closed as written, with or without
+ * `/>`; its end tag is ignored, as HTML ignores it, but `</br>` throws, as
+ * HTML reads it as another `<br>`. `/>` on another HTML element, as
+ * `<div />`, throws, as HTML ignores the `/` and leaves the element open; in
+ * SVG and MathML, `/>` closes any element. A `/` in a tag that no `>`
+ * follows is ignored, as HTML ignores it: `<br/ >` is a `<br>`. A `/>` right
+ * after an unquoted value throws, as HTML reads the `/` as part of the
+ * value: `<img src=x.png/>` has the `src` `x.png/`.
  *
  * Where HTML's parser would close an element the template left open, it
  * throws, naming both elements and what HTML would do: a `<div>`, `<p>`,
