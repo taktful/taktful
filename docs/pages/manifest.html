@@ -89,10 +89,11 @@
     </li>
     <li>
       A field that doesn't match its schema, after what can be converted is
-      (<code>"5"</code> to 5), keeps its previous value, and the call answers
-      200 with the problem in <code>statusMessage</code>. On air, the last good
-      value is better than nothing. Fields the schema doesn't know are ignored
-      and reported the same way.
+      (<code>"5"</code> to 5, also inside nested objects and list items), keeps
+      its previous value, and the call answers 200 with the problem in
+      <code>statusMessage</code>. On air, the last good value is better than
+      nothing. Fields the schema doesn't know are ignored and reported the same
+      way.
     </li>
     <li>A field set to <code>null</code> goes back to its default.</li>
   </ul>

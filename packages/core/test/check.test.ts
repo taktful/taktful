@@ -385,6 +385,65 @@ describe('convert', () => {
     expect(convert({ type: 'boolean' }, 'true')).toBe(true);
     expect(convert({ type: 'string' }, '48')).toBe('48');
   });
+
+  test('at every depth: nested objects, list items, additionalProperties', () => {
+    const schema: JsonSchema = {
+      type: 'object',
+      properties: {
+        team: {
+          type: 'object',
+          properties: {
+            score: { type: 'integer' },
+            home: { type: 'boolean' },
+            code: { type: 'string' },
+          },
+        },
+        times: { type: 'array', items: { type: 'number' } },
+        rows: {
+          type: 'array',
+          items: { type: 'object', properties: { value: { type: 'number' } } },
+        },
+        extra: { type: 'object', additionalProperties: { type: 'integer' } },
+      },
+    };
+    const given = {
+      team: { score: '5', home: 'true', code: '7' },
+      times: ['1.5', 'x', 2],
+      rows: [{ value: '3' }, { value: 4 }],
+      extra: { a: '1' },
+      other: { score: '5' },
+    };
+    const before = structuredClone(given);
+    const converted = convert(schema, given) as typeof given;
+    expect(converted).toEqual({
+      team: { score: 5, home: true, code: '7' },
+      times: [1.5, 'x', 2],
+      rows: [{ value: 3 }, { value: 4 }],
+      extra: { a: 1 },
+      other: { score: '5' },
+    });
+    // The given value is not changed; what has nothing to convert is reused.
+    expect(given).toEqual(before);
+    expect(converted.rows[1]).toBe(given.rows[1]);
+    expect(converted.other).toBe(given.other);
+    const plain = { team: { score: 5 } };
+    expect(convert(schema, plain)).toBe(plain);
+  });
+
+  test('a field named "__proto__" is converted as a field', () => {
+    const schema: JsonSchema = {
+      type: 'object',
+      properties: Object.fromEntries([['__proto__', { type: 'integer' }]]),
+    };
+    const converted = convert(
+      schema,
+      JSON.parse('{"__proto__":"5"}')
+    ) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(converted)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(converted, '__proto__')?.value).toBe(
+      5
+    );
+  });
 });
 
 describe('ignoredKeywords', () => {

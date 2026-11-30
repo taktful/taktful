@@ -36,8 +36,8 @@ export interface MergeResult<T> {
  *   the GDD schema itself allows one `type` only, so no manifest built
  *   here has one): then `null` is the value.
  * - A field that does not match its schema, after converting what can be
- *   converted ("5" to 5), keeps its previous value and is reported. On air,
- *   the last good value is better than nothing.
+ *   converted ("5" to 5, at every depth), keeps its previous value and is
+ *   reported. On air, the last good value is better than nothing.
  * - Fields the schema does not know are ignored and reported, except vendor
  *   fields (`v_`), which are ignored silently.
  */
@@ -97,12 +97,13 @@ export class GraphicData<S extends TObject> {
       // what a renderer sending JSON would give: a value JSON cannot carry
       // (a BigInt, a cycle, a function as the field's value) is refused, and
       // one it changes (Infinity, a Date, a function under a key) is checked
-      // as it arrives over JSON.
+      // as it arrives over JSON. Then what can be converted is ("5" to 5), at
+      // every depth.
       let value: unknown;
       try {
-        const text = JSON.stringify(convert(schema, raw));
+        const text = JSON.stringify(raw);
         if (text === undefined) throw new TypeError('not JSON');
-        value = JSON.parse(text);
+        value = convert(schema, JSON.parse(text));
       } catch {
         problems.push(`${key} is not JSON, kept ${kept()}`);
         continue;
@@ -171,18 +172,12 @@ export class PayloadChecker {
       ...(createDefault(schema) as object),
       ...Object.fromEntries(given),
     };
-    // Converted as data fields are ("5" to 5), since GUIs send strings.
-    for (const [key, value] of Object.entries(filled)) {
-      const field = schema.properties;
-      if (field && Object.hasOwn(field, key)) {
-        setOwn(filled, key, convert(field[key]!, value));
-      }
-    }
     // Copied as JSON, as data is: what a renderer sending JSON would give,
-    // and not changed by the caller while the action waits.
+    // and not changed by the caller while the action waits. Then converted
+    // as data is ("5" to 5, at every depth), since GUIs send strings.
     let copy: unknown;
     try {
-      copy = JSON.parse(JSON.stringify(filled));
+      copy = convert(schema, JSON.parse(JSON.stringify(filled)));
     } catch {
       throw new UnsupportedError('payload is not JSON');
     }

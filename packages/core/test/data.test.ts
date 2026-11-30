@@ -401,6 +401,16 @@ describe('GraphicData: defaults inside a nested object', () => {
     expect(data.clock).toEqual(before.clock);
   });
 
+  test('strings are converted inside a nested object and in list items', () => {
+    const { data, problems } = store.merge(before, {
+      clock: { start: '1', stop: '2.5' },
+      rows: [{ label: 'B', value: '7' }],
+    });
+    expect(problems).toEqual([]);
+    expect(data.clock).toEqual({ start: 1, stop: 2.5 });
+    expect(data.rows).toEqual([{ label: 'B', value: 7 }]);
+  });
+
   test('arrays are left as they are: items are not filled in nor merged', () => {
     const { data, problems } = store.merge(before, {
       rows: [{ label: 'B', value: 2 }],
@@ -512,6 +522,44 @@ describe('PayloadChecker', () => {
       team: 'home',
       times: 3,
     });
+  });
+
+  test('a value is converted as JSON carries it: toJSON() first', () => {
+    const value = { toJSON: () => '3' };
+    expect(payloads.check('celebrate', { times: value })).toEqual({
+      team: 'home',
+      times: 3,
+    });
+  });
+
+  test('a payload field only additionalProperties covers is converted', () => {
+    const open = new PayloadChecker([
+      {
+        id: 'scores',
+        name: 'Scores',
+        schema: Type.Object({}, { additionalProperties: Type.Integer() }),
+      },
+    ]);
+    expect(open.check('scores', { home: '2', away: '1' })).toEqual({
+      home: 2,
+      away: 1,
+    });
+  });
+
+  test('strings are converted inside a payload field too', () => {
+    const nested = new PayloadChecker([
+      {
+        id: 'goal',
+        name: 'Goal',
+        schema: gdd.object({
+          clock: gdd.object({ stop: gdd.number({ default: 0 }) }),
+          minutes: gdd.list(gdd.integer(), { default: [] }),
+        }),
+      },
+    ]);
+    expect(
+      nested.check('goal', { clock: { stop: '5' }, minutes: ['12', '90'] })
+    ).toEqual({ clock: { stop: 5 }, minutes: [12, 90] });
   });
 
   test('an invalid payload is refused with what is wrong', () => {

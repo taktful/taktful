@@ -473,8 +473,12 @@ export function setOwn(
 }
 
 /**
- * Loosen what a GUI tends to send: numbers and booleans as strings. Anything
- * else is returned as it is.
+ * Loosen what a GUI tends to send: numbers and booleans as strings, by the
+ * same rules at every depth: in an object's properties (and in its
+ * `additionalProperties` when that is a schema) and in a list's items.
+ * Anything else is returned as it is. For a JSON value: `value` is not
+ * changed, and an object or list with something converted inside it comes
+ * back as a plain copy, made only where something changed.
  */
 export function convert(schema: JsonSchema, value: unknown): unknown {
   const type = firstType(schema);
@@ -487,5 +491,27 @@ export function convert(schema: JsonSchema, value: unknown): unknown {
       return value === 'true';
     }
   }
-  return value;
+  if (Array.isArray(value)) {
+    const items = plainObject(schema.items) as JsonSchema | undefined;
+    if (!items) return value;
+    const converted = value.map((item) => convert(items, item));
+    return converted.some((item, i) => item !== value[i]) ? converted : value;
+  }
+  const object = plainObject(value);
+  if (!object) return value;
+  let copy: Record<string, unknown> | undefined;
+  for (const [key, item] of Object.entries(object)) {
+    // Own properties only, as check() reads them.
+    const sub =
+      schema.properties && Object.hasOwn(schema.properties, key)
+        ? schema.properties[key]
+        : (plainObject(schema.additionalProperties) as JsonSchema | undefined);
+    if (!sub) continue;
+    const converted = convert(sub, item);
+    if (converted === item) continue;
+    // Spread copies a field named "__proto__" as a field.
+    copy ??= { ...object };
+    setOwn(copy, key, converted);
+  }
+  return copy ?? value;
 }
