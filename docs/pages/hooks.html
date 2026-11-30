@@ -312,7 +312,15 @@
       in several templates it takes the last one's, it brings it wherever it is
       placed next, itself included, and a template wrapping a template that
       wraps it keeps only the outer one's. lit keeps each template's whitespace
-      in that template.
+      in that template. A comment is a comment node, as in HTML, with a space in
+      place of each value in it, and is not a node outside the root element,
+      also where the template is a value in another template, where lit keeps
+      it. A <code>&lt;!DOCTYPE&gt;</code> throws, as HTML drops it, and so does
+      markup HTML reads as a comment where none is written, as
+      <code>&lt;!x&gt;</code>, <code>&lt;?x&gt;</code> or
+      <code>&lt;/ x&gt;</code>. Text on both sides of an end tag HTML ignores,
+      as <code>a&lt;/input&gt;b</code>, is one text node, while
+      <code>a${v}b</code> is three.
     </li>
     <li>
       <code>collectRefs(root, types)</code> finds the elements marked with

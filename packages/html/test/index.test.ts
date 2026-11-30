@@ -310,10 +310,18 @@ text</textarea>` as unknown as HTMLTextAreaElement;
     expect(svg.textContent).toBe('\n  a\n  b');
   });
 
-  test('comments are left out, with any value in them', () => {
+  test('a comment is a node, as HTML keeps it, with a space for each value in it', () => {
     // prettier-ignore
     const el = html`<p><!-- a ${'b'} <i></i> -${1}-> -->c<!---->d</p>`;
-    expect(el.outerHTML).toBe('<p>cd</p>');
+    expect(el.outerHTML).toBe('<p><!-- a   <i></i> - -> -->c<!---->d</p>');
+    // The text on either side of a value doesn't join into a --> or --!>,
+    // so the comment's outerHTML parses back to the same comment.
+    // prettier-ignore
+    const joined = html`<p><!--a-${'v'}->b--><!--a-${'v'}-!>b--></p>`;
+    expect(nsTree(joined)).toBe('p[#comment("a- ->b"),#comment("a- -!>b")]');
+    const back = document.createElement('div');
+    back.innerHTML = joined.outerHTML;
+    expect(back.innerHTML).toBe(joined.outerHTML);
   });
 
   test('closing tags match in any case, SVG ones too, as in HTML', () => {
@@ -343,8 +351,9 @@ text</textarea>` as unknown as HTMLTextAreaElement;
     // space.
     // prettier-ignore
     expect(() => html`<p></p\u00a0>`).toThrow('<p> is closed by </p\u00a0>');
+    // HTML reads whitespace right after </ as a comment.
     // prettier-ignore
-    expect(() => html`<p></ p>`).toThrow('whitespace after </');
+    expect(() => html`<p></ p>`).toThrow(`</ p> is not supported; HTML's parser makes it a comment with the text " p"`);
   });
 
   test('each call builds new nodes', () => {
@@ -360,7 +369,7 @@ text</textarea>` as unknown as HTMLTextAreaElement;
     ['unclosed', () => html`<div><span></div>`, '<span> is closed by </div>'],
     ['not closed', () => html`<div><span></span>`, '<div> is not closed'],
     ['stray close', () => html`<div></div></div>`, '</div> closes no element'],
-    ['<//>', () => html`<div><//>`, '<div> is closed by <//>'],
+    ['<//>', () => html`<div><//>`, `<//> is not supported; HTML's parser makes it a comment with the text "/"`],
     ['component', () => html`<${'div'}></div>`, 'from a value'],
     ['spread', () => html`<div ...${{ a: 1 }}></div>`, 'spread attributes'],
     ['value in tag', () => html`<div ${'x'}></div>`, 'must be a child or in an attribute value'],
@@ -790,6 +799,7 @@ describe('within', () => {
 // math:name, and a <template>'s content as its children.
 const nsTree = (node: Node): string => {
   if (node instanceof Text) return JSON.stringify(node.data);
+  if (node instanceof Comment) return `#comment(${JSON.stringify(node.data)})`;
   const el = node as Element;
   const prefix =
     el.namespaceURI === SVG
@@ -1545,5 +1555,112 @@ describe('html end tags with attributes or a /', () => {
     ]) {
       expect(div.innerHTML).toBe('<span>a</span>b');
     }
+  });
+});
+
+describe('html text around an ignored end tag or a comment', () => {
+  // Each tree is what Chromium's parser gives the same markup in a
+  // <template>'s innerHTML (158 and 115).
+  // prettier-ignore
+  test.each([
+    // The issue's cases.
+    ['an ignored void end tag', () => html`<div>a</input>b</div>`, 'div["ab"]'],
+    ['a comment', () => html`<div>a<!---->b</div>`, 'div["a",#comment(""),"b"]'],
+    ['two ignored end tags', () => html`<p>a</input>b</img>c</p>`, 'p["abc"]'],
+    ['an ignored end tag at an integration point', () => html`<svg><foreignObject>a</input>b</foreignObject></svg>`, 'svg:svg[svg:foreignObject["ab"]]'],
+    ['an ignored end tag then a comment', () => html`<div>a</input><!---->b</div>`, 'div["a",#comment(""),"b"]'],
+    ['a line break after an ignored end tag in a <pre>', () => html`<pre></input>\nx</pre>`, 'pre["\\nx"]'],
+    ['text next to a value', () => html`<div>a${'v'}b</div>`, 'div["a","v","b"]'],
+    ['text next to an element', () => html`<div>a<b></b>c</div>`, 'div["a",b[],"c"]'],
+    ['comments as <!-->, <!---> and --!>', () => html`<div><!-->a<!--->b<!-- c --!>d</div>`, 'div[#comment(""),"a",#comment(""),"b",#comment(" c "),"d"]'],
+    ['-- inside a comment', () => html`<div><!-- a -- b -->c</div>`, 'div[#comment(" a -- b "),"c"]'],
+    ['a comment in a table', () => html`<table><!--a--><tr></tr><!--b--></table>`, 'table[#comment("a"),tbody[tr[],#comment("b")]]'],
+    ['a comment in an <svg>', () => html`<svg><!--a--><g></g></svg>`, 'svg:svg[#comment("a"),svg:g[]]'],
+    ['a comment in a <template>', () => html`<div><template><tr></tr><!--a--></template></div>`, 'div[template[tr[],#comment("a")]]'],
+    ['a comment after a <tbody> HTML adds in a <template>', () => html`<div><template><caption></caption><tr></tr><!--a--></template></div>`, 'div[template[caption[],tbody[tr[],#comment("a")]]]'],
+    ['a comment in a <template> read as columns', () => html`<div><template><col /><!--a--></template></div>`, 'div[template[col[],#comment("a")]]'],
+    ['a comment in a <select>', () => html`<select><!--a--><option>x</option></select>`, 'select[#comment("a"),option["x"]]'],
+  ])('%s', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+
+  test('a comment outside the root element is not a node, as whitespace there is not', () => {
+    // prettier-ignore
+    const div = html` <!-- a --> <div></div><!-- b -->`;
+    expect(nsTree(div)).toBe('div[]');
+    // prettier-ignore
+    expect(html`<p>${html` <!--x--> <i></i>`}</p>`.innerHTML).toBe('  <i></i>');
+  });
+
+  // What Chromium's parser gives instead is in each case's comment, the same
+  // in 158 and 115 unless both are given.
+  // prettier-ignore
+  test.each([
+    // The review's case. div[#comment("x")]
+    ['<!x>', () => html`<div><!x></div>`, `<!x> is not supported; HTML's parser makes it a comment with the text "x", so write a comment as <!-- … -->`],
+    // div[#comment("")]
+    ['<!>', () => html`<div><!></div>`, `<!> is not supported; HTML's parser makes it a comment with the text ""`],
+    // div[#comment("-x")]
+    ['<!-x>', () => html`<div><!-x></div>`, `<!-x> is not supported; HTML's parser makes it a comment with the text "-x"`],
+    // div[#comment("[CDATA[x]]")]
+    ['a CDATA section in HTML', () => html`<div><![CDATA[x]]></div>`, `<![CDATA[x]]> is not supported; HTML's parser makes it a comment with the text "[CDATA[x]]"`],
+    // div[#comment("[CDATA[a"),"b]]>"]
+    ['a CDATA section with a > in HTML', () => html`<div><![CDATA[a>b]]></div>`, `<![CDATA[a> is not supported; HTML's parser makes it a comment with the text "[CDATA[a"`],
+    // 115: div[#comment("?x")]; 158: div[a processing instruction x]
+    ['<?x>', () => html`<div><?x></div>`, `<?x> is not supported; Chromium 115, which vMix uses, makes it a comment with the text "?x", and newer Chromium, as 158, a processing instruction, so write a comment as <!-- … -->`],
+    // div[#comment("?xml version=\"1.0\"?")]
+    ['<?xml?>', () => html`<div><?xml version="1.0"?></div>`, String.raw`<?xml version="1.0"?> is not supported; HTML's parser makes it a comment with the text "?xml version=\"1.0\"?"`],
+    // 115: div[#comment("?xmlfoo?")]; 158: div[a processing instruction xmlfoo]
+    ['<?xmlfoo?>', () => html`<div><?xmlfoo?></div>`, `<?xmlfoo?> is not supported; Chromium 115, which vMix uses, makes it a comment with the text "?xmlfoo?", and newer Chromium, as 158, a processing instruction`],
+    // 115: div[#comment("?xml-a b?")]; 158: div[a processing instruction xml-a]
+    ['<?xml-a b?>', () => html`<div><?xml-a b?></div>`, `<?xml-a b?> is not supported; Chromium 115, which vMix uses, makes it a comment with the text "?xml-a b?", and newer Chromium, as 158, a processing instruction`],
+    // 115: div[#comment("?_a?")]; 158: div[a processing instruction _a]
+    ['<?_a?>', () => html`<div><?_a?></div>`, `<?_a?> is not supported; Chromium 115, which vMix uses, makes it a comment with the text "?_a?", and newer Chromium, as 158, a processing instruction`],
+    // div[#comment("?XML x")]
+    ['<?XML x>', () => html`<div><?XML x></div>`, `<?XML x> is not supported; HTML's parser makes it a comment with the text "?XML x"`],
+    // div[#comment("?xml-stylesheet a?")]
+    ['<?xml-stylesheet a?>', () => html`<div><?xml-stylesheet a?></div>`, `<?xml-stylesheet a?> is not supported; HTML's parser makes it a comment with the text "?xml-stylesheet a?"`],
+    // div[#comment("?a:b?")]: a : ends no target
+    ['<?a:b?>', () => html`<div><?a:b?></div>`, `<?a:b?> is not supported; HTML's parser makes it a comment with the text "?a:b?"`],
+    // div[#comment("?aé?")]
+    ['<?aé?>', () => html`<div><?aé?></div>`, `<?aé?> is not supported; HTML's parser makes it a comment with the text "?aé?"`],
+    // svg["a>b"]
+    ['a CDATA section in SVG', () => html`<svg><![CDATA[a>b]]></svg>`, "<![CDATA[a>b]]> in <svg> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text, as written, so write the text, with & and < as &amp; and &lt;"],
+    // math["x"]
+    ['a CDATA section in MathML', () => html`<math><![CDATA[x]]></math>`, "<![CDATA[x]]> in <math> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text"],
+    // 115: svg[foreignObject[#comment("[CDATA[x]]")]]; 158: svg[foreignObject["x"]]
+    ['a CDATA section in a <foreignObject>', () => html`<svg><foreignObject><![CDATA[x]]></foreignObject></svg>`, '<![CDATA[x]]> in <foreignObject> is not supported; Chromium 115, which vMix uses, makes it a comment there, and newer Chromium, as 158, its text'],
+    // math[annotation-xml["a>b"]], in 158 and 115
+    ['a CDATA section in a plain <annotation-xml>', () => html`<math><annotation-xml><![CDATA[a>b]]></annotation-xml></math>`, "<![CDATA[a>b]]> in <annotation-xml> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text, as written"],
+    // math[annotation-xml["a>b"]], in 158 and 115
+    ['a CDATA section in an <annotation-xml> of another encoding', () => html`<math><annotation-xml encoding="foo"><![CDATA[a>b]]></annotation-xml></math>`, "<![CDATA[a>b]]> in <annotation-xml> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text, as written"],
+    // 115: math[annotation-xml[#comment("[CDATA[a"),"b]]>"]]; 158: math[annotation-xml["a>b"]]
+    ['a CDATA section in an HTML <annotation-xml>', () => html`<math><annotation-xml encoding="Text/HTML"><![CDATA[a>b]]></annotation-xml></math>`, '<![CDATA[a>b]]> in <annotation-xml> is not supported; Chromium 115, which vMix uses, makes it a comment there, and newer Chromium, as 158, its text'],
+    // 115: svg[foreignObject[#comment("[CDATA[x]]</svg")]]; 158: svg[foreignObject["x]]</svg>"]]
+    ['a CDATA section with no ]]> in a <foreignObject>', () => html`<svg><foreignObject><![CDATA[x]]</svg>`, `<![CDATA[x]]</svg> in <foreignObject> is not supported; the CDATA section has no ]]>, so Chromium 115, which vMix uses, makes a comment "[CDATA[x]]</svg" there and reads on after its >, and newer Chromium, as 158, makes everything after it to the end of the markup its text, "x]]</svg>"`],
+    // 115: math[mi[#comment("[CDATA[x")]]; 158: math[mi["x"]]
+    ['a CDATA section with no ]]> at the end in an <mi>', () => html`<math><mi><![CDATA[x`, `<![CDATA[x in <mi> is not supported; the CDATA section has no ]]>, so Chromium 115, which vMix uses, makes a comment "[CDATA[x" there, and newer Chromium, as 158, makes everything after it to the end of the markup its text, "x"`],
+    // 115: a comment; 158: text
+    ['a value in a CDATA section in an HTML <annotation-xml>', () => html`<math><annotation-xml encoding="text/html"><![CDATA[a${'b'}]]></annotation-xml></math>`, 'a value in the CDATA section <![CDATA[a…> in <annotation-xml> is not supported; Chromium 115, which vMix uses, makes a CDATA section a comment there, and newer Chromium, as 158, its text'],
+    // svg["x]]</svg>"]
+    ['a CDATA section with no ]]> in SVG', () => html`<svg><![CDATA[x]]</svg>`, `<![CDATA[x]]</svg> in <svg> is not supported; the CDATA section has no ]]>, so HTML's parser makes everything after it to the end of the markup its text, "x]]</svg>"`],
+    // div[]
+    ['a <!DOCTYPE> in an element', () => html`<div><!DOCTYPE html></div>`, "<!DOCTYPE html> is not supported; HTML's parser drops a <!DOCTYPE> from a template's markup, so leave it out"],
+    // div[]
+    ['a <!doctype> before the root', () => html`<!doctype html><div></div>`, '<!doctype html> is not supported; HTML\'s parser drops a <!DOCTYPE>'],
+    // div[#comment(" x")]
+    ['</ x>', () => html`<div></ x></div>`, `</ x> is not supported; HTML's parser makes it a comment with the text " x", so write a comment as <!-- … -->`],
+    // div[#comment("1")]
+    ['</1>', () => html`<div></1></div>`, `</1> is not supported; HTML's parser makes it a comment with the text "1"`],
+    // div[]
+    ['</>', () => html`<div></></div>`, "</> is not supported; HTML's parser drops it, so leave it out"],
+  ])('throws on a comment HTML reads where none is written, or a dropped declaration: %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  test('a comment in an element HTML closes at once in a table part throws', () => {
+    // Chromium: table[form[],#comment("a")]
+    // prettier-ignore
+    expect(() => html`<table><form><!--a--></form></table>`).toThrow("a comment in <form>; HTML's parser closes a <form> directly in a table part as soon as it opens, so it must be empty");
   });
 });

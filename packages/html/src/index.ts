@@ -563,8 +563,11 @@ const prose = (names: string[]) =>
  * or `name="${…}"`, given to `h()` as it is) or part of one, quoted or not
  * (`name="a ${…}"`, `name=a${…}`, turned into text); anywhere else it
  * throws, as do unclosed and mismatched tags and tags HTML's parser would
- * close or drop, so a broken template fails when it is first built. Values
- * in comments are ignored.
+ * close or drop, so a broken template fails when it is first built. A
+ * comment is a Comment node, except outside every element, where it is
+ * left out; a value in a comment is left out of its text, a space in its
+ * place. A <!DOCTYPE>, a CDATA section, and a <!, <? or </ HTML would read
+ * as a comment throw.
  */
 function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   const root: Open = {
@@ -589,6 +592,11 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // HTML's form element pointer: a <form> open, or one self-closed, which
   // HTML's parser never closes, as it ignores the /.
   let form: 'open' | 'self-closed' | null = null;
+  // Where the last static text went: its parent's children, and their number
+  // after it, so text that follows with nothing pushed between joins it.
+  let textEnd: [unknown[], number] | null = null;
+  // A comment's text so far, with a space for each value in it.
+  let comment = '';
 
   const fail = (message: string): never => {
     throw new Error(`html: ${message}`);
@@ -635,6 +643,19 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     return -1;
   };
   const closesForeign = (name: string) => foreignMatch(name) > 0;
+  // Whether HTML's parser takes text in `open` by HTML's rules, not by its
+  // foreign-content rules: in an HTML element, a MathML text element (<mi>,
+  // <mtext>) or an element whose content is read as HTML (<foreignObject>,
+  // an <annotation-xml> with an HTML encoding).
+  const textAsHtml = (open: Open) =>
+    open.ns === HTML_NS ||
+    (open.ns === SVG && htmlInSvg.has(open.name)) ||
+    (open.ns === MATHML &&
+      (mathText.has(open.name) ||
+        (open.name === 'annotation-xml' &&
+          htmlEncodings.includes(
+            String(propOf(open.props, 'encoding') ?? '').toLowerCase()
+          ))));
   const isSpecial = (open: Open) =>
     open === root ||
     (open.ns === HTML_NS
@@ -696,9 +717,17 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       );
     }
     if (text) {
-      top().children.push(
+      const { children } = top();
+      // Text right after text, across an end tag HTML's parser ignores, is
+      // one text node, as HTML appends it to the text node before.
+      if (textEnd?.[0] === children && textEnd[1] === children.length) {
+        const before = children.pop();
+        text = (before instanceof Blank ? before.text : before) + text;
+      }
+      children.push(
         top() === root && blank.test(text) ? new Blank(text) : text
       );
+      textEnd = [children, children.length];
     }
     buffer = '';
   };
@@ -1124,6 +1153,64 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     element = root;
     mode = 'text';
   };
+  // A markup declaration at s[j], a <! not followed by -- or a <?: HTML's
+  // parser drops a <!DOCTYPE>, makes a CDATA section in SVG or MathML its
+  // text, and anything else a comment up to the next >. Each throws.
+  const declaration = (s: string, j: number, last: boolean): never => {
+    const open = top();
+    const cdata = s.startsWith('[CDATA[', j + 1) && open.ns !== HTML_NS;
+    const close = cdata ? s.indexOf(']]>', j) + 2 : s.indexOf('>', j);
+    if (cdata && close < 2) {
+      // With no ]]>, the section runs to the end of the markup.
+      const text = JSON.stringify(s.slice(j + 8).replace(/\0/g, '\ufffd'));
+      // Where text is read as HTML, Chromium 115 makes a comment up to the
+      // next >, as of any other <!.
+      const end = s.indexOf('>', j);
+      const comment = JSON.stringify(
+        s.slice(j + 1, end < 0 ? undefined : end).replace(/\0/g, '\ufffd')
+      );
+      fail(
+        last
+          ? textAsHtml(open)
+            ? `<${s.slice(j)} in <${open.tag}> is not supported; the CDATA section has no ]]>, so Chromium 115, which vMix uses, makes a comment ${comment} there${end < 0 ? '' : ' and reads on after its >'}, and newer Chromium, as 158, makes everything after it to the end of the markup its text, ${text}`
+            : `<${s.slice(j)} in <${open.tag}> is not supported; the CDATA section has no ]]>, so HTML's parser makes everything after it to the end of the markup its text, ${text}`
+          : textAsHtml(open)
+            ? `a value in the CDATA section <${s.slice(j)}…> in <${open.tag}> is not supported; Chromium 115, which vMix uses, makes a CDATA section a comment there, and newer Chromium, as 158, its text, so write the text, with & and < as &amp; and &lt;`
+            : `a value in the CDATA section <${s.slice(j)}…> in <${open.tag}> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text, so write the text, with & and < as &amp; and &lt;`
+      );
+    }
+    if (close < 0) {
+      fail(`<${s.slice(j)}… is not supported; write a comment as <!-- … -->`);
+    }
+    const written = `<${s.slice(j, close + 1)}`;
+    const data = JSON.stringify(s.slice(j, close).replace(/\0/g, '\ufffd'));
+    if (cdata) {
+      fail(
+        textAsHtml(open)
+          ? `${written} in <${open.tag}> is not supported; Chromium 115, which vMix uses, makes it a comment there, and newer Chromium, as 158, its text, so write the text, with & and < as &amp; and &lt;`
+          : `${written} in <${open.tag}> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text, as written, so write the text, with & and < as &amp; and &lt;`
+      );
+    }
+    if (s.slice(j + 1, j + 8).toLowerCase() === 'doctype') {
+      fail(
+        `${written} is not supported; HTML's parser drops a <!DOCTYPE> from a template's markup, so leave it out`
+      );
+    }
+    // Newer Chromium makes a processing instruction of a <? whose target, an
+    // ASCII letter or _, then letters, digits, - and _, whitespace, a ? or
+    // the > ends, but for an xml or xml-stylesheet one; Chromium 115 makes
+    // a comment of it.
+    const target = /^\?([A-Za-z_][\w-]*)[\t\n\f\r ?>]/.exec(s.slice(j))?.[1];
+    if (target && !/^xml(-stylesheet)?$/i.test(target)) {
+      fail(
+        `${written} is not supported; Chromium 115, which vMix uses, makes it a comment with the text ${data}, and newer Chromium, as 158, a processing instruction, so write a comment as <!-- … -->`
+      );
+    }
+    // A <! comment's text starts after the !; a <? one's at the ?.
+    return fail(
+      `${written} is not supported; HTML's parser makes it a comment with the text ${s[j] === '!' ? JSON.stringify(s.slice(j + 1, close).replace(/\0/g, '\ufffd')) : data}, so write a comment as <!-- … -->`
+    );
+  };
   const setAttr = (value: unknown) => {
     // Names match in any case, as HTML reads them; className is class.
     const key = (name: string) =>
@@ -1219,18 +1306,45 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
           break;
         }
 
-        case 'comment':
-          if (char === '>' && buffer === '--') {
-            mode = 'text';
-            buffer = '';
-          } else {
-            buffer = (buffer + char).slice(-2);
+        case 'comment': {
+          // A comment ends at -->, or --!>, as HTML's tokenizer ends it, and
+          // at once with <!--> or <!--->.
+          const end =
+            char !== '>'
+              ? -1
+              : comment === '' || comment === '-'
+                ? 0
+                : comment.endsWith('--')
+                  ? comment.length - 2
+                  : comment.endsWith('--!')
+                    ? comment.length - 3
+                    : -1;
+          if (end < 0) {
+            comment += char;
+            break;
           }
+          if (top().empty) mustBeEmpty('a comment');
+          // A comment outside every element is left out, as whitespace is.
+          if (top() !== root) {
+            top().children.push(document.createComment(comment.slice(0, end)));
+          }
+          mode = 'text';
           break;
+        }
 
         case 'tag':
           if (char === '/' && buffer === '') {
             mode = 'close';
+          } else if (
+            char === '!' &&
+            buffer === '' &&
+            s.startsWith('--', j + 1)
+          ) {
+            mode = 'comment';
+            comment = '';
+            j += 2;
+          } else if ((char === '!' || char === '?') && buffer === '') {
+            declaration(s, j, i === strings.length - 1);
           } else if (space.test(char) || char === '>' || char === '/') {
             if (!buffer) fail(`"<" without a tag name`);
             element = {
@@ -1245,19 +1359,20 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             else mode = char === '/' ? 'slash' : 'attrs';
           } else {
             buffer += char;
-            if (buffer === '!--') {
-              mode = 'comment';
-              buffer = '';
-            }
           }
           break;
 
         case 'close':
           if (char === '>') {
-            // Whitespace may end the name, as in </div >; HTML reads
-            // whitespace right after </ as a comment.
-            if (space.test(buffer[0] ?? '')) {
-              fail(`whitespace after </ in </${buffer}>`);
+            // Whitespace may end the name, as in </div >; HTML's tokenizer
+            // reads </ and anything but a letter, whitespace too, up to the
+            // next > as a comment, and drops </>.
+            if (!/^[A-Za-z]/.test(buffer)) {
+              fail(
+                buffer
+                  ? `</${buffer}> is not supported; HTML's parser makes it a comment with the text ${JSON.stringify(buffer.replace(/\0/g, '\ufffd'))}, so write a comment as <!-- … -->`
+                  : `</> is not supported; HTML's parser drops it, so leave it out`
+              );
             }
             // The name ends at whitespace or a /: what follows (attributes,
             // a /) HTML's parser ignores on an end tag.
@@ -1429,8 +1544,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
         break;
       }
       case 'comment':
-        // Dashes on either side of a value are not adjacent.
-        buffer = '';
+        // A value in a comment is left out of it, and a space put in its
+        // place, so the text on either side can't join into a --> or --!>.
+        comment += ' ';
         break;
       case 'value':
         parts = [{ value }];
@@ -1494,7 +1610,17 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * placed next, as itself too: after `` html`\n${el}\n` ``, even unused,
  * `` html`<p>[${el}]</p>` `` gives `[\n<i>…</i>\n]`, where lit gives none.
  * An element placed in a second template leaves its whitespace text behind
- * in the first, as a DOM move does.
+ * in the first, as a DOM move does. Text on both sides of an end tag HTML
+ * ignores, as in `a</input>b`, is one text node, as in HTML; a value is a
+ * node of its own, so `a${v}b` is three. A comment is a comment node, as
+ * HTML keeps it, with a space in place of each value in it, so the text on
+ * either side of a value can't join into an end of comment. Outside the
+ * root element it is not a node, as whitespace there is not, also where
+ * the template is a child value of another template, where lit keeps it.
+ * A `<!DOCTYPE>` throws, as HTML drops it from a template's markup, and
+ * so do a CDATA section, a `<!` or `<?` that isn't `<!--`, and a `</` that
+ * no letter follows, which HTML reads as a comment (in SVG and MathML, a
+ * CDATA section as text).
  *
  * It parses on every call, so two calls never share nodes. A value is a
  * child or an attribute value. A whole attribute value (`name=${…}` or
