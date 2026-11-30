@@ -1214,6 +1214,23 @@ describe('html duplicate attributes', () => {
   ])('throws on %s', (_, build, message) => {
     expect(build).toThrow(message);
   });
+
+  test('names that differ only in a non-ASCII letter case are two attributes', () => {
+    // HTML lowercases A to Z only: <div Ä ä> has Ä and ä in 158 and 115.
+    // prettier-ignore
+    const div = html`<div Ä ä></div>`;
+    expect([...div.attributes].map((a) => a.name)).toEqual(['Ä', 'ä']);
+  });
+
+  test('an SVG or MathML attribute keeps a non-ASCII capital', () => {
+    // svg[Ä@] and math[mi[Ä]] in 158 and 115.
+    // prettier-ignore
+    const svg = html`<svg Ä="v"></svg>`;
+    expect([...svg.attributes].map((a) => a.name)).toEqual(['Ä']);
+    // prettier-ignore
+    const mi = html`<math><mi Ä="v"></mi></math>`.firstChild as Element;
+    expect([...mi.attributes].map((a) => a.name)).toEqual(['Ä']);
+  });
 });
 
 describe('html <template> content read as a table', () => {
@@ -1907,5 +1924,111 @@ describe('html SVG names at a template root', () => {
     // The issue's case. Chromium, in an <svg>: svg[fefoo[g[]],"x"]
     // prettier-ignore
     expect(() => html`<feFoo><g></feFoo></g></feFoo>`).toThrow("<g> is closed by </feFoo>; HTML's parser would close the <g> and the <feFoo> there");
+  });
+});
+
+describe('html NUL characters', () => {
+  // Each tree is what Chromium's parser gives the same markup in a
+  // <template>'s innerHTML (158 and 115): HTML drops a NUL in text, and
+  // makes it a U+FFFD in raw text, SVG or MathML text, attributes and
+  // comments. A value is not markup, and keeps its NUL.
+  // prettier-ignore
+  test.each([
+    ['text', () => html`<div>a\0b</div>`, 'div["ab"]'],
+    ['text of only a NUL', () => html`<div>\0</div>`, 'div[]'],
+    ['text in a <foreignObject>', () => html`<svg><foreignObject>a\0b</foreignObject></svg>`, 'svg:svg[svg:foreignObject["ab"]]'],
+    ['text in an <mi>', () => html`<math><mi>a\0b</mi></math>`, 'math:math[math:mi["ab"]]'],
+    ['text in a table', () => html`<table>\0<tr></tr></table>`, 'table[tbody[tr[]]]'],
+    ['text in a <template>', () => html`<div><template>a\0b</template></div>`, 'div[template["ab"]]'],
+    ['a NUL before a <pre>\'s line break', () => html`<pre>\0\nx</pre>`, 'pre["x"]'],
+    ['text in SVG', () => html`<svg><text>a\0b</text></svg>`, 'svg:svg[svg:text["a\ufffdb"]]'],
+    ['a <textarea>', () => html`<div><textarea>a\0b</textarea></div>`, 'div[textarea["a\ufffdb"]]'],
+    ['an <xmp>', () => html`<div><xmp>a\0b</xmp></div>`, 'div[xmp["a\ufffdb"]]'],
+    ['a comment', () => html`<div><!--a\0b--></div>`, 'div[#comment("a\ufffdb")]'],
+    ['a value', () => html`<div>a${'\0'}b</div>`, 'div["a","\\u0000","b"]'],
+  ])('%s', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+
+  // A NUL ends a character reference, as HTML's tokenizer reads one before
+  // it drops the NUL. Chromium (158 and 115) gives each div's text.
+  test.each([
+    ['&am\0p;', '&amp;'],
+    ['&#6\x005;', '\x065;'],
+    ['&\0amp;', '&amp;'],
+    ['&not\0in;', '¬in;'],
+  ])('a NUL in %s does not join a character reference', (s, expected) => {
+    const strings = [`<div>${s}</div>`] as unknown as TemplateStringsArray;
+    expect(html(strings).textContent).toBe(expected);
+  });
+
+  test("a name an older browser's setAttribute() refuses is set as HTML's parser makes it", () => {
+    // Chromium 115's setAttribute() refuses a name that isn't an XML name,
+    // which its parser makes: <div a\0b @x ✓> has a�b, @x and ✓ in 158 and
+    // 115. happy-dom accepts them, so this refuses them as 115 does, but on
+    // the <i> html parses to take the attribute from, as happy-dom's parser
+    // sets attributes with setAttribute(). happy-dom's parser drops ✓ and
+    // splits a�b, so only @x is set here; a name the parse doesn't give
+    // back throws.
+    const setAttribute = Element.prototype.setAttribute;
+    const spy = vi
+      .spyOn(Element.prototype, 'setAttribute')
+      .mockImplementation(function (
+        this: Element,
+        name: string,
+        value: string
+      ) {
+        if (this.localName !== 'i' && !/^[A-Za-z_][\w.:-]*$/.test(name)) {
+          throw new DOMException('not a valid name', 'InvalidCharacterError');
+        }
+        setAttribute.call(this, name, value);
+      });
+    try {
+      // prettier-ignore
+      const div = html`<div @X=${'1'} @y class="c"></div>`;
+      expect([...div.attributes].map((a) => [a.name, a.value])).toEqual([
+        ['@x', '1'],
+        ['@y', ''],
+        ['class', 'c'],
+      ]);
+      // prettier-ignore
+      const g = html`<svg><g @x="2"></g></svg>`.firstChild as Element;
+      expect(g.getAttribute('@x')).toBe('2');
+      // prettier-ignore
+      expect(() => html`<div ✓></div>`).toThrow("html: the attribute ✓= in <div>; HTML's parser makes it, but this browser's setAttribute() refuses the name");
+      // HTML's whitespace is ASCII, so a U+00A0 or U+2028 in a name takes
+      // the same path, not a raw DOMException (happy-dom's parser may split
+      // the name, which then throws html's own error).
+      for (const name of ['a\u00a0b', 'a\u2028b']) {
+        const strings = [
+          `<div ${name}="v"></div>`,
+        ] as unknown as TemplateStringsArray;
+        try {
+          expect(html(strings).getAttribute(name)).toBe('v');
+        } catch (error) {
+          expect(error).not.toBeInstanceOf(DOMException);
+          expect((error as Error).message).toContain(
+            `html: the attribute ${name}=`
+          );
+        }
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('a NUL in an attribute is a U+FFFD, in its name too', () => {
+    // prettier-ignore
+    const el = html`<div a="1\0" b='2\0' c=3\0 d=4\0${'x'} e\0f></div>`;
+    expect([...el.attributes].map((a) => [a.name, a.value])).toEqual([
+      ['a', '1\ufffd'],
+      ['b', '2\ufffd'],
+      ['c', '3\ufffd'],
+      ['d', '4\ufffdx'],
+      ['e\ufffdf', ''],
+    ]);
+    // A value keeps its NUL.
+    // prettier-ignore
+    expect(html`<div a=${'\0'}></div>`.getAttribute('a')).toBe('\0');
   });
 });

@@ -285,7 +285,9 @@
       <code>&lt;img src=x.png/&gt;</code>, throws, as HTML reads the
       <code>/</code> as part of the value. An attribute written twice throws,
       and character references such as <code>&amp;amp;</code> are decoded in the
-      template's own text and attributes, never in values. Inside an
+      template's own text and attributes, never in values. A NUL in the template
+      is dropped from text, and is a U+FFFD in raw text, SVG and MathML text,
+      attributes and comments, as HTML has it. Inside an
       <code>&lt;svg&gt;</code>, every element is SVG, but in a
       <code>&lt;foreignObject&gt;</code>, <code>&lt;title&gt;</code> or
       <code>&lt;desc&gt;</code>, where HTML reads HTML again; tag and attribute
