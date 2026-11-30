@@ -1395,8 +1395,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
   // A markup declaration at s[j], a <! not followed by -- or a <?: HTML's
   // parser drops a <!DOCTYPE>, makes a CDATA section in SVG or MathML its
   // text, and anything else a comment up to the next >. Each throws.
-  const declaration = (s: string, j: number, last: boolean): never => {
+  const declaration = (s: string, j: number, later: string[]): never => {
     const open = top();
+    const last = later.length === 0;
     const cdata = s.startsWith('[CDATA[', j + 1) && open.ns !== HTML_NS;
     const close = cdata ? s.indexOf(']]>', j) + 2 : s.indexOf('>', j);
     if (cdata && close < 2) {
@@ -1414,7 +1415,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             ? `<${s.slice(j)} in <${open.tag}> is not supported; the CDATA section has no ]]>, so Chromium 115, which vMix uses, makes a comment ${comment} there${end < 0 ? '' : ' and reads on after its >'}, and newer Chromium, as 158, makes everything after it to the end of the markup its text, ${text}`
             : `<${s.slice(j)} in <${open.tag}> is not supported; the CDATA section has no ]]>, so HTML's parser makes everything after it to the end of the markup its text, ${text}`
           : textAsHtml(open)
-            ? `a value in the CDATA section <${s.slice(j)}…> in <${open.tag}> is not supported; Chromium 115, which vMix uses, makes a CDATA section a comment there, and newer Chromium, as 158, its text, so write the text, with & and < as &amp; and &lt;`
+            ? `a value in the CDATA section <${s.slice(j)}…> in <${open.tag}> is not supported; Chromium 115, which vMix uses, makes a comment ${end < 0 ? `there from ${comment} to the next >, so the value lands in the comment` : `${comment} there and reads on after its >, so the value lands outside the comment`}, and newer Chromium, as 158, makes ${later.some((part) => part.includes(']]>')) ? 'the section, up to its ]]>,' : (s.slice(j + 8) + later.join('')).includes(']]>') ? 'the section, up to the next ]]> or else to the end of the markup,' : 'everything after it to the end of the markup'} text, with the value in it, so write the text, with & and < as &amp; and &lt;`
             : `a value in the CDATA section <${s.slice(j)}…> in <${open.tag}> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text, so write the text, with & and < as &amp; and &lt;`
       );
     }
@@ -1424,10 +1425,17 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     const written = `<${s.slice(j, close + 1)}`;
     const data = JSON.stringify(s.slice(j, close).replace(/\0/g, '\ufffd'));
     if (cdata) {
+      // Chromium 115's comment ends at the first >, which may come before
+      // the ]]>.
+      const end = s.indexOf('>', j);
+      const quoted = (from: number, to: number) =>
+        JSON.stringify(s.slice(from, to).replace(/\0/g, '\ufffd'));
       fail(
-        textAsHtml(open)
-          ? `${written} in <${open.tag}> is not supported; Chromium 115, which vMix uses, makes it a comment there, and newer Chromium, as 158, its text, so write the text, with & and < as &amp; and &lt;`
-          : `${written} in <${open.tag}> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text, as written, so write the text, with & and < as &amp; and &lt;`
+        textAsHtml(open) && end < close
+          ? `${written} in <${open.tag}> is not supported; Chromium 115, which vMix uses, makes a comment ${quoted(j + 1, end)} there and reads on after its >, from ${quoted(end + 1, close + 1)}, and newer Chromium, as 158, makes the section text, ${quoted(j + 8, close - 2)}, so write the text, with & and < as &amp; and &lt;`
+          : textAsHtml(open)
+            ? `${written} in <${open.tag}> is not supported; Chromium 115, which vMix uses, makes it a comment there, and newer Chromium, as 158, its text, so write the text, with & and < as &amp; and &lt;`
+            : `${written} in <${open.tag}> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text, as written, so write the text, with & and < as &amp; and &lt;`
       );
     }
     if (s.slice(j + 1, j + 8).toLowerCase() === 'doctype') {
@@ -1594,7 +1602,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             comment = '';
             j += 2;
           } else if ((char === '!' || char === '?') && buffer === '') {
-            declaration(s, j, i === strings.length - 1);
+            declaration(s, j, strings.slice(i + 1));
           } else if (buffer === '' && !/[A-Za-z]/.test(char)) {
             // HTML's tokenizer reads a < that no ASCII letter, /, ! or ?
             // follows as text, and reads on from that character as text:
