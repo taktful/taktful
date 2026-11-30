@@ -67,6 +67,58 @@ describe('gdd', () => {
   });
 });
 
+describe('gdd.object anyOf', () => {
+  const oneOfTwo = {
+    anyOf: [
+      { required: ['name'], properties: { name: { minLength: 1 } } },
+      { required: ['title'], properties: { title: { minLength: 1 } } },
+    ],
+  } as const;
+  const fields = {
+    name: gdd.singleLine({ default: 'Name' }),
+    title: gdd.singleLine({ default: '' }),
+  };
+
+  test('is written as it is given, on the data and in a nested object', () => {
+    const schema = gdd.object(
+      { ...fields, team: gdd.object(fields, oneOfTwo) },
+      oneOfTwo
+    );
+    expect(schema).toMatchObject({
+      anyOf: oneOfTwo.anyOf,
+      properties: { team: { anyOf: oneOfTwo.anyOf } },
+    });
+  });
+
+  test('the official schema accepts it, in the data and in a payload', () => {
+    const graphic = defineGraphic({
+      id: 'one-of-two',
+      name: 'One of two',
+      schema: gdd.object(
+        { ...fields, team: gdd.object(fields, oneOfTwo) },
+        oneOfTwo
+      ),
+      customActions: [
+        { id: 'set', name: 'Set', schema: gdd.object(fields, oneOfTwo) },
+      ],
+    });
+    expect(validateManifest(toManifest(graphic, { main: 'x.mjs' }))).toEqual(
+      []
+    );
+  });
+
+  test("names only the object's own fields", () => {
+    // @ts-expect-error: no field "other"
+    gdd.object(fields, { anyOf: [{ required: ['other'] }] });
+    gdd.object(fields, {
+      // @ts-expect-error: no field "other"
+      anyOf: [{ properties: { other: { minLength: 1 } } }],
+    });
+    // @ts-expect-error: at least one alternative
+    gdd.object(fields, { anyOf: [] });
+  });
+});
+
 describe('descriptorModule', () => {
   test('keeps a field named "__proto__" a field', async () => {
     const graphic = defineGraphic({

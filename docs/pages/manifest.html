@@ -101,6 +101,20 @@
     </li>
     <li>A field set to <code>null</code> goes back to its default.</li>
   </ul>
+  <p>
+    "At least one of" is <code>anyOf</code> in the options of
+    <code>gdd.object()</code>, as in JSON Schema, for the data, a payload, or an
+    object inside either. Each alternative names its field in
+    <code>required</code> and says it is filled in with
+    <code>minLength: 1</code>: a form sends an empty text field as
+    <code>''</code>, which is there. Every field of a
+    <code>gdd.object()</code> is required, so there <code>required</code> alone
+    always holds; it does the work for a <code>Type.Optional</code> field. The
+    defaults must meet one alternative, or the build refuses them. An update
+    that leaves none filled in keeps the data before and says so in
+    <code>statusMessage</code>; such a payload is refused with 400.
+  </p>
+  <div data-file="docs/snippets/manifest/name-or-title.ts"></div>
 </section>
 
 <section id="durations">
