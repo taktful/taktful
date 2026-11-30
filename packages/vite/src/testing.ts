@@ -152,9 +152,10 @@ export interface MountedGraphic {
   together(calls: [method: string, params?: unknown][]): Promise<unknown[]>;
   /**
    * What the graphic shows: every attribute (sorted by name), inline styles
-   * (sorted, see frameOf()), the computed values of what animations not
-   * running animate (Web Animations write no attribute; pseudo-elements
-   * included), text and canvas pixels of every element in its shadow root.
+   * (sorted, an empty `style` attribute as none, see frameOf()), the
+   * computed values of what animations not running animate (Web Animations
+   * write no attribute; pseudo-elements included), text and canvas pixels
+   * of every element in its shadow root.
    * Screenshots are not exact enough to compare frames: Chromium rasters a
    * layer differently the first time it is composited.
    */
@@ -298,12 +299,19 @@ export function frameOf(graphic: HTMLElement): string | Promise<string> {
    * writes (a declaration removed and written again goes last), which a
    * library that writes only what changed (tempo) does not repeat, and it
    * changes nothing on screen. Whether the attribute is there at all is
-   * kept.
+   * kept, except that an empty one (nothing but whitespace and semicolons,
+   * such as the `""` an element keeps once its last inline property is
+   * cleared) counts as none: a render that sets an inline property and
+   * clears it leaves `style=""`, and export, which renders later data
+   * first, can have that where live has no attribute (issue 1, item 54).
+   * A stylesheet that selects `[style]` can tell them apart; a frame does
+   * not.
    */
   const inline = (el: Element) => {
     const style = (el as Partial<ElementCSSInlineStyle>).style;
-    if (!el.hasAttribute('style')) return '';
-    if (!style) return el.getAttribute('style') ?? '';
+    const text = el.getAttribute('style');
+    if (text === null || /^[\s;]*$/.test(text)) return '';
+    if (!style) return text;
     return `{${[...style]
       .map(
         (name) =>
@@ -1382,7 +1390,8 @@ export async function exportFrameAt(
  * backward and shuffled, each order on a graphic mounted for it; and a
  * spread of times each drawn as the first seek of a graphic mounted for it
  * alone, so a frame cannot depend on the seeks before it. Each frame must
- * be the live one, as `frame()` gives it, and each action must answer as
+ * be the live one, as `frame()` gives it (an empty `style` attribute
+ * counts as none, see frameOf()), and each action must answer as
  * `statuses` says. For graphics whose animations run on a clock the
  * renderer gives (tempo's): the times compared are the times live frames
  * were painted, on a clock the test moves, so they are exact.

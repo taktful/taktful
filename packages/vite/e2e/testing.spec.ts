@@ -1223,3 +1223,49 @@ test.describe('trialStyles() in a hook (issue 1, item 74)', () => {
     });
   });
 });
+
+test.describe('an empty style attribute in live-equals-export (issue 1, item 54)', () => {
+  // The nudge's render sets an inline margin on the box its take fades,
+  // and clears it. Export renders the later update's data first, so its box
+  // has style="" from the start, where live's has no attribute: nothing on
+  // screen.
+  ografLiveEqualsExport(test, expect, 'nudge', {
+    outDir,
+    actions: [
+      [1010, 'playAction'],
+      [1610, 'updateAction', { data: { x: true } }],
+      [2210, 'updateAction', { data: { x: false } }],
+      [2810, 'stopAction'],
+    ],
+    until: 3400,
+  });
+
+  test('frame() counts an empty style attribute as none, and still tells one with a property', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'nudge', { outDir });
+    const frameWith = async (style: string | null) => {
+      await g.eval(
+        '#a',
+        (el, s) =>
+          s === null
+            ? el.removeAttribute('style')
+            : el.setAttribute('style', s),
+        style
+      );
+      return g.frame();
+    };
+    const none = await frameWith(null);
+    // What an element keeps once its last inline property is cleared.
+    await g.eval('#a', (el) => {
+      el.style.marginTop = '1px';
+      el.style.marginTop = '';
+    });
+    expect(await g.eval('#a', (el) => el.getAttribute('style'))).toBe('');
+    expect(await g.frame()).toBe(none);
+    expect(await frameWith(' ; ;')).toBe(none);
+    const margin = await frameWith('margin-top: 1px');
+    expect(margin).not.toBe(none);
+    expect(margin).toContain('{margin-top: 1px}');
+  });
+});
