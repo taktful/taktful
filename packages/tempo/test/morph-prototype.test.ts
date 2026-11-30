@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from 'vitest';
 import type { MorphOptions } from '../src/path.ts';
+import { formatPathData } from '../src/values.ts';
 import {
   CORPUS,
-  frameAt,
+  heldAt,
   opusShape,
   pairOf,
   regionShape,
@@ -15,7 +16,9 @@ import fixture from './support/morph-prototype.json' with { type: 'json' };
 // 72-pair corpus under each rule and keep, the regions fuzz and Opus's fuzz,
 // every plan and the frames at eight eased progresses, overshoot included,
 // hash as the prototype's do. The fixture was written from
-// /tmp/morph-design/morph.mjs; frames are compared to the writer's rounding.
+// /tmp/morph-design/morph.mjs; frames are compared at 6 decimals, the
+// prototype's rounding, which this cross-check of geometry keeps whatever
+// the writer's default precision.
 
 const PS: readonly number[] = fixture.progresses;
 const OPTS: readonly MorphOptions[] = [
@@ -29,7 +32,10 @@ function sha(a: string, b: string, o: MorphOptions): string {
   const { pg } = pairOf(a, b, o);
   return createHash('sha1')
     .update(
-      JSON.stringify({ plan: pg.plan, frames: PS.map((p) => frameAt(pg, p)) })
+      JSON.stringify({
+        plan: pg.plan,
+        frames: PS.map((p) => formatPathData(heldAt(pg, p).subpaths, 6)),
+      })
     )
     .digest('hex')
     .slice(0, 16);

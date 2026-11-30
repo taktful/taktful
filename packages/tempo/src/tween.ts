@@ -47,7 +47,7 @@ import {
 import { hash } from './hash.ts';
 import { morphSpecOf, type MorphSpec } from './model.ts';
 import type { Morph } from './morph.ts';
-import { mapUnit } from './values.ts';
+import { DEFAULT_PRECISION, MAX_PRECISION, mapUnit } from './values.ts';
 
 /** A number, or a function of the target's index and the target count. */
 export type Timing = number | ((index: number, count: number) => number);
@@ -121,6 +121,16 @@ export type TweenOptions = {
   compose?: Compose;
   fill?: Fill;
   optional?: boolean;
+  /**
+   * How many decimals every number the tween writes is rounded to, in CSS
+   * values, attributes and strings: a whole number from 0 to 10. The
+   * default is 4, as in `20.31%` and `scale: 0 1`; no `-0` and no trailing
+   * zeros are written. A property's own `precision` wins. A value map's
+   * number is rounded after the map runs; a text counter's is written by
+   * its `format`, a shader's uniforms are not text, and a plain object's
+   * number property gets the number itself.
+   */
+  precision?: number;
 };
 
 /**
@@ -138,6 +148,7 @@ const TWEEN_OPTION_KEYS = [
   'compose',
   'fill',
   'optional',
+  'precision',
 ] as const satisfies readonly (keyof TweenOptions)[];
 // As for STAGGER_OPTION_KEYS: a key missing here fails to compile.
 const TWEEN_KEYS_EXHAUSTIVE: Record<
@@ -182,6 +193,11 @@ export interface PropertyOptions {
   captured?: Readonly<Record<string, string | number | boolean>>;
   compose?: Compose;
   fill?: Fill;
+  /**
+   * How many decimals this property's numbers are written with: a whole
+   * number from 0 to 10, default 4. Wins over the tween's `precision`.
+   */
+  precision?: number;
 }
 
 export type PropertyValue = RawValue | readonly RawValue[] | PropertyOptions;
@@ -202,6 +218,7 @@ const PROPERTY_OPTION_KEYS = [
   'captured',
   'compose',
   'fill',
+  'precision',
 ] as const satisfies readonly (keyof PropertyOptions)[];
 // As for STAGGER_OPTION_KEYS: a key missing here fails to compile.
 const PROPERTY_KEYS_EXHAUSTIVE: Record<
@@ -219,7 +236,7 @@ export interface Keyframe {
   duration?: number;
   ease?: Ease;
   /**
-   * This and the six fields after it are tween options, not properties: a
+   * This and the seven fields after it are tween options, not properties: a
    * build error in a keyframe whatever the value (§4.3). The types refuse
    * `undefined` for them only under `exactOptionalPropertyTypes`; without
    * it an optional `never` field takes `undefined`, which the build still
@@ -231,6 +248,7 @@ export interface Keyframe {
   stagger?: never;
   compose?: never;
   optional?: never;
+  precision?: never;
   keyframes?: never;
   [property: string]: RawValue | Ease | undefined;
 }
@@ -781,6 +799,26 @@ function checkStagger(
   return grid;
 }
 
+/**
+ * A `precision` (§4.3): a whole number of decimals from 0 to
+ * `MAX_PRECISION`, or undefined for the default; the default itself is
+ * kept as undefined, so values written with it carry none.
+ */
+function checkPrecision(v: unknown, what: string): number | undefined {
+  if (v === undefined) return undefined;
+  if (
+    typeof v !== 'number' ||
+    !Number.isInteger(v) ||
+    v < 0 ||
+    v > MAX_PRECISION
+  ) {
+    throw buildError(
+      `${what}: precision must be a whole number from 0 to ${MAX_PRECISION}, got ${shown(v)}`
+    );
+  }
+  return v === DEFAULT_PRECISION ? undefined : v;
+}
+
 /** Iterations are a number > 0, `Infinity` for endless (§4.3). */
 function checkIterations(v: unknown, what: string): number {
   if (typeof v !== 'number' || !(v > 0)) {
@@ -885,6 +923,8 @@ interface CheckedOptions {
   compose: Compose;
   fill: Fill;
   optional: boolean;
+  /** Undefined for the default (`DEFAULT_PRECISION`). */
+  precision: number | undefined;
   iterations: number;
   yoyo: boolean;
   gap: number;
@@ -956,6 +996,7 @@ function checkTweenOptions(
     compose: checkCompose(get('compose'), what),
     fill: checkFill(get('fill'), what),
     optional: checkFlag(get('optional'), `${what}: optional`),
+    precision: checkPrecision(get('precision'), what),
     iterations: checkIterations(unset(get('iterations'), 1), what),
     yoyo: checkFlag(get('yoyo'), `${what}: yoyo`),
     gap: checkTime(rawGap, `${what}: gap`),
@@ -1026,6 +1067,10 @@ interface PropertyPlan {
   /** The fill is a timeline default with a backward part (§4.3). */
   defaultFill: boolean;
   switchAt: number | undefined;
+  /** The property's own precision, checked; undefined if not given. */
+  precision: number | undefined;
+  /** The property gave its own precision, the default's value too. */
+  ownPrecision: boolean;
   unit: string | undefined;
   /** A morph (§5.12), from the options' `morph()`. */
   morph: MorphSpec | undefined;
@@ -1378,6 +1423,10 @@ export function lowerTween(
     const element = elements[i]!;
     const tweenDuration = tweenDurationAt(i, n);
     const tracks: Node[] = [];
+    // A property's own precision wins, the default included; else the
+    // tween's, its own or the defaults' (§4.3).
+    const precisionOf = (plan: PropertyPlan | undefined): number | undefined =>
+      plan?.ownPrecision ? plan.precision : o.precision;
     const makeSpec = (
       prop: string,
       seg: Segment,
@@ -1409,6 +1458,9 @@ export function lowerTween(
         ...((plan ? plan.defaultFill : defaultFill) && { defaultFill: true }),
         optional: o.optional,
         ...(plan?.switchAt !== undefined && { switchAt: plan.switchAt }),
+        ...(precisionOf(plan) !== undefined && {
+          precision: precisionOf(plan),
+        }),
         ...(po?.space === 'srgb' && { srgb: true }),
         ...(po?.format !== undefined && { format: po.format }),
         ...(po?.map !== undefined && { map: po.map }),
@@ -1562,6 +1614,8 @@ function planProperty(
   }
   const switchAt =
     po?.switch !== undefined ? checkSwitch(po.switch, where) : undefined;
+  const ownPrecision = po?.precision !== undefined;
+  const precision = checkPrecision(po?.precision, where);
   // Before the morph and map checks, so a stand-in with map is named as
   // such, not as a map's missing from (§4.3).
   const captured = checkCaptured(
@@ -1655,6 +1709,8 @@ function planProperty(
     fill,
     defaultFill,
     switchAt,
+    precision,
+    ownPrecision,
     unit,
     morph,
     captured,

@@ -69,6 +69,7 @@ export const REFUSED_NAMES: ReadonlySet<string> = new Set([
   'compose',
   'fill',
   'optional',
+  'precision',
   'keyframes',
   // It would make the shader thenable.
   'then',

@@ -962,6 +962,7 @@ describe('making one (§5.11)', () => {
       'compose',
       'fill',
       'optional',
+      'precision',
       'keyframes',
       'then',
       'constructor',

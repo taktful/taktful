@@ -20,9 +20,10 @@ test('a manual clock paints on the frame interval mount() is given (issue 1, ite
   // A time off the grid paints nothing there.
   expect((await g.advance(60)).map(([time]) => time)).toEqual([]);
   expect((await g.advance(70)).map(([time]) => time)).toEqual([66.666667]);
-  // The take, linear over 500 ms, drawn at the frame's own time.
+  // The take, linear over 500 ms, drawn at the frame's own time:
+  // 66.666667 / 500 is 0.133333, written with 4 decimals.
   const opacity = await g.eval('.box', (el) => el.style.opacity);
-  expect(Number(opacity)).toBeCloseTo(66.666667 / 500, 5);
+  expect(opacity).toBe('0.1333');
 });
 
 test('frameMs is refused without a manual clock (issue 1, item 12)', async ({

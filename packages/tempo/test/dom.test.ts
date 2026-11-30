@@ -392,14 +392,14 @@ describe('channels (§5.3.1)', () => {
       { at: 0 }
     );
     p.write(50);
-    expect(o.c).toBe('oklab(0.539985 0.096203 -0.092841)');
+    expect(o.c).toBe('oklab(0.54 0.0962 -0.0928)');
     // On elements: happy-dom refuses a line break inside a colour, Chromium
     // (§6.18) takes them all.
     let at = 100;
     for (const [css, mid] of [
-      ['rgb(255,\n\t0,\n\t0)', 'oklab(0.539985 0.096203 -0.092841)'],
-      ['lab(50\n20 0)', 'oklab(0.513759 0.01382 -0.156054)'],
-      ['color(display-p3\n1 0 0)', 'oklab(0.550294 0.114792 -0.083263)'],
+      ['rgb(255,\n\t0,\n\t0)', 'oklab(0.54 0.0962 -0.0928)'],
+      ['lab(50\n20 0)', 'oklab(0.5138 0.0138 -0.1561)'],
+      ['color(display-p3\n1 0 0)', 'oklab(0.5503 0.1148 -0.0833)'],
     ] as const) {
       if (!shown('color', css)) continue;
       const a = el();
@@ -2088,8 +2088,9 @@ describe('ownership (§5.5 rule 3, §5.6)', () => {
   });
 });
 
+/** A number as tempo writes it by default: 4 decimals. */
 function round(n: number): string {
-  const r = Math.round(n * 1e6) / 1e6;
+  const r = Math.round(n * 1e4) / 1e4;
   return String(r === 0 ? 0 : r);
 }
 

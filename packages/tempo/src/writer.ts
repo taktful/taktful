@@ -14,6 +14,7 @@ import {
   formatValue,
   isBeyond,
   numberOf,
+  precisionOf,
   withoutFallback,
   type Value,
 } from './values.ts';
@@ -551,7 +552,8 @@ export function cssValue(prop: string, v: Value): string | null {
   if (c.type === 'number' && !c.format && Number.isInteger(c.n)) {
     for (let k = 1; k <= 3; k++) {
       for (const n of [c.n + k, c.n - k]) {
-        if (cssAccepts(prop, fmt(n))) return fmt(n);
+        const w = fmt(n, precisionOf(c));
+        if (cssAccepts(prop, w)) return w;
       }
     }
   }

@@ -453,17 +453,13 @@ describe('value types (§5.3.3)', () => {
     });
     const mid = (a: string, b: string) =>
       formatValue(interpolate(parseString(a), parseString(b), 0.5));
-    expect(mid('rgb(255\n0 0)', 'blue')).toBe(
-      'oklab(0.539985 0.096203 -0.092841)'
-    );
-    expect(mid('lab(50\n20 0)', 'blue')).toBe(
-      'oklab(0.513759 0.01382 -0.156054)'
-    );
+    expect(mid('rgb(255\n0 0)', 'blue')).toBe('oklab(0.54 0.0962 -0.0928)');
+    expect(mid('lab(50\n20 0)', 'blue')).toBe('oklab(0.5138 0.0138 -0.1561)');
     expect(mid('color(display-p3\n1 0 0)', 'blue')).toBe(
-      'oklab(0.550294 0.114792 -0.083263)'
+      'oklab(0.5503 0.1148 -0.0833)'
     );
     expect(mid('0 0 4px rgb(255\n0 0)', '0 0 8px blue')).toBe(
-      '0 0 6px oklab(0.539985 0.096203 -0.092841)'
+      '0 0 6px oklab(0.54 0.0962 -0.0928)'
     );
   });
 
@@ -498,7 +494,8 @@ describe('value types (§5.3.3)', () => {
   });
 });
 
+/** A number as tempo writes it by default: 4 decimals. */
 function f(n: number): string {
-  const r = Math.round(n * 1e6) / 1e6;
+  const r = Math.round(n * 1e4) / 1e4;
   return String(r === 0 ? 0 : r);
 }

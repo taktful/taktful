@@ -1121,13 +1121,15 @@ describe('drawPath', () => {
       strokeDasharray: {
         from: `${0.5 - 0.2} 10`,
         to: `${0.9 - 0.1} 10`,
+        precision: 6,
       },
-      strokeDashoffset: { from: -0.2, to: -0.1 },
+      strokeDashoffset: { from: -0.2, to: -0.1, precision: 6 },
       'attr:pathLength': { from: 1, to: 1 },
     });
     expect(drawPath('0% 0%', '0% 30%').strokeDashoffset).toEqual({
       from: 0,
       to: 0,
+      precision: 6,
     });
   });
 

@@ -16,7 +16,12 @@ import {
   type Sampled,
 } from '../../src/model.ts';
 import type { Core } from '../../src/program.ts';
-import { addsTo, addValue, type Value } from '../../src/values.ts';
+import {
+  addsTo,
+  addValue,
+  withPrecision,
+  type Value,
+} from '../../src/values.ts';
 import { flattenFallback } from '../../src/writer.ts';
 
 /**
@@ -563,7 +568,8 @@ export class Reference {
       if (b === null || k === null) continue;
       const dk = kind(it.part, d);
       if (!addsTo(k, dk, chan.isScale)) continue;
-      v = addValue(b, d, chan.isScale);
+      // A sum is written with the adding track's precision (§5.3.1).
+      v = withPrecision(addValue(b, d, chan.isScale), d.precision);
       if (zero(k)) k = dk;
     }
     return { v, k: v === BASELINE ? chan.base : k };
@@ -628,10 +634,15 @@ export class Reference {
     try {
       // Stored with at most one level of fallback, as the library stores
       // it (§5.4.3); the value written is the same either way.
-      // A captured keyword's stand-in replaces it (§4.3).
-      return keywordStart(
-        part,
-        flattenFallback(part.chan, this.#capture(P, part))
+      // A captured keyword's stand-in replaces it (§4.3). It is kept with
+      // the track's precision (§5.3.1).
+      const p = part.spec.precision;
+      return withPrecision(
+        keywordStart(
+          part,
+          flattenFallback(part.chan, withPrecision(this.#capture(P, part), p))
+        ),
+        p
       );
     } finally {
       this.#active.delete(part);

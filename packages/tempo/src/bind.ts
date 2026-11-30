@@ -77,6 +77,7 @@ import {
   trimValue,
   withoutText,
   withPathRead,
+  withPrecision,
   type Value,
 } from './values.ts';
 import { cssValue, objectWritten } from './writer.ts';
@@ -139,10 +140,11 @@ const unitOf = (spec: TrackSpec): string | undefined =>
  * probe in this bind, and marks it. The key is both ends as every target of
  * the track shares them (a function end's per-target copy by the end it was
  * copied from, endOrigin), the property, the number of targets, the map,
- * the unit and compose. Each of tempo's tweens makes its own ends, so two
- * tweens are two tracks even when they share their function ends, and the
- * same tween placed twice is one; a tree built by hand that reuses both end
- * objects with another property, target count or map is still another track.
+ * the unit, compose and the precision the values are written with. Each of
+ * tempo's tweens makes its own ends, so two tweens are two tracks even when
+ * they share their function ends, and the same tween placed twice is one; a
+ * tree built by hand that reuses both end objects with another property,
+ * target count, map or precision is still another track.
  * The count is the same for every target of one tween, so it splits none.
  */
 function mapProbeOnce(ctx: BindContext, spec: TrackSpec): boolean {
@@ -154,6 +156,7 @@ function mapProbeOnce(ctx: BindContext, spec: TrackSpec): boolean {
     spec.map,
     unitOf(spec),
     spec.compose,
+    spec.precision,
   ];
   let level = ctx.mapProbed;
   let first = false;
@@ -885,17 +888,14 @@ function parseRaw(
         cssAccepts(chan.name, text) ||
         (spec.compose === 'add' && cssAccepts(chan.name, `calc(${text})`));
       if (typeof raw === 'number') {
-        if (
-          chan.kind === 'css' &&
-          !relativeAmount &&
-          !checked &&
-          !accepts(String(raw))
-        ) {
-          if (accepts(`${raw}px`)) {
-            throw bindError(`${where}: the bare number ${raw} needs a unit`);
+        // The number as the track writes it, with its precision (§5.3.1).
+        const w = fmt(raw, spec.precision);
+        if (chan.kind === 'css' && !relativeAmount && !checked && !accepts(w)) {
+          if (accepts(`${w}px`)) {
+            throw bindError(`${where}: the bare number ${w} needs a unit`);
           }
           throw bindError(
-            `${where}: the page does not accept ${raw}${keyframeHint(spec)}`
+            `${where}: the page does not accept ${w}${keyframeHint(spec)}`
           );
         }
         return { type: 'number', n: raw };
@@ -1315,11 +1315,21 @@ function bindTrack(
     }
     const known = chan.kind === 'css' ? shared : null;
     // An end's text, as this channel takes it, whatever the target.
+    // A value carries the track's precision from here on, so every check
+    // below sees it as the track writes it (§5.3.1).
     const parsed = (raw: Resolved) => {
-      const key = known && JSON.stringify(['end', chan.name, es.compose, raw]);
+      const key =
+        known &&
+        JSON.stringify([
+          'end',
+          chan.name,
+          es.compose,
+          spec.precision ?? null,
+          raw,
+        ]);
       const v = parseEnd(chan, raw, es, key !== null && known!.has(key));
       if (key !== null) known!.set(key, true);
-      return v;
+      return 'type' in v ? withPrecision(v, spec.precision) : v;
     };
     const startP = spec.start.kind === 'raw' ? parsed(startRaw) : undefined;
     const endP = spec.end.kind === 'raw' ? parsed(endRaw) : undefined;
@@ -1488,6 +1498,7 @@ function bindTrack(
               es.compose,
               spec.switchAt ?? null,
               spec.srgb === true,
+              spec.precision ?? null,
               [spec.start.kind, startRaw ?? null],
               [spec.end.kind, endRaw ?? null],
             ])
@@ -1508,8 +1519,8 @@ function bindTrack(
     const part: BPart = {
       id: ctx.nextPart++,
       chan,
-      start,
-      end,
+      start: precise(start, spec.precision),
+      end: precise(end, spec.precision),
       needsCapture,
       ease: spec.ease,
       compose: es.compose,
@@ -1603,7 +1614,10 @@ function bindKeywords(
         `${at}: unknown property, or the page does not accept ${shownText(raw)}`
       );
     }
-    const v = naming(() => parseFor(chan, r, spec, false));
+    const v = withPrecision(
+      naming(() => parseFor(chan, r, spec, false)),
+      spec.precision
+    );
     // The build refuses the keyword itself as written; on a CSS property
     // it is the keyword in any case.
     if (keywordKey(chan.kind, v) === key) {
@@ -1768,7 +1782,7 @@ function bindMapped(
     // On a CSS channel every value a map gives goes down the write chain,
     // its ends too, with the end itself as the last step (§5.3.3).
     const endValue = (n: number): Value =>
-      markBeyond(mappedValue(n, unit), css && !add);
+      markBeyond(mappedValue(n, unit, spec.precision), css && !add);
     const start: BEnd =
       mFrom === undefined ? NO_START : { k: 'v', v: endValue(mFrom) };
     const end: BEnd = { k: 'v', v: endValue(mTo) };
@@ -1823,7 +1837,8 @@ function bindMapped(
       };
       const refuse = (v: Value, at: string): never => {
         const bare =
-          v.type === 'number' && cssAccepts(chan.name, `${fmt(v.n)}px`);
+          v.type === 'number' &&
+          cssAccepts(chan.name, `${fmt(v.n, spec.precision)}px`);
         throw bindError(
           `${where}: the page does not accept ${formatValue(v)} ${at}${bare ? '; a bare number there needs a unit: give unit' : ''}`
         );
@@ -1844,7 +1859,7 @@ function bindMapped(
             continue;
           }
           if (typeof r !== 'number' || !Number.isFinite(r)) continue;
-          const v = markBeyond(mappedValue(r, unit), !add);
+          const v = markBeyond(mappedValue(r, unit, spec.precision), !add);
           if (!writable(v)) refuse(v, `at progress ${p}`);
         }
       }
@@ -1986,7 +2001,7 @@ function bindMorph(
         `${where}: ${raw === undefined ? 'value is undefined' : `${shownText(raw)} is not path data`}; a morph's ends are paths, never relative`
       );
     }
-    const v = parseFor(chan, raw, spec, false);
+    const v = withPrecision(parseFor(chan, raw, spec, false), spec.precision);
     if (kind === 'object') checkObject(t, chan, raw, v);
     return { k: 'v', v };
   };
@@ -2024,8 +2039,8 @@ function bindMorph(
   const part: BPart = {
     id: ctx.nextPart++,
     chan,
-    start,
-    end,
+    start: precise(start, spec.precision),
+    end: precise(end, spec.precision),
     needsCapture,
     ease: spec.ease,
     compose: spec.compose,
@@ -2170,6 +2185,13 @@ function relText(e: BEnd): string {
     : '';
 }
 
+/** An end as its track writes it, with its precision (§5.3.1). */
+function precise(e: BEnd, p: number | undefined): BEnd {
+  return e.k === 'v' && e.v.precision !== p
+    ? { k: 'v', v: withPrecision(e.v, p) }
+    : e;
+}
+
 /**
  * What a part's values need, given its ends: `round` for an integer CSS
  * property between integer ends, `beyond` for values the page may refuse,
@@ -2239,6 +2261,8 @@ export function checkEnds(
     refused = true;
     if (chan.kind === 'css') beyond = true;
   };
+  // A value as the track writes it, with its precision (§5.3.1).
+  const pr = (v: Value): Value => withPrecision(v, spec.precision);
   const rule = (round = false): EndsRule => ({
     ...(round && { round: true }),
     ...(beyond && { beyond: true }),
@@ -2268,10 +2292,10 @@ export function checkEnds(
     if (chan.kind !== 'css' || v === undefined) return null;
     if (
       isBeyond(base) &&
-      !cssAccepts(chan.name, formatValue(withoutText(base)))
+      !cssAccepts(chan.name, formatValue(pr(withoutText(base))))
     )
       return null;
-    const text = formatValue(v);
+    const text = formatValue(pr(v));
     return cssAccepts(chan.name, text) ? null : text;
   };
   const start =
@@ -2294,11 +2318,16 @@ export function checkEnds(
   const { start: s, end } = endsFrom(startE, endE, C);
   if (s === undefined || !compatible(s, end)) return rule();
   if (s.type === 'discrete' || end.type === 'discrete') return rule();
-  const opts = spec.srgb ? { srgb: true } : {};
+  const opts = {
+    ...(spec.srgb && { srgb: true }),
+    ...(spec.precision !== undefined && { precision: spec.precision }),
+  };
   // A value between the ends is written by the writer's rule: as is, or, if
   // it can lie beyond the range, down the write chain. An add delta is
   // never written, so the page need only accept it in calc() (§5.3.4).
-  const writable = (v: Value): boolean => {
+  // Every value is checked as the track writes it, with its precision.
+  const writable = (u: Value): boolean => {
+    const v = pr(u);
     if (cssAccepts(chan.name, formatValue(v))) return true;
     if (spec.compose === 'add') {
       const w = formatInCalc(v);
@@ -2314,26 +2343,36 @@ export function checkEnds(
       p = 1 / 2 ** k;
       probe = s.n + (end.n - s.n) * p;
     }
-    const v = markBeyond(
-      { type: 'number', n: probe } as Value,
-      isBeyond(s) || isBeyond(end),
-      p < 0.5 ? s : end
+    const v = pr(
+      markBeyond(
+        { type: 'number', n: probe } as Value,
+        isBeyond(s) || isBeyond(end),
+        p < 0.5 ? pr(s) : pr(end)
+      )
     );
-    if (cssAccepts(chan.name, formatValue(v))) return rule();
     // A value can be negative where the property is not, so its magnitude
     // tells an integer property: grid-row-start and z-index refuse 2.5 and
     // take 3, so the values round (and go down the write chain, which moves
     // grid-row-start's refused 0 to 1); flex-grow takes 2.5, so a refused
     // -2.5 is out of range, not fractional, and is written in calc(). The
-    // probe's fraction is .5, so its rounded magnitude is at least 1.
-    const a = Math.abs(probe);
+    // magnitude asked about is the probe's whole part and a half, and that
+    // plus a half, so it is at least 1 and never the 0 grid-row-start
+    // refuses, even when the probe is near 0 (1.2 → -0.8 at precision 0).
+    // It is asked about as plain text whatever the precision: with
+    // precision 0 a fraction is written whole, and accepted, though a value
+    // rounded to 0 between the ends is not. The ends are whole as written:
+    // with precision 0, an end of -1.4 is written -1.
+    const a = Math.floor(Math.abs(probe));
+    const whole = (n: number) =>
+      Number.isInteger(Number(fmt(n, spec.precision)));
     if (
-      Number.isInteger(s.n) &&
-      Number.isInteger(end.n) &&
-      !cssAccepts(chan.name, fmt(a)) &&
-      cssAccepts(chan.name, fmt(Math.round(a)))
+      whole(s.n) &&
+      whole(end.n) &&
+      !cssAccepts(chan.name, String(a + 0.5)) &&
+      cssAccepts(chan.name, String(a + 1))
     )
       return rule(true);
+    if (cssAccepts(chan.name, formatValue(v))) return rule();
     if (!writable(v))
       refuse(
         `the page does not accept ${cutText(formatValue(v))} between the ends, so it cannot interpolate; ${discrete}`
@@ -2344,7 +2383,7 @@ export function checkEnds(
   // every number that changes, a point where it is fractional, since a slot
   // like repeat(2 → 12) is whole at 0.5 and 0.3.
   for (const p of probes(s, end)) {
-    const v = interpolate(s, end, p, opts);
+    const v = pr(interpolate(pr(s), pr(end), p, opts));
     if (!writable(v)) {
       refuse(
         `the page does not accept ${cutText(formatValue(v))} between the ends, so it cannot interpolate; ${discrete}`
