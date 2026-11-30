@@ -2076,3 +2076,61 @@ describe('html NUL characters', () => {
     expect(html`<div a=${'\0'}></div>`.getAttribute('a')).toBe('\0');
   });
 });
+
+describe('html < that starts no tag', () => {
+  // HTML reads a < that no ASCII letter, /, ! or ? follows as text. Each
+  // tree is what Chromium's parser (158 and 115) gives the same markup in a
+  // <template>'s innerHTML.
+  // prettier-ignore
+  test.each([
+    // The issue's case.
+    ['<Äb>', () => html`<div><Äb>x</div>`, 'div["<Äb>x"]'],
+    ['<1>', () => html`<div><1>x</div>`, 'div["<1>x"]'],
+    ['< x>', () => html`<div>< x>y</div>`, 'div["< x>y"]'],
+    ['<->', () => html`<div><->x</div>`, 'div["<->x"]'],
+    ['<>', () => html`<div><>x</div>`, 'div["<>x"]'],
+    ['a <= b', () => html`<div>a <= b</div>`, 'div["a <= b"]'],
+    ['1 < 2', () => html`<div>1 < 2</div>`, 'div["1 < 2"]'],
+    ['a < right before an end tag', () => html`<div>a<</div>`, 'div["a<"]'],
+    ['a < before a tag', () => html`<div><<b>x</b></div>`, 'div["<",b["x"]]'],
+    ['text on both sides', () => html`<div>a<1>b<i>c</i></div>`, 'div["a<1>b",i["c"]]'],
+    ['a < in a <pre>', () => html`<pre><1>\nx</pre>`, 'pre["<1>\\nx"]'],
+    ['a < in SVG', () => html`<svg><1></svg>`, 'svg:svg["<1>"]'],
+    ['a < in an <mi>', () => html`<math><mi><1></mi></math>`, 'math:math[math:mi["<1>"]]'],
+    // A NUL right after the < is a U+FFFD; a NUL anywhere else in text is
+    // dropped.
+    ['a NUL after the <', () => html`<div>a<\0b>x</div>`, 'div["a<�b>x"]'],
+    ['two NULs after the <', () => html`<div><\0\0x</div>`, 'div["<�x"]'],
+    ['a NUL after < and a space', () => html`<div>< \0x</div>`, 'div["< x"]'],
+  ])('%s is text', (_, build, expected) => {
+    expect(nsTree(build())).toBe(expected);
+  });
+
+  test('a < before a value is text, and the value a node of its own', () => {
+    // Chromium gives div["< b"] and div["a<1b"] for the markup with the
+    // value written in; a value is a node, as in a${v}b.
+    expect(nsTree(html`<div>< ${'b'}</div>`)).toBe('div["< ","b"]');
+    expect(nsTree(html`<div>a<1${'b'}</div>`)).toBe('div["a<1","b"]');
+  });
+
+  test('a < at the end of the markup is text', () => {
+    // Chromium: div["a<"], and div[],"<"
+    // prettier-ignore
+    expect(() => html`<div>a<`).toThrow('<div> is not closed');
+    // prettier-ignore
+    expect(() => html`<div></div><`).toThrow('the template must have one root element');
+    // prettier-ignore
+    expect(() => html`<div>a</`).toThrow('<div> is not closed');
+  });
+
+  test('a < right before a value throws, as in lit, and says to write &lt;', () => {
+    // prettier-ignore
+    expect(() => html`<div>a<${'b'}</div>`).toThrow('a tag or component from a value (<${…}>) is not supported; for a < before a value as text, write &lt;');
+  });
+
+  test('text a < starts in a table throws, as HTML moves it out', () => {
+    // Chromium: "<1>",table[]
+    // prettier-ignore
+    expect(() => html`<table><1></table>`).toThrow(`text "<1>" in <table>; HTML's parser would move it out of the table`);
+  });
+});

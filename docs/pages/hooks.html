@@ -329,9 +329,12 @@
       it. A <code>&lt;!DOCTYPE&gt;</code> throws, as HTML drops it, and so does
       markup HTML reads as a comment where none is written, as
       <code>&lt;!x&gt;</code>, <code>&lt;?x&gt;</code> or
-      <code>&lt;/ x&gt;</code>. Text on both sides of an end tag HTML ignores,
-      as <code>a&lt;/input&gt;b</code>, is one text node, while
-      <code>a${v}b</code> is three.
+      <code>&lt;/ x&gt;</code>. A <code>&lt;</code> that no letter,
+      <code>/</code>, <code>!</code> or <code>?</code> follows is text, as in
+      HTML: <code>a &lt;= b</code> is text. A <code>&lt;</code> right before a
+      value throws, as in lit; write it as <code>&amp;lt;</code>. Text on both
+      sides of an end tag HTML ignores, as <code>a&lt;/input&gt;b</code>, is one
+      text node, while <code>a${v}b</code> is three.
     </li>
     <li>
       <code>collectRefs(root, types)</code> finds the elements marked with

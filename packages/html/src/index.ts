@@ -1542,8 +1542,15 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
             j += 2;
           } else if ((char === '!' || char === '?') && buffer === '') {
             declaration(s, j, i === strings.length - 1);
+          } else if (buffer === '' && !/[A-Za-z]/.test(char)) {
+            // HTML's tokenizer reads a < that no ASCII letter, /, ! or ?
+            // follows as text, and reads on from that character as text:
+            // <1>, < x> and <Äb> are text. A NUL right after the < is a
+            // U+FFFD, as Chromium's tokenizer replaces a NUL it reads there.
+            buffer = char === '\0' ? '<\ufffd' : '<';
+            mode = 'text';
+            if (char !== '\0') j--; // read the character again, as text
           } else if (space.test(char) || char === '>' || char === '/') {
-            if (!buffer) fail(`"<" without a tag name`);
             element = {
               tag: buffer,
               name: buffer,
@@ -1765,7 +1772,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
         break;
       case 'tag':
         if (!buffer)
-          fail('a tag or component from a value (<${…}>) is not supported');
+          fail(
+            'a tag or component from a value (<${…}>) is not supported; for a < before a value as text, write &lt;'
+          );
         fail(`a value in the tag name <${buffer}…> is not supported`);
         break;
       case 'name':
@@ -1785,6 +1794,11 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
     }
   }
 
+  // A < or </ at the end of the markup is text, as HTML's tokenizer reads it.
+  if ((mode === 'tag' || mode === 'close') && buffer === '') {
+    buffer = mode === 'tag' ? '<' : '</';
+    mode = 'text';
+  }
   if (mode === 'comment') fail('a comment is not closed');
   if (mode === 'tag') fail(`the template ends inside <${buffer}`);
   if (mode === 'close') fail(`the template ends inside </${buffer}`);
@@ -1825,7 +1839,9 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
  * A `<!DOCTYPE>` throws, as HTML drops it from a template's markup, and
  * so do a CDATA section, a `<!` or `<?` that isn't `<!--`, and a `</` that
  * no letter follows, which HTML reads as a comment (in SVG and MathML, a
- * CDATA section as text).
+ * CDATA section as text). A `<` that no ASCII letter, `/`, `!` or `?`
+ * follows is text, as HTML reads it: `a <= b` and `<1>` are text. A `<`
+ * right before a value throws, as in lit; write it as `&lt;`.
  *
  * It parses on every call, so two calls never share nodes. A value is a
  * child or an attribute value. A whole attribute value (`name=${…}` or
