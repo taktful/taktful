@@ -1,5 +1,6 @@
 import { checkFlag, type Animation } from './anim.ts';
 import {
+  chainTimeout,
   defaultClock,
   nextUp,
   postFirst,
@@ -817,7 +818,9 @@ export class Player {
       this.#write(at, false);
       const end = P.at + P.duration;
       if (pb.state === 'running' && Number.isFinite(end)) {
-        pb.cancelTimer = this.#clock.timeout(end, () => this.#onTimer(end));
+        pb.cancelTimer = chainTimeout(this.#clock, end, () =>
+          this.#onTimer(end)
+        );
       }
       this.#requestIdle();
       return pb;
@@ -989,7 +992,9 @@ export class Player {
     }
     this.#afters.push(entry);
     if (!pb && Number.isFinite(time)) {
-      entry.cancelTimer = this.#clock.timeout(time, () => this.#onTimer(time));
+      entry.cancelTimer = chainTimeout(this.#clock, time, () =>
+        this.#onTimer(time)
+      );
     }
     return promise;
   }

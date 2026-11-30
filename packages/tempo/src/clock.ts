@@ -14,7 +14,10 @@ export interface Clock {
   frame(cb: (now: Ms) => void): () => void;
   /**
    * Calls `cb` at `at`, not before; must not run between a frame callback
-   * and its paint. `at` can be further off than setTimeout's 2^31 - 1 ms.
+   * and its paint. The player never asks for a wait further off than
+   * setTimeout's 2^31 - 1 ms: it chains longer ones itself, so a clock built
+   * on plain setTimeout needn't (`defaultClock()`'s `timeout` chains them
+   * too, for other callers).
    */
   timeout(at: Ms, cb: () => void): () => void;
   /** The next time after t; default: the next double. */
@@ -107,6 +110,32 @@ function postMessage(cb: () => void): void {
 
 /** The longest delay setTimeout keeps (longer ones fire at once, ms). */
 const LONGEST_TIMEOUT = 2 ** 31 - 1;
+
+/**
+ * `clock.timeout(at, cb)` as a run of waits of at most 2^31 - 1 ms (24.8
+ * days), each set from `clock.now()` until `at` is that close: a clock built
+ * on setTimeout fires a longer one at once. A wait that close is one plain
+ * call. The returned function cancels the wait in progress.
+ */
+export function chainTimeout(
+  clock: Pick<Clock, 'now' | 'timeout'>,
+  at: Ms,
+  cb: () => void
+): () => void {
+  let cancelled = false;
+  let cancel = () => {};
+  const step = () => {
+    if (cancelled) return;
+    // 1 ms short: now() + LONGEST_TIMEOUT - now() can round to just over it.
+    const stop = clock.now() + (LONGEST_TIMEOUT - 1);
+    cancel = at > stop ? clock.timeout(stop, step) : clock.timeout(at, cb);
+  };
+  step();
+  return () => {
+    cancelled = true;
+    cancel();
+  };
+}
 
 /** A 50 Hz frame, the longest frame `frameTime` measures with (ms). */
 const LONGEST_FRAME = 20;
@@ -210,6 +239,20 @@ function frameTime(stamp: Ms): Ms {
  */
 export function defaultClock(): Clock {
   const now = () => performance.now();
+  // A wait of at most 2^31 - 1 ms (`chainTimeout`; `wait`'s cap is only a
+  // guard). setTimeout drops a delay's fraction: a wait is a run of whole-ms
+  // waits, each set for what is left, and the callback runs only once the
+  // time has come (a NaN time at once).
+  const timeout = (at: Ms, cb: () => void): (() => void) => {
+    let id: ReturnType<typeof setTimeout>;
+    const wait = () => Math.min(LONGEST_TIMEOUT, Math.ceil(at - now()));
+    const step = () => {
+      if (!(at - now() > 0)) return cb();
+      id = setTimeout(step, wait());
+    };
+    id = setTimeout(step, Math.max(0, wait()) || 0);
+    return () => clearTimeout(id);
+  };
   return {
     now,
     frame(cb) {
@@ -226,20 +269,9 @@ export function defaultClock(): Clock {
         cancelAnimationFrame(id);
       };
     },
-    timeout(at, cb) {
-      // setTimeout fires a delay over 2^31 - 1 ms (24.8 days) at once, and
-      // drops a delay's fraction: a wait is a run of whole-ms waits of at
-      // most that length, each set for what is left, and the callback runs
-      // only once the time has come (a NaN time at once, as before).
-      let id: ReturnType<typeof setTimeout>;
-      const wait = () => Math.min(LONGEST_TIMEOUT, Math.ceil(at - now()));
-      const step = () => {
-        if (!(at - now() > 0)) return cb();
-        id = setTimeout(step, wait());
-      };
-      id = setTimeout(step, Math.max(0, wait()) || 0);
-      return () => clearTimeout(id);
-    },
+    // A wait further off than setTimeout keeps is chained here too, for
+    // callers of the default clock other than the player.
+    timeout: (at, cb) => chainTimeout({ now, timeout }, at, cb),
     afterFrame: postFirst,
     ...(typeof requestIdleCallback === 'function' && {
       idle(cb: (remaining: () => Ms) => void): () => void {
