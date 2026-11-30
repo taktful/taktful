@@ -1760,13 +1760,16 @@ describe('html text around an ignored end tag or a comment', () => {
     // math[annotation-xml["a>b"]], in 158 and 115
     ['a CDATA section in an <annotation-xml> of another encoding', () => html`<math><annotation-xml encoding="foo"><![CDATA[a>b]]></annotation-xml></math>`, "<![CDATA[a>b]]> in <annotation-xml> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text, as written"],
     // 115: math[annotation-xml[#comment("[CDATA[a"),"b]]>"]]; 158: math[annotation-xml["a>b"]]
-    ['a CDATA section in an HTML <annotation-xml>', () => html`<math><annotation-xml encoding="Text/HTML"><![CDATA[a>b]]></annotation-xml></math>`, '<![CDATA[a>b]]> in <annotation-xml> is not supported; Chromium 115, which vMix uses, makes it a comment there, and newer Chromium, as 158, its text'],
+    ['a CDATA section in an HTML <annotation-xml>', () => html`<math><annotation-xml encoding="Text/HTML"><![CDATA[a>b]]></annotation-xml></math>`, '<![CDATA[a>b]]> in <annotation-xml> is not supported; Chromium 115, which vMix uses, makes a comment "[CDATA[a" there and reads on after its >, from "b]]>", and newer Chromium, as 158, makes the section text, "a>b"'],
+    // 115: math[mi[#comment("[CDATA[a"),"b]]>"]];
+    // 158: math[mi["a>b"]]
+    ['a CDATA section with a > in it in an <mi>', () => html`<math><mi><![CDATA[a>b]]></mi></math>`, '<![CDATA[a>b]]> in <mi> is not supported; Chromium 115, which vMix uses, makes a comment "[CDATA[a" there and reads on after its >, from "b]]>", and newer Chromium, as 158, makes the section text, "a>b", so write the text, with & and < as &amp; and &lt;'],
     // 115: svg[foreignObject[#comment("[CDATA[x]]</svg")]]; 158: svg[foreignObject["x]]</svg>"]]
     ['a CDATA section with no ]]> in a <foreignObject>', () => html`<svg><foreignObject><![CDATA[x]]</svg>`, `<![CDATA[x]]</svg> in <foreignObject> is not supported; the CDATA section has no ]]>, so Chromium 115, which vMix uses, makes a comment "[CDATA[x]]</svg" there and reads on after its >, and newer Chromium, as 158, makes everything after it to the end of the markup its text, "x]]</svg>"`],
     // 115: math[mi[#comment("[CDATA[x")]]; 158: math[mi["x"]]
     ['a CDATA section with no ]]> at the end in an <mi>', () => html`<math><mi><![CDATA[x`, `<![CDATA[x in <mi> is not supported; the CDATA section has no ]]>, so Chromium 115, which vMix uses, makes a comment "[CDATA[x" there, and newer Chromium, as 158, makes everything after it to the end of the markup its text, "x"`],
-    // 115: a comment; 158: text
-    ['a value in a CDATA section in an HTML <annotation-xml>', () => html`<math><annotation-xml encoding="text/html"><![CDATA[a${'b'}]]></annotation-xml></math>`, 'a value in the CDATA section <![CDATA[a…> in <annotation-xml> is not supported; Chromium 115, which vMix uses, makes a CDATA section a comment there, and newer Chromium, as 158, its text'],
+    // 115: math[annotation-xml[#comment("[CDATA[ab]]")]]; 158: math[annotation-xml["ab"]]
+    ['a value in a CDATA section in an HTML <annotation-xml>', () => html`<math><annotation-xml encoding="text/html"><![CDATA[a${'b'}]]></annotation-xml></math>`, 'a value in the CDATA section <![CDATA[a…> in <annotation-xml> is not supported; Chromium 115, which vMix uses, makes a comment there from "[CDATA[a" to the next >, so the value lands in the comment, and newer Chromium, as 158, makes the section, up to its ]]>, text, with the value in it'],
     // svg["x]]</svg>"]
     ['a CDATA section with no ]]> in SVG', () => html`<svg><![CDATA[x]]</svg>`, `<![CDATA[x]]</svg> in <svg> is not supported; the CDATA section has no ]]>, so HTML's parser makes everything after it to the end of the markup its text, "x]]</svg>"`],
     // div[]
@@ -1780,6 +1783,38 @@ describe('html text around an ignored end tag or a comment', () => {
     // div[]
     ['</>', () => html`<div></></div>`, "</> is not supported; HTML's parser drops it, so leave it out"],
   ])('throws on a comment HTML reads where none is written, or a dropped declaration: %s', (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  // A value in a CDATA section where text is read as HTML: Chromium 115
+  // makes a comment of the section up to the first >, and newer Chromium,
+  // as 158, makes the section text. What each gives for the markup with
+  // "b" for the value is in each case's comment.
+  // prettier-ignore
+  test.each([
+    // The issue's case. 115: math[mi[#comment("[CDATA[a"),"b]]>"]];
+    // 158: math[mi["a>b"]]
+    ['a > before the value', () => html`<math><mi><![CDATA[a>${'b'}]]></mi></math>`, 'a value in the CDATA section <![CDATA[a>…> in <mi> is not supported; Chromium 115, which vMix uses, makes a comment "[CDATA[a" there and reads on after its >, so the value lands outside the comment, and newer Chromium, as 158, makes the section, up to its ]]>, text, with the value in it, so write the text, with & and < as &amp; and &lt;'],
+    // 115: math[mi[#comment("[CDATA[ab]]")]]; 158: math[mi["ab"]]
+    ['no > before the value', () => html`<math><mi><![CDATA[a${'b'}]]></mi></math>`, 'a value in the CDATA section <![CDATA[a…> in <mi> is not supported; Chromium 115, which vMix uses, makes a comment there from "[CDATA[a" to the next >, so the value lands in the comment, and newer Chromium, as 158, makes the section, up to its ]]>, text, with the value in it, so write the text'],
+    // 115: math[mi[#comment("[CDATA[ab"),"c]]>"]]; 158: math[mi["ab>c"]]
+    ['a > after the value', () => html`<math><mi><![CDATA[a${'b'}>c]]></mi></math>`, 'makes a comment there from "[CDATA[a" to the next >, so the value lands in the comment'],
+    // 115: svg[foreignObject[#comment("[CDATA[a"),"b]]>"]];
+    // 158: svg[foreignObject["a>b"]]
+    ['a > before the value in a <foreignObject>', () => html`<svg><foreignObject><![CDATA[a>${'b'}]]></foreignObject></svg>`, 'a value in the CDATA section <![CDATA[a>…> in <foreignObject> is not supported; Chromium 115, which vMix uses, makes a comment "[CDATA[a" there and reads on after its >, so the value lands outside the comment'],
+    // 115: math[mi[#comment("[CDATA[a"),"b"]]; 158: math[mi["a>b</mi></math>"]]
+    ['a > before the value and no ]]>', () => html`<math><mi><![CDATA[a>${'b'}</mi></math>`, 'so the value lands outside the comment, and newer Chromium, as 158, makes everything after it to the end of the markup text, with the value in it'],
+    // 115: math[mi[#comment("[CDATA[ab</mi")]]; 158: math[mi["ab</mi></math>"]]
+    ['no > before the value and no ]]>', () => html`<math><mi><![CDATA[a${'b'}</mi></math>`, 'makes a comment there from "[CDATA[a" to the next >, so the value lands in the comment, and newer Chromium, as 158, makes everything after it to the end of the markup text, with the value in it'],
+    // A ]]> only across values, with "b" and "" for them. 115:
+    // math[mi[#comment("[CDATA[a"),"b]]>"]]; 158: math[mi["a>b"]]
+    ['a ]]> across a value, a > before the first', () => html`<math><mi><![CDATA[a>${'b'}]]${''}></mi></math>`, 'so the value lands outside the comment, and newer Chromium, as 158, makes the section, up to the next ]]> or else to the end of the markup, text, with the value in it'],
+    // 115: math[mi[#comment("[CDATA[ab]]")]]; 158: math[mi["ab"]]
+    ['a ]]> across a value, no > before it', () => html`<math><mi><![CDATA[a${'b'}]]${''}></mi></math>`, 'so the value lands in the comment, and newer Chromium, as 158, makes the section, up to the next ]]> or else to the end of the markup, text'],
+    // With "" for the value. 115: math[mi[#comment("[CDATA[a]]")]];
+    // 158: math[mi["a"]]
+    ['a ]]> across the value', () => html`<math><mi><![CDATA[a]]${''}></mi></math>`, 'makes the section, up to the next ]]> or else to the end of the markup, text'],
+  ])('a value in a CDATA section where text is read as HTML throws: %s', (_, build, message) => {
     expect(build).toThrow(message);
   });
 
