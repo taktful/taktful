@@ -1409,13 +1409,19 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
       const comment = JSON.stringify(
         s.slice(j + 1, end < 0 ? undefined : end).replace(/\0/g, '\ufffd')
       );
+      // What newer Chromium makes text: a value comes before any ]]> in a
+      // later part, and the section ends at the first ]]>, which a value
+      // can hold or complete (]${']>'}), or else at a later part's own.
+      const section = later.some((part) => part.includes(']]>'))
+        ? 'the section, up to the next ]]>, one a value makes or else its own,'
+        : 'the section, up to the next ]]> a value makes, or else to the end of the markup,';
       fail(
         last
           ? textAsHtml(open)
             ? `<${s.slice(j)} in <${open.tag}> is not supported; the CDATA section has no ]]>, so Chromium 115, which vMix uses, makes a comment ${comment} there${end < 0 ? '' : ' and reads on after its >'}, and newer Chromium, as 158, makes everything after it to the end of the markup its text, ${text}`
             : `<${s.slice(j)} in <${open.tag}> is not supported; the CDATA section has no ]]>, so HTML's parser makes everything after it to the end of the markup its text, ${text}`
           : textAsHtml(open)
-            ? `a value in the CDATA section <${s.slice(j)}…> in <${open.tag}> is not supported; Chromium 115, which vMix uses, makes a comment ${end < 0 ? `there from ${comment} to the next >, so the value lands in the comment` : `${comment} there and reads on after its >, so the value lands outside the comment`}, and newer Chromium, as 158, makes ${later.some((part) => part.includes(']]>')) ? 'the section, up to its ]]>,' : (s.slice(j + 8) + later.join('')).includes(']]>') ? 'the section, up to the next ]]> or else to the end of the markup,' : 'everything after it to the end of the markup'} text, with the value in it, so write the text, with & and < as &amp; and &lt;`
+            ? `a value in the CDATA section <${s.slice(j)}…> in <${open.tag}> is not supported; Chromium 115, which vMix uses, makes a comment ${end < 0 ? `there from ${comment} to the next >, so the value, up to any > in it, lands in the comment` : `${comment} there and reads on after its >, so the value lands outside the comment`}, and newer Chromium, as 158, makes ${section} text, with the value, up to any ]]> it makes, in it, so write the text, with & and < as &amp; and &lt;`
             : `a value in the CDATA section <${s.slice(j)}…> in <${open.tag}> is not supported; HTML's parser makes a CDATA section in SVG or MathML its text, so write the text, with & and < as &amp; and &lt;`
       );
     }
