@@ -1185,7 +1185,7 @@ function parse(strings: TemplateStringsArray, values: unknown[]): unknown[] {
         inScope((open) => isHtml(open, 'select')),
         name === 'select'
           ? ' and drop it'
-          : name === 'textarea'
+          : name === 'textarea' || name === 'keygen'
             ? ' (newer Chromium, as 158, keeps it in the <select>)'
             : ''
       );

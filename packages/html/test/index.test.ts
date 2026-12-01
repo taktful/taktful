@@ -853,6 +853,10 @@ describe('html implied end tags', () => {
     ['a <select> in a <select>', () => html`<div><select><select></select></select></div>`, 'would close the <select> before the <select> and drop it'],
     // select[],input[]
     ['an <input> in a <select>', () => html`<div><select><input /></select></div>`, '<input> in an open <select>'],
+    // Chromium 115: select[],textarea[]; 158: select[textarea[]]
+    ['a <textarea> in a <select>', () => html`<div><select><textarea></textarea></select></div>`, "would close the <select> before the <textarea> (newer Chromium, as 158, keeps it in the <select>)"],
+    // Chromium 115: select[],keygen[]; 158: select[keygen[]]
+    ['a <keygen> in a <select>', () => html`<div><select><keygen></select></div>`, "would close the <select> before the <keygen> (newer Chromium, as 158, keeps it in the <select>)"],
     // ruby[rt[],rt[]]
     ['an <rt> in an <rt>', () => html`<ruby><rt><rt></rt></rt></ruby>`, '<rt> in an open <rt>'],
     // ruby[rb[],rt[]]
