@@ -45,64 +45,211 @@ ${loaded}; console.log(config.use.defaultBrowserType)`
     ).toBe('true\nchromium');
   });
 
-  // Issue 1, item 21, round 1 of its review: playwrightConfig() takes the
-  // project's @playwright/test, the copy its config imports, not the
-  // checkout's. A project with its own copies of @playwright/test and
-  // playwright (the package that refuses a second load), `taktful` linked
-  // to this checkout, and a config that calls playwrightConfig().
-  it('takes the copy of a project linked to the checkout, which lists its tests', () => {
+  /**
+   * A project with its own copies of @playwright/test and playwright (the
+   * package that refuses a second load), `taktful` linked to this checkout,
+   * a config that calls playwrightConfig() and one spec. `run` calls the
+   * project's Playwright CLI in `cwd`.
+   */
+  const linkedProject = (config: string) => {
     const project = mkdtempSync(join(tmpdir(), 'taktful-linked-'));
-    try {
-      const require = createRequire(import.meta.url);
-      const test = dirname(require.resolve('@playwright/test/package.json'));
-      const fromTest = createRequire(join(test, 'package.json'));
-      const playwright = dirname(fromTest.resolve('playwright/package.json'));
-      const core = dirname(
-        createRequire(join(playwright, 'package.json')).resolve(
-          'playwright-core/package.json'
-        )
-      );
-      const modules = join(project, 'node_modules');
-      mkdirSync(join(modules, '@playwright'), { recursive: true });
-      // Copies, not links: a link resolves to the checkout's files.
-      cpSync(test, join(modules, '@playwright/test'), { recursive: true });
-      cpSync(playwright, join(modules, 'playwright'), { recursive: true });
-      symlinkSync(core, join(modules, 'playwright-core'), 'dir');
-      symlinkSync(
-        fileURLToPath(new URL('../../taktful/', import.meta.url)),
-        join(modules, 'taktful'),
-        'dir'
-      );
-      writeFileSync(
-        join(project, 'package.json'),
-        JSON.stringify({ name: 'linked', private: true, type: 'module' })
-      );
-      writeFileSync(
-        join(project, 'playwright.config.ts'),
-        `import { defineConfig } from '@playwright/test';
-import { playwrightConfig } from 'taktful/testing';
-export default defineConfig(playwrightConfig({ port: 4411 }));
-`
-      );
-      mkdirSync(join(project, 'tests'));
-      writeFileSync(
-        join(project, 'tests/linked.spec.ts'),
-        `import { expect, test } from '@playwright/test';
+    const require = createRequire(import.meta.url);
+    const test = dirname(require.resolve('@playwright/test/package.json'));
+    const fromTest = createRequire(join(test, 'package.json'));
+    const playwright = dirname(fromTest.resolve('playwright/package.json'));
+    const core = dirname(
+      createRequire(join(playwright, 'package.json')).resolve(
+        'playwright-core/package.json'
+      )
+    );
+    const modules = join(project, 'node_modules');
+    mkdirSync(join(modules, '@playwright'), { recursive: true });
+    // Copies, not links: a link resolves to the checkout's files.
+    cpSync(test, join(modules, '@playwright/test'), { recursive: true });
+    cpSync(playwright, join(modules, 'playwright'), { recursive: true });
+    symlinkSync(core, join(modules, 'playwright-core'), 'dir');
+    symlinkSync(
+      fileURLToPath(new URL('../../taktful/', import.meta.url)),
+      join(modules, 'taktful'),
+      'dir'
+    );
+    writeFileSync(
+      join(project, 'package.json'),
+      JSON.stringify({ name: 'linked', private: true, type: 'module' })
+    );
+    writeFileSync(join(project, 'playwright.config.ts'), config);
+    mkdirSync(join(project, 'tests'));
+    writeFileSync(
+      join(project, 'tests/linked.spec.ts'),
+      `import { expect, test } from '@playwright/test';
 import { mount } from 'taktful/testing';
 test('linked', () => expect(typeof mount).toBe('function'));
 `
-      );
-      const listed = execFileSync(
+    );
+    const cli = (node: string[], cwd: string, args: string[]) =>
+      execFileSync(
         process.execPath,
-        [join(modules, '@playwright/test/cli.js'), 'test', '--list'],
-        { cwd: project, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+        [
+          ...node,
+          join(modules, '@playwright/test/cli.js'),
+          'test',
+          '--list',
+          ...args,
+        ],
+        { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+    const run = (cwd: string, ...args: string[]) => cli([], cwd, args);
+    const preloading = (file: string, cwd: string, ...args: string[]) =>
+      cli(['-r', file], cwd, args);
+    const remove = () => rmSync(project, { recursive: true, force: true });
+    return { project, run, preloading, checkoutCopy: playwright, remove };
+  };
+  const importing = `import { defineConfig } from '@playwright/test';
+import { playwrightConfig } from 'taktful/testing';
+export default defineConfig(playwrightConfig({ port: 4411 }));
+`;
+  const notImporting = `import { playwrightConfig } from 'taktful/testing';
+export default playwrightConfig({ port: 4411 });
+`;
+
+  // Issue 1, item 21, round 1 of its review: playwrightConfig() takes the
+  // project's @playwright/test, the copy its config imports, not the
+  // checkout's.
+  it('takes the copy of a project linked to the checkout, which lists its tests', () => {
+    const linked = linkedProject(importing);
+    try {
+      const listed = linked.run(linked.project);
+      expect(listed).toContain('linked.spec.ts:3:1 › linked');
+      expect(listed).toContain('Total: 1 test in 1 file');
+    } finally {
+      linked.remove();
+    }
+  }, 60_000);
+
+  // Issue 1, item 65: run with -c from a folder that resolves the
+  // checkout's @playwright/test, playwrightConfig() takes the copy
+  // Playwright has loaded, with a config that imports @playwright/test and
+  // with one that doesn't, rather than a second copy, which Playwright
+  // refuses ("Requiring @playwright/test second time").
+  it.each([
+    ['imports @playwright/test', importing],
+    ["doesn't import @playwright/test", notImporting],
+  ])(
+    'takes the loaded copy with -c from another folder, for a config that %s',
+    (_, config) => {
+      const linked = linkedProject(config);
+      try {
+        const checkout = fileURLToPath(
+          new URL('../../taktful/', import.meta.url)
+        );
+        const listed = linked.run(
+          checkout,
+          '-c',
+          join(linked.project, 'playwright.config.ts')
+        );
+        expect(listed).toContain('linked.spec.ts:3:1 › linked');
+        expect(listed).toContain('Total: 1 test in 1 file');
+      } finally {
+        linked.remove();
+      }
+    },
+    60_000
+  );
+
+  // Issue 1, item 65, round 1 of its review: another copy's file loaded
+  // before Playwright starts (here the checkout's playwright/index.js) is
+  // first in the require cache; the copy that runs is taken all the same.
+  it('takes the running copy over one loaded earlier, for a config that does not import @playwright/test', () => {
+    const linked = linkedProject(notImporting);
+    try {
+      const listed = linked.preloading(
+        join(linked.checkoutCopy, 'index.js'),
+        linked.project
       );
       expect(listed).toContain('linked.spec.ts:3:1 › linked');
       expect(listed).toContain('Total: 1 test in 1 file');
     } finally {
-      rmSync(project, { recursive: true, force: true });
+      linked.remove();
     }
   }, 60_000);
+
+  // Issue 1, item 65: which copy is taken, faked: `playwright` packages
+  // whose test.js says which it is, loaded before the call, in a folder
+  // that resolves this checkout's @playwright/test. The main module's
+  // package comes first (or the one @playwright/test's cli.js resolves),
+  // then one whose lib/program.js is loaded, then one whose test.js is,
+  // whatever else was loaded earlier.
+  it('takes the running playwright package before any other in the require cache', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'taktful-cached-'));
+    try {
+      const testing = new URL('../src/testing.ts', import.meta.url).href;
+      const report = `const { playwrightConfig } = await import(${JSON.stringify(testing)});
+console.log(playwrightConfig({ port: 4411 }).use.copy)`;
+      const fake = (name: string) => {
+        const root = join(dir, name, 'node_modules/playwright');
+        mkdirSync(join(root, 'lib'), { recursive: true });
+        for (const file of ['index.js', 'lib/program.js']) {
+          writeFileSync(join(root, file), '');
+        }
+        writeFileSync(
+          join(root, 'test.js'),
+          `module.exports = { devices: { 'Desktop Chrome': { copy: ${JSON.stringify(name)} } } };`
+        );
+        // A main module in the package, as its cli.js or a worker's entry,
+        // and @playwright/test's cli.js beside it, which requires it.
+        const main = `import(${JSON.stringify(`data:text/javascript,${encodeURIComponent(report)}`)});`;
+        writeFileSync(join(root, 'cli.js'), main);
+        const test = join(dir, name, 'node_modules/@playwright/test');
+        mkdirSync(test, { recursive: true });
+        writeFileSync(join(test, 'cli.js'), main);
+        return root;
+      };
+      const run = (...args: string[]) =>
+        execFileSync(process.execPath, args, {
+          cwd: fileURLToPath(new URL('../../taktful/', import.meta.url)),
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
+      const a = fake('a');
+      const b = fake('b');
+      const copy = (...files: string[]) =>
+        loads(
+          `import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+for (const file of ${JSON.stringify(files)}) require(file);
+${report}`
+        );
+      expect(copy(join(a, 'lib/program.js'))).toBe('a');
+      expect(copy(join(a, 'index.js'), join(b, 'lib/program.js'))).toBe('b');
+      expect(copy(join(a, 'test.js'), join(b, 'lib/program.js'))).toBe('b');
+      // Neither a main module nor lib/program.js tells.
+      expect(copy(join(a, 'index.js'), join(b, 'test.js'))).toBe('b');
+      expect(copy(join(a, 'index.js'))).toBe('undefined');
+      // The main module's package, over b's files loaded first.
+      expect(
+        run(
+          '-r',
+          join(b, 'lib/program.js'),
+          '-r',
+          join(b, 'test.js'),
+          join(a, 'cli.js')
+        )
+      ).toBe('a');
+      // @playwright/test's cli.js as the main module: the playwright it
+      // resolves, over another copy's lib/program.js loaded first.
+      expect(
+        run(
+          '-r',
+          join(b, 'lib/program.js'),
+          '-r',
+          join(a, 'lib/program.js'),
+          join(dir, 'a/node_modules/@playwright/test/cli.js')
+        )
+      ).toBe('a');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("falls back to this package's copy for a project without one", () => {
     const project = mkdtempSync(join(tmpdir(), 'taktful-bare-'));
