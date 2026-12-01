@@ -1,7 +1,18 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { mount, ografLiveEqualsExport } from '@taktful/vite/testing';
-import { expect, test, type Page } from '@playwright/test';
+import { chromium, expect, test, type Page } from '@playwright/test';
 
 const outDir = 'e2e/fixture/dist';
+
+/** Chrome for Testing 115 (vMix's Chromium), where it is installed. */
+const CHROME_115 =
+  process.env.CHROME_115 ??
+  join(
+    homedir(),
+    '.cache/cft/chrome/linux-115.0.5790.170/chrome-linux64/chrome'
+  );
 
 // taktful/testing's mount handle, on the ticket (a tempo graphic, linear
 // 500 ms take, 400 ms takeout).
@@ -1222,6 +1233,59 @@ test.describe('trialStyles() in a hook (issue 1, item 74)', () => {
       running: ['width'],
     });
   });
+
+  // Issue 1, item 100: a hold rule on ::first-letter split a first-letter
+  // box off every block and moved text by a fraction of a pixel, so a
+  // width read under a trial was not the width without one (48.328125 and
+  // 48.34375 px for the number here, in both browsers).
+  for (const [name, executablePath] of [
+    ['Chromium', undefined],
+    ['Chrome 115', CHROME_115],
+  ] as const) {
+    test(`${name}: text measured under a trial is as wide as without one (item 100)`, async ({
+      page,
+      baseURL,
+    }) => {
+      test.skip(
+        executablePath !== undefined && !existsSync(executablePath),
+        `${name} not installed`
+      );
+      const browser = executablePath
+        ? await chromium.launch({ executablePath })
+        : undefined;
+      try {
+        const own = browser ? await browser.newPage({ baseURL }) : page;
+        if (browser) expect(browser.version()).toMatch(/^115\./);
+        const result = (await tryTrial(
+          own,
+          `.row { display: flex; width: 340px; gap: 20px; font-family: Arial, sans-serif; }
+          .n { font-weight: 700; font-size: 28px; letter-spacing: -0.9px; }
+          .n span { font-size: 22px; letter-spacing: -0.6px; }
+          .w { width: 100%; }
+          .w::first-letter { transition: color 1s linear; }
+          dl { font: 700 28px Arial, sans-serif; letter-spacing: -0.9px; width: 340px; }`,
+          `<div class="row"><div class="n m">10<span>%</span></div><div class="w">x</div></div>
+          <dl><dt><span class="m">10 % dt</span></dt><dd><span class="m">10 % dd</span></dd></dl>`,
+          `const el = root.querySelector('.w');
+          const widths = () => [...root.querySelectorAll('.m')].map((m) => m.getBoundingClientRect().width);
+          const plain = widths();
+          const under = trialStyles(el, { color: 'red' }, widths);
+          return { plain, under, after: widths(), running: root.getAnimations({ subtree: true }).length };`
+        )) as { plain: number[]; under: number[] };
+        expect(result.plain.every((w) => w > 0)).toBe(true);
+        // The ::first-letter transition on .w is not held, and starts
+        // nothing: Chromium runs no transition on ::first-letter.
+        expect(result).toEqual({
+          plain: result.plain,
+          under: result.plain,
+          after: result.plain,
+          running: 0,
+        });
+      } finally {
+        await browser?.close();
+      }
+    });
+  }
 });
 
 test.describe('an empty style attribute in live-equals-export (issue 1, item 54)', () => {

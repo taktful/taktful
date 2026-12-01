@@ -400,13 +400,22 @@ interface Hold {
   counts: Map<Root, number>;
 }
 
-/** Each pseudo-element a transition can run on, and the element itself. */
+/**
+ * The element itself and the pseudo-elements a transition runs on in
+ * Chrome 115. Not `::first-letter`: Chromium (115 to 158) runs no
+ * transition on it, and any rule that matches it splits a first-letter box
+ * off every block, which moves text by a fraction of a pixel while the
+ * trial runs (issue 1, item 100). None of the others here changes layout.
+ * Newer Chromium has pseudo-elements this doesn't hold yet
+ * (`::details-content`, `::scroll-marker`; issue 1, item 101). The check
+ * after the trial catches a transition only where `getAnimations()`
+ * reports it, which Chromium 158 doesn't for `::details-content`.
+ */
 const HELD = [
   '',
   '::before',
   '::after',
   '::marker',
-  '::first-letter',
   '::placeholder',
   '::backdrop',
   '::file-selector-button',
@@ -420,6 +429,9 @@ const holdOf = (doc: Document): Hold | undefined => {
   const view = doc.defaultView as
     (Window & typeof globalThis & Record<symbol, Hold | undefined>) | null;
   if (!view || typeof view.CSSStyleSheet !== 'function') return undefined;
+  // Shared by every copy of taktful in the window: the first copy to run a
+  // trial makes the sheet, so an older copy's (with a ::first-letter rule)
+  // can still be the one adopted.
   const key = Symbol.for('taktful.trialStyles.hold');
   let hold = view[key];
   if (!hold) {
@@ -575,16 +587,20 @@ const recordName = (r: MutationRecord): string => {
  * at zero in the roots of the named elements' flat subtrees (a constructed
  * sheet in their `adoptedStyleSheets`, shared by nested trials), so a
  * transition on a property the trial changes is cancelled, not started, and
- * the read sees the trial style. Others keep running. It throws, before
- * `read`, when a CSS transition is still running inside a named element
- * after the styles are written (the read would see it mid-way), and when
- * writing the styles starts one anywhere in the roots up to the document:
- * an `!important` transition that outranks the hold, or one outside the
- * held roots. It throws after `read` when putting the styles back starts
- * one; when `read` threw too, both errors, in an AggregateError. A
- * transition inside a named element makes it throw only when the trial
- * finds one running, so keep CSS transitions off measured elements and
- * their contents.
+ * the read sees the trial style. Others keep running. The sheet holds them
+ * on every element and its `::before`, `::after`, `::marker`,
+ * `::placeholder`, `::backdrop` and `::file-selector-button`, and changes no
+ * layout. It leaves `::first-letter` alone: Chromium runs no transition
+ * there, and a rule on it would move text by a fraction of a pixel. It
+ * throws, before `read`, when a CSS transition is still running inside a
+ * named element after the styles are written (the read would see it
+ * mid-way), and when writing the styles starts one anywhere in the roots up
+ * to the document: an `!important` transition that outranks the hold, or
+ * one outside the held roots. It throws after `read` when putting the
+ * styles back starts one; when `read` threw too, both errors, in an
+ * AggregateError. A transition inside a named element makes it throw only
+ * when the trial finds one running, so keep CSS transitions off measured
+ * elements and their contents.
  *
  * Calls may nest. Where the window has no constructed sheets (happy-dom),
  * the styles are only written and put back.
