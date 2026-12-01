@@ -10,8 +10,9 @@
   <p>
     A host drives the element with the OGraf calls below. The actions (play,
     stop, update, custom) run one at a time, in a queue: a new action cuts short
-    the animation of the one before it, and skipAnimation draws each animation
-    at its end.
+    the animation of the one before it, unless it is refused before it is queued
+    (see <a href="#/hooks/refusals">Refusing</a>), and skipAnimation draws each
+    animation at its end.
   </p>
   <table>
     <thead>
@@ -72,8 +73,9 @@
       <tr data-call="updateAction">
         <td><code>updateAction</code></td>
         <td>
-          Merges the data, prepares it, and asks <code>update</code> how to show
-          it: in place (<code>out</code>, render, the loop again, then
+          Merges the data, asks <code>update</code> how to show it (see
+          <a href="#/hooks/refusals">Refusing</a> for when), prepares it, and
+          shows it: in place (<code>out</code>, render, the loop again, then
           <code>in</code>), or, when <code>update</code> returns nothing or the
           graphic has no <code>update</code>, a retake: <code>takeout</code>,
           the rest state, render, <code>take</code> and the loop. Off air it
@@ -614,6 +616,47 @@
     <code>new UnsupportedError(message, 400, result)</code>. A take, step,
     takeout or custom action that refuses is also left out of a non-real-time
     schedule. The news lower third refuses to take without a name.
+  </p>
+  <p>
+    Live, most refusals come once the action runs, after it has cut short the
+    animation of the action before it: that animation is left at its end, and
+    otherwise nothing changes. (A non-real-time schedule starts each action once
+    the one before it has ended, and cuts nothing short, except with tempo,
+    whose plan cuts short what runs at each action, refused or not, as live
+    does.) Two are given when the action is called, and cut nothing short:
+  </p>
+  <ul>
+    <li>
+      A custom action whose id the manifest doesn't declare, or whose payload
+      its schema refuses.
+    </li>
+    <li>
+      An update on air that <code>update</code> refuses, when the state it will
+      run in can no longer change: nothing is queued, or only one action runs
+      and has built its last animation (a take, a step, an in-place update's
+      <code>in</code>, a retake's take, a custom action's animation). Then
+      <code>update</code> is asked when the update is called, in that state, and
+      the animation still running plays on. That call comes while the page may
+      be mid-animation, so <code>update</code> decides from <code>prev</code>,
+      <code>next</code> and <code>graphic.data</code>, <code>onAir</code> and
+      <code>currentStep</code>, not by reading the page. The refusal is answered
+      once a failure of that animation that has happened already would be seen;
+      if one has, or a newer action is called before the answer, the update is
+      queued instead (ahead of that action) and decided when it runs, so
+      <code>update</code> is asked again if it runs on air. A failure after the
+      answer doesn't change it. Accepted, the update is queued and
+      <code>update</code> is asked again when it runs on air, with the data of
+      then.
+    </li>
+  </ul>
+  <p>
+    Otherwise <code>update</code> is asked only when the update runs, and a
+    refusal comes after the cut: with an action queued ahead of the update (a
+    play, a stop, an update, a custom action, the take-out after the hold, a
+    loop's failure), with one running that hasn't built its last animation yet
+    (a play still preparing, an update's <code>out</code> or a retake's
+    takeout), and always with tempo, as tempo's export plans every update to cut
+    short what runs, refused or not, and live keeps to that plan.
   </p>
   <p>Two exceptions, where the screen has changed already:</p>
   <ul>

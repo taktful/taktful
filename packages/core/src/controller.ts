@@ -55,11 +55,14 @@ import { maxTimeout, resolveTargetStep } from './steps.ts';
  *
  * A hook refuses an action by throwing an UnsupportedError: the caller gets
  * its status code and nothing changes. A take, step, takeout or custom action
- * that refuses is also left out of a non-real-time schedule. Two exceptions,
- * where the screen has changed already: an update on air refused after it
- * started leaves the graphic off air with the old data rendered, and a
- * `stepCount: 0` graphic played again whose take (or `hold()`) refuses
- * after its takeout ran is left off air.
+ * that refuses is also left out of a non-real-time schedule. A refusal comes
+ * once the action runs, after it has cut short the animation of the action
+ * before it (left at its end), except an update on air that `update()`
+ * refuses when it is asked as the update is called (see `update`): that cuts
+ * nothing short. Two exceptions, where the screen has changed already: an
+ * update on air refused after it started leaves the graphic off air with the
+ * old data rendered, and a `stepCount: 0` graphic played again whose take
+ * (or `hold()`) refuses after its takeout ran is left off air.
  */
 export interface GraphicHooks<D extends GraphicDescriptor, R, P = unknown> {
   /**
@@ -87,6 +90,26 @@ export interface GraphicHooks<D extends GraphicDescriptor, R, P = unknown> {
    * New data in place, or undefined to take out and in again. It only
    * decides: animations are built in `out` and `in`, when they run. Non-real
    * time asks it again to plan and to replay, so it has no side effects.
+   *
+   * In real time, on air, it is asked first when the update is called, so
+   * a refusal cuts nothing short, if the state the update will run in can no
+   * longer change: nothing is queued, or only one action runs and has built
+   * its last animation (a take, a step, `in`, a retake's take, a custom
+   * action's). That call runs while the page may be mid-animation: decide
+   * from `prev`, `next` and `graphic.data`, `onAir` and `currentStep` (set
+   * to the state the update will run in), not by reading the page. Refused
+   * there, the update answers once a failure of that animation that has
+   * happened already would be seen (if it has, or a newer action is called
+   * before the answer, the update is queued instead, ahead of that action,
+   * and asked again if it runs on air); a failure after the answer does not
+   * change it. Accepted (or any other throw), the update is queued, and
+   * asked again when it runs on air with changed data, with the `prev` and
+   * `next` of then; a result set in the first call is dropped. So it is
+   * asked twice for an update it accepts early, once for one it refuses
+   * early (twice if that refusal is queued after all and runs on air).
+   * With an action queued ahead, or one running that can still refuse or
+   * fail, and with tempo, it is asked only when the update runs, once,
+   * after the update has cut short what ran before it.
    */
   update?(prev: DataOf<D>, next: DataOf<D>): InPlaceUpdate<R> | undefined;
   /** Ms on screen for a `stepCount: 0` graphic. */
@@ -210,7 +233,10 @@ export interface Animator<R> {
   ): Promise<T | undefined>;
   /**
    * Non-real time: plan as the live queue plays (a newer action cuts the
-   * running animation short), not one animation at a time.
+   * running animation short), not one animation at a time. Real time keeps
+   * to that plan: `update()` is asked only when the update runs, so a
+   * refused update cuts short what ran before it, as any update does (see
+   * `refusals` in docs/pages/hooks.html).
    */
   supersedes?: boolean;
   /** Non-real time draws `whileOnAir()` loops too: no `seek()` needed for them. */
@@ -392,6 +418,25 @@ interface Exit<T> {
   done: Promise<T | undefined>;
 }
 
+/**
+ * What the running action leaves once it has built its last animation
+ * (if it has one): past every hook that can refuse or fail, so only a
+ * failure of that animation can still change `state` (see #askUpdate).
+ */
+interface Leaves<D> {
+  state: FrameState<D>;
+  /** The last animation, played next (#playHandle). */
+  handle: AnimationHandle | undefined;
+  /**
+   * Set when its `finished` rejects (#passed), or when playing it fails at
+   * once (a skip whose finish() throws, #playHandle).
+   */
+  failed: boolean;
+}
+
+/** The signal of a slot nothing aborts. */
+const neverAborted = new AbortController().signal;
+
 /** What #prepare's race resolves to when the action is superseded. */
 const SUPERSEDED = Symbol('superseded');
 
@@ -452,6 +497,17 @@ export class GraphicController<
   /** Checks the custom actions' payloads. */
   readonly #payloads: PayloadChecker;
   readonly #queue = new ActionQueue();
+  /**
+   * The state the running action leaves, set when it has built its last
+   * animation (see #askUpdate).
+   */
+  #leaves: Leaves<DataOf<D>> | undefined;
+  /**
+   * Queues the update an early refusal holds back while it checks that the
+   * running animation has not failed (see updateAction): called first by
+   * any newer action, so the update keeps its place ahead of it.
+   */
+  #held: (() => void) | undefined;
   /** Each animation an action is playing, with that action. */
   readonly #running = new Map<AnimationHandle, ActionContext>();
   #loop: AnimationHandle | undefined;
@@ -687,8 +743,17 @@ export class GraphicController<
   ): Promise<void> {
     if (!handle) return;
     this.#running.set(handle, ctx);
+    const leaves = this.#leaves;
     try {
-      await ctx.animate(handle);
+      const playing = ctx.animate(handle);
+      // A skip whose finish() throws rejects this at once, before
+      // `finished` says anything: seen by updateAction's check too.
+      if (leaves?.handle === handle) {
+        playing.then(undefined, () => {
+          leaves.failed = true;
+        });
+      }
+      await playing;
     } catch (error) {
       // Failed (a finish that threw): stopped here, since recovery and
       // dispose no longer see it. The first error is the one reported.
@@ -1307,8 +1372,16 @@ export class GraphicController<
       await this.#playHandle(ctx, handle);
       return;
     }
+    // Built, the last animation: the play leaves the graphic on air there.
+    const passed = (handle: AnimationHandle | undefined) =>
+      this.#passed(handle, {
+        onAir: true,
+        step: this.descriptor.stepCount === 0 ? undefined : step,
+      });
     if (from !== undefined) {
-      await this.#play(ctx, this.#hooks.step?.(step, from, this.#data));
+      const handle = this.#handle(this.#hooks.step?.(step, from, this.#data));
+      passed(handle);
+      await this.#playHandle(ctx, handle);
       return;
     }
     // Asked before the take, so a hold() that refuses (throws) does so
@@ -1318,6 +1391,7 @@ export class GraphicController<
     // Built first: a take that refuses (throws) starts nothing.
     const take = this.#handle(this.#hooks.take?.(step, this.#data));
     this.#startLoopAfter(take);
+    passed(take);
     await this.#playHandle(ctx, take);
     // Even when a newer action cut the take short: that action runs after
     // this one and moves the deadline if it is a play or a stop.
@@ -1384,7 +1458,9 @@ export class GraphicController<
         // A loop over the old data starts again over the new, and one the
         // new data asks for starts; refused, a failure, as after a take.
         this.#startLoopAfter(undefined);
-        await this.#play(ctx, inPlace.in?.());
+        const into = this.#handle(inPlace.in?.());
+        this.#passed(into);
+        await this.#playHandle(ctx, into);
         return;
       }
       const takeout = hooks.takeout?.(prev);
@@ -1400,6 +1476,7 @@ export class GraphicController<
       // Built before the loop starts: a take that refuses starts nothing.
       const take = this.#handle(hooks.take?.(this.#step ?? 0, next));
       this.#startLoopAfter(take);
+      this.#passed(take);
       await this.#playHandle(ctx, take);
     } catch (error) {
       if (error instanceof UnsupportedError && changed) this.#offAir(prev);
@@ -1547,7 +1624,9 @@ export class GraphicController<
       await this.#playHandle(ctx, handle);
       return;
     }
-    await this.#play(ctx, handler(payload, this.#data));
+    const handle = this.#handle(handler(payload, this.#data));
+    this.#passed(handle);
+    await this.#playHandle(ctx, handle);
   }
 
   /** After a failure: stop everything, render the data, rest state. */
@@ -1919,6 +1998,7 @@ export class GraphicController<
   ): Promise<T | ReturnPayload> {
     const notReady = this.#notReadyFor('realtime');
     if (notReady) return Promise.resolve(notReady);
+    this.#held?.();
     const run = () =>
       this.#queue.run(
         Boolean(skipAnimation),
@@ -1935,10 +2015,12 @@ export class GraphicController<
             signal: preparing.signal,
           };
           this.#slot = slot;
+          this.#leaves = undefined;
           try {
             return await this.#settle(action, ctx, slot, preparing);
           } finally {
             this.#slot = undefined;
+            this.#leaves = undefined;
             if (this.#chained) this.#autoOutCatchUp();
           }
         },
@@ -1953,6 +2035,44 @@ export class GraphicController<
     return this.#now(run).then(
       (result) => result ?? { statusCode: 409, statusMessage: 'Disposed' }
     );
+  }
+
+  /** `graphic.data`, `onAir` and `currentStep` now. */
+  #frameState(): FrameState<DataOf<D>> {
+    return { data: this.#data, onAir: this.#onAir, step: this.#step };
+  }
+
+  /**
+   * The running action has built its last animation, `handle`: the state
+   * it leaves is the state now with `state` (#leaves). Its failure is
+   * watched from now on: a promise's intrinsic `then` queues the reaction
+   * when it rejects (or at once, if it has), so an updateAction check queued
+   * after the rejection sees it, whatever kind of promise `finished` is.
+   */
+  #passed(
+    handle: AnimationHandle | undefined,
+    state: Partial<FrameState<DataOf<D>>> = {}
+  ): void {
+    const leaves: Leaves<DataOf<D>> = {
+      state: { ...this.#frameState(), ...state },
+      handle,
+      failed: false,
+    };
+    try {
+      const finished = handle?.finished;
+      // The intrinsic then, not one a subclass or a thenable defines, which
+      // could see the rejection late.
+      if (finished != null) {
+        Promise.prototype.then.call(finished, undefined, () => {
+          leaves.failed = true;
+        });
+      }
+    } catch {
+      // Not a promise (a thenable), so its failure can't be seen in time:
+      // taken as failed, and an update refused early is queued instead.
+      leaves.failed = true;
+    }
+    this.#leaves = leaves;
   }
 
   /** Run an action and map its outcome to a return payload. */
@@ -1971,6 +2091,8 @@ export class GraphicController<
       // for. What a prepare that finished made is not on screen after a
       // failure either: the recovery and #offAir render without it.
       preparing.abort();
+      // Not the state it was to leave.
+      this.#leaves = undefined;
       // A failure has no result from setResult(): a refusal has its own,
       // and anything set before an error describes what did not happen.
       // A refused request changed nothing (or went off air, see #change).
@@ -2173,6 +2295,8 @@ export class GraphicController<
   }
 
   async #disposeOnce(): Promise<ReturnPayload> {
+    // Queued as before the dispose, which then cuts it short.
+    this.#held?.();
     this.#state = 'disposed';
     // A prepare still running in load() or for a schedule is not waited for.
     this.#lifetime.abort();
@@ -2291,25 +2415,117 @@ export class GraphicController<
 
   updateAction(params: UpdateParams = { data: {} }): Promise<ReturnPayload> {
     params ??= { data: {} };
-    return this.#act(params.skipAnimation, async (ctx) => {
-      const prev = this.#data;
-      const { data: next, problems } = this.#store.merge(prev, params.data);
-      if (JSON.stringify(prev) !== JSON.stringify(next)) {
-        this.#data = next;
-        try {
-          await this.#change(prev, next, ctx);
-        } catch (error) {
-          // The data the graphic last showed without failing.
-          this.#data = prev;
-          throw error;
+    // One held back for its check keeps its place ahead of this one.
+    this.#held?.();
+    const queue = () =>
+      this.#act(params.skipAnimation, async (ctx) => {
+        const prev = this.#data;
+        const { data: next, problems } = this.#store.merge(prev, params.data);
+        if (JSON.stringify(prev) !== JSON.stringify(next)) {
+          this.#data = next;
+          try {
+            await this.#change(prev, next, ctx);
+          } catch (error) {
+            // The data the graphic last showed without failing.
+            this.#data = prev;
+            throw error;
+          }
+        } else if (this.#onAir) {
+          // The same data again, as controllers often send it: prepared now
+          // if a superseded update left it unprepared on air.
+          await this.#reprepare(ctx);
         }
-      } else if (this.#onAir) {
-        // The same data again, as controllers often send it: prepared now if
-        // a superseded update left it unprepared on air.
-        await this.#reprepare(ctx);
-      }
-      return ok(problems);
+        return ok(problems);
+      });
+    const early = this.#notReadyFor('realtime')
+      ? undefined
+      : this.#askUpdate(params);
+    if (!early) return queue();
+    // Refused now, it is not queued, and cuts nothing short.
+    if (!early.leaves) return Promise.resolve(early.refused);
+    // Answered once a failure of the running animation that has happened
+    // already is seen: #passed watches it, and a rejection's reaction is
+    // queued before this check. Then queued instead, as when anything else
+    // changed the state or a newer action came first.
+    const leaves = early.leaves;
+    return new Promise((resolve) => {
+      const held = () => {
+        this.#held = undefined;
+        resolve(queue());
+      };
+      this.#held = held;
+      queueMicrotask(() => {
+        if (this.#held !== held) return;
+        if (leaves.failed || this.#leaves !== leaves) {
+          held();
+          return;
+        }
+        this.#held = undefined;
+        resolve(early.refused);
+      });
     });
+  }
+
+  /**
+   * `update(prev, next)` for an update of `patch`, asked when the update is
+   * called, so a refusal cuts nothing short, if the state it will run in can
+   * no longer change: nothing is queued, or only one action runs and has
+   * built its last animation (#leaves, returned as `leaves`: updateAction
+   * checks it has not failed before it answers). Asked in that state, on
+   * air. Otherwise the update asks when it runs: off air, where it only
+   * renders; an action queued ahead, or one running that can still refuse
+   * or fail (a loop failure queued, a play not started or still preparing);
+   * data that does not change. Not with tempo (Animator.supersedes,
+   * chained), whose plan cuts short what runs at every update, refused or
+   * not, and which live keeps to.
+   *
+   * Only a refusal is answered here: an update it accepts is queued and
+   * asks again when it runs, with the `prev` and `next` of then, and a
+   * result set now is dropped. Anything else that throws here (reading the
+   * request, the merge, even a refusal from them, an error from `update()`
+   * that is not a refusal) is left for the update to meet when it runs, as
+   * before.
+   */
+  #askUpdate(
+    params: UpdateParams
+  ):
+    | { refused: ReturnPayload; leaves: Leaves<DataOf<D>> | undefined }
+    | undefined {
+    if (this.#chained || this.#animator.supersedes || !this.#hooks.update) {
+      return undefined;
+    }
+    const size = this.#queue.size;
+    const leaves = size === 1 ? this.#leaves : undefined;
+    const state = size === 0 ? this.#frameState() : leaves?.state;
+    if (!state?.onAir) return undefined;
+    // A slot of its own, from reading the request on: a result set now is
+    // neither the running action's nor, as the update asks again when it
+    // runs, the update's.
+    const outer = this.#slot;
+    this.#slot = { value: undefined, signal: neverAborted };
+    try {
+      const prev = state.data;
+      let next: DataOf<D>;
+      try {
+        next = this.#store.merge(prev, params.data).data;
+        if (JSON.stringify(prev) === JSON.stringify(next)) return undefined;
+      } catch {
+        // Even a refusal from the request or the merge: the run's to meet.
+        return undefined;
+      }
+      try {
+        // As when it runs: `graphic.data` is the new data by then.
+        this.#inFrameState({ ...state, data: next }, () =>
+          this.#update(prev, next)
+        );
+        return undefined;
+      } catch (error) {
+        if (!(error instanceof UnsupportedError)) return undefined;
+        return { refused: withResult(failure(error), error.result), leaves };
+      }
+    } finally {
+      this.#slot = outer;
+    }
   }
 
   customAction(
