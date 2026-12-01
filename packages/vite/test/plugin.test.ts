@@ -16,6 +16,7 @@ import {
   createLogger,
   createServer,
   normalizePath,
+  preview,
   type ViteDevServer,
 } from 'vite';
 import {
@@ -28,7 +29,12 @@ import {
   it,
 } from 'vitest';
 import { chunkName } from '../src/chunk-name.ts';
-import { PROBLEMS_PATH } from '../src/dev-paths.ts';
+import {
+  PLACEHOLDER_MAX,
+  PLACEHOLDER_PATH,
+  PROBLEMS_PATH,
+  placeholderPath,
+} from '../src/dev-paths.ts';
 import {
   coreExportModules,
   taktful,
@@ -244,6 +250,75 @@ export default defineGraphic({ id: '${id}', name: '${id}', schema: gdd.object({}
       write('manifest.ts', manifest('Hello'));
       await expect.poll(problems, { timeout: 10_000 }).toEqual([]);
     });
+
+    it('draws placeholder pictures for the harness, in any size up to the limit', async () => {
+      await start();
+      const get = (path: string) =>
+        fetch(new URL(path, server!.resolvedUrls!.local[0]!));
+
+      for (const [width, height] of [
+        [1920, 1080],
+        [1, 1],
+        [PLACEHOLDER_MAX, 7],
+      ] as const) {
+        const response = await get(placeholderPath(width, height));
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-type')).toBe('image/svg+xml');
+        expect(response.headers.get('access-control-allow-origin')).toBe('*');
+        const svg = await response.text();
+        expect(svg).toMatch(
+          new RegExp(`^<svg [^>]*width="${width}" height="${height}"`)
+        );
+        expect(svg).toContain(`${width}×${height}`);
+      }
+      // A query, as a cache-buster would add, is not part of the path.
+      expect((await get(`${placeholderPath(800, 450)}?v=2`)).status).toBe(200);
+
+      for (const path of [
+        `${PLACEHOLDER_PATH}0x10.svg`,
+        `${PLACEHOLDER_PATH}${PLACEHOLDER_MAX + 1}x10.svg`,
+        `${PLACEHOLDER_PATH}10x99999.svg`,
+        `${PLACEHOLDER_PATH}010x10.svg`,
+        `${PLACEHOLDER_PATH}10x10.png`,
+        `${PLACEHOLDER_PATH}10x10.svg/x`,
+        `${PLACEHOLDER_PATH}-1x10.svg`,
+        PLACEHOLDER_PATH,
+      ]) {
+        const response = await get(path);
+        expect(response.status, path).toBe(404);
+        expect(await response.text(), path).toContain(
+          `${PLACEHOLDER_PATH}<width>x<height>.svg, each 1 to ${PLACEHOLDER_MAX}`
+        );
+      }
+    });
+  });
+
+  it('has no placeholder pictures in the build or on the preview server', async () => {
+    const { output } = (await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [taktful()],
+    })) as { output: { code?: string; source?: unknown }[] };
+    for (const file of output) {
+      expect(String(file.code ?? file.source)).not.toContain(PLACEHOLDER_PATH);
+    }
+    const server = await preview({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [taktful()],
+      preview: { port: 0, strictPort: false },
+    });
+    try {
+      const response = await fetch(
+        new URL(placeholderPath(100, 100), server.resolvedUrls!.local[0]!)
+      );
+      expect(response.headers.get('content-type')).not.toBe('image/svg+xml');
+      expect(await response.text()).not.toContain('<svg');
+    } finally {
+      await server.close();
+    }
   });
 
   it('refuses to build, with every problem', async () => {
