@@ -39,6 +39,7 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
     'liar',
     'nudge',
     'pane',
+    'photo',
     'reel',
     'scrawl',
     'slate',
@@ -168,4 +169,77 @@ test('shows what the build would refuse, from the dev server', async ({
   // Another graphic, without problems: hidden.
   await page.locator('.panel').getByLabel('Graphic').selectOption('banner');
   await expect(problems).toBeHidden();
+});
+
+test('a placeholder picture fills an image-path in an object, and loads', async ({
+  page,
+}) => {
+  await open(page, '?graphic=photo');
+  await expectCall(page, 'load');
+  await skipAnimation(page);
+  await button(page, 'Play').click();
+  await expectCall(page, 'playAction');
+
+  // The picture is in an object, so its field is JSON, with the menu below.
+  const menu = page
+    .locator('.panel')
+    .getByLabel('Placeholder picture for picture');
+  const served = page.waitForResponse(
+    /\/__taktful\/placeholder\/1080x1350\.svg$/
+  );
+  await menu.selectOption('1080x1350');
+  const json = page.locator('.field[data-key="picture"] textarea');
+  const origin = new URL(page.url()).origin;
+  const url = `${origin}/__taktful/placeholder/1080x1350.svg`;
+  await expect(json).toHaveValue(new RegExp(`"url": "${url}"`));
+  await expect(json).toHaveValue(/"alt": "A placeholder"/);
+  await button(page, 'Update').click();
+  await expectCall(page, 'updateAction', `"url":"${url}"`);
+
+  const img = page.locator('.canvas img.photo');
+  await expect(img).toHaveAttribute('src', url);
+  const response = await served;
+  expect(response.headers()['content-type']).toBe('image/svg+xml');
+  await expect
+    .poll(() =>
+      img.evaluate((el: HTMLImageElement) =>
+        el.complete ? [el.naturalWidth, el.naturalHeight] : []
+      )
+    )
+    .toEqual([1080, 1350]);
+});
+
+test('a placeholder picture stretches as a raster does, in an img of another aspect', async ({
+  page,
+}) => {
+  await open(page, '?graphic=photo');
+  const origin = new URL(page.url()).origin;
+  // 800x450 in a 200x200 box: stretched, the top-left corner's red square
+  // reaches the box's top; letterboxed, the box's top is empty.
+  await page.evaluate((src) => {
+    const img = document.createElement('img');
+    img.id = 'stretch';
+    img.src = src;
+    img.style.cssText =
+      'position:fixed;left:0;top:0;width:200px;height:200px;object-fit:fill;background:#fff;z-index:9';
+    document.body.append(img);
+    return img.decode();
+  }, `${origin}/__taktful/placeholder/800x450.svg`);
+  const shot = await page.locator('#stretch').screenshot();
+  const [r, g, b] = await page.evaluate(async (png) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${png}`;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const context = canvas.getContext('2d')!;
+    context.drawImage(img, 0, 0);
+    // Inside the corner square, clear of its border and label.
+    return [...context.getImageData(3, 29, 1, 1).data];
+  }, shot.toString('base64'));
+  // The corner's red (#e8473f), not the white behind a letterbox.
+  expect(r).toBeGreaterThan(200);
+  expect(g).toBeLessThan(120);
+  expect(b).toBeLessThan(120);
 });

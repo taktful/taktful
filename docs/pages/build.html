@@ -47,6 +47,30 @@
     same data, and on air if the graphic was.
   </p>
   <p>
+    A field of the data form that is an image path
+    (<code>gdd.imagePath()</code>), or holds some at any depth, has a
+    <em>Placeholder picture</em> menu below it. Most pictures sit in an object
+    or in an array of objects, which the form shows as JSON; the menu fills them
+    all the same. Picking a size (1920×1080, 1080×1080, 1080×1350, 1080×1920 or
+    800×450) puts that picture's URL in every image path of the field: the
+    top-level text, an image path in an object, or the one in each item of an
+    array. An object that holds one and is missing is made, an empty array stays
+    empty. The graphic gets it as any edit, with <em>Update</em> or
+    <em>Update on change</em>. Pick again for another size.
+  </p>
+  <p>
+    The dev server draws the pictures, so they work offline and on any host the
+    harness is opened from (<code>vite --host</code>). The URL starts with the
+    harness's own <code>http://</code> origin, for graphics that accept only a
+    full URL, and its path is <code>/__taktful/placeholder/1920x1080.svg</code>;
+    another width and height in the path give that size, up to 8192 each. Each
+    picture has a border, a grid at every tenth, both diagonals, a circle that
+    turns oval when stretched, its size in the middle, and a coloured, labelled
+    square in each corner, so a crop, scale or position shows. They are SVG, and
+    only the dev server has them: not <code>vite build</code>, not
+    <code>vite preview</code>.
+  </p>
+  <p>
     It makes the checks the build makes, when it starts and after each edit to a
     manifest, a file a manifest imports, or a thumbnail: the manifest against
     the official schema, defaults their schema refuses, patterns that don't
