@@ -217,6 +217,14 @@
       keep running. A closed shadow root isn't reached.
     </li>
     <li>
+      The hold covers each element and its <code>::before</code>,
+      <code>::after</code>, <code>::marker</code>, <code>::placeholder</code>,
+      <code>::backdrop</code> and <code>::file-selector-button</code>, and
+      changes no layout, so the hold itself moves no text. It leaves
+      <code>::first-letter</code> alone: Chromium runs no transition there, and
+      a rule on it would move text by a fraction of a pixel.
+    </li>
+    <li>
       A transition inside a measured element throws only when an update finds it
       running, so a graphic with one can fail on air now and then. Keep CSS
       transitions off measured elements and their contents.
