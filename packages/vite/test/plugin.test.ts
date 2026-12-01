@@ -405,8 +405,7 @@ export default class extends HTMLElement { a = html\`<i>plain</i>\`; }
 
   it('names a scoped package chunk with the + Rolldown writes as _', async () => {
     // packageChunk() names it 'fake-scope+fake-lib'; Rolldown and
-    // chunkFileName() write the `+` as `_`. chunkName() and docs/design.md
-    // depend on the `_`.
+    // chunkFileName() write the `+` as `_`. chunkName() depends on the `_`.
     mkdirSync(join(root, 'node_modules/@fake-scope/fake-lib'), {
       recursive: true,
     });
@@ -1084,7 +1083,7 @@ export default class extends HTMLElement { a = gdd.singleLine({}); }
 
   // Two copies of core break the controller's instanceof checks across a
   // graphic and its adapter; two of tempo break the adapter's TempoError
-  // checks, and each copy is in the bundle (docs/taktful-package.md §3.3).
+  // checks, and each copy is in the bundle.
   describe('the warning on two copies of core or tempo', () => {
     const warned = async () => {
       const warnings: string[] = [];
@@ -1147,7 +1146,7 @@ export default class extends HTMLElement { a = gdd.singleLine({}); }
     });
   });
 
-  // The tempo adapter's split (packages/tempo-adapter/TEMPO.md, "What loads
+  // The tempo adapter's split (docs/pages/tempo-graphics.html, "What loads
   // when"): a real-time core + tempo-adapter graphic loads the runtime and
   // tempo, and a non-real-time load imports the export walk (tempo-export)
   // and core's schedule and planner (runtime-export).
@@ -1277,12 +1276,11 @@ export default tempoElement(descriptor, {
     });
   });
 
-  // Core's split (docs/retire-core2.md §1.5): core's schedule and planner
-  // are in runtime-export, which only a non-real-time load imports, for
-  // every engine. A GSAP and a Web Animations graphic (no static-edge test
-  // covers a value import of @taktful/core/plan from their adapters), a
-  // graphic that imports the planner in its own load(), as
-  // text-box-by-hand does, and a tempo graphic, so the project has a
+  // Core's split: core's schedule and planner are in runtime-export, which only
+  // a non-real-time load imports, for every engine. A GSAP and a Web Animations
+  // graphic (no static-edge test covers a value import of @taktful/core/plan
+  // from their adapters), a graphic that imports the planner in its own load(),
+  // as text-box-by-hand does, and a tempo graphic, so the project has a
   // tempo-export chunk for the others not to reach.
   describe("core's split", () => {
     type Chunk = {
@@ -1432,16 +1430,15 @@ export default class extends HTMLElement {
   });
 });
 
-// The front package's split (docs/taktful-package.md §4.2): a graphic on
-// `taktful` loads the chunks it loads on the scoped packages, of the same
-// size. The projects are made outside the workspace, where nothing but what
-// each links into its node_modules resolves (a project in vite/ resolves
-// core and schema from the plugin's own node_modules, and would never look
-// for them through taktful). A depends only on taktful, so core, schema, the
-// tempo adapter and tempo are found through it; B on the scoped packages.
-// C, on taktful too, holds a graphic that keeps the whole main entry, in a
-// build of its own: in A it would change how the others' modules are
-// chunked.
+// The front package's split (docs/pages/packages.html, "Keeping the split"): a
+// graphic on `taktful` loads the chunks it loads on the scoped packages, of the
+// same size. The projects are made outside the workspace, where nothing but
+// what each links into its node_modules resolves (a project in vite/ resolves
+// core and schema from the plugin's own node_modules, and would never look for
+// them through taktful). A depends only on taktful, so core, schema, the tempo
+// adapter and tempo are found through it; B on the scoped packages. C, on
+// taktful too, holds a graphic that keeps the whole main entry, in a build of
+// its own: in A it would change how the others' modules are chunked.
 describe("the front package's split", () => {
   type Project = 'A' | 'B' | 'C';
   type Chunk = {

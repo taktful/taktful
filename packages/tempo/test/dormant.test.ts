@@ -1,7 +1,6 @@
-// The on-air review's round 8 probes of tempo (packages/tempo-adapter/ONAIR.md,
-// "The moot's probes"), as regression tests: the live player's dropped periods
-// must leave Core's index of dormant targets (Astra, Opus, Fable), and a
-// place must look up only the targets it binds (Sol).
+// The on-air review's round 8 probes of tempo, as regression tests: the live
+// player's dropped periods must leave Core's index of dormant targets (Astra,
+// Opus, Fable), and a place must look up only the targets it binds (Sol).
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, test } from 'vitest';
@@ -204,7 +203,7 @@ describe('a row the render makes again, then the reset of the stop (Fable, round
     }, 120_000);
 });
 
-describe('a reset wakes the dormant targets of the periods before it (ONAIR.md, question 30)', () => {
+describe('a reset wakes the dormant targets of the periods before it', () => {
   test('a program that holds 64 periods with a dormant target each: a render reads isConnected on none of them, and a write in an earlier period changes nothing', () => {
     const p = now.createProgram();
     const stage = document.createElement('div');

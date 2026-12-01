@@ -227,9 +227,9 @@ describe('scramble (§8, decision 4)', () => {
     }
     expect(graphemes(`${sign}${sign}`)).toEqual([`${sign}${sign}`]);
     expect(graphemes(`${sign}\u200d\u0301`)).toEqual([`${sign}\u200d\u0301`]);
-    // SPEC's list is every format character the segmenter joins to what
+    // The list is every format character the segmenter joins to what
     // follows it: each is filled with a letter after it and kept alone. A
-    // later ICU that adds one fails here: SPEC §8's list needs it then.
+    // later ICU that adds one fails here: the list needs it then.
     const signs = [
       0x600, 0x601, 0x602, 0x603, 0x604, 0x605, 0x6dd, 0x70f, 0x890, 0x891,
       0x8e2, 0x110bd, 0x110cd,
@@ -362,7 +362,7 @@ describe('scramble (§8, decision 4)', () => {
     expect(scramble('a', { seed: 1, chars, flicker: 0.5 }).format(0.99)).toBe(
       fillOf(1, 0, 0)
     );
-    // SPEC's rounding cases: 5/3 · 3 rounds to 5 and shows 6 fills; 29/7 · 7
+    // Rounding cases: 5/3 · 3 rounds to 5 and shows 6 fills; 29/7 · 7
     // is 29.000000000000004 and shows 29, where ceil would give 30.
     expect((5 / 3) * 3).toBe(5);
     expect(fills('abc', 5 / 3, 2)).toBe(6);

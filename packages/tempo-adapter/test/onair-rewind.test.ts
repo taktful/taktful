@@ -1,4 +1,4 @@
-// The rewind and its misses (ONAIR.md §5.6, §7): misses and drops, binds
+// The rewind and its misses (§5.6, §7): misses and drops, binds
 // and steps that throw or refuse in the rewound step, a step that throws in
 // a build, the stage watch, rewinds across resets, and forward export.
 import { defineGraphic, gdd } from '@taktful/schema';
@@ -415,7 +415,7 @@ const a1 = [
 const a2 = a1.map((a) => (a.timestamp === 4400 ? upd(4400, 'ABBBC') : a));
 
 // ------------------------------------------------------------------------
-// The on-air checkpoint implementation's review (ONAIR.md), round 1, as
+// The on-air checkpoint implementation's review, round 1, as
 // regression tests: a thrown build step drops its unfinished mark (Sol); the
 // stage watch's error in the step a rewind entered fails the seek and is
 // never a miss (Astra).
@@ -579,12 +579,11 @@ describe("the stage watch's error in the step a rewind entered fails the seek (�
 });
 
 // ------------------------------------------------------------------------
-// The on-air checkpoint implementation's review (ONAIR.md), round 2, as
+// The on-air checkpoint implementation's review, round 2, as
 // regression tests: a step that throws in the test mode's replays drops its
 // unfinished mark, in the rewind's replay (detourFrom's finally) and in the
-// build from the load after a miss (Astra, Opus); and the required test of
-// a seek that threw, then a rewind to a mark before the throw (Fable; SPEC
-// §7, "Tests").
+// build from the load after a miss (Astra, Opus); and the test of a seek
+// that threw, then a rewind to a mark before the throw (Fable).
 
 describe("a step that throws in the test mode's replays drops its unfinished mark (§7)", () => {
   // Updates A, B, C; the seek to 1800 makes the test mode's rewind to A's
@@ -1080,7 +1079,7 @@ describe('a refusal in the rewound step over a row the rewound page lacks', () =
 
 // ------------------------------------------------ the moot's probes (r3)
 //
-// Round 3's probes (ONAIR.md, "Round 3: what changed"), as regression tests.
+// Round 3's probes, as regression tests.
 
 // Fable, round 3, P1 (finding 1).
 describe('load data with other rows than the on-air data', () => {
@@ -1549,8 +1548,8 @@ describe('a miss into an earlier period', () => {
 });
 
 // ------------------------------------------------------------------------
-// Astra's round 5 probes (ONAIR.md, "The moot's probes", round 5), as
-// regression tests. Per-event step counts are on for this file.
+// Astra's round 5 probes, as regression tests. Per-event step counts are on for
+// this file.
 
 // Astra, round 5.
 test('live equals export over resets, retakes, later-period channels, delayed captures and loop controls', async () => {
@@ -1669,8 +1668,7 @@ for (const capacity of [0, 1, 3])
   }
 
 // ------------------------------------------------------------------------
-// Opus's round 5 probes (ONAIR.md, "The moot's probes", round 5), as
-// regression tests.
+// Opus's round 5 probes, as regression tests.
 
 // Opus, round 5, A.
 describe('across a reset, after a detour off air', () => {

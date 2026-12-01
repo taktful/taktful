@@ -54,7 +54,7 @@ export interface MountOptions {
    * stage around every hook call; `'check'` also builds every export frame
    * from the load and checks the candidates), and `probe: true` for a
    * `v_tempoProbe` that keeps the candidate count and the drops, read with
-   * `tempoProbe()`. See packages/tempo-adapter/TEMPO.md.
+   * `tempoProbe()`. See docs/pages/tempo-graphics.html, "Finding a break".
    *
    * A non-real-time mount watches the hooks by default, so a hook that
    * writes the stage fails its seek, naming the graphic and the hook (a
@@ -973,18 +973,16 @@ interface ThumbnailWindow {
 }
 
 /**
- * The thumbnail's check after `show` (tempo's §7, "Thumbnails and
- * capture"): every canvas of the graphic as the seek check does it. A
- * canvas without `drawVerdict` has its `drawFailure` read once, and a
- * failure throws; a keyed canvas has its verdict taken. Then, with a keyed
- * canvas (and, once a wait has started, also when the last keyed canvas
+ * The thumbnail's check after `show`: every canvas of the graphic as the seek
+ * check does it. A canvas without `drawVerdict` has its `drawFailure` read
+ * once, and a failure throws; a keyed canvas has its verdict taken. Then, with
+ * a keyed canvas (and, once a wait has started, also when the last keyed canvas
  * has left), the verdicts are awaited and a failure throws; the canvases are
  * listed again and the keyed ones' verdicts taken, and a change (a draw, a
- * disposal, a canvas new or gone) is waited on again; with none, every
- * getter is read once and the verdicts taken once more. At most three
- * waits. The verdicts it ends with stay in the page for
- * `recheckCanvases()`. Runs in the page, as its source; exported for its
- * tests.
+ * disposal, a canvas new or gone) is waited on again; with none, every getter
+ * is read once and the verdicts taken once more. At most three waits. The
+ * verdicts it ends with stay in the page for `recheckCanvases()`. Runs in the
+ * page, as its source; exported for its tests.
  */
 export async function checkCanvases(
   graphic: HTMLElement,
@@ -1071,13 +1069,13 @@ export async function checkCanvases(
 }
 
 /**
- * The thumbnail's check after the screenshot (tempo's §7): the verdict of
- * each canvas `checkCanvases()` ended with a promise for, in the stage or
- * not, and of each keyed canvas in the stage now; one other than the one
- * the check ended with means the canvas drew (or arrived) since, perhaps
- * inside the screenshot, and is awaited, once, and a failure throws. Then
- * the `drawFailure` of each of those canvases and of every canvas in the
- * stage is read. Runs in the page, as its source; exported for its tests.
+ * The thumbnail's check after the screenshot: the verdict of each canvas
+ * `checkCanvases()` ended with a promise for, in the stage or not, and of each
+ * keyed canvas in the stage now; one other than the one the check ended with
+ * means the canvas drew (or arrived) since, perhaps inside the screenshot, and
+ * is awaited, once, and a failure throws. Then the `drawFailure` of each of
+ * those canvases and of every canvas in the stage is read. Runs in the page, as
+ * its source; exported for its tests.
  */
 export async function recheckCanvases(
   graphic: HTMLElement,
@@ -1142,8 +1140,7 @@ function onGraphic(
  * `load()` and the default `show`'s call must answer 200; after every
  * `show`, default or given, every canvas is checked before the screenshot
  * (`checkCanvases()`), and again across it (`recheckCanvases()`), so a
- * shader whose draw failed, at once or later, fails the thumbnail (tempo's
- * §7, "Thumbnails and capture").
+ * shader whose draw failed, at once or later, fails the thumbnail.
  */
 export async function renderThumbnail(
   page: Page,
@@ -1340,8 +1337,7 @@ export function unsettledMessage(
 }
 
 /**
- * Why a drop fails `ografLiveEqualsExport` (§7 of tempo's spec), with what
- * to do about it.
+ * Why a drop fails `ografLiveEqualsExport`, with what to do about it.
  */
 export function dropMessage(
   id: string,
@@ -1351,7 +1347,7 @@ export function dropMessage(
     `"${id}": export dropped its checkpoints at ${drop.at} ms: ${drop.error}`,
     'Something threw, or a segment the plan placed was refused, after export started over from a checkpoint. ' +
       'The graphic breaks the render contract or what taktful asks besides it ' +
-      '(packages/tempo-adapter/TEMPO.md, "The render contract"), and export now builds it from the load, at the cost it had before checkpoints. ' +
+      '(see https://taktful.github.io/taktful/#/tempo-graphics/contract), and export now builds it from the load, at the cost it had before checkpoints. ' +
       'Fix the graphic.',
     drop.loadThrew
       ? 'The build from the load threw as well, so `checkpoints: false` would not help.'
@@ -1404,7 +1400,7 @@ export async function exportFrameAt(
  * start-over from a candidate can show a graphic that breaks the second
  * part of the render contract, so a schedule that reaches none (no stop
  * and new data before the next play, no retake with new data) cannot find
- * one. See packages/tempo-adapter/TEMPO.md.
+ * one. See docs/pages/tempo-graphics.html, "Finding a break".
  *
  * Every exported graphic has the media guard of a non-real-time mount
  * (MountOptions' `mediaGuard`): a `<video>` or `<audio>` playing after a

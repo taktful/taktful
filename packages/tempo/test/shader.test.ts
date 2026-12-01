@@ -1376,7 +1376,7 @@ describe('live equals export with a fake context (§6.21)', () => {
   });
 });
 
-describe('parseGlslUniforms (SHADER.md)', () => {
+describe('parseGlslUniforms', () => {
   test('reads declarations and @control annotations, textually', () => {
     expect(parseGlslUniforms(FRAGMENT)).toEqual([
       {

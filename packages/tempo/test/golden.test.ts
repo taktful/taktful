@@ -734,7 +734,7 @@ describe('morph (§5.12, §6.5)', () => {
   // morphs on to a triangle, an overshooting morph that leaves its
   // partner-less subpath out, a reversed one and a fractional repeat; every
   // seek order. The expected strings are the design prototype's
-  // (MORPH.md §7, /tmp/morph-design/morph.mjs), with tempo's outBack.
+  // with tempo's outBack.
   const RING =
     'M0 0 L200 0 L200 200 L0 200 Z M50 50 L50 150 L150 150 L150 50 Z';
   const SQUARE = 'M300 0 L400 0 L400 100 L300 100 Z';

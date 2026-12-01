@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 const outDir = 'e2e/fixture/dist';
 
-// The tempo adapter's split (packages/tempo-adapter/TEMPO.md, "What loads
+// The tempo adapter's split (docs/pages/tempo-graphics.html, "What loads
 // when"), in a browser on the built folder: a real-time load of the ticket
 // (core + tempo-adapter) fetches the runtime and tempo chunks only; a
 // non-real-time load fetches tempo-export (the walk) and runtime-export

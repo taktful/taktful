@@ -4,12 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { parseSync } from 'vite';
 import { expect, test } from 'vitest';
 
-// The export walk, which only a non-real-time load imports (TEMPO.md, "What
-// loads when"): a static import of it from any other module puts it in what
-// every graphic loads. So does a value import of core's planner entry,
-// `@taktful/core/plan`, which only the walk may import. `verbatimModuleSyntax` keeps `import { type X }` as
-// `import './x.ts'`, so the test reads the statements as Rolldown parses
-// them, not as TypeScript erases them.
+// The export walk, which only a non-real-time load imports
+// (docs/pages/tempo-graphics.html, "What loads when"): a static import of it
+// from any other module puts it in what every graphic loads. So does a value
+// import of core's planner entry, `@taktful/core/plan`, which only the walk may
+// import. `verbatimModuleSyntax` keeps `import { type X }` as
+// `import './x.ts'`, so the test reads the statements as Rolldown parses them,
+// not as TypeScript erases them.
 
 const src = resolve(dirname(fileURLToPath(import.meta.url)), '../src');
 const exportOnly = [join(src, 'export.ts')];

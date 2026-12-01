@@ -66,7 +66,7 @@ describe('every entry re-exports the values of its sources', () => {
       expect(front[name], `${entry}: ${name}`).toBe(value);
     }
     if (entry === '.') {
-      // core 35 + tempo-adapter 5 + tempo 42 (docs/taktful-package.md §1.1)
+      // core 35 + tempo-adapter 5 + tempo 42
       expect(Object.keys(front)).toHaveLength(82);
     }
   });
@@ -90,8 +90,8 @@ it('has no side effects and depends on the scoped packages at its own version', 
 });
 
 /**
- * The scoped entries taktful does not mirror (docs/taktful-package.md
- * §1.2): adapter authors' API and the plugin's own.
+ * The scoped entries taktful does not mirror (docs/pages/packages.html,
+ * "Not for graphic authors"): adapter authors' API and the plugin's own.
  */
 const scopedOnly = [
   '@taktful/core/animator',

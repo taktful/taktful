@@ -7,8 +7,8 @@ import { readManifest, type TimedAction } from './testing.ts';
  * A soak harness: a built graphic on air for hours of simulated time, on a
  * clock the harness moves, with what it costs recorded as time goes on, and
  * the cost of exporting the same schedule. Opt-in (`pnpm soak`), never part
- * of `test:e2e`. See SOAK.md at the repository root for how to run it and
- * what it found.
+ * of `test:e2e`. See docs/pages/soak.html for how to run it and what it
+ * measures.
  *
  * The clock is the manual clock of renderer.ts with two changes, so three
  * hours run in a minute or two:
@@ -56,7 +56,7 @@ export interface SoakScenario {
   /**
    * A graphic that stays on air and updates in place: its export must
    * enter by a rewind at least once, and never miss (on-air checkpoints,
-   * packages/tempo-adapter/ONAIR.md).
+   * docs/pages/tempo-graphics.html, "Checkpoints, and opting out").
    */
   onAir?: boolean;
 }
@@ -147,7 +147,7 @@ export interface ExportCost {
    * `goToTime(at)` as the first seek after the schedule is set, each on a
    * fresh graphic, at 5 min, 1 h, 6 h, 12 h and the middle of the run when
    * they are before `end` (planning in stretches plans only to the first
-   * candidate after it; packages/core/PLANNING.md). The end's is `endFresh`.
+   * candidate after it; core's plan.ts). The end's is `endFresh`.
    */
   firstSeeks: {
     at: number;
@@ -171,14 +171,14 @@ export interface ExportCost {
   } | null;
   /**
    * Drops on every export graphic: none for a graphic that keeps the
-   * render contract (packages/tempo-adapter/TEMPO.md). The soak test fails on
-   * any.
+   * render contract (docs/pages/tempo-graphics.html). The soak test
+   * fails on any.
    */
   drops: { at: number; error: string }[];
   /**
    * How the export graphics' builds entered, summed: from the load, by a
    * start-over, by a rewind to an on-air checkpoint, and rewinds that
-   * missed (packages/tempo-adapter/ONAIR.md).
+   * missed.
    */
   entered: Entered;
 }
@@ -834,7 +834,7 @@ const clockTime = (t: number) => {
   return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
 };
 
-/** The results as Markdown tables, as SOAK.md has them. */
+/** The results as Markdown tables. */
 export function soakTables(result: SoakResult): string {
   const rows = result.checkpoints.map((c) =>
     [
@@ -939,7 +939,7 @@ export function soakTest(
     console.log(tables);
     // A drop: export built from the load after a start-over threw, so the
     // timings are not checkpointed ones, and the graphic breaks the render
-    // contract (packages/tempo-adapter/TEMPO.md).
+    // contract (docs/pages/tempo-graphics.html).
     const differs = exportCost.firstSeeks.filter((f) => !f.same);
     if (differs.length > 0) {
       throw new Error(

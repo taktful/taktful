@@ -92,11 +92,11 @@ describe('exportFrameAt', () => {
   });
 });
 
-// tempo's §6.21, taktful with a shader graphic, "In packages/vite": with
-// canvases whose drawVerdict the test resolves (no WebGPU), frame()'s read
-// and the thumbnail's checks. The page functions run here, on a happy-dom
-// window whose globals the tests install (the file stays in Node: in the
-// happy-dom environment Vite transforms testing.ts as page code).
+// taktful with a shader graphic: with canvases whose drawVerdict the test
+// resolves (no WebGPU), frame()'s read and the thumbnail's checks. The page
+// functions run here, on a happy-dom window whose globals the tests install
+// (the file stays in Node: in the happy-dom environment Vite transforms
+// testing.ts as page code).
 
 const DOM_GLOBALS = [
   'window',
@@ -454,7 +454,7 @@ describe('frame() with keyed canvases (§7, "Export")', () => {
   }
 });
 
-describe('frame() with a WGSL shader on the fake WebGPU (tempo §6.21)', () => {
+describe('frame() with a WGSL shader on the fake WebGPU', () => {
   let env: Env;
   beforeEach(() => {
     env = setUp({ timers: false });

@@ -28,8 +28,7 @@ import {
  * scopes, so each draw has a verdict (`drawVerdict`, §5.3.1) the shader
  * applies in draw order. Importing this module runs nothing: the factory
  * takes the platform functions it uses when it runs (`platform()`), and
- * `load()` gets the device. SHADER.md, "The WGSL backend", has the design
- * and the sketch this follows.
+ * `load()` gets the device.
  */
 
 /** WebGPU's default `maxTextureDimension2D`, which the device has. */
@@ -412,7 +411,7 @@ function seq(...items: unknown[]): Iterable<unknown> {
   return s as unknown as Iterable<unknown>;
 }
 
-/** A draw's record (SHADER.md, the sketch's `draw()`). */
+/** A draw's record. */
 interface Rec extends DrawRecord {
   readonly seq: number;
   readonly gen: number;
@@ -552,8 +551,7 @@ interface WgslState {
 }
 
 /**
- * The backend (SHADER.md's sketch, split where stage A's interface puts
- * the line): the shared shader reads the options, checks values, runs
+ * The backend: the shared shader reads the options, checks values, runs
  * `set()` and `load()`'s source loading; this keeps the device, the
  * attempts, the draws and their verdicts, the failures, and the deadlines.
  */

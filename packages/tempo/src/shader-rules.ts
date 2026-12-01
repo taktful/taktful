@@ -26,12 +26,11 @@ import {
 } from './shader-textures.ts';
 
 /**
- * The shared shader under the author-code rule (SHADER.md, "Author code:
- * one rule"; §5.11.3, A read is a call): what `ShaderImpl` hands over to,
- * once the options are read, for a kind with `rules`. Only the WGSL
- * factory imports this module, so a GLSL graphic's bundle carries none of
- * it; GLSL keeps its own path in `shader-core.ts` until issue #1's
- * follow-up turns the rule on for it.
+ * The shared shader under the author-code rule (§5.11.3, A read is a call):
+ * what `ShaderImpl` hands over to, once the options are read, for a kind with
+ * `rules`. Only the WGSL factory imports this module, so a GLSL graphic's
+ * bundle carries none of it; GLSL keeps its own path in `shader-core.ts` until
+ * issue #1's follow-up turns the rule on for it.
  *
  * The rule: the argument of `set()` and `load()` read once, with the
  * disposal check on both sides of the read and after each `check()`; a
@@ -499,11 +498,10 @@ export class RuledShader<S> implements ShaderRules {
   }
 
   /**
-   * The checks at creation (SHADER.md, the author code table's creation
-   * row): each texture's `check()` with its first source, the texture as
-   * `this`. A throw is a waiting source, or a build error for a texture
-   * that refuses syntax only; a returned value is a build error, and is
-   * observed. Gives the first waiting source.
+   * The checks at creation: each texture's `check()` with its first source,
+   * the texture as `this`. A throw is a waiting source, or a build error for
+   * a texture that refuses syntax only; a returned value is a build error,
+   * and is observed. Gives the first waiting source.
    */
   #creationChecks(): { name: string; error: unknown } | undefined {
     let waiting: { name: string; error: unknown } | undefined;

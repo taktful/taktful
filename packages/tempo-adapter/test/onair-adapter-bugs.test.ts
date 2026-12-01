@@ -1,4 +1,4 @@
-// The test mode's checks of the adapter's own bugs (ONAIR.md; §7), each
+// The test mode's checks of the adapter's own bugs (§7), each
 // reached by a fault injected from outside, since the real planner and the
 // real planning walk never break them: the planner taking back a data change
 // that is not an update's own; a checking render after a stretch while marks

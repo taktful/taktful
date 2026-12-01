@@ -28,12 +28,11 @@ import {
 } from './shader-textures.ts';
 
 /**
- * The shader every backend shares (§5.11.1; SHADER.md, "The module
- * layout"): the options read once, the names, the own properties, the value
- * checks, the failures and their identity, `set`, `load`'s source loading
- * and first-draw rule, rasterising ahead, `dispose`'s shared part and the
- * stats. It holds a backend, by composition, that owns the context and
- * draws. Importing this module runs nothing.
+ * The shader every backend shares (§5.11.1): the options read once, the names,
+ * the own properties, the value checks, the failures and their identity, `set`,
+ * `load`'s source loading and first-draw rule, rasterising ahead, `dispose`'s
+ * shared part and the stats. It holds a backend, by composition, that owns the
+ * context and draws. Importing this module runs nothing.
  */
 
 export function buildError(message: string, cause?: unknown): TempoError {
@@ -192,10 +191,10 @@ export interface BackendKind<S> {
     setup: BackendSetup
   ): ShaderBackend;
   /**
-   * The author-code rule's shader (SHADER.md, "Author code: one rule"),
-   * which takes over once the options are read: WGSL's, read as the
-   * kind's own property. GLSL has none until issue #1's follow-up, so it
-   * stays as it was, and a GLSL graphic's bundle carries none of it.
+   * The author-code rule's shader (shader-rules.ts), which takes over once the
+   * options are read: WGSL's, read as the kind's own property. GLSL has none
+   * until issue #1's follow-up, so it stays as it was, and a GLSL graphic's
+   * bundle carries none of it.
    */
   readonly rules?: (base: RulesBase<S>) => ShaderRules;
 }

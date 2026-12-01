@@ -3,7 +3,7 @@ import { createProgram, fromTo } from '../src/index.ts';
 import { morph } from '../src/path.ts';
 import { checkOf, frameAt, pairOf } from './support/morph-helpers.ts';
 
-// The cost at the cap (§5.12, MORPH.md §4.10): §4.10's named cases check,
+// The cost at the cap (§5.12): the design's named cases check,
 // pair and write a frame inside a bound that is generous for a shared
 // machine (the design measured 4 to 27 ms a pairing). A bound, not a timing
 // assertion: it fails on an algorithm gone quadratic in the wrong place, not

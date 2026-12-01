@@ -301,9 +301,9 @@ const interrupted = (animation: gsap.core.Timeline | gsap.core.Tween) => {
  * not ended, and a second kill finds it killed already and is silent, as
  * GSAP's kill of a tween with no parent is. A timeline nested in a part is
  * taken off the same way, but GSAP calls a timeline's onInterrupt at every
- * kill, so its second kill does too (see the Timeline wrapper). A kill of some of
- * its targets or properties only is GSAP's own: it cannot be undone (see
- * the README).
+ * kill, so its second kill does too (see the Timeline wrapper). A kill of
+ * some of its targets or properties only is GSAP's own: it cannot be undone
+ * (docs/pages/gsap.html, "Kills").
  * A hook may add a killed child back with add(), to its timeline or
  * another, at any start: a second whole kill then takes it off that parent
  * and calls onInterrupt, as GSAP's kill of a child with a parent does, and

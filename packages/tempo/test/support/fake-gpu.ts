@@ -1,9 +1,9 @@
 import { vi } from 'vitest';
 
 /**
- * A fake WebGPU for the WGSL backend's unit tests (§6.21; SHADER.md, "The
- * WGSL backend", §11): happy-dom has none, and the order of settles and
- * losses can only be tested where the test controls each promise.
+ * A fake WebGPU for the WGSL backend's unit tests (§6.21): happy-dom has none,
+ * and the order of settles and losses can only be tested where the test
+ * controls each promise.
  *
  * - Every interface is a class of the fake's own, installed as the global
  *   of its name, whose prototype chain ends at `null`, so the backend's

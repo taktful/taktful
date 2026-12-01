@@ -9,9 +9,8 @@ const url = `http://localhost:${port}`;
 
 /**
  * WebGPU on SwiftShader in the headless shell, Playwright's browser for
- * headless Chromium (full Chromium gets no adapter): the five flags of
- * SHADER.md's spike. The `chromium` project keeps no WebGPU flag, so the
- * GLSL hashes stay as they are.
+ * headless Chromium (full Chromium gets no adapter): five flags. The `chromium`
+ * project keeps no WebGPU flag, so the GLSL hashes stay as they are.
  */
 export const WEBGPU_FLAGS = [
   '--enable-unsafe-webgpu',

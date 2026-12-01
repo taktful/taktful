@@ -1,7 +1,7 @@
-// Counters for the on-air checkpoint tests (packages/tempo-adapter/ONAIR.md),
-// taken from the outside: the probe the spec names (`entered`, `testMode`,
-// `checkTaint`, §7) and the export program it hands over, whose calls are
-// counted. The library keeps no counters of its own.
+// Counters for the on-air checkpoint tests, taken from the outside: the
+// adapter's probe (`entered`, `testMode`, `checkTaint`) and the export program
+// it hands over, whose calls are counted. The library keeps no counters of its
+// own.
 //
 // `createTempoGraphic` here is the library's, with a counting probe added at
 // each `load()` (chained before any probe the test passes) and `goToTime`

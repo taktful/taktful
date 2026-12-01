@@ -249,8 +249,7 @@ function makeGraphic(
     } as never,
   });
   // Every element on the stage: its attributes, inline declarations as a
-  // sorted set (their order follows the write history, TEMPO.md awkward
-  // point 11), and text.
+  // sorted set (their order follows the write history), and text.
   const styles = () =>
     [...graphic.stage.querySelectorAll('*')]
       .map((el) => {
@@ -2360,7 +2359,7 @@ describe('tempo, non-real time with checkpoints: directed cases (§7)', () => {
         }),
       }
     );
-    // Prototype (ONAIR.md): the two updates in place are on-air candidates.
+    // Prototype: the two updates in place are on-air candidates.
     expect(candidates).toBe(3);
   });
 
@@ -2579,8 +2578,8 @@ describe('tempo, non-real time with checkpoints: directed cases (§7)', () => {
           },
           take(_step: number, data: { text: string }) {
             if (data.text === 'D2' && !seen) throw new Error('D2 needs D1');
-            // D2's take clears the flag (ONAIR.md round 4, fix A: the walk's
-            // renders are their own checks, so no checking render of the
+            // D2's take clears the flag (on-air review, round 4, fix A: the
+            // walk's renders are their own checks, so no checking render of the
             // load data clears it after planning any more).
             seen = data.text === 'D1';
             return fromTo(
@@ -2750,7 +2749,7 @@ describe('tempo, non-real time with checkpoints: directed cases (§7)', () => {
         ),
         counted()
       );
-      // Before ONAIR.md round 4 the checking renders after the walk
+      // Before the on-air review's round 4 the checking renders after the walk
       // rendered the load data again and reset the count: x = 10.
       expect((await x.seek(2500)).frame).toContain('translate: 30px');
       expect(x.drops).toEqual([]);
@@ -4267,7 +4266,7 @@ describe('tempo, non-real time with checkpoints: directed cases that document th
     const [live] = await liveAt(actionsOf(schedule), [400], options);
     expect(live).toContain('C');
     // The walk performs B, Hello and C off air at their own times, as a
-    // build and live do (ONAIR.md, round 6), so C renders over "Hello" and
+    // build and live do (on-air review, round 6), so C renders over "Hello" and
     // is accepted. Until round 5 a first seek checked B and then C in one
     // #prepareFor, C over B refused, and the plan left C out ("Hello"); a
     // forward export dropped once at 220.
@@ -4330,7 +4329,7 @@ describe('tempo, non-real time with checkpoints: directed cases that document th
     expect(live1500).toMatch(/\}X$/);
     // The walk performs X off air at 4010, where it refuses: the round
     // starts again with X refused, by its data, so the update to X at 1010
-    // is refused on air too (ONAIR.md, round 6). Until round 5 the walk
+    // is refused on air too (on-air review, round 6). Until round 5 the walk
     // skipped X off air (checked on air), the build met the refusal, and
     // every seek from 4000 answered 400 after a drop.
     const on = await probedExport(schedule, { hooks });
@@ -4433,8 +4432,9 @@ describe('tempo, non-real time with checkpoints: directed cases that document th
 
   // Round 4 drew opacity 0 in export: only a checking render rendered Seed,
   // after the walk. The walk now renders the off-air values it would skip
-  // before the take (ONAIR.md, round 5), as a build does, so the take finds
-  // the flag and export draws what live draws; the graphic still breaks §7.
+  // before the take (on-air review, round 5), as a build does, so the take
+  // finds the flag and export draws what live draws; the graphic still breaks
+  // §7.
   test('a render of "Seed" sets the flag a take needs: live opacity 1, and export too, with checkpoints on and off', async () => {
     const hooks = (box: HTMLDivElement) => {
       let seed = false;
@@ -5746,7 +5746,7 @@ describe('tempo, non-real time: hooks a render sets that turn candidates off', (
             label.textContent = data.text;
             // Deleted for other data, so the key depends on the data alone
             // (§7). Round 4's version never deleted it, a break the order
-            // of its checking renders hid (ONAIR.md, round 5).
+            // of its checking renders hid (on-air review, round 5).
             if (data.text === 'B') hooks.checkpoints = false;
             else delete hooks.checkpoints;
           },
@@ -5769,7 +5769,7 @@ describe('tempo, non-real time: hooks a render sets that turn candidates off', (
     // The key counts from B's first step (§7): C off air at 1000 is a
     // candidate before it. Round 4 counted none: the checking render of C
     // ran after the walk's render of B had set the key, so the key was
-    // charged to C; the walk now renders C itself, before B (ONAIR.md,
+    // charged to C; the walk now renders C itself, before B (on-air review,
     // round 5).
     expect(x.candidates).toBe(1);
     expect(x.drops).toEqual([]);
@@ -5923,7 +5923,7 @@ describe('tempo, non-real time: a rest() key that depends on more than the data 
   // Y shown on air first, so it is checked there. Until round 5 the walk
   // rendered only the off-air values not yet checked, so only a build
   // rendered Y and then X off air and set the key; the walk now performs
-  // both at their own times (ONAIR.md, round 6).
+  // both at their own times (on-air review, round 6).
   const seen = [at(100, 'playAction'), upd(300, 'Y'), ...schedule.slice(1)];
   const seek = async (
     key: 'state' | 'data',
@@ -6060,7 +6060,7 @@ describe('tempo, non-real time: a reset() key that first appears in a build', ()
     // The key appears in the build from the load at 50; the next seek, to
     // 2150, builds from the load again (B then C), not from C's candidate.
     // Five renders before it: the load's, the walk's three (its own checks,
-    // ONAIR.md round 4) and C's at the first seek's start-over.
+    // on-air review, round 4) and C's at the first seek's start-over.
     const x = await run(5, [2150, 50, 2150]);
     expect(x.drops).toEqual([]);
     expect(x.lastRenders.at(-1)).toEqual(['B', 'C']);
@@ -6072,7 +6072,7 @@ describe('tempo, non-real time: a hook key set by state, which planning sees', (
   // rule). Until round 5 the walk did not render X off air (checked on air
   // first), so the key first appeared in a build and 'check' answered 500
   // naming it. The walk now performs every off-air change at its own time
-  // and in its own state, as a build does (ONAIR.md, round 6), so planning
+  // and in its own state, as a build does (on-air review, round 6), so planning
   // sees the key there; a key that first appears in a build (a render that
   // counts its calls) is the next describe's.
   const upd = (t: number, text: string) =>
@@ -6159,7 +6159,7 @@ describe('tempo, non-real time: a hook key set by state, which planning sees', (
   }
 });
 
-// Prototype (ONAIR.md): on-air checkpoints, entered by a rewind. Schedules
+// Prototype: on-air checkpoints, entered by a rewind. Schedules
 // that stay on air, with updates in place, steps, actions and loops, over
 // graphics shaped like the song-contest scoreboard (keyed rows a render
 // makes, which the take and the updates animate), the sports scoreboard
@@ -6553,7 +6553,7 @@ describe('on-air checkpoints, fuzzed (§7)', () => {
 
 // ---------------------------------------------------------------------
 // Fable, round 4: the on-air fuzz with updates off air and stops (a
-// regression test for findings 1 and 2, ONAIR.md round 5).
+// regression test for findings 1 and 2, on-air review, round 5).
 describe('on-air checkpoints, fuzzed with updates off air and stops (Fable, round 4)', () => {
   const rng = (seed: number) => () => {
     seed |= 0;
@@ -7197,7 +7197,8 @@ describe('on-air checkpoints: round 8 of the review (§7)', () => {
         update: () => ({
           in: () => {
             // The walk's call binds; every later one refuses: a hook that
-            // depends on how often it ran (TEMPO.md, the render contract).
+            // depends on how often it ran (docs/pages/tempo-graphics.html,
+            // "The render contract").
             if (calls++ > 0) throw new UnsupportedError('again');
             return fromTo(label(), { y: 5 }, { y: 0, duration: 200 });
           },

@@ -3375,8 +3375,8 @@ describe('a default that cannot act on a tween is not applied (§4.3)', () => {
   });
 
   test('the yoyo and gap rule comes before the keyframes checks and "no properties to animate" (Opus)', () => {
-    // As on main since 9825458; SPEC §4.3 says the repeat options' own
-    // values and their rule are refused first.
+    // As on main since 9825458: the repeat options' own values and their
+    // rule are refused first.
     buildErr(
       () => to(el(), { keyframes: 5, yoyo: true } as never),
       /^to: yoyo needs iterations$/

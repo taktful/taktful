@@ -1,9 +1,8 @@
-// The helpers the on-air checkpoint tests share
-// (packages/tempo-adapter/ONAIR.md), with the harness of ./harness.ts: live
-// against export (liveEqualsExport, liveFrames, mismatches), a graphic for
-// export (exportOf), seeks compared with builds from the load (compare), a
-// graphic whose program's entries are counted (counted), and the types and
-// small helpers they use.
+// The helpers the on-air checkpoint tests share, with the harness of
+// ./harness.ts: live against export (liveEqualsExport, liveFrames, mismatches),
+// a graphic for export (exportOf), seeks compared with builds from the load
+// (compare), a graphic whose program's entries are counted (counted), and the
+// types and small helpers they use.
 import { fromTo, set, timeline, to, type Animation } from '@taktful/tempo';
 import { expect } from 'vitest';
 import {
@@ -375,9 +374,9 @@ export async function compare(
 
 /**
  * Sol and Astra r2: each update's result keeps the rows shown before the
- * render; in() reads whether they are still in the page and animates only
- * the box. `fromData` decides the same from the data instead, as the read
- * sentence asks (TEMPO.md, "On air").
+ * render; in() reads whether they are still in the page and animates only the
+ * box. `fromData` decides the same from the data instead, as the read sentence
+ * asks (docs/pages/tempo-graphics.html, "Checkpoints, and opting out").
  */
 export const keptRefs =
   (

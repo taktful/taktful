@@ -220,7 +220,7 @@ export interface Animator<R> {
    * `load()`, after the load's render and its reset, so a hook the
    * controller calls itself (`hold()`, the planner's `update()`) goes
    * through what this returns, as one the animator calls does. Tempo's
-   * stage watch wraps them (packages/tempo-adapter/TEMPO.md); it returns
+   * stage watch wraps them (packages/tempo-adapter/src/export.ts); it returns
    * `hooks` otherwise.
    */
   wrapHooks?<H extends object>(hooks: H): H;
@@ -275,7 +275,7 @@ export interface AnimatorHost<D extends GraphicDescriptor, R> {
   measuredPlan(pass: PlanningPass<DataOf<D>>): Promise<Plan<DataOf<D>>>;
   /**
    * Non-real time, for an animator that plans in stretches (tempo): the
-   * schedule's resumable planner and knowledge (§7 of tempo's spec).
+   * schedule's resumable planner and knowledge.
    */
   readonly planning: StretchPlanning<DataOf<D>>;
 }

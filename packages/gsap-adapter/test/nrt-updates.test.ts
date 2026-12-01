@@ -3319,9 +3319,9 @@ describe('prepares run together', () => {
     expect(prepared.filter((key) => key === 'no/0.9')).toHaveLength(2);
   });
 
-  // A limit (B8, issue #1; the README says so): a value the plan shows only
-  // by merging updates around two refusals or more is not among the
-  // values set() walks, so the same schedule set again prepares it again.
+  // A limit (B8, issue #1): a value the plan shows only by merging updates
+  // around two refusals or more is not among the values set() walks, so
+  // the same schedule set again prepares it again.
   // Here no/0.2 and bad/0.4 refuse: the first two updates merge during the
   // take into no/0.4, bad refuses, and the last update gives no/0.9.
   test.fails(

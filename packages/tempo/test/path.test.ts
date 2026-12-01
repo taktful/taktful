@@ -3517,8 +3517,7 @@ describe('closed within rounding (rule E, as morph decides it)', () => {
             expect(Math.abs(Math.abs(lap) - 360), what).toBeLessThan(1e-9);
             // Not 0.5: at a square's corner the corner's start fraction can
             // be an ulp above u, so lap 0 samples before the corner and lap
-            // 1 (1 + u rounding to 1 + start) after it, 90° apart, as SPEC
-            // §5.12 places a lap's start (Fable).
+            // 1 (1 + u rounding to 1 + start) after it, 90° apart (Fable).
             for (const u of [0.1, 0.37, below(1)])
               expect(m(u + 1).angle - m(u).angle, `${what} ${u}`).toBeCloseTo(
                 lap,

@@ -4,9 +4,10 @@ import { manualClock } from './support/harness.ts';
 
 // A non-real-time load imports the export walk (src/export.ts) in the
 // animator's beforeSetup(), after the controller's render-type checks and
-// before setup(); a real-time load never imports it (TEMPO.md, "What loads
-// when"). Each test mocks the module its own way and imports the adapter
-// again, so the animator's import() meets that mock.
+// before setup(); a real-time load never imports it
+// (docs/pages/tempo-graphics.html, "What loads when"). Each test mocks the
+// module its own way and imports the adapter again, so the animator's import()
+// meets that mock.
 
 const descriptor = defineGraphic({
   id: 'lazy',
@@ -89,7 +90,8 @@ test('the adapter does not keep a failed import', async () => {
   });
   expect(await graphic.load(nonRealtime)).toMatchObject({ statusCode: 500 });
   // The second load imports again; whether a browser's second import can
-  // succeed is the browser's (TEMPO.md, "What loads when").
+  // succeed is the browser's (docs/pages/tempo-graphics.html, "What loads
+  // when").
   expect(await graphic.load(nonRealtime)).toMatchObject({ statusCode: 200 });
   expect(await graphic.goToTime({ timestamp: 0 })).toMatchObject({
     statusCode: 200,

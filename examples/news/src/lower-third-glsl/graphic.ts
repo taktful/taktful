@@ -67,7 +67,7 @@ const loadFamily = async (budget?: LoadBudget) => {
 
 /**
  * Experimental: the lower third drawn by a GLSL shader, a tempo target
- * (`taktful/shader`, SPEC.md §5.11). Tempo writes its uniforms as
+ * (`taktful/shader`, docs/pages/shader.html). Tempo writes its uniforms as
  * it writes any plain object's properties, and the shader draws once after
  * each write that changed it, so a non-real-time frame is the frame real
  * time drew. Its text textures need Chromium 136 (the 2D context's `lang`);
@@ -80,7 +80,7 @@ const loadFamily = async (budget?: LoadBudget) => {
  *   (`shader.load()` rasterises it ahead too). A render without its
  *   `prepare` (a superseded action, the old data shown again) gets
  *   `prepared` undefined and sets `''` for the image: it never sets a source
- *   that is not loaded (TEMPO.md, "Shader targets").
+ *   that is not loaded (docs/pages/shader.html, "Loading: load()").
  * - Hooks animate uniforms only: `reveal`, `glow`, `swap`, `photo` (a
  *   change of image fades `photo` out and in around the render), and `time`
  *   from `whileOnAir()`.

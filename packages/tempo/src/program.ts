@@ -1097,7 +1097,7 @@ export class Core {
     // The earlier periods' dormant targets wake (§5.5 rule 4): only a write
     // in their period reads them, and it looks again. So a render's pass
     // visits the targets dormant since the last reset, not every one a
-    // program kept across many resets holds (ONAIR.md, question 30).
+    // program kept across many resets holds.
     this.#wakeAll();
     this.invalidateFrom(at, null);
     this.entries.push(r);

@@ -5,13 +5,13 @@ import type { TempoProbe } from './tempo.ts';
 
 // What real time (tempo.ts) and the export walk (export.ts) share. Real time
 // imports this module and never export.ts, which only a non-real-time load
-// imports (TEMPO.md, "What loads when").
+// imports (docs/pages/tempo-graphics.html, "What loads when").
 
 /**
  * Test only: `renderCharacteristics.v_tempoProbe` (a vendor key), called
  * with the player and with the program when the adapter makes them, so a
- * soak test can count what tempo keeps (SOAK.md), and in non-real time
- * with `{ candidates }` at every planning and `{ dropped }` at every drop,
+ * soak test can count what tempo keeps (docs/pages/soak.html), and in non-real
+ * time with `{ candidates }` at every planning and `{ dropped }` at every drop,
  * for `ografLiveEqualsExport`. Nothing else reads it.
  */
 export const probeOf = (
@@ -59,7 +59,7 @@ export const checkpointsOff = (hooks: object, id: string): boolean => {
  * A bind error (a missing target, a value the page refuses) as a refusal:
  * tempo places nothing on one, so the action changes nothing, and the
  * planner leaves the segment out, as in real time. Not a takeout's: that
- * one fails, and the graphic goes off air (TEMPO.md, choice 5).
+ * one fails, and the graphic goes off air.
  */
 export const refusal = (error: unknown): unknown =>
   error instanceof TempoError && error.code === 'bind'

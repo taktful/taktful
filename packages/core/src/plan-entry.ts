@@ -9,7 +9,7 @@
  *   (`Plan`, `PlanOptions`, …) are in `@taktful/core`.
  * - `statesFrom()`, the frame states a stretch of planning added, for an
  *   adapter that walks the schedule in stretches (tempo's export walk;
- *   packages/core/PLANNING.md). Its types are in `@taktful/core/animator`.
+ *   plan.ts). Its types are in `@taktful/core/animator`.
  *
  * The controller imports `schedule.ts` itself on a non-real-time load, so
  * a project builds this entry, schedule.ts and plan.ts into one chunk,

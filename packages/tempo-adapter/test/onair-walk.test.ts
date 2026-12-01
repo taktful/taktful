@@ -1,8 +1,7 @@
-// The planning walk and planning in stretches (ONAIR.md §7,
-// packages/core/PLANNING.md): off-air changes the walk performs, refused
-// second halves, the walk's cursors, what its program keeps across resets,
-// update() results between an update's two halves, and data a refused
-// update() left unprepared.
+// The planning walk and planning in stretches (§7, core's plan.ts): off-air
+// changes the walk performs, refused second halves, the walk's cursors, what
+// its program keeps across resets, update() results between an update's two
+// halves, and data a refused update() left unprepared.
 import { defineGraphic, gdd } from '@taktful/schema';
 import { fromTo, set, to } from '@taktful/tempo';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -293,7 +292,7 @@ async function samePrefix(
 }
 
 // ---------------------------------------------------------------------
-// On-air checkpoints, round 4 of the moot (packages/tempo-adapter/ONAIR.md):
+// On-air checkpoints, round 4 of the moot:
 // Sol's probes, then Astra's. Every plan's final steps and candidates equal the
 // whole schedule's, frame for frame, in normal mode and in the test mode.
 // ---------------------------------------------------------------------
@@ -652,9 +651,9 @@ const repeatedSchedule = (kind: string, zeroOut: boolean) => {
 };
 
 // ================================================================ round 4
-// The moot's round 4 probes (packages/tempo-adapter/ONAIR.md, "Round 4"), each
-// frame against a build from the load with checkpoints off. Opus's and Fable's
-// cost probes, the ancestor probes of all four, and round 4's finding 7.
+// The moot's round 4 probes, each frame against a build from the load with
+// checkpoints off. Opus's and Fable's cost probes, the ancestor probes of all
+// four, and round 4's finding 7.
 
 // ---------------------------------------------------- Opus r4, finding 2
 // Opus, round 4, F1 (finding 2).
@@ -893,10 +892,10 @@ describe('the stretch ends on an off-air data change', () => {
 });
 
 // ------------------------------------------------------------------------
-// Planning in stretches (tempo's SPEC §7, packages/core/PLANNING.md): the
-// walk plans only as far as the seeks need. The reference is the same
-// graphic with `v_tempoPlanning: 'whole'`, which plans the whole schedule at
-// the first seek, as before.
+// Planning in stretches (core's plan.ts): the walk plans only as far as the
+// seeks need. The reference is the same graphic with
+// `v_tempoPlanning: 'whole'`, which plans the whole schedule at the first
+// seek, as before.
 
 for (const trigger of ['Unseen', 'Off', 'C', 'E']) {
   for (const effect of [
@@ -1174,8 +1173,7 @@ test('a checking-only value can still be taken in the next stretch', async () =>
 });
 
 // ------------------------------------------------------------------------
-// Astra's round 5 planning probes (ONAIR.md, "The moot's probes", round
-// 5), as regression tests.
+// Astra's round 5 planning probes, as regression tests.
 
 for (const key of ['reset', 'rest', 'off'] as const)
   for (const sameTime of [false, true]) {
@@ -1239,13 +1237,12 @@ for (const key of ['reset', 'rest', 'off'] as const)
   }
 
 // ------------------------------------------------------------------------
-// Fable's round 5 probes (ONAIR.md, "The moot's probes", round 5), as
-// regression tests: the walk empties its program between an update's two
-// halves (P1); off air to a checked value and back to the data shown (P2);
-// what the program holds after a first seek, retakes and a whole plan (P3);
-// a whole plan's first seek and the test mode over periods with new keys
-// (P4); the plan in stretches against the whole plan, and forward export
-// over retakes (P5). The sizes measured for the report are set by P3_N,
+// Fable's round 5 probes, as regression tests: the walk empties its program
+// between an update's two halves (P1); off air to a checked value and back to
+// the data shown (P2); what the program holds after a first seek, retakes and a
+// whole plan (P3); a whole plan's first seek and the test mode over periods
+// with new keys (P4); the plan in stretches against the whole plan, and forward
+// export over retakes (P5). The sizes measured for the report are set by P3_N,
 // P4_N, P4_PU and P5_N.
 
 // ---------------------------------------------------------------- Fable r5 P1
@@ -1595,8 +1592,7 @@ describe('retakes: the plan in stretches against the whole plan, and forward exp
 });
 
 // ------------------------------------------------------------------------
-// Opus's round 5 probes (ONAIR.md, "The moot's probes", round 5), as
-// regression tests.
+// Opus's round 5 probes, as regression tests.
 
 for (const variant of ['rest', 'reset'] as const) {
   for (const second of [false, true]) {
@@ -1654,9 +1650,8 @@ for (const variant of ['rest', 'reset'] as const) {
 }
 
 // ------------------------------------------------------------------------
-// Sol's round 5 probes (ONAIR.md, "The moot's probes", round 5), as
-// regression tests: an update() result lost between an update's two halves
-// (the frame, live = export, and the plan against 'whole').
+// Sol's round 5 probes, as regression tests: an update() result lost between an
+// update's two halves (the frame, live = export, and the plan against 'whole').
 
 // Sol, round 5: an update() result was lost between the two halves.
 test("an update() result across an empty take: the frame the load's", async () => {
@@ -1732,10 +1727,9 @@ test('an update() that reads the page, then a stop: the plan in stretches as the
 });
 
 // ------------------------------------------------------------------------
-// Astra's round 6 probes (ONAIR.md, "The moot's probes", round 6), as
-// regression tests: a refused second half, then an off-air change (the
-// walk skipped it: finding 1). Live against export, and the frame at 2500
-// in five modes, Astra's rollback.test.ts.
+// Astra's round 6 probes, as regression tests: a refused second half, then an
+// off-air change (the walk skipped it: finding 1). Live against export, and the
+// frame at 2500 in five modes, Astra's rollback.test.ts.
 
 // Astra, round 6 (finding 1).
 test('a refused in(), then an off-air round trip: every data change is performed', async () => {
@@ -1892,11 +1886,10 @@ describe('a refused second half, then an off-air change: the frame at 2500 in fi
 });
 
 // ------------------------------------------------------------------------
-// Fable's round 6 probes (ONAIR.md, "The moot's probes", round 6), as
-// regression tests on Fable's harness: past a key's cut-off whose key is gone
-// at the reset, the walk's program (D2, finding 6); a refused in() under a
-// loop, then taken again (D3); an off-air change after an off-air custom
-// action that fills forwards (D5, finding 8).
+// Fable's round 6 probes, as regression tests on Fable's harness: past a key's
+// cut-off whose key is gone at the reset, the walk's program (D2, finding 6); a
+// refused in() under a loop, then taken again (D3); an off-air change after an
+// off-air custom action that fills forwards (D5, finding 8).
 
 // D2. A key that depends on the data (checkpoints: false while K shows),
 // gone again before the stop. The cut-off stays, so no candidate counts
@@ -2154,11 +2147,10 @@ describe('an off-air data change after an off-air custom action', () => {
 });
 
 // ------------------------------------------------------------------------
-// Opus's round 6 probes (ONAIR.md, "The moot's probes", round 6), as
-// regression tests on Fable's round 5 harness: a refused second half, then
-// an off-air change, which the walk skipped (A: in() refuses; A2: a retake's
-// take refuses; finding 1). Every frame against a build from the load, no
-// checking render while marks are held.
+// Opus's round 6 probes, as regression tests on Fable's round 5 harness: a
+// refused second half, then an off-air change, which the walk skipped (A: in()
+// refuses; A2: a retake's take refuses; finding 1). Every frame against a build
+// from the load, no checking render while marks are held.
 
 // ------------------------------------------------------------ Opus r6 A
 // A refused update's second half pops the data change the walk already
@@ -2291,12 +2283,10 @@ describe('an off-air change after a refused second half', () => {
 });
 
 // ------------------------------------------------------------------------
-// Sol's round 6 probes (ONAIR.md, "The moot's probes", round 6), as
-// regression tests: §7's examples of a render that refuses C over B and of
-// a take that needs a flag Seed's render sets now draw what live draws (the
-// walk performs every off-air change; finding 2). Sol's planning harness.
-// Astra's round 5 planning probes (ONAIR.md, "The moot's probes", round
-// 5), as regression tests.
+// Sol's round 6 probes, as regression tests: §7's examples of a render that
+// refuses C over B and of a take that needs a flag Seed's render sets now draw
+// what live draws (the walk performs every off-air change; finding 2). Sol's
+// planning harness. Astra's round 5 planning probes, as regression tests.
 
 // Published §7 still describes pre-r6 results for these contract breaks.
 // Sol, round 6 (finding 2).
@@ -2397,12 +2387,11 @@ test('the third value since the load render, counted in a closure: D, as live', 
 });
 
 // ------------------------------------------------------------------------
-// Astra's round 7 probes (ONAIR.md, "The moot's probes", round 7), as
-// regression tests on Astra's round 6 harness: data a refused update()
-// left never prepared, merged into the next update while marks are held,
-// whose checking render in rounds() no build after it uses (finding 3);
-// repeated refused halves with corrections and retakes, live against
-// export; the same unprepared merge, live against export.
+// Astra's round 7 probes, as regression tests on Astra's round 6 harness: data
+// a refused update() left never prepared, merged into the next update while
+// marks are held, whose checking render in rounds() no build after it uses
+// (finding 3); repeated refused halves with corrections and retakes, live
+// against export; the same unprepared merge, live against export.
 
 test('unprepared merged value after marks, before the round restarts', async () => {
   resetCounts();
@@ -2598,13 +2587,12 @@ test('unprepared merged data after an in refusal stays equal to live', async () 
 }, 120000);
 
 // ------------------------------------------------------------------------
-// Fable's round 7 probes (ONAIR.md, "The moot's probes", round 7), as
-// regression tests on Fable's harness: what keeps the walk's program across
-// resets, a mark without places among it (P1, finding 2); a retake whose
-// take or render refuses, with a render that reads what the animations show
-// (P3, finding 1); a retake to data the plan already knows the render or
-// prepare refuses (P3b); every cut with such a render (P5). Live's next
-// play after a cut prepares and renders again, and so does export (the
+// Fable's round 7 probes, as regression tests on Fable's harness: what keeps
+// the walk's program across resets, a mark without places among it (P1, finding
+// 2); a retake whose take or render refuses, with a render that reads what the
+// animations show (P3, finding 1); a retake to data the plan already knows the
+// render or prepare refuses (P3b); every cut with such a render (P5). Live's
+// next play after a cut prepares and renders again, and so does export (the
 // planner's `again: 'prepared'`).
 
 // ------------------------------------------------------------------------
@@ -2693,14 +2681,13 @@ describe("what keeps the walk's program across resets", () => {
 });
 
 // ------------------------------------------------------------------------
-// Opus's round 7 probes (ONAIR.md, "The moot's probes", round 7), as
-// regression tests on Fable's round 5 harness: the walk's seq cursor over
-// refused second halves and retakes, with off-air changes at the cut's time
-// (V1 to V3, finding 5); a fuzz of refusals, retakes and off-air changes;
-// data never prepared met by a round from the load while marks are held,
-// whose checking render no build after it uses (finding 3). Every frame
-// against a build from the load, no drop, no checking render after a
-// stretch while marks are held.
+// Opus's round 7 probes, as regression tests on Fable's round 5 harness: the
+// walk's seq cursor over refused second halves and retakes, with off-air
+// changes at the cut's time (V1 to V3, finding 5); a fuzz of refusals, retakes
+// and off-air changes; data never prepared met by a round from the load while
+// marks are held, whose checking render no build after it uses (finding 3).
+// Every frame against a build from the load, no drop, no checking render after
+// a stretch while marks are held.
 
 // Opus, round 7, V1 to V3 (finding 5).
 describe("the walk's seq cursor over refused second halves and retakes", () => {
@@ -2919,14 +2906,14 @@ describe('data never prepared, merged after marks', () => {
 });
 
 // ------------------------------------------------------------------------
-// Sol's round 7 probes (ONAIR.md, "The moot's probes", round 7), as
-// regression tests on Fable's round 5 harness: the walk's change cursor
-// over repeated refused second halves (in(), a retake's take, render,
-// prepare) with off-air changes and custom actions at the cut, every frame
-// on three seek paths against a whole plan from the load, the plan's prefix
-// against the whole plan's, and the test mode; live against export over the
-// same refusals with a loop; the test mode names a closure counter that
-// animates the stage itself (finding 7) as it names one on a child.
+// Sol's round 7 probes, as regression tests on Fable's round 5 harness: the
+// walk's change cursor over repeated refused second halves (in(), a retake's
+// take, render, prepare) with off-air changes and custom actions at the cut,
+// every frame on three seek paths against a whole plan from the load, the
+// plan's prefix against the whole plan's, and the test mode; live against
+// export over the same refusals with a loop; the test mode names a closure
+// counter that animates the stage itself (finding 7) as it names one on a
+// child.
 
 for (const kind of ['in', 'retake', 'render', 'prepare'] as const) {
   for (const zeroOut of [false, true]) {

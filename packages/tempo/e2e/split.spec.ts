@@ -791,7 +791,7 @@ test('a split, masked or not, keeps a zero-width space, a thin space or an edge 
 
 test('what a split cannot follow: breaks inside a word', async ({ page }) => {
   await open(page);
-  // SPEC §8.4: a mask never breaks inside, so CJK between ideographs (at
+  // A mask never breaks inside, so CJK between ideographs (at
   // 0.1ch, every break is taken), overflow-wrap, word-break, soft hyphens
   // and a break inside a word do not reach a masked word (Sol, Astra, Opus,
   // Fable). The masked lines differ from the unsplit text's here. So do the

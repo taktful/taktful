@@ -299,8 +299,9 @@ describe('fuzz', () => {
         });
         await scheduled.controller.goToTime({ timestamp: timestamp + 9000 });
         // Real time shows the old data again without what prepare made,
-        // after a refusal partway or a failure (README); the schedule
-        // shows it with. So that is left out.
+        // after a refusal partway or a failure (docs/pages/loading.html,
+        // "When an update is superseded"); the schedule shows it with. So
+        // that is left out.
         const a = live.state({ prepared: false });
         const b = scheduled.state({ prepared: false });
         if (a !== b) {
@@ -355,7 +356,8 @@ let tags = 0;
  * is visible exactly when on air, no animation runs, the whileOnAir loop
  * runs exactly while on air, and a stepCount 0 graphic has taken itself
  * out. Data shown without what `prepare` makes, after a newer action
- * superseded an update, is allowed: the README says so.
+ * superseded an update, is allowed: docs/pages/loading.html, "When an
+ * update is superseded", says so.
  */
 async function overlapping(seed: number, fails: string[]): Promise<void> {
   const r = rng(seed * 13 + 1);

@@ -23,14 +23,14 @@ import {
 } from '@taktful/core';
 import { checkpointsOff, probeOf, refusal } from './common.ts';
 // Only types: export.ts is imported dynamically, by a non-real-time load
-// alone (TEMPO.md, "What loads when").
+// alone (docs/pages/tempo-graphics.html, "What loads when").
 import type { NonRealTime } from './export.ts';
 
 /**
  * Graphics animated with tempo (`@taktful/tempo`), whose frame at a time
  * is a pure function of that time, so a non-real-time frame is the frame
- * real time showed. See packages/tempo-adapter/TEMPO.md for the choices made
- * here.
+ * real time showed. docs/pages/tempo-graphics.html has the rules a graphic
+ * keeps.
  *
  * - Hooks return tempo animations (`timeline()`, `to()`, …), built from
  *   what is rendered, as with GSAP; tempo reads the page when it places
@@ -46,7 +46,7 @@ import type { NonRealTime } from './export.ts';
  * - `whileOnAir()` loops are drawn in non-real time too.
  * - Non-real time builds each frame from the latest export checkpoint
  *   before it, so renders and hooks keep the render contract (TempoHooks,
- *   and TEMPO.md, "The render contract").
+ *   and docs/pages/tempo-graphics.html, "The render contract").
  */
 
 /**
@@ -56,8 +56,8 @@ import type { NonRealTime } from './export.ts';
  * before it, skipping the events before it: a render with nothing placed
  * since the last reset, or, on air, an update in place, entered by
  * rewinding the program to the mark taken before it. The frame is live's
- * when the graphic keeps the render contract (TEMPO.md, "The render
- * contract"; tempo's spec, §5.6 and §7):
+ * when the graphic keeps the render contract (docs/pages/tempo-graphics.html,
+ * "The render contract"):
  *
  * - First part, for every export: the page after `render(data)` depends
  *   only on the data, the prepared data, `onAir` and `currentStep`, and
@@ -144,7 +144,8 @@ export interface TempoHooks<
    * `build()`, `prepare()` or the load's render runs; set by a render, it
    * fails that render. Set by any other hook (a take, already a contract
    * break), it fails live at the next render, and in export every seek of a
-   * schedule that runs that hook. See TEMPO.md, "The render contract".
+   * schedule that runs that hook. See docs/pages/tempo-graphics.html,
+   * "Checkpoints, and opting out".
    */
   checkpoints?: false;
 }
@@ -184,7 +185,8 @@ export interface TempoProbe {
    * is the time sought, `error` what was thrown or a description of the
    * refused segment, `loadThrew` whether the build from the load threw as
    * well. A drop proves the graphic breaks the render contract or what
-   * taktful asks besides it (TEMPO.md).
+   * taktful asks besides it (docs/pages/tempo-graphics.html, "The render
+   * contract").
    */
   dropped?: { at: number; error: unknown; loadThrew: boolean };
   /**
@@ -262,7 +264,7 @@ export interface PlannedSoFar {
    * Test only: what the plan's walk keeps of its on-air candidates, counted
    * before `candidates` reads the plan: the dead ones (`dead`), those found
    * dead that the list of candidates has not taken in yet (`deadOrder`),
-   * and the test mode's walk records (`walkRecs`) (ONAIR.md, "Memory").
+   * and the test mode's walk records (`walkRecs`).
    */
   records: { dead: number; deadOrder: number; walkRecs: number };
 }
@@ -307,10 +309,10 @@ export function tempoHandle(
 }
 
 /**
- * Plays tempo animations for a GraphicController (§7 of tempo's spec):
- * in real time on a player, every call through `player.outside()`, what
- * follows an animation built inside `player.after()`, at its end; in non
- * real time on a program, built forward with the seeks.
+ * Plays tempo animations for a GraphicController: in real time on a
+ * player, every call through `player.outside()`, what follows an animation
+ * built inside `player.after()`, at its end; in non real time on a program,
+ * built forward with the seeks.
  */
 export function tempoAnimator<D extends GraphicDescriptor>(
   graphic: AnimatorHost<D, Animation>
@@ -433,7 +435,7 @@ export function tempoAnimator<D extends GraphicDescriptor>(
         playback = p.play(animation);
       } catch (error) {
         // A takeout that does not bind is a failure, not a refusal: the
-        // controller takes the graphic off air (TEMPO.md, choice 5).
+        // controller takes the graphic off air.
         throw role === 'takeout' ? error : refusal(error);
       }
       const handle = tempoHandle(
@@ -509,7 +511,8 @@ export function tempoAnimator<D extends GraphicDescriptor>(
 
 /**
  * The options of a tempo graphic. `setup()` returns its TempoHooks, which
- * keep the render contract (TempoHooks; TEMPO.md, "The render contract"):
+ * keep the render contract (TempoHooks; docs/pages/tempo-graphics.html, "The
+ * render contract"):
  * export plans in stretches and builds frames from checkpoints, and
  * `checkpoints: false` among the hooks builds a graphic that keeps only the
  * first part from the load, promising no more than that. A hook, a render
