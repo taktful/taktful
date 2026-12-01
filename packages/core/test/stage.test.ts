@@ -4,7 +4,8 @@ import { attachStage } from '../src/stage.ts';
 // Issue 1, item 26: an identity transform on the stage changes what Chromium
 // draws of mix-blend-mode content, so the stage has none at the graphic's
 // own size, and is isolated and contains fixed descendants at every size
-// instead.
+// instead. Item 85: so does a plain translate, so at scale 1 in a host of
+// another aspect the stage is placed with left and top, in whole pixels.
 describe('attachStage: the stage transform', () => {
   const resolution = { width: 1920, height: 1080 };
   /** The ResizeObserver callbacks attachStage() registered. */
@@ -64,8 +65,95 @@ describe('attachStage: the stage transform', () => {
     expect(stage.element.style.transform).toBe(
       'translate(0px, 0px) scale(0.6666666666666666)'
     );
+    resize(3840, 2400);
+    expect(stage.element.getAttribute('style')).toBe(
+      'transform: translate(0px, 120px) scale(2);'
+    );
+  });
+
+  test('at scale 1 in a taller host: left and top, no transform', () => {
+    const { host, resize } = makeHost();
     resize(1920, 1200);
-    expect(stage.element.style.transform).toBe('translate(0px, 60px) scale(1)');
+    const stage = attachStage(host, resolution);
+    stage.observe();
+    expect(stage.element.style.transform).toBe('');
+    expect(stage.element.getAttribute('style')).toBe('left: 0px; top: 60px;');
+  });
+
+  test('at scale 1 in a wider host: left and top, no transform', () => {
+    const { host, resize } = makeHost();
+    resize(2240, 1080);
+    const stage = attachStage(host, resolution);
+    stage.observe();
+    expect(stage.element.getAttribute('style')).toBe('left: 160px; top: 0px;');
+  });
+
+  test('at scale 1 with a fallback of another aspect: left and top', () => {
+    const { host } = makeHost();
+    const stage = attachStage(host, resolution);
+    stage.observe({ width: 1920, height: 1200 });
+    expect(stage.element.getAttribute('style')).toBe('left: 0px; top: 60px;');
+  });
+
+  test('at scale 1 a half-pixel offset is rounded down to a whole pixel', () => {
+    const { host, resize } = makeHost();
+    resize(1921, 1080);
+    const stage = attachStage(host, resolution);
+    stage.observe();
+    // Half a pixel rounds down to none: the stage as at its own size.
+    expect(stage.element.hasAttribute('style')).toBe(false);
+    resize(1923, 1080);
+    expect(stage.element.getAttribute('style')).toBe('left: 1px; top: 0px;');
+    resize(1920, 1083);
+    expect(stage.element.getAttribute('style')).toBe('left: 0px; top: 1px;');
+    resize(1920, 1081);
+    expect(stage.element.hasAttribute('style')).toBe(false);
+  });
+
+  test('resizes between scale 1 and other scales leave nothing of the other placement', () => {
+    const { host, resize } = makeHost();
+    resize(960, 600);
+    const stage = attachStage(host, resolution);
+    stage.observe();
+    const style = () => stage.element.getAttribute('style');
+    expect(style()).toBe('transform: translate(0px, 30px) scale(0.5);');
+    resize(1920, 1200);
+    expect(style()).toBe('left: 0px; top: 60px;');
+    resize(960, 600);
+    expect(style()).toBe('transform: translate(0px, 30px) scale(0.5);');
+    resize(2240, 1080);
+    expect(style()).toBe('left: 160px; top: 0px;');
+    resize(1920, 1080);
+    expect(style()).toBeNull();
+    resize(1920, 1200);
+    expect(style()).toBe('left: 0px; top: 60px;');
+    resize(1921, 1080);
+    expect(style()).toBeNull();
+  });
+
+  test('a resize through scale 1 with an offset keeps other inline styles', () => {
+    const { host, resize } = makeHost();
+    resize(960, 540);
+    const stage = attachStage(host, resolution);
+    stage.observe();
+    stage.element.style.opacity = '0.5';
+    resize(1920, 1200);
+    expect(stage.element.getAttribute('style')).toBe(
+      'opacity: 0.5; left: 0px; top: 60px;'
+    );
+    resize(1920, 1080);
+    expect(stage.element.getAttribute('style')).toBe('opacity: 0.5;');
+  });
+
+  test('at other sizes the stage’s own inline left and top stay', () => {
+    const { host, resize } = makeHost();
+    resize(960, 540);
+    const stage = attachStage(host, resolution);
+    stage.observe();
+    stage.element.style.left = '5px';
+    resize(1280, 720);
+    resize(1920, 1080);
+    expect(stage.element.style.left).toBe('5px');
   });
 
   test('a resize back to the graphic’s own size removes the transform', () => {
