@@ -1,4 +1,10 @@
 import { html } from '@taktful/core';
+import { PLACEHOLDER_SIZES, placeholderPath } from '../dev-paths.ts';
+import {
+  fillImagePaths,
+  hasImagePath,
+  type WalkSchema,
+} from './image-paths.ts';
 
 /** The parts of a GDD property schema the form reads. */
 interface PropertySchema {
@@ -14,6 +20,8 @@ interface PropertySchema {
   maximum?: number;
   maxLength?: number;
   default?: unknown;
+  properties?: Record<string, WalkSchema>;
+  items?: WalkSchema | WalkSchema[];
 }
 
 export interface ObjectSchema {
@@ -23,6 +31,8 @@ export interface ObjectSchema {
 interface Field {
   key: string;
   read(): { value: unknown } | { error: string };
+  /** Shows a value, for the fields a placeholder picture can go in. */
+  write?(value: unknown): void;
 }
 
 export interface DataForm {
@@ -141,7 +151,11 @@ function input(
     text.addEventListener('input', onChange);
     return {
       control: text,
-      field: { key, read: () => ({ value: text.value }) },
+      field: {
+        key,
+        read: () => ({ value: text.value }),
+        write: (next) => (text.value = String(next ?? '')),
+      },
     };
   }
 
@@ -165,8 +179,48 @@ function input(
           return { error: 'not valid JSON' };
         }
       },
+      write: (next) => (json.value = JSON.stringify(next ?? null, null, 2)),
     },
   };
+}
+
+/**
+ * A menu of placeholder pictures for a field that is a GDD image-path or
+ * holds some, at any depth (a JSON textarea for an object or an array):
+ * picking a size puts the picture's URL in every image-path of the field,
+ * then tells the form, as an edit does. The URL is absolute, so a graphic
+ * that checks for an http URL takes it; the dev server draws the picture.
+ */
+function placeholderMenu(
+  prop: PropertySchema,
+  field: Field,
+  name: string,
+  onChange: () => void
+): HTMLElement {
+  const menu = html`<select
+    class="placeholder"
+    aria-label=${`Placeholder picture for ${name}`}
+  >
+    <option value="">Placeholder picture…</option>
+    ${PLACEHOLDER_SIZES.map(
+      ({ width, height, label }) =>
+        html`<option value=${`${width}x${height}`}>
+          ${width}×${height} (${label})
+        </option>`
+    )}
+  </select>` as HTMLSelectElement;
+  menu.addEventListener('change', () => {
+    const size = menu.value;
+    menu.value = '';
+    const current = field.read();
+    // JSON that does not parse is left for the user to mend.
+    if (!size || 'error' in current) return;
+    const [width, height] = size.split('x').map(Number) as [number, number];
+    const url = new URL(placeholderPath(width, height), location.origin).href;
+    field.write?.(fillImagePaths(prop, current.value, url));
+    onChange();
+  });
+  return menu;
 }
 
 /** A form for the top-level properties of a GDD schema. */
@@ -184,13 +238,15 @@ export function buildForm(
     const id = `${idPrefix}-${key}`;
     const value = Object.hasOwn(values, key) ? values[key] : undefined;
     const { control, field } = input(id, key, prop, value, onChange);
+    const name = prop.label ?? prop.title ?? key;
     const row = html`<div class="field" data-key=${key}>
       <label for=${id}>
-        ${prop.label ?? prop.title ?? key}${
+        ${name}${
           prop.gddType && html`<span class="hint">${prop.gddType}</span>`
         }
       </label>
       ${control}
+      ${field.write && hasImagePath(prop) && placeholderMenu(prop, field, name, onChange)}
       ${prop.description && html`<p class="hint">${prop.description}</p>`}
     </div>` as HTMLElement;
     fields.push({ field, row });

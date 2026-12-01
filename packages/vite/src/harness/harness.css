@@ -258,6 +258,14 @@ input.step {
   &.invalid :is(input, textarea) {
     border-color: var(--danger);
   }
+  /* Below an image-path's input, or the JSON that holds some. */
+  select.placeholder {
+    justify-self: start;
+    width: auto;
+    padding: 2px 6px;
+    font-size: 12px;
+    color: var(--muted);
+  }
 }
 
 .hint {

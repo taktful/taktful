@@ -178,3 +178,102 @@ describe('buildForm', () => {
     expect(ids).toContain('action-x-name');
   });
 });
+
+describe('placeholder pictures', () => {
+  const pictures = gdd.object({
+    photo: gdd.imagePath({ label: 'Photo', default: '' }),
+    picture: gdd.object(
+      { url: gdd.imagePath({ default: '' }), alt: gdd.singleLine() },
+      { default: { url: '', alt: 'Alt' } }
+    ),
+    credits: Type.Array(
+      gdd.object({
+        name: gdd.singleLine(),
+        image: gdd.object({ url: gdd.imagePath() }),
+      }),
+      {
+        default: [
+          { name: 'A', image: { url: '' } },
+          { name: 'B', image: { url: '' } },
+        ],
+      }
+    ),
+    title: gdd.singleLine({ default: 'T' }),
+    rows: Type.Array(Type.String(), { default: [] }),
+  });
+  const defaults = {
+    photo: '',
+    picture: { url: '', alt: 'Alt' },
+    credits: [
+      { name: 'A', image: { url: '' } },
+      { name: 'B', image: { url: '' } },
+    ],
+    title: 'T',
+    rows: [],
+  };
+  const menu = (key: string) =>
+    control<HTMLSelectElement>(key, 'select.placeholder');
+  const pick = (key: string, size: string) => {
+    const el = menu(key);
+    el.value = size;
+    el.dispatchEvent(new Event('change'));
+  };
+  const at = (size: string) =>
+    `${location.origin}/__taktful/placeholder/${size}.svg`;
+
+  it('offers a menu on each field that is or holds an image-path, only', () => {
+    form(pictures, defaults);
+    for (const key of ['photo', 'picture', 'credits']) {
+      expect(menu(key), key).toBeTruthy();
+      expect(menu(key).getAttribute('aria-label')).toMatch(
+        /^Placeholder picture for /
+      );
+    }
+    expect(menu('photo').getAttribute('aria-label')).toBe(
+      'Placeholder picture for Photo'
+    );
+    for (const key of ['title', 'rows']) expect(menu(key), key).toBeNull();
+    expect(
+      [...menu('photo').options].map((o) => o.value).filter(Boolean)
+    ).toEqual(['1920x1080', '1080x1080', '1080x1350', '1080x1920', '800x450']);
+  });
+
+  it('fills an image-path at the top level, in an object and in each item of an array, then calls onChange', () => {
+    const onChange = vi.fn();
+    const { read } = form(pictures, defaults, onChange);
+    pick('photo', '1080x1080');
+    pick('picture', '1920x1080');
+    pick('credits', '800x450');
+    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(read()).toEqual({
+      ...defaults,
+      photo: at('1080x1080'),
+      picture: { url: at('1920x1080'), alt: 'Alt' },
+      credits: [
+        { name: 'A', image: { url: at('800x450') } },
+        { name: 'B', image: { url: at('800x450') } },
+      ],
+    });
+    // Back to its prompt, so the same size can be picked again.
+    expect(menu('photo').value).toBe('');
+    // The URL is absolute, for graphics that check for one.
+    expect(at('1080x1080')).toMatch(/^http/);
+  });
+
+  it('picks again over an earlier pick', () => {
+    const { read } = form(pictures, defaults);
+    pick('photo', '1080x1080');
+    pick('photo', '1080x1920');
+    expect(read().photo).toBe(at('1080x1920'));
+  });
+
+  it('leaves JSON that does not parse as it is', () => {
+    const onChange = vi.fn();
+    form(pictures, defaults, onChange);
+    type(control('picture'), '{oops');
+    onChange.mockClear();
+    pick('picture', '1920x1080');
+    expect(control<HTMLTextAreaElement>('picture').value).toBe('{oops');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
