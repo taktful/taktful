@@ -322,6 +322,105 @@ describe('check', () => {
     );
   });
 
+  test('an anyOf of required fields names them', () => {
+    const either = {
+      type: 'object',
+      anyOf: [{ required: ['name'] }, { required: ['title'] }],
+    } as JsonSchema;
+    expect(check(either, { name: 'N' })).toBeUndefined();
+    expect(check(either, {})).toBe('value needs name or title');
+    // The data's root, a payload, a field of either.
+    expect(check(either, {}, '', 'data')).toBe('data needs name or title');
+    expect(check(either, {}, 'payload')).toBe('payload needs name or title');
+    expect(check({ items: either }, [{ title: 'T' }, {}], 'rows')).toBe(
+      'rows[1] needs name or title'
+    );
+    const groups = (...required: string[][]) =>
+      ({ anyOf: required.map((r) => ({ required: r })) }) as JsonSchema;
+    expect(check(groups(['a'], ['b'], ['c']), {})).toBe(
+      'value needs a, b or c'
+    );
+    expect(check(groups(['a'], ['b', 'c']), { b: 1 })).toBe(
+      'value needs a or both b and c'
+    );
+    expect(check(groups(['a'], ['b', 'c'], ['d']), {})).toBe(
+      'value needs a, or both b and c, or d'
+    );
+    expect(check(groups(['a', 'b', 'c']), {})).toBe(
+      'value needs all of a, b and c'
+    );
+    // A group of several fields before the last ends at a comma.
+    expect(check(groups(['a', 'b'], ['c']), {})).toBe(
+      'value needs both a and b, or c'
+    );
+    expect(check(groups(['a', 'b', 'c'], ['d'], ['e']), {})).toBe(
+      'value needs all of a, b and c, or d, or e'
+    );
+    // Annotations change nothing.
+    expect(
+      check(
+        {
+          anyOf: [{ required: ['a'], title: 'A' }, { required: ['b'] }],
+        } as JsonSchema,
+        {}
+      )
+    ).toBe('value needs a or b');
+  });
+
+  test('an anyOf that asks more than fields gives each alternative its problem', () => {
+    // Item 23: one of two text fields filled in.
+    const filled = {
+      type: 'object',
+      anyOf: [
+        { required: ['name'], properties: { name: { minLength: 1 } } },
+        { required: ['title'], properties: { title: { minLength: 1 } } },
+      ],
+    } as JsonSchema;
+    expect(check(filled, { name: '' }, '', 'data')).toBe(
+      'data matches none of the alternatives (name must be at least 1 characters; title is required)'
+    );
+    expect(check(filled, { name: '', title: '' }, 'payload')).toBe(
+      'payload matches none of the alternatives (payload.name must be at least 1 characters; payload.title must be at least 1 characters)'
+    );
+    expect(check({ anyOf: [{ type: 'string' }, { minimum: 3 }] }, 2)).toBe(
+      'value matches none of the alternatives (value must be string; value must be >= 3)'
+    );
+  });
+
+  test('nested alternatives are each checked once', () => {
+    // Each level checked its alternatives again for the message, so the
+    // work doubled with each level.
+    let reads = 0;
+    let schema = {
+      get type() {
+        reads++;
+        return 'string';
+      },
+    } as JsonSchema;
+    for (let i = 0; i < 20; i++) schema = { anyOf: [schema] };
+    expect(check(schema, 5)).toBe(
+      `value matches none of the alternatives (${'value matches none of the alternatives ('.repeat(19)}value must be string${')'.repeat(19)})`
+    );
+    expect(reads).toBeLessThan(10);
+    reads = 0;
+    let one = { oneOf: [schema] } as JsonSchema;
+    for (let i = 0; i < 20; i++) one = { oneOf: [one] };
+    check(one, 5);
+    expect(reads).toBeLessThan(10);
+  });
+
+  test('a oneOf that none matches gives each alternative its problem', () => {
+    const one = {
+      oneOf: [{ required: ['name'] }, { required: ['title'] }],
+    } as JsonSchema;
+    expect(check(one, {}, '', 'data')).toBe(
+      'data matches none of the alternatives (name is required; title is required)'
+    );
+    expect(check(one, { name: 'N', title: 'T' }, '', 'data')).toBe(
+      'data matches more than one of the alternatives'
+    );
+  });
+
   test('counts code points, not UTF-16 units', () => {
     expect(check({ type: 'string', maxLength: 2 }, '😀😀')).toBeUndefined();
   });

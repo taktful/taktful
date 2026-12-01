@@ -26,7 +26,7 @@ export function graphicProblems(
   // A default the schema itself refuses would be replaced at run time,
   // which hides the mistake.
   const schema = descriptor.schema as unknown as JsonSchema;
-  const refused = check(schema, createDefault(schema));
+  const refused = check(schema, createDefault(schema), '', 'data');
   if (refused) {
     problems.push(`the defaults do not match the schema: ${refused}`);
   }
