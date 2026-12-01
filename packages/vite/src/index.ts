@@ -15,6 +15,8 @@ import {
   type UserConfig,
 } from 'vite';
 import {
+  PLACEHOLDER_MAX,
+  PLACEHOLDER_PATH,
   PROBLEMS_EVENT,
   PROBLEMS_PATH,
   type ProblemsEvent,
@@ -24,6 +26,7 @@ import { graphicProblems, graphicWarnings } from './problems.ts';
 import { findGraphicDirs } from './graphic-dirs.ts';
 import { importGraphic, loadGraphics, type GraphicEntry } from './graphics.ts';
 import { findThumbnails } from './thumbnails.ts';
+import { placeholderSize, placeholderSvg } from './placeholder.ts';
 
 export interface TaktfulOptions {
   /**
@@ -849,6 +852,27 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         await Promise.all(checks.values());
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify(Object.fromEntries(problems)));
+      });
+
+      // Placeholder pictures for the image-paths in the harness's data form,
+      // drawn here so they work offline and from any host the harness is
+      // opened from. Dev only: not in the build, nor in `vite preview`.
+      server.middlewares.use((req, res, next) => {
+        const path = req.url?.split('?')[0] ?? '';
+        if (!path.startsWith(PLACEHOLDER_PATH)) return next();
+        const size = placeholderSize(path);
+        if (!size) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.end(
+            `taktful: a placeholder is ${PLACEHOLDER_PATH}<width>x<height>.svg, each 1 to ${PLACEHOLDER_MAX}\n`
+          );
+          return;
+        }
+        res.setHeader('Content-Type', 'image/svg+xml');
+        // For a graphic that loads it with crossorigin (a canvas, WebGL).
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.end(placeholderSvg(size.width, size.height));
       });
 
       // The build puts public/ next to the graphics' modules, so a relative
