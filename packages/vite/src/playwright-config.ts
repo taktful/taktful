@@ -42,27 +42,79 @@ export interface PlaywrightConfigOptions {
   root?: string;
 }
 
+/** The `playwright` package `file` is in, if any. */
+const playwrightRoot = (file: string) =>
+  /^(.*[\\/]node_modules[\\/]playwright)[\\/]/.exec(file)?.[1];
+
 /**
- * `@playwright/test` as the project resolves it, which is the copy its
- * config imports, or this package's copy when the project has none.
+ * The `playwright` package the process runs from: the one its main module
+ * is in, or the one `@playwright/test/cli.js` requires its
+ * `lib/program.js` from.
+ */
+function runningRoot(main: string | undefined): string | undefined {
+  if (main === undefined) return undefined;
+  const root = playwrightRoot(main);
+  if (root !== undefined) return root;
+  if (!/[\\/]node_modules[\\/]@playwright[\\/]test[\\/]cli\.js$/.test(main)) {
+    return undefined;
+  }
+  try {
+    return playwrightRoot(
+      createRequire(main).resolve('playwright/lib/program')
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `@playwright/test` as the running Playwright has loaded it, or as the
+ * project resolves it, which is the copy its config imports, or this
+ * package's copy when the project has none.
  * - A project linked to a taktful checkout has its own copy, and this
  *   package would resolve the checkout's: Playwright refuses to be loaded
  *   twice. Installed from npm, both resolve one copy.
- * - The project is taken from the working directory, where
+ * - `playwright test` runs from its `playwright` package (the one that
+ *   refuses a second load), whose `test.js` is `@playwright/test`,
+ *   re-exported. The process's main module is in that package (its
+ *   `cli.js`, or a worker's or loader's entry), or is
+ *   `@playwright/test/cli.js`, whose `playwright` is resolved from it as
+ *   that file resolves it. That copy is taken even when another is in the
+ *   require cache: a file of another copy loaded earlier says nothing of
+ *   which one runs.
+ * - When the main module doesn't tell, a copy whose `lib/program.js` is in
+ *   the require cache, else one whose `test.js` is: the config imported
+ *   it (an ESM import caches only that file).
+ * - Otherwise the project is taken from the working directory, where
  *   `playwright test` runs, not from the config file's folder: nothing
- *   tells the config its own file while Playwright loads it.
+ *   tells the config its own file while Playwright loads it. With
+ *   `-c <project>/playwright.config.ts` from another folder, that resolves
+ *   another copy, which only the cases above avoid.
  * - Loaded when `playwrightConfig()` is called, not at the top:
  *   `taktful/testing` re-exports it, and a spec that only mounts graphics
  *   loads none.
  */
 function loadPlaywright(): typeof import('@playwright/test') {
+  const own = createRequire(import.meta.url);
+  const roots: string[] = [];
+  for (const file of Object.keys(own.cache)) {
+    const root = playwrightRoot(file);
+    if (root !== undefined && !roots.includes(root)) roots.push(root);
+  }
+  const loaded =
+    runningRoot(own.main?.filename) ??
+    roots.find((root) =>
+      Object.hasOwn(own.cache, join(root, 'lib', 'program.js'))
+    ) ??
+    roots.find((root) => Object.hasOwn(own.cache, join(root, 'test.js')));
+  if (loaded !== undefined) return own(join(loaded, 'test.js'));
   const project = createRequire(join(process.cwd(), 'package.json'));
   let file: string;
   try {
     file = project.resolve('@playwright/test');
   } catch (error) {
     if ((error as { code?: unknown }).code !== 'MODULE_NOT_FOUND') throw error;
-    return createRequire(import.meta.url)('@playwright/test');
+    return own('@playwright/test');
   }
   return project(file);
 }
