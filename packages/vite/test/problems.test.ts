@@ -86,6 +86,26 @@ describe('graphicProblems', () => {
     expect(graphicProblems(graphic({ default: {} }), dir)).toEqual([problem]);
   });
 
+  it('names the fields of an anyOf the defaults leave out, at the data and a payload', () => {
+    const nameOrTitle = gdd.object(
+      {
+        name: Type.Optional(gdd.singleLine()),
+        title: Type.Optional(gdd.singleLine()),
+      },
+      { anyOf: [{ required: ['name'] }, { required: ['title'] }] }
+    );
+    const graphic = defineGraphic({
+      id: 'card',
+      name: 'Card',
+      schema: nameOrTitle,
+      customActions: [{ id: 'set', name: 'Set', schema: nameOrTitle }],
+    });
+    expect(graphicProblems(graphic, dir)).toEqual([
+      'the defaults do not match the schema: data needs name or title',
+      'the payload defaults of action "set" do not match its schema: payload needs name or title',
+    ]);
+  });
+
   it('checks the manifest with the thumbnails it would list', () => {
     copyFileSync(
       new URL('./fixtures/size.jpg', import.meta.url),

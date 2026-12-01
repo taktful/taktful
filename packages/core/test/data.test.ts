@@ -125,7 +125,7 @@ describe('GraphicData', () => {
     const two = store.merge(one.data, { b: 'B' });
     expect(two.data).toEqual({ a: 'A' });
     expect(two.problems).toEqual([
-      'value must have at most 1 properties, kept the data before',
+      'data must have at most 1 properties, kept the data before',
     ]);
   });
 
@@ -462,7 +462,7 @@ describe('GraphicData: at least one of two fields', () => {
   test('neither filled in keeps the data before', () => {
     const { data, problems } = store.merge(store.defaults, { name: '' });
     expect(problems).toEqual([
-      'value matches none of the alternatives, kept the data before',
+      'data matches none of the alternatives (name must be at least 1 characters; title must be at least 1 characters), kept the data before',
     ]);
     expect(data).toEqual(store.defaults);
   });
@@ -472,12 +472,42 @@ describe('GraphicData: at least one of two fields', () => {
       { id: 'set', name: 'Set', schema: nameOrTitle },
     ]);
     expect(() => payloads.check('set', { name: '' })).toThrow(
-      new UnsupportedError('payload matches none of the alternatives')
+      new UnsupportedError(
+        'payload matches none of the alternatives (payload.name must be at least 1 characters; payload.title must be at least 1 characters)'
+      )
     );
     expect(payloads.check('set', { name: '', title: 'T' })).toEqual({
       name: '',
       title: 'T',
     });
+  });
+});
+
+describe('GraphicData: one of two optional fields', () => {
+  const nameOrTitle = gdd.object(
+    {
+      name: Type.Optional(gdd.singleLine()),
+      title: Type.Optional(gdd.singleLine()),
+    },
+    { anyOf: [{ required: ['name'] }, { required: ['title'] }] }
+  );
+  const store = new GraphicData(nameOrTitle);
+
+  test('clearing the one given names the fields at the data', () => {
+    const { data, problems } = store.merge({ name: 'N' }, { name: null });
+    expect(problems).toEqual([
+      'data needs name or title, kept the data before',
+    ]);
+    expect(data).toEqual({ name: 'N' });
+  });
+
+  test('a payload with neither names the fields at the payload', () => {
+    const payloads = new PayloadChecker([
+      { id: 'set', name: 'Set', schema: nameOrTitle },
+    ]);
+    expect(() => payloads.check('set', {})).toThrow(
+      new UnsupportedError('payload needs name or title')
+    );
   });
 });
 

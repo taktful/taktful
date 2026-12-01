@@ -1,4 +1,9 @@
-import { defineGraphic, gdd, type GraphicDescriptor } from '@taktful/schema';
+import {
+  defineGraphic,
+  gdd,
+  Type,
+  type GraphicDescriptor,
+} from '@taktful/schema';
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 import type { Graphic, GraphicHooks } from '../src/controller.ts';
 import { createGraphic, ografElement, ografSetup } from '../src/create.ts';
@@ -293,6 +298,42 @@ describe('GraphicController', () => {
     expect(refused?.statusCode).toBe(400);
     expect(refused?.statusMessage).toMatch(/^payload\.team must be one of/);
     expect(graphic().onAir).toBe(false);
+  });
+
+  test('an anyOf refusal names the fields, in an update and in a payload', async () => {
+    const nameOrTitle = gdd.object(
+      {
+        name: Type.Optional(gdd.singleLine()),
+        title: Type.Optional(gdd.singleLine()),
+      },
+      { anyOf: [{ required: ['name'] }, { required: ['title'] }] }
+    );
+    const descriptor = defineGraphic({
+      id: 'either',
+      name: 'Either',
+      schema: nameOrTitle,
+      customActions: [{ id: 'set', name: 'Set', schema: nameOrTitle }],
+    });
+    const element = create(
+      ografElement(descriptor, {
+        url: 'https://renderer.example/graphics/either.mjs',
+        setup: () => ({ render() {}, actions: { set() {} } }),
+      })
+    );
+    await element.load({ ...load, data: { name: 'N' } });
+    const updated = await element.updateAction({
+      data: { name: null } as never,
+      skipAnimation: true,
+    });
+    expect(updated).toEqual({
+      statusCode: 200,
+      statusMessage: 'data needs name or title, kept the data before',
+    });
+    const refused = await element.customAction({ id: 'set', payload: {} });
+    expect(refused).toMatchObject({
+      statusCode: 400,
+      statusMessage: 'payload needs name or title',
+    });
   });
 
   test('assetUrl resolves relative paths against the module', () => {

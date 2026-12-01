@@ -91,23 +91,103 @@ const isOneOf = (entries: readonly unknown[], value: unknown): boolean => {
   );
 };
 
-/** The first reason `value` does not match `schema`, or undefined. */
+/** Keywords that change nothing a check decides. */
+const annotations = new Set(['title', 'description', '$comment']);
+
+/**
+ * The fields an alternative requires, when requiring them is all it does
+ * (besides annotations); undefined otherwise.
+ */
+const requiredOnly = (alternative: JsonSchema): string[] | undefined => {
+  const { required } = alternative;
+  if (!Array.isArray(required) || required.length === 0) return undefined;
+  for (const key of Object.keys(alternative)) {
+    if (key !== 'required' && !annotations.has(key)) return undefined;
+  }
+  return required;
+};
+
+/** Words as a list: "a", "a and b", "a, b and c" (or with "or"). */
+const listOf = (words: string[], last: 'and' | 'or', comma = false) =>
+  words.length < 2
+    ? (words[0] ?? '')
+    : `${words.slice(0, -1).join(', ')}${comma ? ',' : ''} ${last} ${words.at(-1)}`;
+
+/**
+ * Why a value matches none of `alternatives` (an `anyOf`, or a `oneOf`
+ * with `fields` false), given each alternative's problem with it. When
+ * every alternative only requires fields: the fields, as "name or title",
+ * "name or both title and date". (Such an alternative matches any value
+ * that is not an object, so the value is one.) Otherwise the problems, in
+ * order: what an alternative asks besides its fields can be anything.
+ */
+const noneOf = (
+  alternatives: JsonSchema[],
+  reasons: string[],
+  at: string,
+  fields: boolean
+): string => {
+  const groups = alternatives.map(requiredOnly);
+  if (fields && groups.every((group): group is string[] => !!group)) {
+    const words = groups.map((group) =>
+      group.length === 1
+        ? group[0]!
+        : `${group.length === 2 ? 'both' : 'all of'} ${listOf(group, 'and')}`
+    );
+    // A group of several fields before the last ends at a comma.
+    if (groups.slice(0, -1).some((group) => group.length > 1)) {
+      return `${at} needs ${words.join(', or ')}`;
+    }
+    const comma = words.length > 2 && groups.at(-1)!.length > 1;
+    return `${at} needs ${listOf(words, 'or', comma)}`;
+  }
+  return `${at} matches none of the alternatives (${reasons.join('; ')})`;
+};
+
+/**
+ * Each alternative's problem with `value`, or undefined once one has none.
+ * The message is made from these, so no alternative is checked twice.
+ */
+const problemsWith = (
+  alternatives: JsonSchema[],
+  value: unknown,
+  path: string,
+  root: string
+): string[] | undefined => {
+  const reasons: string[] = [];
+  for (const alternative of alternatives) {
+    const reason = check(alternative, value, path, root);
+    if (!reason) return undefined;
+    reasons.push(reason);
+  }
+  return reasons;
+};
+
+/**
+ * The first reason `value` does not match `schema`, or undefined. `path`
+ * is where `value` is, put before the names of the fields in it; `root`
+ * names `value` itself when `path` is empty.
+ */
 export function check(
   schema: JsonSchema,
   value: unknown,
-  path = ''
+  path = '',
+  root = 'value'
 ): string | undefined {
-  const at = path || 'value';
-  if (schema.anyOf && !schema.anyOf.some((s) => !check(s, value, path))) {
-    return `${at} matches none of the alternatives`;
+  const at = path || root;
+  if (schema.anyOf) {
+    const reasons = problemsWith(schema.anyOf, value, path, root);
+    if (reasons) return noneOf(schema.anyOf, reasons, at, true);
   }
   if (schema.oneOf) {
-    const matches = schema.oneOf.filter((s) => !check(s, value, path)).length;
-    if (matches !== 1) {
-      return matches === 0
-        ? `${at} matches none of the alternatives`
-        : `${at} matches more than one of the alternatives`;
+    const reasons: string[] = [];
+    for (const alternative of schema.oneOf) {
+      const reason = check(alternative, value, path, root);
+      if (reason) reasons.push(reason);
     }
+    const matches = schema.oneOf.length - reasons.length;
+    if (matches === 0) return noneOf(schema.oneOf, reasons, at, false);
+    if (matches > 1) return `${at} matches more than one of the alternatives`;
   }
   // A number, but not one: NaN fails every comparison, so limits pass it.
   if (typeof value === 'number' && Number.isNaN(value)) {

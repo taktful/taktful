@@ -127,7 +127,7 @@ export class GraphicData<S extends TObject> {
     }
     // The whole, too: an object schema may limit the fields together
     // (maxProperties, dependentRequired), which fields alone pass.
-    const whole = check(this.schema, data);
+    const whole = check(this.schema, data, '', 'data');
     if (whole) {
       problems.push(`${whole}, kept the data before`);
       return { data: current, problems };
