@@ -1357,11 +1357,31 @@ export function dropMessage(
 }
 
 /**
- * One seek of `ografLiveEqualsExport()` on a graphic mounted for export: a
- * drop at `time` fails first, with `dropMessage()`, also when the seek
- * answered 200, so an author whose frame from the load differs from live
- * as well sees the drop, not a frame diff. Then a status other than 200
- * fails. Gives the frame and the candidate count the probe has.
+ * What fails a seek of `ografLiveEqualsExport()` to `time` that answered
+ * `result`, with the probe's `record` after it: a drop at `time` first,
+ * with `dropMessage()`, also when the seek answered 200, so an author whose
+ * frame from the load differs from live as well sees the drop, not a frame
+ * diff. Then a status other than 200.
+ */
+function seekFailure(
+  id: string,
+  time: number,
+  what: string,
+  result: unknown,
+  record: TempoProbeRecord | undefined
+): Error | undefined {
+  const drop = record?.drops.find((d) => d.at === time);
+  if (drop) return new Error(dropMessage(id, drop));
+  if ((result as { statusCode?: number } | undefined)?.statusCode !== 200) {
+    return new Error(`${what}: goToTime answered ${JSON.stringify(result)}`);
+  }
+  return undefined;
+}
+
+/**
+ * One seek of `ografLiveEqualsExport()` on a graphic mounted for export,
+ * failed as `seekFailure()` says. Gives the frame and the candidate count
+ * the probe has.
  */
 export async function exportFrameAt(
   nrt: Pick<MountedGraphic, 'id' | 'goToTime' | 'frame' | 'tempoProbe'>,
@@ -1370,13 +1390,13 @@ export async function exportFrameAt(
 ): Promise<{ frame: string; candidates?: number }> {
   const result = await nrt.goToTime(time);
   const record = await nrt.tempoProbe();
-  const drop = record?.drops.find((d) => d.at === time);
-  if (drop) throw new Error(dropMessage(nrt.id, drop));
-  if ((result as { statusCode?: number } | undefined)?.statusCode !== 200) {
-    throw new Error(`${what}: goToTime answered ${JSON.stringify(result)}`);
-  }
+  const failure = seekFailure(nrt.id, time, what, result, record);
+  if (failure) throw failure;
   return { frame: await nrt.frame(), candidates: record?.candidates };
 }
+
+/** How many seeks `ografLiveEqualsExport()` hands the page at once. */
+const SEEKS_PER_CALL = 100;
 
 /**
  * Live equals export: the graphic played live through `actions` on a
@@ -1495,6 +1515,84 @@ export function ografLiveEqualsExport(
       if (drawn.candidates !== undefined) candidates = drawn.candidates;
       return drawn.frame;
     };
+    /**
+     * Each of `list`'s times drawn on `nrt` and compared with its live
+     * frame, as `draw()` does, but in the page, `SEEKS_PER_CALL` at a time:
+     * a frame costs no call from the test (it took three: the seek, the
+     * probe, the read), which was most of the time of a test with many
+     * frames. The page's own tasks run before each seek, as they ran
+     * between the test's calls, through a MessageChannel: setTimeout(0) is
+     * clamped to 4 ms. That yield runs the tasks waiting, but promises no
+     * animation frame or render step, which the gap between calls often
+     * gave; and the frame is read as soon as its seek resolves, with no
+     * gap, as `advance()` reads the live frames. The page stops at the
+     * first seek that fails, drops, or draws another frame than live, and
+     * that seek fails here as `draw()`'s would, with expect's diff for a
+     * frame.
+     */
+    const drawAll = async (
+      nrt: MountedGraphic,
+      list: [number, string][],
+      what: (time: number) => string
+    ) => {
+      for (let from = 0; from < list.length; from += SEEKS_PER_CALL) {
+        const part = list.slice(from, from + SEEKS_PER_CALL);
+        const got = await page.evaluate(
+          async ([i, entries, body]) => {
+            const win = window as TestWindow;
+            const graphic = win.__graphics![i]!;
+            const frameOf = new Function('g', `return (${body})(g)`) as (
+              g: unknown
+            ) => string | Promise<string>;
+            const channel = new MessageChannel();
+            const settle = () =>
+              new Promise<void>((resolve) => {
+                channel.port1.onmessage = () => resolve();
+                channel.port2.postMessage(0);
+              });
+            try {
+              for (let n = 0; n < entries.length; n++) {
+                const [time, live] = entries[n]!;
+                await settle();
+                const result = (await graphic.goToTime!.call(graphic, {
+                  timestamp: time,
+                })) as { statusCode?: number } | undefined;
+                const record = win.__tempoProbes?.[i];
+                if (
+                  result?.statusCode !== 200 ||
+                  record?.drops.some((d) => d.at === time)
+                ) {
+                  return { stop: n, result, record };
+                }
+                const frame = await frameOf(graphic);
+                if (frame !== live) return { stop: n, result, record, frame };
+              }
+              return { record: win.__tempoProbes?.[i] };
+            } finally {
+              channel.port1.close();
+            }
+          },
+          [nrt.index, part, frameOf.toString()] as const
+        );
+        if (got.record?.candidates !== undefined) {
+          candidates = got.record.candidates;
+        }
+        if (got.stop === undefined) continue;
+        const [time, live] = part[got.stop]!;
+        const failure = seekFailure(
+          id,
+          time,
+          what(time),
+          got.result,
+          got.record
+        );
+        if (failure) throw failure;
+        expect(got.frame, what(time)).toBe(live);
+        // The page stopped on a frame that compares equal here: never pass
+        // over the seeks it left.
+        throw new Error(`${what(time)}: the page stopped on this frame`);
+      }
+    };
     const orders: [string, [number, string][]][] = [
       ['forward', frames],
       ['backward', [...frames].reverse()],
@@ -1508,18 +1606,16 @@ export function ografLiveEqualsExport(
     ];
     for (const [order, list] of orders) {
       const nrt = await exported(false);
-      for (const [time, frame] of list) {
-        const what = `${order}, at ${time} ms`;
-        expect(await draw(nrt, time, what), what).toBe(frame);
-      }
+      await drawAll(nrt, list, (time) => `${order}, at ${time} ms`);
       await noDrop(nrt);
     }
     if (fromLoad) {
       const nrt = await exported(false, 'check');
-      for (const [time, frame] of orders[2]![1]) {
-        const what = `from the load, at ${time} ms`;
-        expect(await draw(nrt, time, what), what).toBe(frame);
-      }
+      await drawAll(
+        nrt,
+        orders[2]![1],
+        (time) => `from the load, at ${time} ms`
+      );
       await noDrop(nrt);
     }
     expect(
