@@ -1,4 +1,4 @@
-// Graphics as tempo animations (TEMPO.md).
+// Graphics as tempo animations (docs/pages/tempo-graphics.html).
 export {
   createTempoGraphic,
   tempoAnimator,

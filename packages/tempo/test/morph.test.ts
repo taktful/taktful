@@ -31,7 +31,7 @@ import { normalisePath, segmentLength } from '../src/path-geometry.ts';
 import type { PathValue } from '../src/values.ts';
 
 // Morph (§5.12): the options and build errors, the bind errors, and each
-// step's rules on named cases, measured against MORPH.md's figures.
+// step's rules on named cases, measured against the design's figures.
 
 afterEach(() => {
   document.body.innerHTML = '';

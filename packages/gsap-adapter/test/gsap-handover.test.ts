@@ -145,7 +145,8 @@ const differs = ({ handover, position, delay, pass }: Case) => {
   switch (handover) {
     case 'play()':
     case 'resume()':
-      // Documented (README): at its end, real time ends it at once and
+      // Known; docs/pages/gsap.html, "Delays and positions", says to return
+      // it as it is at its end. At its end, real time ends it at once and
       // draws nothing; non-real time puts it back at its end, which draws
       // its end. Only after a pass that returned it as it is: one that
       // returned it so at its end never built it (it had left its parent,
@@ -154,7 +155,8 @@ const differs = ({ handover, position, delay, pass }: Case) => {
         ? `documented: ${handover} on a kept timeline at its end`
         : undefined;
     case 'restart(true)':
-      // Documented (README): real time draws its start (v = 0) during the
+      // Known; docs/pages/gsap.html, "Delays and positions", says to draw
+      // its start in rest(). Real time draws its start (v = 0) during the
       // delay, as restart(true) seeks back from where setup() left it and
       // renders the tween back to its start. A pass that returned it with
       // restart(true) first saw it at 0, after the hook, so non-real time

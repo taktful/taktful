@@ -1,4 +1,4 @@
-// Refused retakes, plays and the cut after them (ONAIR.md §7): the marks
+// Refused retakes, plays and the cut after them (§7): the marks
 // across a refused retake, the period after it, and the cut's resets.
 import { fromTo, set } from '@taktful/tempo';
 import { describe, expect, test, vi } from 'vitest';
@@ -136,7 +136,7 @@ const reading =
         if (data.text.includes('R')) throw new UnsupportedError('no R');
         label().textContent = data.text;
         // Sorted: the order of inline declarations follows the write
-        // history (TEMPO.md, awkward point 11), which no frame promises.
+        // history, which no frame promises.
         const decls = (box.getAttribute('style') ?? '')
           .split(';')
           .map((d) => d.trim())
@@ -265,7 +265,7 @@ const atEvent = ([timestamp, type, params = {}]: Event) =>
   ({ timestamp, action: { type, params } }) as any;
 
 // ------------------------------------------------------------------------
-// The on-air checkpoint implementation's review (ONAIR.md), round 1, as
+// The on-air checkpoint implementation's review, round 1, as
 // regression tests: a thrown build step drops its unfinished mark (Sol); the
 // stage watch's error in the step a rewind entered fails the seek and is
 // never a miss (Astra).
@@ -334,11 +334,10 @@ describe('the cut after a refused retake resets once, in the walk and in a build
 });
 
 // ------------------------------------------------------------------------
-// Opus's round 6 probes (ONAIR.md, "The moot's probes", round 6), as
-// regression tests on Fable's round 5 harness: a refused second half, then
-// an off-air change, which the walk skipped (A: in() refuses; A2: a retake's
-// take refuses; finding 1). Every frame against a build from the load, no
-// checking render while marks are held.
+// Opus's round 6 probes, as regression tests on Fable's round 5 harness: a
+// refused second half, then an off-air change, which the walk skipped (A: in()
+// refuses; A2: a retake's take refuses; finding 1). Every frame against a build
+// from the load, no checking render while marks are held.
 
 // Opus, round 6, A2 (finding 1).
 describe('a retake whose take refuses, then an off-air change', () => {
@@ -396,13 +395,12 @@ describe('a retake whose take refuses, then an off-air change', () => {
 });
 
 // ------------------------------------------------------------------------
-// Fable's round 7 probes (ONAIR.md, "The moot's probes", round 7), as
-// regression tests on Fable's harness: what keeps the walk's program across
-// resets, a mark without places among it (P1, finding 2); a retake whose
-// take or render refuses, with a render that reads what the animations show
-// (P3, finding 1); a retake to data the plan already knows the render or
-// prepare refuses (P3b); every cut with such a render (P5). Live's next
-// play after a cut prepares and renders again, and so does export (the
+// Fable's round 7 probes, as regression tests on Fable's harness: what keeps
+// the walk's program across resets, a mark without places among it (P1, finding
+// 2); a retake whose take or render refuses, with a render that reads what the
+// animations show (P3, finding 1); a retake to data the plan already knows the
+// render or prepare refuses (P3b); every cut with such a render (P5). Live's
+// next play after a cut prepares and renders again, and so does export (the
 // planner's `again: 'prepared'`).
 
 // ------------------------------------------------------------------------

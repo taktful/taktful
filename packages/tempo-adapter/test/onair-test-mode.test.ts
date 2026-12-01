@@ -1,4 +1,4 @@
-// The test mode (`v_tempoCheckpoints: 'check'`, ONAIR.md §7): its rewinds,
+// The test mode (`v_tempoCheckpoints: 'check'`, §7): its rewinds,
 // what it names, the build from the load after a miss in one, and its
 // budget.
 import { fromTo, set } from '@taktful/tempo';
@@ -285,14 +285,14 @@ describe('repeated misses in the test mode spend its credit', () => {
 });
 
 // ------------------------------------------------------------------------
-// Sol's round 7 probes (ONAIR.md, "The moot's probes", round 7), as
-// regression tests on Fable's round 5 harness: the walk's change cursor
-// over repeated refused second halves (in(), a retake's take, render,
-// prepare) with off-air changes and custom actions at the cut, every frame
-// on three seek paths against a whole plan from the load, the plan's prefix
-// against the whole plan's, and the test mode; live against export over the
-// same refusals with a loop; the test mode names a closure counter that
-// animates the stage itself (finding 7) as it names one on a child.
+// Sol's round 7 probes, as regression tests on Fable's round 5 harness: the
+// walk's change cursor over repeated refused second halves (in(), a retake's
+// take, render, prepare) with off-air changes and custom actions at the cut,
+// every frame on three seek paths against a whole plan from the load, the
+// plan's prefix against the whole plan's, and the test mode; live against
+// export over the same refusals with a loop; the test mode names a closure
+// counter that animates the stage itself (finding 7) as it names one on a
+// child.
 
 for (const rootTarget of [true, false]) {
   // Sol, round 7 (finding 7).

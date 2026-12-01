@@ -13,7 +13,7 @@ import {
 // The region guarantee (§5.12, step 4): neither end's filled region changes
 // under either rule with the default, nor under its own rule with
 // 'evenodd', but for closure's sliver; measured by winding numbers on grids,
-// as MORPH.md's P-T5.
+// as the design's P-T5.
 
 const G = [0, 0, 200, 200] as const;
 /** Points a sliver of rounding may move on a grid: none of these shapes has one wider than a cell. */
@@ -53,7 +53,7 @@ describe('the region guarantee', () => {
         if (pairOf(CORPUS[a]!, CORPUS[b]!).pg.plan.reverse.from.some(Boolean))
           fromReversed++;
       }
-    // A from unit reverses too, keeping its region (MORPH.md: 2 of 72).
+    // A from unit reverses too, keeping its region (the design: 2 of 72).
     expect(fromReversed).toBe(2);
   });
 

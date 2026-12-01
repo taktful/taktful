@@ -25,7 +25,8 @@ ografLiveEqualsExport(test, expect, 'lower-third', {
 // The logo, then none, then another: the data changes off air are export
 // checkpoints, and a seek back into the period with no logo starts over
 // there, over a page that has the other logo. The render removes `src`
-// when there is no logo, so the frame is live's (TEMPO.md).
+// when there is no logo, so the frame is live's
+// (docs/pages/tempo-graphics.html, "The render contract").
 ografLiveEqualsExport(test, expect, 'lower-third', {
   title: 'a logo, none, another logo',
   actions: [

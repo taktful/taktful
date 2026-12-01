@@ -80,7 +80,8 @@ ografLiveEqualsExport(test, expect, 'poll-tag', {
 // The soak schedules (soak/*.spec.ts), their gaps scaled down to fit a few
 // cycles: each export frame equals live and a build from the load, with
 // seeks back across rest states and retakes, into the gaps, in random order,
-// and first seeks, and no seek drops (TEMPO.md, "The render contract").
+// and first seeks, and no seek drops (docs/pages/tempo-graphics.html, "The
+// render contract").
 {
   const random = seeded(5);
   const names = ['Sam', 'Alex', 'Kim', 'Robin', 'Jo', 'Ola', 'Kari'];

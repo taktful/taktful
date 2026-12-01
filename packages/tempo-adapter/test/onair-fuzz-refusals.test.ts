@@ -1,9 +1,9 @@
-// On-air fuzzes over refusals (ONAIR.md, "The moot's probes"): refusals of
-// every kind by the data alone (render, prepare, in(), take, out(),
-// update()), each followed by off-air changes that repeat values, retakes
-// whose take refuses, keys; seeded schedules of refusals, retakes and
-// off-air changes against a build from the load. ONAIR_SEEDS sets how many
-// seeds each graphic of the first runs (6), ONAIR_FROM the first (1).
+// On-air fuzzes over refusals: refusals of every kind by the data alone
+// (render, prepare, in(), take, out(), update()), each followed by off-air
+// changes that repeat values, retakes whose take refuses, keys; seeded
+// schedules of refusals, retakes and off-air changes against a build from the
+// load. ONAIR_SEEDS sets how many seeds each graphic of the first runs (6),
+// ONAIR_FROM the first (1).
 import { fromTo, set, timeline, to } from '@taktful/tempo';
 import { describe, expect, test, vi } from 'vitest';
 import { type ScheduledAction, UnsupportedError } from '@taktful/core';
@@ -73,14 +73,14 @@ function makeSchedule(seed: number): Entry[] {
 }
 
 // ------------------------------------------------------------------------
-// Fable's round 7 fuzz (ONAIR.md, "The moot's probes", round 7), as a
-// regression test: 16 graphics over round 7's ground, refusals of every
-// kind by the data alone (render, prepare, in(), take, out(), update()),
-// each followed by off-air changes that repeat values, retakes whose take
-// refuses (finding 1), keys while K shows. Every frame against checkpoints
-// off, in the test mode, shuffled, reversed, forward, forward with seeks
-// back and as first seeks; the plan in stretches against the whole plan.
-// ONAIR_SEEDS sets how many seeds each runs (6), ONAIR_FROM the first (1).
+// Fable's round 7 fuzz, as a regression test: 16 graphics over round 7's
+// ground, refusals of every kind by the data alone (render, prepare, in(),
+// take, out(), update()), each followed by off-air changes that repeat values,
+// retakes whose take refuses (finding 1), keys while K shows. Every frame
+// against checkpoints off, in the test mode, shuffled, reversed, forward,
+// forward with seeks back and as first seeks; the plan in stretches against the
+// whole plan. ONAIR_SEEDS sets how many seeds each runs (6), ONAIR_FROM the
+// first (1).
 
 // ------------------------------------------------------------------------
 // Fable, round 7: a fuzz over round 7's ground. Refusals of every kind, by
@@ -646,14 +646,13 @@ describe('refusals of every kind by the data alone, off-air changes that repeat 
 });
 
 // ------------------------------------------------------------------------
-// Opus's round 7 probes (ONAIR.md, "The moot's probes", round 7), as
-// regression tests on Fable's round 5 harness: the walk's seq cursor over
-// refused second halves and retakes, with off-air changes at the cut's time
-// (V1 to V3, finding 5); a fuzz of refusals, retakes and off-air changes;
-// data never prepared met by a round from the load while marks are held,
-// whose checking render no build after it uses (finding 3). Every frame
-// against a build from the load, no drop, no checking render after a
-// stretch while marks are held.
+// Opus's round 7 probes, as regression tests on Fable's round 5 harness: the
+// walk's seq cursor over refused second halves and retakes, with off-air
+// changes at the cut's time (V1 to V3, finding 5); a fuzz of refusals, retakes
+// and off-air changes; data never prepared met by a round from the load while
+// marks are held, whose checking render no build after it uses (finding 3).
+// Every frame against a build from the load, no drop, no checking render after
+// a stretch while marks are held.
 
 // Opus, round 7.
 describe('seeded schedules against a build from the load', () => {

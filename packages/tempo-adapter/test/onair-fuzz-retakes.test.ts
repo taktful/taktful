@@ -1,4 +1,4 @@
-// An on-air fuzz over refused retakes (ONAIR.md, "The moot's probes"):
+// An on-air fuzz over refused retakes:
 // refused takes, renders, in() and update(), off-air changes, plays and
 // stops during a retake's takeout, with a render that writes what the
 // animations show. Six seeds from the first, fixed.

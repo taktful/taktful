@@ -41,10 +41,11 @@ const delayBy = (animation: Animation, ms: number) => {
  *
  * Times are each animation's own, so give them a `playbackRate` of 1 (the
  * default). Give a kept animation to it before it plays, as for any
- * retiming (see the README). During its delay an animation shows what is
- * under it, the rest state; give it `fill: 'both'` to show its first
- * keyframe instead. A negative step starts the later ones part way in; to
- * start from the last one, reverse the array.
+ * retiming: Chromium puts one retimed after it finished where its clock
+ * says, which non-real time cannot know. During its delay an animation
+ * shows what is under it, the rest state; give it `fill: 'both'` to show
+ * its first keyframe instead. A negative step starts the later ones part
+ * way in; to start from the last one, reverse the array.
  */
 export function stagger<const T extends readonly Animation[]>(
   animations: T,

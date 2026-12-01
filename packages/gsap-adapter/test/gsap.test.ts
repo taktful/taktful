@@ -906,7 +906,7 @@ describe('gsapElement, rest() naming what render() makes', () => {
 
 describe('gsapElement, the rest state after an update off air, over a custom action', () => {
   // The rest state writes over what an off-air custom action left on what
-  // it names (README, Animator.restAfterOffAirRender): off air is at rest.
+  // it names (Animator.restAfterOffAirRender): off air is at rest.
   for (const own of [false, true]) {
     test.each(['realtime', 'non-realtime'] as const)(
       `${own ? 'a reset() hook' : 'rest()'} writes over it (%s)`,
@@ -1666,8 +1666,8 @@ describe('the replay of a timeline a hook kills after it drew', () => {
   // A kill of some of a tween's properties (or of some of its targets) is
   // GSAP's own: it drops what the tween recorded for them, which GSAP's
   // public API cannot put back, so the planning pass's kill stays, and
-  // seeking into the take shows y at 10. The README's GSAP section says so,
-  // with the way round it: kill the tween or its timeline whole.
+  // seeking into the take shows y at 10. docs/pages/gsap.html, "Kills",
+  // says so, with the way round it: kill the tween whole.
   test.fails(
     "a tween's own kill() of one property, in a kept timeline the take played: a limit",
     async () => {
@@ -1777,7 +1777,8 @@ describe('the replay of a timeline a hook kills after it drew', () => {
   // flash no longer finds it, and the takeout draws z where a fresh load
   // draws nothing. Putting it back on the root would need to know it was
   // made before the pass (a timeline a hook makes would pile up there).
-  // The README says so: kill the tween itself, which the replay finds.
+  // docs/pages/gsap.html, "Kills", says so: reach the tween through the
+  // timeline (getChildren()) and kill it, which the replay finds.
   test.fails(
     'killTweensOf() of a kept timeline not played yet, after a schedule played it: a limit',
     async () => {

@@ -5,10 +5,9 @@ import {
 } from './shader-values.ts';
 
 /**
- * The WGSL backend's reading of its source (§5.11.3; SHADER.md, "The WGSL
- * backend", §1 and §3): the comment stripper and the token scan, the
- * fields of `struct Uniforms`, the declarations refused for the header's
- * names, the uniform buffer's layout, the header itself and the
+ * The WGSL backend's reading of its source (§5.11.3): the comment stripper and
+ * the token scan, the fields of `struct Uniforms`, the declarations refused for
+ * the header's names, the uniform buffer's layout, the header itself and the
  * `@control` annotations. Textual and free of the DOM, so
  * `parseWgslUniforms` runs in Node.
  */

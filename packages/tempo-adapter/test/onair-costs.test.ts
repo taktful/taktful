@@ -1,7 +1,6 @@
-// What the on-air checkpoints cost (ONAIR.md §7, "Memory"; §5.6): the
-// searches a rewind makes, the reads a mark's places make, what the program
-// holds, counted from the outside, each against the frame the build without
-// checkpoints draws.
+// What the on-air checkpoints cost (§7, §5.6): the searches a rewind makes, the
+// reads a mark's places make, what the program holds, counted from the outside,
+// each against the frame the build without checkpoints draws.
 import { fromTo, marker, set, timeline } from '@taktful/tempo';
 import { describe, expect, test, vi } from 'vitest';
 import { type ScheduledAction, UnsupportedError } from '@taktful/core';
@@ -681,7 +680,7 @@ test("bound nodes under a stage whose host sits in D wrappers: the wrappers' par
 });
 
 // ------------------------------------------------------------------------
-// The on-air checkpoint implementation's review (ONAIR.md), round 1, as
+// The on-air checkpoint implementation's review, round 1, as
 // regression tests: a thrown build step drops its unfinished mark (Sol); the
 // stage watch's error in the step a rewind entered fails the seek and is
 // never a miss (Astra).
@@ -838,7 +837,7 @@ describe("a mark's places cost the targets bound (§7, Memory)", () => {
 });
 
 // ------------------------------------------------------------------------
-// The on-air checkpoint implementation's review (ONAIR.md), round 2, as
+// The on-air checkpoint implementation's review, round 2, as
 // regression tests that count the work, not the time (Astra): a mark
 // dropped right after its step is removed from the end of the marks, not
 // found from the front; a rewind across resets removes the periods from
@@ -1113,13 +1112,12 @@ describe("the test mode's bookkeeping is paid from its budget (§7, The test mod
 });
 
 // ------------------------------------------------------------------------
-// Fable's round 5 probes (ONAIR.md, "The moot's probes", round 5), as
-// regression tests: the walk empties its program between an update's two
-// halves (P1); off air to a checked value and back to the data shown (P2);
-// what the program holds after a first seek, retakes and a whole plan (P3);
-// a whole plan's first seek and the test mode over periods with new keys
-// (P4); the plan in stretches against the whole plan, and forward export
-// over retakes (P5). The sizes measured for the report are set by P3_N,
+// Fable's round 5 probes, as regression tests: the walk empties its program
+// between an update's two halves (P1); off air to a checked value and back to
+// the data shown (P2); what the program holds after a first seek, retakes and a
+// whole plan (P3); a whole plan's first seek and the test mode over periods
+// with new keys (P4); the plan in stretches against the whole plan, and forward
+// export over retakes (P5). The sizes measured for the report are set by P3_N,
 // P4_N, P4_PU and P5_N.
 
 // ---------------------------------------------------------------- Fable r5 P3
@@ -1397,9 +1395,8 @@ describe("periods with new keys: a whole plan's first seek, and the test mode fo
 });
 
 // ------------------------------------------------------------------------
-// Sol's round 5 probes (ONAIR.md, "The moot's probes", round 5), as
-// regression tests: a cost probe where the walk's emptying at an update's
-// second half dropped an earlier period's marks.
+// Sol's round 5 probes, as regression tests: a cost probe where the walk's
+// emptying at an update's second half dropped an earlier period's marks.
 
 // Sol, round 5.
 test.each([4, 8, 16, 32])(
@@ -1489,13 +1486,12 @@ describe('periods that leave a bound target out of the page', () => {
   }
 });
 
-// ONAIR.md, question 30: one usable mark, then N periods whose update makes
-// the bound row again. The walk keeps its program across every reset, since
-// it holds the mark, and each render's pass looked at every row the held
-// periods had left dormant: 87,458 `isConnected` reads at 400 periods,
-// 1,309,658 at 1600 and 5,179,258 at 3200, where checkpoints off read
-// 6032, 24,032 and 48,032. A reset now wakes the earlier periods' dormant
-// targets (§5.5 rule 4): 7658, 30,458 and 60,858.
+// One usable mark, then N periods whose update makes the bound row again. The
+// walk keeps its program across every reset, since it holds the mark, and each
+// render's pass looked at every row the held periods had left dormant: 87,458
+// `isConnected` reads at 400 periods, 1,309,658 at 1600 and 5,179,258 at 3200,
+// where checkpoints off read 6032, 24,032 and 48,032. A reset now wakes the
+// earlier periods' dormant targets (§5.5 rule 4): 7658, 30,458 and 60,858.
 test('one usable mark, then N periods that each make the bound row again: the isConnected reads of a first seek before them grow with N, not N²', async () => {
   const hooks = rowHooks(true);
   const run = async (N: number) => {

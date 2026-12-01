@@ -31,11 +31,11 @@ import {
 import { manualClock } from './support/harness.ts';
 
 // The controller's protocol, on chained tempo graphics (moved from core2's
-// controller tests; docs/retire-core2.md §3): every hook's animation is a
-// 100 ms tempo tween on the test's manual clock. What a test read from a
-// hand-made handle it reads from the player (`v_tempoProbe`): each playback
-// `player.play()` returned, with spies on its finish, cancel and release.
-// Ending an animation is moving the clock to its end.
+// controller tests): every hook's animation is a 100 ms tempo tween on the
+// test's manual clock. What a test read from a hand-made handle it reads from
+// the player (`v_tempoProbe`): each playback `player.play()` returned, with
+// spies on its finish, cancel and release. Ending an animation is moving the
+// clock to its end.
 
 /** A playback the player made, by the name of the hook's animation. */
 interface Played {

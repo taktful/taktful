@@ -5,9 +5,9 @@ import { trialStyles, type ScheduledAction } from '@taktful/core';
 import { createTempoGraphic, type TempoHooks } from '../src/tempo.ts';
 
 /**
- * trialStyles() under the stage watch (TEMPO.md, "The stage watch"): the
- * trial's own `style` records on the elements it names are passed over;
- * every other write in the hook still fails it.
+ * trialStyles() under the stage watch (docs/pages/tempo-graphics.html, "Finding
+ * a break"): the trial's own `style` records on the elements it names are
+ * passed over; every other write in the hook still fails it.
  */
 
 const descriptor = defineGraphic({

@@ -236,11 +236,10 @@ test('lag smoothing is off: a long stall does not shift what follows', async ({
   expect(opacity).toBe(1);
 });
 
-// A graphic that turns it back on turns it on for the page's GSAP (README:
-// the setting applies to all code using that copy), and a long stall then
-// moves GSAP's clock by 33 ms: the take resumes where it was and ends late
-// (docs/design.md: "a graphic would end later than its declared
-// durations").
+// A graphic that turns it back on turns it on for the page's GSAP: the
+// setting applies to all code using that copy (docs/pages/gsap.html, "What
+// the adapter does to the page's GSAP"). A long stall then moves GSAP's
+// clock by 33 ms: the take resumes where it was and ends late.
 test('lag smoothing turned back on shifts what follows a long stall', async ({
   page,
 }) => {

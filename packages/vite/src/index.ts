@@ -184,7 +184,7 @@ export const coreExportModules = [
 /**
  * The tempo adapter's module that only a non-real-time load imports (its
  * export walk), by path in the adapter: the `tempo-export` group too
- * (packages/tempo-adapter/TEMPO.md, "What loads when"). Exported for tests.
+ * (docs/pages/tempo-graphics.html, "What loads when"). Exported for tests.
  */
 export const tempoAdapterExportModules = ['src/export.ts'];
 

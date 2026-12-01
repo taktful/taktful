@@ -1,4 +1,4 @@
-// Marks, places and the place check (ONAIR.md §7): where the bound targets
+// Marks, places and the place check (§7): where the bound targets
 // stand after a step, and the rewind's check of it: kept targets out of the
 // page or made again, caches of detached rows, plain-object targets, shadow
 // roots, update() results holding element refs, targets outside the stage
@@ -149,11 +149,11 @@ test('rows a render reorders by history, updates k0 k1 k2 k0, seek 450 then 250:
 
 // ------------------------------------------------- the moot's probes (r1)
 //
-// The design review's first round's probes of marks and places (ONAIR.md),
+// The design review's first round's probes of marks and places,
 // as regression tests; Fable's F3 is in onair-rewind.test.ts. Each ends
 // with every frame equal to the frame of a build from the load, and no
 // drop; where export misses a rewind, the miss is counted. Sol's shared
-// hand-off is a contract break (TEMPO.md, §7): the test mode names it.
+// hand-off is a contract break (§7): the test mode names it.
 
 // Fable, round 1, F1.
 describe('a kept target out of the page before the rewind render', () => {
@@ -583,7 +583,7 @@ describe('an update() result shared by every update, shadow-root paths, and a pl
       expect(drops).toEqual([]);
       // Kept to the contract, the frame after the miss is the build's from
       // the load. Sol's own graphic breaks part 2, and the render the miss
-      // ran left a row with another opacity (ONAIR.md, the moot's probes).
+      // ran left a row with another opacity.
       if (!copies) {
         expect(visibleOpacity(g)).toBe(visibleOpacity(ref));
         expect(g.nrt.styles()).toBe(ref.nrt.styles());
@@ -679,13 +679,13 @@ describe('a kept target detached and put back by the render, which reads it', ()
 
 // ------------------------------------------------- the moot's probes (r2)
 //
-// Round 2's probes (ONAIR.md, "Round 2: what changed"). A cache of detached
-// rows in either direction (Opus, Fable): no mark while a bound target is
-// out of the page right after its step, so every frame is the build's from
-// the load. Reads through an update() result's element refs that the
-// render replaces (Sol, Astra): a contract break, which the test mode names
-// in a forward build; the same graphic deciding from its data is equal. A
-// refusal in the rewound step before its place check is a miss, not a drop.
+// Round 2's probes. A cache of detached rows in either direction (Opus, Fable):
+// no mark while a bound target is out of the page right after its step, so
+// every frame is the build's from the load. Reads through an update() result's
+// element refs that the render replaces (Sol, Astra): a contract break, which
+// the test mode names in a forward build; the same graphic deciding from its
+// data is equal. A refusal in the rewound step before its place check is a
+// miss, not a drop.
 
 // Opus, round 2.
 describe('an LRU of one detached row', () => {

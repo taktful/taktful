@@ -407,7 +407,7 @@ test('a ticker whose render re-creates its spans: frames, updates and export wri
 });
 
 test('an hour on air of updates that let go: frame cost, placements kept and the export walk stay flat', async () => {
-  // The song-contest scoreboard's shape (SOAK.md, "Reading: song-contest"):
+  // The song-contest scoreboard's shape:
   // a take that fills forwards, then an in-place update every 8 s, each
   // placing an `out` whose tweens have `fill: 'none'` and an `in` whose
   // tweens have `fill: 'backwards'` on some of 26 rows. Every update's

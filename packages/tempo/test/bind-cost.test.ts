@@ -3,12 +3,12 @@ import { createProgram, to, type Program } from '../src/index.ts';
 import { Reference } from './support/reference.ts';
 import { formatValue } from '../src/values.ts';
 
-// Binding `n` overlapping delayed captures on one channel (LETGO.md,
-// "Follow-ups"). A capture reads only what ranks below its track, and a
-// later placement ranks above every earlier one (§5.4.2, §5.4.3), so an
-// append moves no stored capture. `place` used to drop every stored capture
-// with a moment at or after the new entry, and the bind check then took the
-// whole chain again: `n(n+1)/2` captures, about 3 s for 1000 tweens.
+// Binding `n` overlapping delayed captures on one channel. A capture reads only
+// what ranks below its track, and a later placement ranks above every earlier
+// one (§5.4.2, §5.4.3), so an append moves no stored capture. `place` used to
+// drop every stored capture with a moment at or after the new entry, and the
+// bind check then took the whole chain again: `n(n+1)/2` captures, about 3 s
+// for 1000 tweens.
 
 const lin = { ease: 'linear' } as const;
 

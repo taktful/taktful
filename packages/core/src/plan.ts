@@ -281,11 +281,11 @@ export interface PlanOptions<T> {
 /**
  * A plan made an iteration at a time (an entry, with the auto-out due before
  * it; after the last entry, the auto-out after it), its state kept between
- * calls, so a caller plans only as far as it needs and goes on later
- * (packages/core/PLANNING.md). The segments and data changes are the plan's
- * so far; with `supersede`, every event made by a later iteration is at or
- * after the next entry's time, and a later iteration changes only the last
- * segment's end (a cut at a later entry's time).
+ * calls, so a caller plans only as far as it needs and goes on later. The
+ * segments and data changes are the plan's so far; with `supersede`, every
+ * event made by a later iteration is at or after the next entry's time, and a
+ * later iteration changes only the last segment's end (a cut at a later
+ * entry's time).
  */
 export interface Planner<T> extends Plan<T> {
   /** Runs the next iteration; false when none is left. */

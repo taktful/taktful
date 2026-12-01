@@ -12,13 +12,12 @@ import {
 } from './support/morph-helpers.ts';
 import fixture from './support/morph-prototype.json' with { type: 'json' };
 
-// The cross-check against the design prototype (MORPH.md §7): on P-M2b's
-// 72-pair corpus under each rule and keep, the regions fuzz and Opus's fuzz,
-// every plan and the frames at eight eased progresses, overshoot included,
-// hash as the prototype's do. The fixture was written from
-// /tmp/morph-design/morph.mjs; frames are compared at 6 decimals, the
-// prototype's rounding, which this cross-check of geometry keeps whatever
-// the writer's default precision.
+// The cross-check against the design prototype: on P-M2b's 72-pair corpus under
+// each rule and keep, the regions fuzz and Opus's fuzz, every plan and the
+// frames at eight eased progresses, overshoot included, hash as the prototype's
+// do. The fixture was written from /tmp/morph-design/morph.mjs; frames are
+// compared at 6 decimals, the prototype's rounding, which this cross-check of
+// geometry keeps whatever the writer's default precision.
 
 const PS: readonly number[] = fixture.progresses;
 const OPTS: readonly MorphOptions[] = [

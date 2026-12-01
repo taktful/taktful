@@ -1,4 +1,6 @@
-// GSAP replay: kills inside a nested timeline of a kept timeline, after the nested timeline itself was killed, and the README's getChildren() pattern.
+// GSAP replay: kills inside a nested timeline of a kept timeline, after the
+// nested timeline itself was killed, and the getChildren() pattern of
+// docs/pages/gsap.html, "Kills".
 import { defineGraphic, gdd } from '@taktful/schema';
 import { gsap } from 'gsap';
 import { describe, expect, test } from 'vitest';
@@ -113,7 +115,7 @@ describe('kills inside a nested timeline a kill took off', () => {
     const r = await twoSchedules(nestedMake, (_, m) => void m.nested!.kill());
     expect([r.w, r.y]).toEqual([5, 5]);
   });
-  test('README pattern: kept.getChildren().forEach(kill)', async () => {
+  test('getChildren() pattern: kept.getChildren().forEach(kill)', async () => {
     const r = await twoSchedules(nestedMake, (_, m) =>
       m.kept.getChildren().forEach((c) => c.kill())
     );
@@ -154,7 +156,7 @@ describe('kills inside a nested timeline a kill took off, in the other orders an
     });
     expect([r.w, r.y]).toEqual([5, 5]);
   });
-  test('same schedule, seek back before the kill (README pattern)', async () => {
+  test('same schedule, seek back before the kill (getChildren() pattern)', async () => {
     const r = await graphic(
       'non-realtime',
       nestedMake,
@@ -167,7 +169,7 @@ describe('kills inside a nested timeline a kill took off, in the other orders an
     );
     expect([r.w, r.y]).toEqual([5, 5]);
   });
-  test('same schedule, frame at 500 only (README pattern)', async () => {
+  test('same schedule, frame at 500 only (getChildren() pattern)', async () => {
     const r = await graphic(
       'non-realtime',
       nestedMake,
@@ -179,7 +181,7 @@ describe('kills inside a nested timeline a kill took off, in the other orders an
     );
     expect([r.w, r.y]).toEqual([5, 5]);
   });
-  test('live README pattern', async () => {
+  test('live getChildren() pattern', async () => {
     const r = await graphic(
       'realtime',
       nestedMake,

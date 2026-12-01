@@ -2,14 +2,14 @@
  * Path geometry in JavaScript (§5.12): SVG path data normalised to absolute
  * cubic segments, the length of a segment by adaptive Gauss–Legendre
  * quadrature, and the parameter at a length by Newton's method kept inside
- * a bisection bracket. The path helpers use it, and morphing will (FEATURES.md
- * §4.4), so it knows nothing of tracks.
+ * a bisection bracket. The path helpers use it, and morphing does,
+ * so it knows nothing of tracks.
  *
- * The algorithm is part of the output: its nodes, summation order,
- * tolerances and arc split are kept from version to version, so two versions
- * give the same values on one engine (§5.12, §2 of FEATURES.md). Lengths use
- * only `+ − × ÷` and `Math.sqrt`, which are correctly rounded; arcs use
- * `sin`, `cos`, `tan` and `atan2`, which are not.
+ * The algorithm is part of the output: its nodes, summation order, tolerances
+ * and arc split are kept from version to version, so two versions give the same
+ * values on one engine (§5.12). Lengths use only `+ − × ÷` and `Math.sqrt`,
+ * which are correctly rounded; arcs use `sin`, `cos`, `tan` and `atan2`, which
+ * are not.
  */
 
 import { parsePathData, type PathGrammarOptions } from './shader-path.ts';
@@ -337,13 +337,13 @@ export function normalisePath(
 }
 
 /**
- * Rule E (§5.12's Morph item, step 1; MORPH.md §4.1): whether a point is
- * near a subpath's first point `start`, within rounding. On each axis it is
- * within `min(1e-9 · D, 2 · n · 2⁻⁵² · M)` of it, with `D` the larger side
- * of the segments' control box, `n` their count and `M` the largest
- * magnitude of their control points' coordinates on that axis. The first
- * term keeps a tiny subpath's sides far from the origin; the second, a thin
- * subpath's short side. Morph and the path helpers share it.
+ * Rule E (§5.12's Morph item, step 1): whether a point is near a subpath's
+ * first point `start`, within rounding. On each axis it is within
+ * `min(1e-9 · D, 2 · n · 2⁻⁵² · M)` of it, with `D` the larger side of the
+ * segments' control box, `n` their count and `M` the largest magnitude of their
+ * control points' coordinates on that axis. The first term keeps a tiny
+ * subpath's sides far from the origin; the second, a thin subpath's short side.
+ * Morph and the path helpers share it.
  */
 export function nearStart(
   segs: readonly (readonly number[])[],
@@ -403,9 +403,8 @@ export function closingSliver(
 
 /**
  * 16-point Gauss–Legendre on [0, 1]: the eight positive abscissae and their
- * weights on [−1, 1] to 17 significant digits (SPEC §5.12 lists them), each
- * pair as `(1 − x)/2` and `(1 + x)/2` with half the weight, summed in this
- * order.
+ * weights on [−1, 1] to 17 significant digits, each pair as `(1 − x)/2` and
+ * `(1 + x)/2` with half the weight, summed in this order.
  */
 export const GL_ABSCISSAE: readonly number[] = [
   0.09501250983763744, 0.28160355077925891, 0.45801677765722739,

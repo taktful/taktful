@@ -26,10 +26,9 @@ import { exportFrames, live } from './support/live.ts';
 // §5.3.5's motion helpers (tempo/motion): each map against its formula,
 // written out again here; the drafts' edge cases, defaults and build
 // errors; `compose: 'add'` over a base value; per-target functions; noise's
-// lattice and period; physics at huge t; the baked recipe (FEATURES.md
-// §3.13); and live equal to export. The helpers return ordinary value maps,
-// so the reference evaluator needs nothing of its own: it is checked
-// against the library on each.
+// lattice and period; physics at huge t; the baked recipe; and live equal to
+// export. The helpers return ordinary value maps, so the reference evaluator
+// needs nothing of its own: it is checked against the library on each.
 
 afterEach(() => {
   document.body.innerHTML = '';
@@ -2094,7 +2093,7 @@ describe('physics', () => {
   });
 });
 
-describe('the baked recipe (FEATURES.md §3.13)', () => {
+describe('the baked recipe', () => {
   test('a table stepped once at build, sampled by a value map: the same in any seek order', () => {
     const DT = 0.001;
     const ys = new Float64Array(2001);

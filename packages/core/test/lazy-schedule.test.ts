@@ -4,12 +4,11 @@ import type { Animator, Graphic } from '../src/controller.ts';
 import { planSchedule } from '../src/plan.ts';
 import type { AnimationHandle } from '../src/queue.ts';
 
-// A non-real-time load imports the schedule and the planner (schedule.ts)
-// after the render-type checks, the data merge and the stage observe,
-// together with the animator's beforeSetup(), before setup(); a real-time
-// load never imports it (docs/retire-core2.md §1.3). Each test mocks the
-// module its own way and imports the controller again, so the controller's
-// import() meets that mock.
+// A non-real-time load imports the schedule and the planner (schedule.ts) after
+// the render-type checks, the data merge and the stage observe, together with
+// the animator's beforeSetup(), before setup(); a real-time load never imports
+// it. Each test mocks the module its own way and imports the controller again,
+// so the controller's import() meets that mock.
 
 const descriptor = defineGraphic({
   id: 'lazy',

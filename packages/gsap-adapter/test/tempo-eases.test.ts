@@ -8,9 +8,9 @@ import {
   type CssLinearEaseName,
 } from '@taktful/core';
 
-// Tempo's ease factories (tempo SPEC §5.3.5) against GSAP and against
-// cssLinear: back and elastic follow GSAP's formulas with GSAP's parameters,
-// and easeFromCss reads what cssLinear writes.
+// Tempo's ease factories against GSAP and against cssLinear: back and
+// elastic follow GSAP's formulas with GSAP's parameters, and easeFromCss
+// reads what cssLinear writes.
 
 const steps = 20_000;
 const grid = Array.from({ length: steps + 1 }, (_, i) => i / steps);

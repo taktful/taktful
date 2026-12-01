@@ -33,8 +33,9 @@ import type { PlannedSoFar, TempoHooks } from './tempo.ts';
 
 // Non-real time for tempo graphics: the export walk, its canvas checks and
 // its test modes. Only a non-real-time load imports this module, with a
-// dynamic import in tempoAnimator's beforeSetup() (TEMPO.md, "What loads
-// when"); every import of it from another module is `import type`.
+// dynamic import in tempoAnimator's beforeSetup()
+// (docs/pages/tempo-graphics.html, "What loads when"); every import of it from
+// another module is `import type`.
 
 /**
  * `note` (noteHooks) in the `finally` after code that may have failed
@@ -56,7 +57,7 @@ const noteAfter = (failed: boolean, note: () => void): void => {
  * `'check'` builds every export frame from the load, checks at every
  * candidate it passes that the render runs with nothing placed since the
  * last reset, and watches the stage; `'watch'` keeps the normal builds and
- * watches the stage (TEMPO.md, "The stage watch").
+ * watches the stage (docs/pages/tempo-graphics.html, "Finding a break").
  */
 const checkpointModeOf = (
   characteristics: RenderCharacteristics
@@ -144,16 +145,16 @@ const quiet = (result: unknown): void => {
 };
 
 /**
- * The stage watch (TEMPO.md): a MutationObserver on the stage. `call`
- * takes the records right before a hook's call and right after it, in a
- * `finally`, and throws when the hook changed the stage, even when it put
- * the change back; the records before a call nested in another are the
- * outer one's. The records before an outermost call are checked when
- * `between()` says so (the full watch, outside a seek) and dropped
- * otherwise (inside a seek: tempo's own writes and the renders; with the
- * watch kept to the hooks: a test's writes). `drain` drops what is
- * recorded (an end of planning or of a seek); `check` throws on what
- * arrived since, the stage element's own `style` (fit()) left out.
+ * The stage watch (docs/pages/tempo-graphics.html, "Finding a break"): a
+ * MutationObserver on the stage. `call` takes the records right before a hook's
+ * call and right after it, in a `finally`, and throws when the hook changed the
+ * stage, even when it put the change back; the records before a call nested in
+ * another are the outer one's. The records before an outermost call are checked
+ * when `between()` says so (the full watch, outside a seek) and dropped
+ * otherwise (inside a seek: tempo's own writes and the renders; with the watch
+ * kept to the hooks: a test's writes). `drain` drops what is recorded (an end
+ * of planning or of a seek); `check` throws on what arrived since, the stage
+ * element's own `style` (fit()) left out.
  *
  * A `trialStyles()` call inside a watched call is a trial (the watch is in
  * core's registry of trial watches while it observes): at its entry the
@@ -202,7 +203,7 @@ function stageWatch(stage: HTMLElement, id: string, between: () => boolean) {
         `tempo: the stage of "${id}" changed between calls into the graphic (${describeRecords(records)}): ` +
           'a write deferred by a hook, render() or prepare() (a microtask, a timer, an event), ' +
           'or a write from outside the graphic, such as a test that writes the stage between seeks. ' +
-          'Write the page in render(), synchronously. See TEMPO.md, "The stage watch".'
+          'Write the page in render(), synchronously. See https://taktful.github.io/taktful/#/tempo-graphics/stage-watch.'
       );
     }
   };
@@ -235,7 +236,7 @@ function stageWatch(stage: HTMLElement, id: string, between: () => boolean) {
             `tempo: trialStyles() in a hook of "${id}" left the style attribute of ${changed
               .map(nodeName)
               .join(', ')} other than it was before the trial ` +
-              '(a write after the put-back, such as an attributeChangedCallback). See TEMPO.md, "The stage watch".'
+              '(a write after the put-back, such as an attributeChangedCallback). See https://taktful.github.io/taktful/#/tempo-graphics/trial.'
           );
         }
       };
@@ -272,7 +273,7 @@ function stageWatch(stage: HTMLElement, id: string, between: () => boolean) {
                 ? 'Hooks write the page only through the animations they return: write it in render(), and measure there too'
                 : 'It is called to plan and writes nothing: write the page in render()') +
               ' (a write put back in the same call counts). To measure under a style the page does not have, ' +
-              'call trialStyles(element, styles, read), which writes the styles and puts them back. See TEMPO.md, "The render contract".'
+              'call trialStyles(element, styles, read), which writes the styles and puts them back. See https://taktful.github.io/taktful/#/tempo-graphics/contract.'
           );
         }
       }
@@ -437,7 +438,7 @@ const LOAD_TIME = Number.MIN_SAFE_INTEGER;
  * Non-real time (§5.6, §7): a manual program, built forward with the seeks.
  *
  * The plan comes from a planning walk that goes only as far as the seeks
- * need (planning in stretches, §7; packages/core/PLANNING.md): with tempo,
+ * need (planning in stretches, §7; core's plan.ts): with tempo,
  * a segment's length is `duration()` of what its hook built, and a bind
  * error is a refusal, so the walk places every segment as it is planned. It
  * stops at the end of the planner's iteration that gives the plan a
@@ -557,7 +558,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
      * On-air candidates whose step the walk performed without a usable
      * mark (a target that is not a node, a bound target out of the page
      * after the step, a step that threw or was refused): they do not count
-     * for where planning stops, or for a rewind (ONAIR.md). Emptied when a
+     * for where planning stops, or for a rewind. Emptied when a
      * miss turns the plan's on-air candidates off: nothing reads it then.
      */
     dead: Set<Segment<T>>;
@@ -574,7 +575,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     /** What the walk recorded at each on-air candidate (test mode). */
     walkRecs: Map<Segment<T>, WalkRec>;
   };
-  /** Where a rewind enters an on-air candidate (ONAIR.md). */
+  /** Where a rewind enters an on-air candidate. */
   type MarkRec = {
     segment: Segment<T>;
     mark: Mark;
@@ -600,7 +601,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     places: string | undefined;
     /** 'check': the samples right after the step (the detour), hashed. */
     fp?: number;
-    /** How many resets the history had performed (ONAIR.md). */
+    /** How many resets the history had performed. */
     period: number;
   };
   /** The plan of the schedule set, planned in stretches. */
@@ -618,11 +619,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
     base: number;
     /**
      * Marks at the on-air candidates the program's history performed in its
-     * current period, in program order (ONAIR.md), and by segment.
+     * current period, in program order, and by segment.
      */
     marks: MarkRec[];
     markOf: Map<Segment<T>, MarkRec>;
-    /** A miss turned the on-air candidates off for this plan (ONAIR.md). */
+    /** A miss turned the on-air candidates off for this plan. */
     onAirOff: boolean;
     /** The build was entered by a rewind, and no reset came since. */
     rewound: boolean;
@@ -751,7 +752,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
   };
   /**
    * The candidates of both kinds, or of the first kind only once a miss
-   * turned the on-air ones off (ONAIR.md).
+   * turned the on-air ones off.
    */
   const listOf = (plan: Current, w: Walk): number[] => {
     if (plan.onAirOff) return w.resets;
@@ -830,7 +831,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
   };
   /**
    * The latest mark at an on-air candidate that counts, at or before `ms`
-   * and after the start-over candidate `after` (ONAIR.md).
+   * and after the start-over candidate `after`.
    */
   const markAt = (plan: Current, w: Walk, ms: number, after: number) => {
     if (plan.onAirOff) return undefined;
@@ -854,7 +855,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * The plan has a candidate that counts later than `ms`. In 'check', which
    * builds from the load and never rewinds, only one of the first kind:
    * an on-air one ending a stretch would only make the next stretch build
-   * from the load again (ONAIR.md).
+   * from the load again.
    */
   const candidateAfter = (plan: Current, w: Walk, ms: number) => {
     if (mode() === 'check') {
@@ -934,7 +935,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     if (data && planning.keys.has(data.key)) return;
     if (plan.start >= 0 || (mode() === 'check' && countOf(plan, w) > 0)) {
       throw new Error(
-        `tempo: "${graphic.descriptor.id}" has a rest() or reset() hook, or checkpoints: false, that was not there when the plan was made: whether the hooks have one must depend on the data alone (TEMPO.md, "The render contract")`
+        `tempo: "${graphic.descriptor.id}" has a rest() or reset() hook, or checkpoints: false, that was not there when the plan was made: whether the hooks have one must depend on the data alone (see https://taktful.github.io/taktful/#/tempo-graphics/contract)`
       );
     }
     // A build from the load: no candidate from here on.
@@ -970,7 +971,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     // Its hooks are noted in nrt.render, which the render passes through.
     graphic.showFrame(data);
     shown = key;
-    // The walk's own render is its data's check (ONAIR.md):
+    // The walk's own render is its data's check:
     // #prepareFor renders only data the walk never rendered.
     if (phase === 'plan' && walking) planning.rendered(data);
   };
@@ -983,7 +984,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
   /**
    * As the controller's #startLoop: the running loop let go, a new one
    * placed. In the step a rewind entered (`rewound`), a bind that throws or
-   * is refused is a miss (ONAIR.md).
+   * is refused is a miss.
    */
   const startLoop = (data: T, rewound = false) => {
     stopLoop();
@@ -1202,7 +1203,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
   let checkedHeld = false;
   /** Checking renders in settle() that ran while marks were held (§7). */
   let checkTaint = 0;
-  /** Every mark gone: the program's history starts again (ONAIR.md). */
+  /** Every mark gone: the program's history starts again. */
   const forgetMarks = () => {
     checkedHeld = false;
     if (!current) return;
@@ -1250,7 +1251,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * Where a target stands: its path of child positions from the stage,
    * crossing from a shadow root to its host (`s`), or `-` out of the page.
    * Undefined for a target that is not a node, or a node in the page that
-   * no path joins to the stage: the rewind cannot check it (ONAIR.md).
+   * no path joins to the stage: the rewind cannot check it.
    */
   const placeOf = (
     target: object,
@@ -1295,7 +1296,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * element, the document's root, crossing from a shadow root to its
    * host): `^n`, n steps up from the stage. No render makes or replaces an
    * ancestor of the stage, so it is the same object in every history
-   * (ONAIR.md). Undefined for any other node.
+   * Undefined for any other node.
    */
   const ancestorOf = (target: Node): string | undefined => {
     let n: Node | null = graphic.stage;
@@ -1358,9 +1359,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
    */
   let periodStart = 0;
   /**
-   * The resets the history performed, so a rewind knows whether it crossed
-   * one (ONAIR.md): a mark keeps the count, a rewind
-   * puts it back.
+   * The resets the history performed, so a rewind knows whether it crossed one:
+   * a mark keeps the count, a rewind puts it back.
    */
   let periodCount = 0;
   /**
@@ -1373,7 +1373,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     places?: string;
     /**
      * The samples right after the step (stepSamples), hashed: the values,
-     * not only where the targets stand (ONAIR.md).
+     * not only where the targets stand.
      */
     fp?: number;
   };
@@ -1386,7 +1386,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     plan.marks.splice(plan.marks.lastIndexOf(rec), 1);
     plan.markOf.delete(rec.segment);
   };
-  /** A mark before an on-air candidate's step (ONAIR.md). */
+  /** A mark before an on-air candidate's step. */
   const markHere = (segment: Planned) => {
     const plan = current;
     if (!plan || !segment.update) return;
@@ -1398,9 +1398,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     if (phase !== 'plan' && mode() !== 'check' && w?.dead.has(segment)) {
       return;
     }
-    // No mark at or after a key's cut-off, or after a drop: no rewind would
-    // use it (ONAIR.md). In the walk the step is the
-    // next one finalize appends.
+    // No mark at or after a key's cut-off, or after a drop: no rewind would use
+    // it. In the walk the step is the next one finalize appends.
     if (w) {
       const pos = w.stepOf.get(segment) ?? w.steps.length;
       if (pos >= cutoffOf(plan, w)) {
@@ -1409,7 +1408,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     const p = programOf();
     const out = outOfPage(p.targets());
-    // A target that is not a node: no mark (ONAIR.md, targets not nodes).
+    // A target that is not a node: no mark.
     if (out === undefined) {
       return;
     }
@@ -1422,7 +1421,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       throw new AdapterBugError('tempo: a mark taken twice at one candidate');
     }
     if (mode() === 'check') {
-      // The walk's marks are a build's (ONAIR.md): the test mode compares.
+      // The walk's marks are a build's: the test mode compares.
       const walkRec = w?.walkRecs.get(segment);
       const outs = out.join(',');
       if (phase === 'plan') {
@@ -1454,7 +1453,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * Right after an on-air candidate's whole step (its render, the loop
    * placed again, its in()): the history that took its mark records the
    * places; a build entered there by a rewind checks them, and when a
-   * target stands elsewhere the rewind is not used (ONAIR.md).
+   * target stands elsewhere the rewind is not used.
    */
   const afterStep = (segment: Planned, entered: boolean) => {
     const plan = current;
@@ -1497,7 +1496,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         stepSamples(segment.start) !== walkRec.fp
       ) {
         throw new Error(
-          `tempo: after the update in place at ${segment.start} ms of "${graphic.descriptor.id}", the planning walk's page differs from the build's: the graphic keeps state its render does not rebuild (a counter in a closure, a reset() hook's write that no render removes), which the walk leaves for the build, or the walk did not perform what the build performs (an adapter bug) (TEMPO.md, "The render contract")${detourNote()}`
+          `tempo: after the update in place at ${segment.start} ms of "${graphic.descriptor.id}", the planning walk's page differs from the build's: the graphic keeps state its render does not rebuild (a counter in a closure, a reset() hook's write that no render removes), which the walk leaves for the build, or the walk did not perform what the build performs (an adapter bug) (see https://taktful.github.io/taktful/#/tempo-graphics/contract)${detourNote()}`
         );
       }
     }
@@ -1509,8 +1508,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     if (rec.places !== undefined) return;
     if (places === undefined || placeList(places).includes('-')) {
       // Not checkable, or a bound target out of the page right after the
-      // step: the mark goes (ONAIR.md, "What the graphic holds out of the
-      // page").
+      // step: the mark goes.
       dropMark(plan, rec);
       return;
     }
@@ -1562,12 +1560,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
   let entering: ReadonlySet<object> | undefined;
   /**
    * The program back to `rec`'s mark, and the adapter's state as it was
-   * there: the loop, the placed handles, the update's result (ONAIR.md).
+   * there: the loop, the placed handles, the update's result.
    */
   const rewindTo = (plan: Current, rec: MarkRec) => {
     if (checkedHeld && mode() === 'check') {
       throw new AdapterBugError(
-        `tempo: a rewind of "${graphic.descriptor.id}" to the update in place at ${rec.segment.start} ms after a checking render that ran while its mark was held, with no forget between (an adapter bug, ONAIR.md)`
+        `tempo: a rewind of "${graphic.descriptor.id}" to the update in place at ${rec.segment.start} ms after a checking render that ran while its mark was held, with no forget between (an adapter bug)`
       );
     }
     const p = programOf();
@@ -1662,7 +1660,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     leave(takeout);
   };
 
-  /** The time the seek that planned sought (the walk's bound, ONAIR.md). */
+  /** The time the seek that planned sought (the walk's bound). */
   let walkSeek = Infinity;
   /**
    * A segment came since the program's last reset: with the data shown, the
@@ -1796,7 +1794,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       !w.changeInSegment
     ) {
       throw new AdapterBugError(
-        `tempo: the planner took back a data change of "${graphic.descriptor.id}" (seq ${w.changeSeq}) that was not an update's own (an adapter bug, ONAIR.md)`
+        `tempo: the planner took back a data change of "${graphic.descriptor.id}" (seq ${w.changeSeq}) that was not an update's own (an adapter bug)`
       );
     }
     w.changesDone = i;
@@ -2122,7 +2120,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
             w.candidates.push(i);
             w.resets.push(i);
           } else if (segment.kind === 'updateIn' && key !== w.shownKey) {
-            // On air: entered by a rewind to the mark before it (ONAIR.md).
+            // On air: entered by a rewind to the mark before it.
             w.candidates.push(i);
             w.onAir.add(i);
           }
@@ -2224,11 +2222,10 @@ export function nonRealTime<D extends GraphicDescriptor>(
       failed = false;
     } finally {
       // The walk renders every value a stretch shows, at its segment or its
-      // data change, so a checking render that runs while marks are held
-      // means the walk skipped a value: the adapter's bug, never a
-      // graphic's (ONAIR.md). The test mode throws on
-      // it; elsewhere it changes nothing: a rewind from the page it leaves
-      // is exact, and a miss there is an ordinary miss.
+      // data change, so a checking render that runs while marks are held means
+      // the walk skipped a value: the adapter's bug, never a graphic's. The
+      // test mode throws on it; elsewhere it changes nothing: a rewind from the
+      // page it leaves is exact, and a miss there is an ordinary miss.
       held = checkRendered && !!current && current.marks.length > 0;
       if (held) {
         checkTaint++;
@@ -2242,7 +2239,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     if (held && mode() === 'check') {
       throw new AdapterBugError(
-        `tempo: a checking render of "${graphic.descriptor.id}" ran after a stretch of planning while marks were held: the planning walk did not render a value the stretch shows (an adapter bug, ONAIR.md)`
+        `tempo: a checking render of "${graphic.descriptor.id}" ran after a stretch of planning while marks were held: the planning walk did not render a value the stretch shows (an adapter bug)`
       );
     }
     return refused;
@@ -2645,7 +2642,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     p?.({ dropped: { at, error, loadThrew } });
     if (!p && !mode()) {
       console.warn(
-        `tempo: "${graphic.descriptor.id}" broke the render contract after a start-over at ${at} ms; export builds it from the load for the rest of this schedule (TEMPO.md):`,
+        `tempo: "${graphic.descriptor.id}" broke the render contract after a start-over at ${at} ms; export builds it from the load for the rest of this schedule (see https://taktful.github.io/taktful/#/tempo-graphics/contract):`,
         error
       );
     }
@@ -2743,12 +2740,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
     return hash(parts.join('\n'));
   };
   /**
-   * 'check': the stage right after an on-air candidate's step, at its time
-   * and 250, 500 and 1000 ms on, hashed, for the comparison of the walk's
-   * marks with the build's (ONAIR.md). Fixed offsets,
-   * since in the walk the next step is not known yet; nothing after the
-   * step is in the program in either history, so the samples are the
-   * program's from the step on. The page is written back at `t0` after.
+   * 'check': the stage right after an on-air candidate's step, at its time and
+   * 250, 500 and 1000 ms on, hashed, for the comparison of the walk's marks
+   * with the build's. Fixed offsets, since in the walk the next step is not
+   * known yet; nothing after the step is in the program in either history, so
+   * the samples are the program's from the step on. The page is written back at
+   * `t0` after.
    */
   const stepSamples = (t0: number) => {
     const parts = [t0, t0 + 250, t0 + 500, t0 + 1000].map(stageText);
@@ -2764,7 +2761,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       ? ` (the test mode rewound this build after the step at ${detoured.at} ms to the update in place at ${detoured.to} ms, and it went on from there)`
       : '';
   /**
-   * 'check' (ONAIR.md, the test mode): the rewind export would make, made
+   * 'check' (the test mode): the rewind export would make, made
    * in a forward build. The build rewinds to `recK`, performs the steps to
    * `j` again, and compares the samples after every on-air candidate's step
    * in between, and after `j`'s (to `until` when given), with what it
@@ -2805,7 +2802,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const fpJ = sampleAfter(w, j, until);
     const differs = (t: number) =>
       new Error(
-        `tempo: a rewind to the update in place at ${atK} ms of "${graphic.descriptor.id}", made by the test mode after the step at ${atJ} ms, draws other than the build after the step at ${t} ms: the graphic keeps state from a later event that its render does not rebuild, an in() reads what a later update changed, or an in() reads an element kept from before the render that the render may replace (TEMPO.md, "On air")`
+        `tempo: a rewind to the update in place at ${atK} ms of "${graphic.descriptor.id}", made by the test mode after the step at ${atJ} ms, draws other than the build after the step at ${t} ms: the graphic keeps state from a later event that its render does not rebuild, an in() reads what a later update changed, or an in() reads an element kept from before the render that the render may replace (see https://taktful.github.io/taktful/#/tempo-graphics/checkpoints)`
       );
     detouring = true;
     try {
@@ -2821,7 +2818,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         }
         const refusedAtK = (threw?: unknown) =>
           new Error(
-            `tempo: a rewind to the update in place at ${atK} ms of "${graphic.descriptor.id}", made by the test mode after the step at ${atJ} ms, was refused${threw === undefined ? '' : ' (it threw: ' + String((threw as Error)?.message ?? threw) + ')'} at that update with the bound targets where they stood: the render or a hook depends on state from a later event, or an in() reads an element kept from before the render that the render may replace (TEMPO.md, "On air")`
+            `tempo: a rewind to the update in place at ${atK} ms of "${graphic.descriptor.id}", made by the test mode after the step at ${atJ} ms, was refused${threw === undefined ? '' : ' (it threw: ' + String((threw as Error)?.message ?? threw) + ')'} at that update with the bound targets where they stood: the render or a hook depends on state from a later event, or an in() reads an element kept from before the render that the render may replace (see https://taktful.github.io/taktful/#/tempo-graphics/checkpoints)`
           );
         let answer;
         try {
@@ -2946,8 +2943,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     if (!recJ || recJ.places === undefined) return;
     recJ.fp = sampleAfter(w, j);
     // Once per candidate per plan: a stretch's build from the load performs
-    // the same history again, and the same rewinds would replay it again
-    // (ONAIR.md).
+    // the same history again, and the same rewinds would replay it again.
     if (tested.has(step.segment)) {
       return;
     }
@@ -3009,7 +3005,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     return low < list.length && list[low]! < b;
   };
-  /** A miss (ONAIR.md): counted, reported, and the on-air candidates off. */
+  /** A miss: counted, reported, and the on-air candidates off. */
   const missed = (
     plan: Current,
     w: Walk,
@@ -3057,7 +3053,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         // 1. The latest candidate at or before ms; -1, the load. 'check'
         // builds from the load, and checks the candidates it passes.
         // The latest start-over candidate at or before ms (-1, the load),
-        // and the latest on-air one after it that has a mark (ONAIR.md).
+        // and the latest on-air one after it that has a mark.
         const s = check ? -1 : resetAt(plan, w, ms);
         let entered = -1;
         try {
@@ -3170,7 +3166,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
             buildRead = undefined;
             if (read.drop) {
               throw new ReadError(
-                `tempo: ${read.event} of "${graphic.descriptor.id}" read graphic.planned() or stateAt(), which planning had not seen: whether a hook, a render or a bind reads the plan must depend on its data alone (TEMPO.md, "The render contract")`
+                `tempo: ${read.event} of "${graphic.descriptor.id}" read graphic.planned() or stateAt(), which planning had not seen: whether a hook, a render or a bind reads the plan must depend on its data alone`
               );
             }
             // Not a drop: the plan made whole, the build again.
@@ -3204,7 +3200,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
                 reportDrop(
                   ms,
                   new ReadError(
-                    `tempo: ${read.event} of "${graphic.descriptor.id}" read graphic.planned() or stateAt(), which planning had not seen: whether a hook, a render or a bind reads the plan must depend on its data alone (TEMPO.md, "The render contract")`
+                    `tempo: ${read.event} of "${graphic.descriptor.id}" read graphic.planned() or stateAt(), which planning had not seen: whether a hook, a render or a bind reads the plan must depend on its data alone`
                   ),
                   false
                 );
@@ -3416,7 +3412,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     },
     /** Runs `run` as user code, inside the read window (§7). */
     user,
-    /** The hooks watched in 'check' and 'watch' (TEMPO.md, "The stage watch"). */
+    /** The hooks watched in 'check' and 'watch' (the stage watch, above). */
     wrapHooks<H extends object>(h: H): H {
       if (graphic.renderType !== 'non-realtime' || !mode()) return h;
       watch?.disconnect();
@@ -3447,7 +3443,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           if (!before && hasKey()) {
             // eslint-disable-next-line no-unsafe-finally
             throw new Error(
-              `tempo: ${name} of "${graphic.descriptor.id}" added a rest() or reset() hook, or checkpoints: false: only setup() and render() may set one (TEMPO.md, "The render contract")`
+              `tempo: ${name} of "${graphic.descriptor.id}" added a rest() or reset() hook, or checkpoints: false: only setup() and render() may set one (see https://taktful.github.io/taktful/#/tempo-graphics/contract)`
             );
           }
         }
@@ -3463,7 +3459,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
        * called on `source` (a class's private fields), and every other
        * property comes from `source`, its prototype too. The proxy's target
        * is an empty object, so a frozen `source` keeps the proxy's
-       * invariants (TEMPO.md, "The stage watch").
+       * invariants.
        */
       const forward = <O extends object>(
         source: O,

@@ -21,8 +21,7 @@ import { fromTo } from './tween.ts';
  * when its canvas is not a draw of its current properties (`drawFailure`).
  * Importing this module touches no DOM, so `parseGlslUniforms` and
  * `parseWgslUniforms` run in Node, and no backend runs anything at import:
- * one a graphic does not use is left out of its bundle (SHADER.md, "The
- * bundle, measured").
+ * one a graphic does not use is left out of its bundle.
  */
 
 export { createGlslShader } from './shader-glsl.ts';

@@ -1,8 +1,8 @@
-// The harness the on-air checkpoint tests share
-// (packages/tempo-adapter/ONAIR.md): a clock the test moves, and a graphic of a
-// box and a label made with the counting createTempoGraphic of ./onair.ts. A
-// test file that imports it disposes every graphic that createTempoGraphic
-// made, and removes the hosts listed in `hosts`, after each test.
+// The harness the on-air checkpoint tests share: a clock the test moves, and a
+// graphic of a box and a label made with the counting createTempoGraphic of
+// ./onair.ts. A test file that imports it disposes every graphic that
+// createTempoGraphic made, and removes the hosts listed in `hosts`, after each
+// test.
 import { defineGraphic, gdd } from '@taktful/schema';
 import { timeline, to, fromTo, type Clock } from '@taktful/tempo';
 import { afterEach } from 'vitest';
@@ -243,8 +243,7 @@ function makeGraphic(
     } as never,
   });
   // Every element on the stage: its attributes, inline declarations as a
-  // sorted set (their order follows the write history, TEMPO.md awkward
-  // point 11), and text.
+  // sorted set (their order follows the write history), and text.
   const styles = () =>
     [...graphic.stage.querySelectorAll('*')]
       .map((el) => {

@@ -166,9 +166,9 @@ const UNIFORM_LINE =
   /^[ \t]*uniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+(\w+)\s*;[ \t]*(?:\/\/(.*))?$/gm;
 
 /**
- * The `// @control min..max =default Label` annotations of a GLSL source,
- * for a graphic's data fields (SHADER.md): lines of the form
- * `uniform <type> <name>; // @control 0..1 =0.6 Glow`. Textual: a
+ * The `// @control min..max =default Label` annotations of a GLSL source, for a
+ * graphic's data fields (docs/pages/shader.html, "Declared uniforms"): lines of
+ * the form `uniform <type> <name>; // @control 0..1 =0.6 Glow`. Textual: a
  * declaration in a block comment or after `//` is not counted; one inside
  * `#if 0` is. A declaration it cannot read has no entry; that never changes
  * what the shader accepts, which reads its declarations itself.

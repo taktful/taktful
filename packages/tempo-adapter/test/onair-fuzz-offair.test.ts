@@ -1,9 +1,8 @@
-// On-air fuzzes over off-air changes and resets (ONAIR.md, "The moot's
-// probes"): off-air updates and custom actions, during a takeout too,
-// refusals, retakes, plays on air, auto-outs and keys; keyed rows across
-// resets. Every frame against checkpoints off or a build from the load.
-// ONAIR_SEEDS sets how many seeds each graphic runs (6), ONAIR_FROM the
-// first (1).
+// On-air fuzzes over off-air changes and resets: off-air updates and custom
+// actions, during a takeout too, refusals, retakes, plays on air, auto-outs and
+// keys; keyed rows across resets. Every frame against checkpoints off or a
+// build from the load. ONAIR_SEEDS sets how many seeds each graphic runs (6),
+// ONAIR_FROM the first (1).
 import { fromTo, set, timeline, to } from '@taktful/tempo';
 import { describe, expect, test, vi } from 'vitest';
 import { type ScheduledAction, UnsupportedError } from '@taktful/core';
@@ -105,8 +104,7 @@ const seeds = Number(process.env.ONAIR_SEEDS ?? 6);
 const from = Number(process.env.ONAIR_FROM ?? 1);
 
 // ------------------------------------------------------------------------
-// Opus's round 5 probes (ONAIR.md, "The moot's probes", round 5), as
-// regression tests.
+// Opus's round 5 probes, as regression tests.
 
 // Opus, round 5, F.
 describe('keyed rows across resets', () => {
@@ -181,14 +179,13 @@ describe('keyed rows across resets', () => {
 });
 
 // ------------------------------------------------------------------------
-// Fable's round 6 fuzz (ONAIR.md, "The moot's probes", round 6), as a
-// regression test: 15 graphics over round 6's ground (off-air updates and
-// custom actions, during a takeout too; refusals; retakes; plays on air;
-// auto-outs; keys while K shows), every frame against checkpoints off in
-// the test mode, shuffled, reversed, forward, forward with seeks back and
-// as first seeks, the plan in stretches against the whole plan, and no
-// checking render while marks are held. ONAIR_SEEDS sets how many seeds
-// each runs (6), ONAIR_FROM the first (1).
+// Fable's round 6 fuzz, as a regression test: 15 graphics over round 6's ground
+// (off-air updates and custom actions, during a takeout too; refusals; retakes;
+// plays on air; auto-outs; keys while K shows), every frame against checkpoints
+// off in the test mode, shuffled, reversed, forward, forward with seeks back
+// and as first seeks, the plan in stretches against the whole plan, and no
+// checking render while marks are held. ONAIR_SEEDS sets how many seeds each
+// runs (6), ONAIR_FROM the first (1).
 
 // ------------------------------------------------------------------------
 // Fable, round 6: a fuzz over round 6's ground. Off air: updates and custom

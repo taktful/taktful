@@ -158,12 +158,11 @@ export interface Refused {
 }
 
 /**
- * What a planning walk in stretches needs of the schedule (tempo's adapter;
- * §7 of tempo's spec, "Planning in stretches"): a resumable planner, the
- * schedule's knowledge of data values, a journal of it for a walk whose
- * findings are tentative, the note of a read of the plan, and the data
- * values whose render set a `rest()` or `reset()` key, or `checkpoints:
- * false`.
+ * What a planning walk in stretches needs of the schedule (tempo's
+ * adapter): a resumable planner, the schedule's knowledge of data values, a
+ * journal of it for a walk whose findings are tentative, the note of a read
+ * of the plan, and the data values whose render set a `rest()` or `reset()`
+ * key, or `checkpoints: false`.
  */
 export interface StretchPlanning<T> {
   /** A planner from the load, asking the graphic through these. */
@@ -184,11 +183,10 @@ export interface StretchPlanning<T> {
    */
   check(states: readonly FrameState<T>[]): Promise<Refused[]>;
   /**
-   * The planning walk rendered `data` and it did not refuse: its check is
-   * done (on-air checkpoints, packages/tempo-adapter/ONAIR.md round 4). A
-   * render's refusal, its keys and its reads depend only on its data (§7), so
-   * the walk's own render answers what `#prepareFor`'s would. Journaled, as a
-   * check is.
+   * The planning walk rendered `data` and it did not refuse: its check is done
+   * (on-air checkpoints). A render's refusal, its keys and its reads depend
+   * only on its data (§7), so the walk's own render answers what
+   * `#prepareFor`'s would. Journaled, as a check is.
    */
   rendered(data: T): void;
   /**

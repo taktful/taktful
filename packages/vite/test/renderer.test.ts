@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { manualClock } from '../src/renderer.ts';
 
-// tempo's §6.21, taktful with a shader graphic: the manual clock's
-// advance() runs the afterFrame callbacks at their boundary, also when
-// painted throws, and awaits painted's promise after them, before the next
-// step (on main a throw in painted skipped afterFrame).
+// taktful with a shader graphic: the manual clock's advance() runs the
+// afterFrame callbacks at their boundary, also when painted throws, and awaits
+// painted's promise after them, before the next step (on main a throw in
+// painted skipped afterFrame).
 
 describe('manualClock().advance()', () => {
   it('runs painted after the frame callbacks and before afterFrame (a GLSL graphic)', async () => {

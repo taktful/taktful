@@ -14,10 +14,10 @@ import {
 } from '../src/tempo.ts';
 
 /**
- * Planning in stretches (tempo's SPEC §7, packages/core/PLANNING.md): the
- * walk plans only as far as the seeks need. The reference is the same
- * graphic with `v_tempoPlanning: 'whole'`, which plans the whole schedule at
- * the first seek, as before.
+ * Planning in stretches (core's plan.ts): the walk plans only as far as
+ * the seeks need. The reference is the same graphic with
+ * `v_tempoPlanning: 'whole'`, which plans the whole schedule at the first
+ * seek, as before.
  */
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -682,7 +682,7 @@ describe('planning in stretches: where the walk stops', () => {
       update(2000, { text: 'C' }),
       update(3000, { text: 'D' }),
     ];
-    // Prototype (ONAIR.md): each update in place is an on-air candidate.
+    // Prototype: each update in place is an on-air candidate.
     const x = await exportOf(schedule);
     expect((await x.seek(50)).status).toBe(200);
     expect(x.planned!.done).toBe(false);
@@ -964,7 +964,7 @@ describe('planning in stretches: refusals', () => {
 
   test('the Seed and B case: the walk that plans on from C refuses B, planning from the load accepts it; one drop, B back in the plan', async () => {
     const x = await exportOf(seedSchedule, seeded('refuse'));
-    // Prototype (ONAIR.md): Seed's update in place is an on-air candidate
+    // Prototype: Seed's update in place is an on-air candidate
     // at 200, so a seek to 250 plans to C; the next stretch plans on from a
     // build that starts over at C, which renders C over the flag's state.
     expect((await x.seek(250)).status).toBe(200);
@@ -1517,7 +1517,7 @@ describe('planning in stretches: a read of the plan', () => {
     // R is replaced before the next segment. Until round 5 the walk skipped
     // its render and #prepareFor made it first, so a new round planned from
     // the load to the end; the walk now performs every off-air change at
-    // its own time (ONAIR.md, round 6).
+    // its own time (on-air review, round 6).
     const options: Options = {
       hooks: (box, label, g) => ({
         render(data: Data) {
@@ -1547,7 +1547,7 @@ describe('planning in stretches: a read of the plan', () => {
     // build from C at 50 performs Seed and then C. Until round 5 the walk
     // skipped Seed, so the read was first seen in a build: a drop, and the
     // test mode named it. The walk now performs Seed and C at their own
-    // times, as the build does (ONAIR.md, round 6), and sees the read.
+    // times, as the build does (on-air review, round 6), and sees the read.
     const options = (): Options => ({
       hooks: (box, label, g) => {
         let seen = false;
@@ -1756,8 +1756,7 @@ describe('planning in stretches: a read of the plan', () => {
 
   /**
    * A take with no other event in its span, eased by `ease`. The eases here
-   * end at 1, as a track's must (tempo SPEC §5.3.5), and read the plan
-   * before it.
+   * end at 1, as a track's must, and read the plan before it.
    */
   const easedTake = (read: (g: Graphic<D>) => number): Options => ({
     hooks: (box, label, g) => ({
@@ -2079,7 +2078,7 @@ describe('planning in stretches: a rest() or reset() key seen late', () => {
   test('the same key set by data replaced before the next segment: the walk renders it at its own time and sees the key, no candidate from it on', async () => {
     // K is replaced at 1050 before the next segment. Until round 5 only
     // #prepareFor rendered it, and a new round planned from the load to the
-    // end; the walk now performs it at its own time (ONAIR.md, round 6),
+    // end; the walk now performs it at its own time (on-air review, round 6),
     // sees the key there, and plans to the end with no candidate after it.
     const schedule = [
       ...cycle(100, 'B'),

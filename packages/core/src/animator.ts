@@ -26,8 +26,8 @@
 //   // Code only one render type needs can load in load(), before
 //   // setup(): `beforeSetup()` returns a promise the load waits for, or
 //   // undefined to go on at once. Tempo imports its export walk so, on a
-//   // non-real-time load only (packages/tempo-adapter/TEMPO.md, "What
-//   // loads when"). It keeps the module and makes the walk at its first
+//   // non-real-time load only (docs/pages/tempo-graphics.html,
+//   // "What loads when"). It keeps the module and makes the walk at its first
 //   // use, in non-real time only: the walk reads `graphic.planning`,
 //   // which exists only once the controller's own import of the planner
 //   // has settled too, from setup() on.
@@ -49,11 +49,11 @@
 // adapters pass their library's ReplayParts to replay().
 export { replay, type ReplayParts } from './replay.ts';
 
-// Planning in stretches (packages/core/PLANNING.md, §7 of tempo's spec):
-// the planner a walk gets from the host's stretch planning, a frame state,
-// and the refusals the planning's check reports. The tempo adapter walks
-// the schedule with them; `statesFrom()`, the frame states a stretch
-// added, is a value of the planner's and comes from `@taktful/core/plan`.
+// Planning in stretches (plan.ts): the planner a walk gets from the host's
+// stretch planning, a frame state, and the refusals the planning's check
+// reports. The tempo adapter walks the schedule with them; `statesFrom()`,
+// the frame states a stretch added, is a value of the planner's and comes
+// from `@taktful/core/plan`.
 // This half is tempo's own and may change before a release.
 export type { Planner } from './plan.ts';
 export type { FrameState, Refused } from './schedule.ts';
