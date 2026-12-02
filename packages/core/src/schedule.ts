@@ -86,6 +86,13 @@ export interface ScheduleHost<T> {
   redraw(): Promise<void>;
   /** Plan as the live queue plays (PlanOptions' `supersede`). */
   supersedes(): boolean;
+  /**
+   * Live asks `update()` at an update's time, before it cuts anything
+   * short (PlanOptions' `asksUpdateFirst`).
+   */
+  asksUpdateFirst(): boolean;
+  /** The error is the animator's own (PlanOptions' `ownsError`). */
+  ownsError(error: unknown): boolean;
   /** The hooks have `prepare` (PlanOptions' `prepares`). */
   prepares(): boolean;
 }
@@ -436,6 +443,8 @@ export class Schedule<T> {
       refused: (data) => this.#known.get(JSON.stringify(data))?.refusal?.by,
       duration,
       supersede: host.supersedes(),
+      asksUpdateFirst: host.asksUpdateFirst(),
+      ownsError: (error) => host.ownsError(error),
       prepares: host.prepares(),
       superseded,
       reach,

@@ -108,8 +108,17 @@ export interface GraphicHooks<D extends GraphicDescriptor, R, P = unknown> {
    * asked twice for an update it accepts early, once for one it refuses
    * early (twice if that refusal is queued after all and runs on air).
    * With an action queued ahead, or one running that can still refuse or
-   * fail, and with tempo, it is asked only when the update runs, once,
-   * after the update has cut short what ran before it.
+   * fail, it is asked only when the update runs, once, after the update has
+   * cut short what ran before it.
+   *
+   * With tempo, the same, with three differences. The first call comes at
+   * the update's time with the frame there written first, and tempo's
+   * export asks it at that time too, so it may read the page: it sees the
+   * same page live and in export. A last animation that starts at the
+   * update's time (an action called at the same time, an `in` or a
+   * retake's take starting just then) does not count: the update cuts it
+   * short and asks when it runs. The answer is not held back for a
+   * failure (a tempo animation's failure is known by then).
    */
   update?(prev: DataOf<D>, next: DataOf<D>): InPlaceUpdate<R> | undefined;
   /** Ms on screen for a `stepCount: 0` graphic. */
@@ -233,12 +242,26 @@ export interface Animator<R> {
   ): Promise<T | undefined>;
   /**
    * Non-real time: plan as the live queue plays (a newer action cuts the
-   * running animation short), not one animation at a time. Real time keeps
-   * to that plan: `update()` is asked only when the update runs, so a
-   * refused update cuts short what ran before it, as any update does (see
-   * `refusals` in docs/pages/hooks.html).
+   * running animation short), not one animation at a time, and real time
+   * keeps to that plan. Chained (`after`, tempo), an update on air asks
+   * `update()` at its time, before it cuts anything short, when what it
+   * would cut can no longer change (nothing is queued, or one action runs
+   * whose last animation was built before that time), and a refusal then
+   * cuts nothing short, as with the other animators; the plan asks it
+   * there too, on the page at the update's time. Without `after`, real
+   * time and the plan ask only when the update runs, so a refused update
+   * cuts short what ran before it (PlanOptions' `asksUpdateFirst`; see
+   * #askUpdate and `refusals` in docs/pages/hooks.html).
    */
   supersedes?: boolean;
+  /**
+   * Non-real time: whether `error`, thrown out of a hook call, is the
+   * animator's own (tempo's stage watch), not the hook's. Such an error is
+   * never passed over as a hook's own may be: the plan's early ask of
+   * `update()` (refusedFirst in plan.ts) leaves a hook's error for the
+   * second ask, and throws the animator's on.
+   */
+  ownsError?(error: unknown): boolean;
   /** Non-real time draws `whileOnAir()` loops too: no `seek()` needed for them. */
   exportsLoops?: boolean;
   /**
@@ -432,6 +455,12 @@ interface Leaves<D> {
    * once (a skip whose finish() throws, #playHandle).
    */
   failed: boolean;
+  /**
+   * Chained: the command time it was built at (the time `after` or #now
+   * pinned). An update at that same time asks `update()` only when it
+   * runs, as the plan has the animation start at the update and cut there.
+   */
+  at?: number;
 }
 
 /** The signal of a slot nothing aborts. */
@@ -655,6 +684,10 @@ export class GraphicController<
         await this.#seek(this.#lastSeek);
       },
       supersedes: () => Boolean(this.#animator.supersedes),
+      // As live, where only a chained animator asks before it cuts
+      // (#askUpdate).
+      asksUpdateFirst: () => Boolean(this.#animator.after),
+      ownsError: (error) => Boolean(this.#animator.ownsError?.(error)),
       prepares: () => Boolean(this.#hooks?.prepare),
     });
   }
@@ -930,7 +963,7 @@ export class GraphicController<
     ctx: ActionContext,
     first: AnimationHandle | undefined,
     preparing: Promise<P>,
-    second: (prepared: P) => T
+    second: (prepared: P, time: number) => T
   ): Promise<T | undefined> {
     const playing = this.#playHandle(ctx, first);
     // Awaited below; a failure meanwhile is the action's either way.
@@ -939,7 +972,9 @@ export class GraphicController<
       preparing,
       playing.then(() => preparing),
     ]);
-    const result = await this.#animator.after!(first, () => second(prepared));
+    const result = await this.#animator.after!(first, (time) =>
+      second(prepared, time)
+    );
     await playing;
     return result;
   }
@@ -948,12 +983,12 @@ export class GraphicController<
    * Chained: the takeout started, and at its end the loop let go of, the
    * rest state, and `then` (a stepCount 0 graphic's take played again).
    */
-  #startExit<T>(then?: () => T): Exit<T> {
+  #startExit<T>(then?: (time: number) => T): Exit<T> {
     const takeout = this.#takeout(this.#data);
-    const done = this.#animator.after!(takeout, () => {
+    const done = this.#animator.after!(takeout, (time) => {
       this.#stopLoop();
       this.#reset();
-      return then?.();
+      return then?.(time);
     });
     // Awaited by #finishExit.
     done.catch(() => undefined);
@@ -1362,22 +1397,30 @@ export class GraphicController<
 
   /** Animate to `step`, from the start state when `from` is undefined. */
   async #enter(step: number, from: number | undefined, ctx: ActionContext) {
+    // Built, the last animation: the play leaves the graphic on air there.
+    const passed = (handle: AnimationHandle | undefined, at?: number) =>
+      this.#passed(
+        handle,
+        {
+          onAir: true,
+          step: this.descriptor.stepCount === 0 ? undefined : step,
+        },
+        at
+      );
     if (this.#chained) {
-      const handle = await this.#now(() => {
-        if (from === undefined) return this.#buildTake(step, ctx);
-        const handle = this.#handle(this.#hooks.step?.(step, from, this.#data));
-        this.#autoOutAfterAction(ctx, handle);
+      const handle = await this.#now((time) => {
+        let handle: AnimationHandle | undefined;
+        if (from === undefined) handle = this.#buildTake(step, ctx);
+        else {
+          handle = this.#handle(this.#hooks.step?.(step, from, this.#data));
+          this.#autoOutAfterAction(ctx, handle);
+        }
+        passed(handle, time);
         return handle;
       });
       await this.#playHandle(ctx, handle);
       return;
     }
-    // Built, the last animation: the play leaves the graphic on air there.
-    const passed = (handle: AnimationHandle | undefined) =>
-      this.#passed(handle, {
-        onAir: true,
-        step: this.descriptor.stepCount === 0 ? undefined : step,
-      });
     if (from !== undefined) {
       const handle = this.#handle(this.#hooks.step?.(step, from, this.#data));
       passed(handle);
@@ -1524,7 +1567,7 @@ export class GraphicController<
             throw error;
           }
         ),
-        (outcome) => {
+        (outcome, time) => {
           changed = true;
           let second: AnimationHandle | undefined;
           try {
@@ -1553,6 +1596,9 @@ export class GraphicController<
           // awaiting, a second half that ended in the same drain (none, or
           // a short one) would have it run at the command time.
           this.#autoOutAfterAction(ctx, second ?? first);
+          // The last animation, none too: an update after this time asks
+          // update() when it is called.
+          this.#passed(second, {}, time);
           return second;
         }
       );
@@ -1616,9 +1662,10 @@ export class GraphicController<
     const handler = this.#handlerFor(id);
     if (!handler) throw new UnsupportedError(`No handler for "${id}"`, 501);
     if (this.#chained) {
-      const handle = await this.#now(() => {
+      const handle = await this.#now((time) => {
         const handle = this.#handle(handler(payload, this.#data));
         this.#autoOutAfterAction(ctx, handle);
+        this.#passed(handle, {}, time);
         return handle;
       });
       await this.#playHandle(ctx, handle);
@@ -2051,12 +2098,14 @@ export class GraphicController<
    */
   #passed(
     handle: AnimationHandle | undefined,
-    state: Partial<FrameState<DataOf<D>>> = {}
+    state: Partial<FrameState<DataOf<D>>> = {},
+    at?: number
   ): void {
     const leaves: Leaves<DataOf<D>> = {
       state: { ...this.#frameState(), ...state },
       handle,
       failed: false,
+      at,
     };
     try {
       const finished = handle?.finished;
@@ -2341,13 +2390,18 @@ export class GraphicController<
           // `after`), unless the data waits to be prepared again.
           let built = false;
           let take: AnimationHandle | undefined;
+          // The take, the last animation, built at `time` (see #askUpdate).
+          const passed = (take: AnimationHandle | undefined, time: number) => {
+            this.#passed(take, { onAir: true, step: undefined }, time);
+            return take;
+          };
           if (this.#onAir) {
             const exit = await this.#now(() =>
-              this.#startExit(() => {
+              this.#startExit((time) => {
                 this.#onAir = false;
                 if (this.#unprepared) return undefined;
                 built = true;
-                return this.#buildTake(0, ctx);
+                return passed(this.#buildTake(0, ctx), time);
               })
             );
             take = exit && (await this.#finishExit(ctx, exit));
@@ -2355,7 +2409,9 @@ export class GraphicController<
           this.#onAir = false;
           if (!built) {
             await this.#reprepare(ctx);
-            take = await this.#now(() => this.#buildTake(0, ctx));
+            take = await this.#now((time) =>
+              passed(this.#buildTake(0, ctx), time)
+            );
           }
           await this.#playHandle(ctx, take);
           this.#onAir = true;
@@ -2437,6 +2493,32 @@ export class GraphicController<
         }
         return ok(problems);
       });
+    if (this.#chained && this.#hooks.update && !this.#notReadyFor('realtime')) {
+      // Asked at the command time, with the frame there written first, so
+      // update() reads the page as the plan's ask does. Queued from inside
+      // that call, so commands keep their order (in a frame window, the
+      // player runs these calls in call order at its end). No check held
+      // back for a failure, as below: a tempo playback's `finished` only
+      // resolves, and its finish() goes through a command that catches, so
+      // `failed` is only ever set at once (a `finished` that is not a
+      // promise, #passed). With tempo, `leaves` is still `this.#leaves`
+      // and not failed here, always: the check is kept as a guard for
+      // another chained animator, whose animation's failure may be seen by
+      // then.
+      return this.#now((time) => {
+        const early = this.#askUpdate(params, time);
+        if (
+          early &&
+          (!early.leaves ||
+            (early.leaves === this.#leaves && !early.leaves.failed))
+        ) {
+          return early.refused;
+        }
+        return queue();
+      }).then(
+        (result) => result ?? { statusCode: 409, statusMessage: 'Disposed' }
+      );
+    }
     const early = this.#notReadyFor('realtime')
       ? undefined
       : this.#askUpdate(params);
@@ -2475,27 +2557,42 @@ export class GraphicController<
    * air. Otherwise the update asks when it runs: off air, where it only
    * renders; an action queued ahead, or one running that can still refuse
    * or fail (a loop failure queued, a play not started or still preparing);
-   * data that does not change. Not with tempo (Animator.supersedes,
-   * chained), whose plan cuts short what runs at every update, refused or
-   * not, and which live keeps to.
+   * data that does not change.
+   *
+   * Chained (tempo), at the command time `time`, inside #now: the frame
+   * there is written first, so `update()` may read the page, as the plan
+   * asks it at the update's time (refusedFirst in plan.ts). A last
+   * animation counts only when built before `time` (`leaves.at`): one
+   * built at `time` (a second half starting there, a play at the same
+   * time) the plan has start at the update and cut there, so the update
+   * asks when it runs, as before. Not for an animator that plans as the
+   * queue plays (Animator.supersedes) but does not chain: only a chained
+   * one writes the frame at the update's time first, where that plan asks.
    *
    * Only a refusal is answered here: an update it accepts is queued and
    * asks again when it runs, with the `prev` and `next` of then, and a
-   * result set now is dropped. Anything else that throws here (reading the
-   * request, the merge, even a refusal from them, an error from `update()`
-   * that is not a refusal) is left for the update to meet when it runs, as
-   * before.
+   * result set now is dropped (so `update()` may be called twice for one
+   * update). Anything else that throws here (reading the request, the
+   * merge, even a refusal from them, an error from `update()` that is not
+   * a refusal) is left for the update to meet when it runs, as before.
    */
   #askUpdate(
-    params: UpdateParams
+    params: UpdateParams,
+    time?: number
   ):
     | { refused: ReturnPayload; leaves: Leaves<DataOf<D>> | undefined }
     | undefined {
-    if (this.#chained || this.#animator.supersedes || !this.#hooks.update) {
-      return undefined;
-    }
+    if (!this.#hooks.update) return undefined;
+    if (!this.#chained && this.#animator.supersedes) return undefined;
     const size = this.#queue.size;
-    const leaves = size === 1 ? this.#leaves : undefined;
+    let leaves = size === 1 ? this.#leaves : undefined;
+    if (
+      this.#chained &&
+      leaves &&
+      !(leaves.at !== undefined && time !== undefined && leaves.at < time)
+    ) {
+      leaves = undefined;
+    }
     const state = size === 0 ? this.#frameState() : leaves?.state;
     if (!state?.onAir) return undefined;
     // A slot of its own, from reading the request on: a result set now is

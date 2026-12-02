@@ -8,7 +8,11 @@
 import { runInNewContext } from 'node:vm';
 import { defineGraphic, gdd } from '@taktful/schema';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import type { Graphic } from '../src/controller.ts';
+import {
+  type Animator,
+  type Graphic,
+  GraphicController,
+} from '../src/controller.ts';
 import { ografElement } from '../src/create.ts';
 import type { OgrafGraphic } from '../src/element.ts';
 import { UnsupportedError } from '../src/protocol.ts';
@@ -1039,5 +1043,73 @@ describe('in a non-real-time schedule', () => {
       '700: in Hello',
       '1200: on Hello',
     ]);
+  });
+});
+
+// Sol, item 42 with tempo, review round 1: the plan asks update() before
+// the cut only for an animator that does so live (a chained one, `after`).
+describe('an animator that plans as the queue plays, without after', () => {
+  test('a refused update cuts the take short, live and planned', async () => {
+    const descriptor = defineGraphic({
+      id: 'unchained-supersede',
+      name: 'unchained supersede',
+      stepCount: 1,
+      supportsNonRealTime: true,
+      schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+    });
+    const takes: FakeAnimation[] = [];
+    const make = async (renderType: 'realtime' | 'non-realtime') => {
+      const host = document.body.appendChild(document.createElement('div'));
+      const g = new GraphicController(host, descriptor, {
+        url: 'https://renderer.example/unchained.mjs',
+        animator: (): Animator<AnimationHandle> => ({
+          supersedes: true,
+          toHandle: (handle) => handle,
+          seek: () => undefined,
+        }),
+        setup: () => ({
+          take: () => {
+            const take = new FakeAnimation('take');
+            takes.push(take);
+            return take;
+          },
+          update: () => {
+            throw new UnsupportedError('No update');
+          },
+        }),
+      });
+      expect(
+        await g.load({ renderType, renderCharacteristics: {} })
+      ).toMatchObject({ statusCode: 200 });
+      return { g, host };
+    };
+    const live = await make('realtime');
+    const exported = await make('non-realtime');
+    try {
+      const playing = live.g.playAction();
+      await vi.waitFor(() => expect(takes).toHaveLength(1));
+      expect(await live.g.updateAction({ data: { text: 'B' } })).toMatchObject({
+        statusCode: 400,
+      });
+      await playing;
+      // Live asks when the update runs, after it cut the take short.
+      expect(takes[0]!.cutShort).toBe(true);
+      await exported.g.setActionsSchedule({
+        schedule: [
+          { timestamp: 0, action: { type: 'playAction', params: {} } },
+          {
+            timestamp: 210,
+            action: { type: 'updateAction', params: { data: { text: 'B' } } },
+          },
+        ],
+      });
+      // So does the plan.
+      expect(exported.g.planned({ take: 500 }).segments[0]!.duration).toBe(210);
+    } finally {
+      for (const { g, host } of [live, exported]) {
+        await g.dispose();
+        host.remove();
+      }
+    }
   });
 });

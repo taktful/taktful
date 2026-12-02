@@ -251,6 +251,20 @@ export interface PlanOptions<T> {
    */
   supersede?: boolean;
   /**
+   * With `supersede`: live asks `update()` at an update's time, before it
+   * cuts anything short (a chained animator, Animator `after`), so an
+   * update on air that `update` refuses then cuts nothing short here
+   * either (see refusedFirst in createPlanner). Without it, every update
+   * cuts short what runs, refused or not, as such an animator does live.
+   */
+  asksUpdateFirst?: boolean;
+  /**
+   * Whether an error thrown out of `update` is the animator's own (tempo's
+   * stage watch), not the hook's: refusedFirst throws it on, where it
+   * leaves a hook's own error for the ask after the cut.
+   */
+  ownsError?(error: unknown): boolean;
+  /**
    * With `supersede`: `segment` (the object `duration` was asked with) was
    * finished early at `at` by a newer action.
    */
@@ -626,6 +640,45 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
     }
   };
 
+  /**
+   * With `supersede` and `asksUpdateFirst`: an update on air asks
+   * `update()` before it cuts short the animation still running, as live
+   * asks it when the update is called, if that animation can no longer
+   * change: the last segment started before the update and runs past it.
+   * Every segment of an action is placed in its own entry, so that segment
+   * is the previous action's last animation, which the update only cuts.
+   * Refused (true), the update does nothing: it cuts nothing short and
+   * places nothing. Accepted, it runs as any update, and updateTo asks
+   * again after the cut, on the page then. Asked on the page at the
+   * update's time (`reach`), as live writes the frame there first. An
+   * error from the hook that is not a refusal is left for that second ask,
+   * as live leaves it for the update's run; `reach`'s own (a render
+   * refusal, which plans again) and the animator's (`ownsError`, a stage
+   * watch's) go through, as they would at the second ask.
+   *
+   * Not asked when the last segment starts at the update's time (a second
+   * half placed skipped there, an action at the same time), which live has
+   * not built by then: the update cuts it, as before. Nor when nothing
+   * runs: there is nothing to cut, and updateTo asks at once, on the same
+   * page (live asks then too, a second time once it runs).
+   */
+  const refusedFirst = (at: number, params: { data?: unknown }) => {
+    if (!onAir || !options.update || !options.asksUpdateFirst) return false;
+    const last = segments.at(-1);
+    if (!last || !(last.start < at && at < last.start + last.duration)) {
+      return false;
+    }
+    const next = options.merge(data, params.data);
+    if (JSON.stringify(next) === JSON.stringify(data)) return false;
+    options.reach?.(at, data, { onAir, step }, planner);
+    try {
+      return options.update(data, next, { onAir, step }) === null;
+    } catch (error) {
+      if (options.ownsError?.(error)) throw error;
+      return false;
+    }
+  };
+
   /** The next entry to plan. */
   let i = 0;
   let iterations = 0;
@@ -654,6 +707,10 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
     }
     if (supersede) {
       until = entries[i + 1]?.timestamp ?? Infinity;
+      if (action.type === 'updateAction' && refusedFirst(at, action.params)) {
+        i++;
+        return;
+      }
       // Every action supersedes what runs, even one that animates nothing.
       cutAt(at);
     }

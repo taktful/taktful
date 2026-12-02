@@ -16,6 +16,10 @@ import { getCounts, resetCounts } from './onair.ts';
 
 export type Action = [
   at: number,
+  /**
+   * One action, or several in one tick: then it returns their results in
+   * the order it made them (Promise.all), each one a status.
+   */
   call: (g: GraphicController<any, any>) => unknown,
   /** Delivered inside the window of the frame before `at`, left open. */
   options?: { inWindow?: boolean },
@@ -23,10 +27,10 @@ export type Action = [
 
 /**
  * Live, then the same actions as a schedule: frames must be equal. Each
- * action must answer 200 unless `statuses` says otherwise (a refusal live
- * is compared with export too). Non-real time draws the times forward,
- * backward and shuffled, each order on a graphic of its own, and each time
- * as the first seek of a fresh graphic.
+ * action must answer 200 unless `statuses` says otherwise, one status for
+ * each action made (a refusal live is compared with export too). Non-real
+ * time draws the times forward, backward and shuffled, each order on a
+ * graphic of its own, and each time as the first seek of a fresh graphic.
  */
 export async function liveEqualsExport(
   actions: Action[],
@@ -60,7 +64,7 @@ export async function liveEqualsExport(
       },
     });
     calls.push(Promise.resolve(call(recorder)));
-    expect(schedule.length).toBe(before + 1);
+    expect(schedule.length).toBeGreaterThan(before);
     // Microtasks only while the window is open, then it ends.
     if (inWindow) {
       for (let i = 0; i < 50; i++) await Promise.resolve();
@@ -69,12 +73,12 @@ export async function liveEqualsExport(
     await flush();
   }
   await live.clock.advance(end, painted);
-  const results = await Promise.all(calls);
+  const results = (await Promise.all(calls)).flat();
   // As expected: a refusal in both where none was meant would compare
   // nothing.
   expect(
     results.map((result) => (result as { statusCode: number }).statusCode)
-  ).toEqual(statuses ?? actions.map(() => 200));
+  ).toEqual(statuses ?? schedule.map(() => 200));
 
   // Every export graphic hands its drops here; none is expected.
   const drops: unknown[] = [];

@@ -112,6 +112,16 @@ class AdapterBugError extends StageWatchError {
   override name = 'AdapterBugError';
 }
 
+/**
+ * What 'check' throws when a watched hook other than setup() or render()
+ * adds a rest() or reset() key, or checkpoints: false: an Error, as the
+ * stage watch's, and the walk's own (Animator.ownsError), so the plan's
+ * early ask of update() doesn't pass it over as the hook's.
+ */
+class KeyedHookError extends Error {
+  override name = 'KeyedHookError';
+}
+
 /** A node as a short selector, for the watch's messages. */
 const nodeName = (node: Node): string => {
   if (!(node instanceof Element)) return node.nodeName.toLowerCase();
@@ -3412,6 +3422,20 @@ export function nonRealTime<D extends GraphicDescriptor>(
     },
     /** Runs `run` as user code, inside the read window (§7). */
     user,
+    /**
+     * What this walk throws out of a hook call, not the hook: the stage
+     * watch's error (an adapter bug's too), 'check''s error for a key a
+     * hook added and its flag check's for a `checkpoints` that isn't
+     * false, a rewind's miss, and the walk's own restarts. Never passed
+     * over as a hook's own error is (Animator.ownsError).
+     */
+    ownsError: (error: unknown): boolean =>
+      error instanceof StageWatchError ||
+      error instanceof KeyedHookError ||
+      error instanceof FlagError ||
+      error instanceof RewindMiss ||
+      error === restart ||
+      error === unprepared,
     /** The hooks watched in 'check' and 'watch' (the stage watch, above). */
     wrapHooks<H extends object>(h: H): H {
       if (graphic.renderType !== 'non-realtime' || !mode()) return h;
@@ -3442,7 +3466,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         } finally {
           if (!before && hasKey()) {
             // eslint-disable-next-line no-unsafe-finally
-            throw new Error(
+            throw new KeyedHookError(
               `tempo: ${name} of "${graphic.descriptor.id}" added a rest() or reset() hook, or checkpoints: false: only setup() and render() may set one (see https://taktful.github.io/taktful/#/tempo-graphics/contract)`
             );
           }

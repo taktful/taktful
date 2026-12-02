@@ -427,6 +427,9 @@ export function tempoAnimator<D extends GraphicDescriptor>(
     // planner failing), and a real-time load after it must not make the
     // walk, which reads `graphic.planning`.
     wrapHooks: (h) => (realtime() ? h : exp().wrapHooks(h)),
+    // Only a walk throws errors of its own out of a hook call.
+    ownsError: (error) =>
+      !realtime() && nrt !== undefined && nrt.ownsError(error),
     // Called by the controller inside player.outside() or an after().
     toHandle(animation, role) {
       const p = live();

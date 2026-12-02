@@ -490,6 +490,77 @@ describe('planSchedule', () => {
       ]);
     });
 
+    test('an update refused while the last animation runs is asked first and cuts nothing short', () => {
+      const log: string[] = [];
+      let thrown = false;
+      const { segments, dataChanges } = planSchedule({
+        entries: [
+          at(0, 'playAction'),
+          at(200, 'updateAction', { data: { label: 'nope' } }),
+          at(300, 'updateAction', { data: { label: 'b' } }),
+          at(500, 'updateAction', { data: { label: 'nope' } }),
+          at(600, 'updateAction', { data: { label: 'c' } }),
+          at(900, 'updateAction', { data: { label: 'nope' } }),
+        ],
+        initial: { label: 'a' },
+        stepCount: 1,
+        merge: (data, patch) => ({ ...data, ...(patch as object) }),
+        hold: () => 1000,
+        update: (_prev, next) => {
+          log.push(`update ${next.label}`);
+          if (next.label === 'nope') return null;
+          if (next.label === 'b' && !thrown) {
+            thrown = true;
+            throw new Error('the first ask only');
+          }
+          return 'in-place';
+        },
+        duration: (segment: Segment<{ label: string }>) =>
+          ({ take: 400, updateOut: 200, updateIn: 300 })[
+            segment.kind as 'take'
+          ],
+        supersede: true,
+        asksUpdateFirst: true,
+        superseded: (segment, cutAt) =>
+          log.push(`cut ${segment.kind}@${cutAt}`),
+        reach: (time) => log.push(`reach ${time}`),
+      });
+      expect(log).toEqual([
+        // Refused before the cut: the take plays on.
+        'reach 200',
+        'update nope',
+        // An error, not a refusal, before the cut: asked again after it.
+        'reach 300',
+        'update b',
+        'cut take@300',
+        'reach 300',
+        'update b',
+        // The in starts at the update's time (placed skipped): not asked
+        // first, refused once the update runs.
+        'reach 500',
+        'update nope',
+        // Nothing runs: asked once.
+        'reach 600',
+        'update c',
+        // Refused during the in: it plays on.
+        'reach 900',
+        'update nope',
+      ]);
+      expect(
+        segments.map((s) => [s.kind, s.start, s.duration, s.skip])
+      ).toEqual([
+        ['take', 0, 300, false],
+        ['updateOut', 300, 200, false],
+        ['updateIn', 500, 0, true],
+        ['updateOut', 600, 200, false],
+        ['updateIn', 800, 300, false],
+      ]);
+      expect(dataChanges.map((c) => [c.at, c.next.label])).toEqual([
+        [500, 'b'],
+        [800, 'c'],
+      ]);
+    });
+
     test('a data change records the state it happens in, not the state after later actions at its time', () => {
       const { dataChanges, stateAt } = live([
         at(500, 'updateAction', { data: { label: 'b' } }),
