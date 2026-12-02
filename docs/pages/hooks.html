@@ -627,8 +627,9 @@
     animation of the action before it: that animation is left at its end, and
     otherwise nothing changes. (A non-real-time schedule starts each action once
     the one before it has ended, and cuts nothing short, except with tempo,
-    whose plan cuts short what runs at each action, refused or not, as live
-    does.) Two are given when the action is called, and cut nothing short:
+    whose plan cuts short what runs at each action, as live does, but for the
+    refused updates below.) Two are given when the action is called, and cut
+    nothing short, with every animator:
   </p>
   <ul>
     <li>
@@ -651,17 +652,33 @@
       <code>update</code> is asked again if it runs on air. A failure after the
       answer doesn't change it. Accepted, the update is queued and
       <code>update</code> is asked again when it runs on air, with the data of
-      then.
+      then: <code>update</code> may be called twice for one update, the first
+      answer dropped.
     </li>
   </ul>
+  <p>
+    With tempo, <code>update</code> is asked there at the update's time with the
+    frame at that time written first, and tempo's export asks it at the same
+    time in its plan, so with tempo <code>update</code> may read the page at
+    that call: it sees the same page live and in export. The answer is not held
+    back for a failure, as a tempo animation's failure is known by then. A last
+    animation that starts at the update's time doesn't count: an action called
+    at the same time, or an in-place update's <code>in</code> or a retake's take
+    that starts just as the update comes: the update cuts it short, and
+    <code>update</code> is asked when the update runs.
+  </p>
   <p>
     Otherwise <code>update</code> is asked only when the update runs, and a
     refusal comes after the cut: with an action queued ahead of the update (a
     play, a stop, an update, a custom action, the take-out after the hold, a
     loop's failure), with one running that hasn't built its last animation yet
     (a play still preparing, an update's <code>out</code> or a retake's
-    takeout), and always with tempo, as tempo's export plans every update to cut
-    short what runs, refused or not, and live keeps to that plan.
+    takeout). Tempo's export plans those cases the same way. One differs live
+    from export with tempo: a play, or an update whose <code>out</code> has
+    ended, still waiting for a slow <code>prepare</code> has not built its last
+    animation live, so an update refused behind it is queued and supersedes it,
+    where export, which doesn't wait for <code>prepare</code>, lets that
+    animation play on.
   </p>
   <p>Two exceptions, where the screen has changed already:</p>
   <ul>

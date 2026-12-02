@@ -25,8 +25,8 @@ export const probeOf = (
 };
 
 /**
- * A bad checkpoints flag (checkpointsOff), told apart by noteAfter in
- * export.ts.
+ * A bad checkpoints flag (checkpointsOff), told apart by noteAfter and
+ * the walk's ownsError in export.ts.
  */
 export class FlagError extends Error {}
 
