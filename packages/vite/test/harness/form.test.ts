@@ -277,3 +277,89 @@ describe('placeholder pictures', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 });
+
+describe('examples', () => {
+  const withExamples = gdd.object({
+    name: gdd.singleLine({ label: 'Name', examples: ['Sam', 'Alex'] }),
+    rows: gdd.list(
+      gdd.object({ name: gdd.singleLine(), rank: gdd.integer() }),
+      {
+        label: 'Rows',
+        examples: [
+          [
+            { name: 'A', rank: 1 },
+            { name: 'B', rank: 2 },
+          ],
+        ],
+      }
+    ),
+    long: gdd.multiLine({ examples: ['x'.repeat(80)] }),
+    size: gdd.integer({ default: 1, examples: [3] }),
+    plain: gdd.singleLine({ default: '' }),
+    none: gdd.singleLine({ examples: [] }),
+  });
+  const menu = (key: string) =>
+    control<HTMLSelectElement>(key, 'select.example');
+  const pick = (key: string, index: number) => {
+    const el = menu(key);
+    el.value = String(index);
+    el.dispatchEvent(new Event('change'));
+  };
+
+  it('offers a menu on each text or JSON field with examples, labelled with them', () => {
+    form(withExamples);
+    expect(menu('name').getAttribute('aria-label')).toBe('Example for Name');
+    expect([...menu('name').options].map((o) => o.textContent?.trim())).toEqual(
+      ['Example…', 'Sam', 'Alex']
+    );
+    expect(menu('rows').options[1]!.textContent?.trim()).toBe(
+      '[{"name":"A","rank":1},{"name":"B","rank":2}]'
+    );
+    // A long example is cut in its label, not in what it fills.
+    expect(menu('long').options[1]!.textContent?.trim()).toBe(
+      `${'x'.repeat(59)}…`
+    );
+    // No menu without examples, nor where the form cannot write a value.
+    for (const key of ['size', 'plain', 'none'])
+      expect(menu(key), key).toBeNull();
+  });
+
+  it('fills the field with the example picked, then calls onChange', () => {
+    const onChange = vi.fn();
+    const { read } = form(withExamples, {}, onChange);
+    pick('name', 1);
+    pick('rows', 0);
+    pick('long', 0);
+    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(read()).toMatchObject({
+      name: 'Alex',
+      rows: [
+        { name: 'A', rank: 1 },
+        { name: 'B', rank: 2 },
+      ],
+      long: 'x'.repeat(80),
+    });
+    expect(control<HTMLTextAreaElement>('rows').value).toBe(
+      JSON.stringify(
+        [
+          { name: 'A', rank: 1 },
+          { name: 'B', rank: 2 },
+        ],
+        null,
+        2
+      )
+    );
+    // Back to its prompt, so the same example can be picked again.
+    expect(menu('name').value).toBe('');
+  });
+
+  it('leaves the field alone when the prompt is picked', () => {
+    const onChange = vi.fn();
+    const { read } = form(withExamples, { name: 'Kim' }, onChange);
+    const el = menu('name');
+    el.value = '';
+    el.dispatchEvent(new Event('change'));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ name: 'Kim' });
+  });
+});

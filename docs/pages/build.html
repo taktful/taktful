@@ -71,11 +71,20 @@
     <code>vite preview</code>.
   </p>
   <p>
+    A text or JSON field with <code>examples</code> in its schema has an
+    <em>Example…</em> menu below it, listing them. Picking one puts it in the
+    field, as an edit would, so a list of objects shows its shape without
+    reading the manifest. An example is never the field's value unless picked;
+    that is what <code>default</code> is for, which playout systems fill their
+    forms with.
+  </p>
+  <p>
     It makes the checks the build makes, when it starts and after each edit to a
     manifest, a file a manifest imports, or a thumbnail: the manifest against
-    the official schema, defaults their schema refuses, patterns that don't
-    compile, and the thumbnails. It reports problems in the terminal and above
-    the harness's controls, and keeps running; the build stops on them.
+    the official schema, defaults and examples their schema refuses, patterns
+    that don't compile, and the thumbnails. It reports problems in the terminal
+    and above the harness's controls, and keeps running; the build stops on
+    them.
   </p>
 </section>
 

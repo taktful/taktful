@@ -6,6 +6,7 @@ import {
   convert,
   createDefault,
   ignoredKeywords,
+  invalidExamples,
   invalidPatterns,
   type JsonSchema,
 } from '../src/check.ts';
@@ -468,6 +469,33 @@ describe('invalidPatterns', () => {
       'schema.properties.rows.items.properties.id.pattern [\\w-.] is not a valid pattern',
       'schema.properties.default.pattern [ is not a valid pattern',
     ]);
+  });
+});
+
+describe('invalidExamples', () => {
+  test('finds examples their own schema refuses, wherever they are, with why', () => {
+    const schema = gdd.object({
+      name: gdd.singleLine({ examples: ['Sam', 7 as unknown as string] }),
+      size: gdd.integer({ minimum: 1, examples: [0, 2] }),
+      rows: gdd.list(
+        gdd.object({
+          rank: gdd.integer({ examples: [1.5] }),
+          name: gdd.singleLine(),
+        }),
+        { examples: [[{ rank: 1, name: 'A' }], [{ rank: 2 }]] }
+      ),
+      // Fine: nothing reported.
+      side: gdd.select(['left', 'right'], { examples: ['right'] }),
+    });
+    expect(invalidExamples(schema)).toEqual([
+      'schema.properties.name.examples[1] must be string',
+      'schema.properties.size.examples[0] must be >= 1',
+      'schema.properties.rows.examples[1][0].name is required',
+      'schema.properties.rows.items.properties.rank.examples[0] must be integer',
+    ]);
+    expect(invalidExamples(schema, 'payload')[0]).toMatch(
+      /^payload\.properties/
+    );
   });
 });
 

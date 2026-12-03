@@ -258,10 +258,14 @@ input.step {
   &.invalid :is(input, textarea) {
     border-color: var(--danger);
   }
-  /* Below an image-path's input, or the JSON that holds some. */
-  select.placeholder {
+  /* Below an image-path's input, or the JSON that holds some; below a
+     field with examples. */
+  select:is(.placeholder, .example) {
     justify-self: start;
     width: auto;
+    /* A long example's label would widen the row past the panel. */
+    min-width: 0;
+    max-width: 100%;
     padding: 2px 6px;
     font-size: 12px;
     color: var(--muted);

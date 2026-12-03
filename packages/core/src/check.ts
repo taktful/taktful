@@ -400,6 +400,24 @@ export const invalidPatterns = (schema: unknown, at = 'schema'): string[] =>
   });
 
 /**
+ * Examples in `schema` (JSON Schema's `examples`, which a GUI may offer to
+ * fill a field from) that their own schema refuses, each with where it is
+ * and why. check() never sees them otherwise: they are not values.
+ */
+export const invalidExamples = (schema: unknown, at = 'schema'): string[] =>
+  walkSchemas(schema, at, (node, at) => {
+    if (!Array.isArray(node.examples)) return [];
+    return node.examples.flatMap((example: unknown, i) => {
+      const problem = check(
+        node as JsonSchema,
+        example,
+        `${at}.examples[${i}]`
+      );
+      return problem ? [problem] : [];
+    });
+  });
+
+/**
  * Validation keywords check() does not apply. A value they refuse passes
  * here, though a server validating with Ajv refuses it.
  */

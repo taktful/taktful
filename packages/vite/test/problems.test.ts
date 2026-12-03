@@ -106,6 +106,36 @@ describe('graphicProblems', () => {
     ]);
   });
 
+  it('refuses examples their schema refuses, at the data and a payload, and takes good ones', () => {
+    const graphic = (row: object, times: unknown) =>
+      defineGraphic({
+        id: 'card',
+        name: 'Card',
+        schema: gdd.object({
+          rows: Type.Optional(
+            gdd.list(gdd.object({ name: gdd.singleLine() }), {
+              examples: [[row as { name: string }]],
+            })
+          ),
+        }),
+        customActions: [
+          {
+            id: 'flash',
+            name: 'Flash',
+            schema: gdd.object({
+              times: gdd.integer({ default: 1, examples: [times as number] }),
+            }),
+          },
+        ],
+      });
+    // The official schema takes `examples` in the manifest.
+    expect(graphicProblems(graphic({ name: 'A' }, 2), dir)).toEqual([]);
+    expect(graphicProblems(graphic({ title: 'A' }, 'x'), dir)).toEqual([
+      'examples their schema refuses: schema.properties.rows.examples[0][0].name is required; ' +
+        'customActions "flash".properties.times.examples[0] must be integer',
+    ]);
+  });
+
   it('checks the manifest with the thumbnails it would list', () => {
     copyFileSync(
       new URL('./fixtures/size.jpg', import.meta.url),
