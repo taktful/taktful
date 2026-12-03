@@ -29,6 +29,13 @@ export interface GddCommon<T> {
   /** Leave the value out of display names built from the data. */
   hidden?: boolean;
   default?: T;
+  /**
+   * Values that show what the field takes (JSON Schema's `examples`). A GUI
+   * may offer them to fill the field from; taktful's dev server does. Unlike
+   * `default`, none is the field's value unless someone picks it. The build
+   * refuses an example the field's own schema refuses.
+   */
+  examples?: T[];
 }
 
 export interface GddStringOptions extends GddCommon<string> {

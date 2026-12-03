@@ -4,6 +4,7 @@ import {
   check,
   createDefault,
   ignoredKeywords,
+  invalidExamples,
   invalidPatterns,
   type JsonSchema,
 } from '@taktful/core/check';
@@ -14,9 +15,9 @@ import { findThumbnails } from './thumbnails.ts';
 
 /**
  * What is wrong with a graphic that the build would refuse, one message
- * each, empty when nothing is: the defaults and patterns of its schemas, its
- * thumbnails, and its manifest against the official schema. The build stops
- * on them; the dev server reports them and carries on.
+ * each, empty when nothing is: the defaults, patterns and examples of its
+ * schemas, its thumbnails, and its manifest against the official schema.
+ * The build stops on them; the dev server reports them and carries on.
  */
 export function graphicProblems(
   descriptor: GraphicDescriptor,
@@ -54,6 +55,17 @@ export function graphicProblems(
     problems.push(
       `patterns that do not compile (with the u flag, as Ajv): ${patterns.join('; ')}`
     );
+  }
+  // An example the schema refuses would fill the dev server's form with
+  // data the graphic then refuses.
+  const examples = [
+    ...invalidExamples(descriptor.schema),
+    ...descriptor.customActions.flatMap((action) =>
+      invalidExamples(action.schema, `customActions "${action.id}"`)
+    ),
+  ];
+  if (examples.length > 0) {
+    problems.push(`examples their schema refuses: ${examples.join('; ')}`);
   }
   // The manifest as the build writes it, with file names standing in for
   // the hashed ones.

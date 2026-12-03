@@ -20,6 +20,7 @@ interface PropertySchema {
   maximum?: number;
   maxLength?: number;
   default?: unknown;
+  examples?: unknown[];
   properties?: Record<string, WalkSchema>;
   items?: WalkSchema | WalkSchema[];
 }
@@ -31,7 +32,10 @@ export interface ObjectSchema {
 interface Field {
   key: string;
   read(): { value: unknown } | { error: string };
-  /** Shows a value, for the fields a placeholder picture can go in. */
+  /**
+   * Shows a value, for the fields a placeholder picture or an example can
+   * go in: text and JSON.
+   */
   write?(value: unknown): void;
 }
 
@@ -223,6 +227,40 @@ function placeholderMenu(
   return menu;
 }
 
+/** An example as a menu item: a text as it is, anything else as JSON. */
+function exampleLabel(example: unknown): string {
+  const text =
+    typeof example === 'string' ? example : (JSON.stringify(example) ?? '');
+  return text.length > 60 ? `${text.slice(0, 59)}…` : text;
+}
+
+/**
+ * A menu of the field's examples (JSON Schema's `examples`): picking one
+ * puts it in the field, then tells the form, as an edit does.
+ */
+function exampleMenu(
+  examples: unknown[],
+  field: Field,
+  name: string,
+  onChange: () => void
+): HTMLElement {
+  const menu = html`<select class="example" aria-label=${`Example for ${name}`}>
+    <option value="">Example…</option>
+    ${examples.map(
+      (example, i) =>
+        html`<option value=${String(i)}>${exampleLabel(example)}</option>`
+    )}
+  </select>` as HTMLSelectElement;
+  menu.addEventListener('change', () => {
+    const picked = menu.value;
+    menu.value = '';
+    if (picked === '') return;
+    field.write?.(examples[Number(picked)]);
+    onChange();
+  });
+  return menu;
+}
+
 /** A form for the top-level properties of a GDD schema. */
 export function buildForm(
   schema: ObjectSchema,
@@ -247,6 +285,12 @@ export function buildForm(
       </label>
       ${control}
       ${field.write && hasImagePath(prop) && placeholderMenu(prop, field, name, onChange)}
+      ${
+        field.write &&
+        Array.isArray(prop.examples) &&
+        prop.examples.length > 0 &&
+        exampleMenu(prop.examples, field, name, onChange)
+      }
       ${prop.description && html`<p class="hint">${prop.description}</p>`}
     </div>` as HTMLElement;
     fields.push({ field, row });
