@@ -54,6 +54,11 @@ interface Trial {
   el: Element;
   style: CSSStyleDeclaration;
   writes: [property: string, value: string | null][];
+  /**
+   * The inline properties the writes change: each longhand a value sets or
+   * a removal takes away, a custom property as it is.
+   */
+  touched: string[];
 }
 
 /** `!important`, with any space between, in any case. */
@@ -328,6 +333,7 @@ const trialsOf = (
     const properties = new Set<string>();
     /** The longhands the trial sets, for outrankedBy(). */
     const longhands = new Set<string>();
+    const touched = new Set<string>();
     // A clean declaration to try each value on before anything is written:
     // on the element's own, a value it already has inline would read as
     // taken when the browser dropped the new one.
@@ -361,7 +367,13 @@ const trialsOf = (
           );
         }
         for (let i = 0; i < scratch.length; i++) longhands.add(scratch.item(i));
+      } else {
+        // A removal takes away each longhand of a shorthand.
+        scratch.cssText = '';
+        scratch.setProperty(property, 'initial');
+        if (scratch.length === 0) touched.add(property);
       }
+      for (let i = 0; i < scratch.length; i++) touched.add(scratch.item(i));
       writes.push([property, value]);
     }
     const outranked = outrankedBy(el!, longhands);
@@ -371,7 +383,7 @@ const trialsOf = (
           'so the read would not see the trial. Drop the !important from it'
       );
     }
-    return { el: el!, style: inline, writes };
+    return { el: el!, style: inline, writes, touched: [...touched] };
   });
 };
 
@@ -384,6 +396,86 @@ const transitionName = (t: CSSTransition): string => {
   const effect = t.effect as KeyframeEffect | null;
   const el = effect?.target;
   return `${t.transitionProperty}${el ? ` of ${describe(el)}${effect?.pseudoElement ?? ''}` : ''}`;
+};
+
+/** An inline declaration as it was before a trial (putDeclarationsBack()). */
+interface Declaration {
+  property: string;
+  /** As the CSSOM serializes it; '' where the property is not set. */
+  text: string;
+  priority: string;
+  /**
+   * Its value as the Typed OM reads it, at full precision for a length or
+   * a number; null where unset.
+   */
+  values: CSSStyleValue[] | null;
+}
+
+/**
+ * The inline declarations a trial changes, read before it writes, or
+ * undefined where the element has no Typed OM (happy-dom).
+ */
+const declarationsOf = ({
+  el,
+  style,
+  touched,
+}: Trial): Declaration[] | undefined => {
+  const map = (el as Partial<ElementCSSInlineStyle>).attributeStyleMap;
+  if (typeof map?.getAll !== 'function' || typeof map.set !== 'function') {
+    return undefined;
+  }
+  try {
+    return touched.map((property) => {
+      const text = style.getPropertyValue(property);
+      return {
+        property,
+        text,
+        priority: style.getPropertyPriority(property),
+        values: text === '' ? null : map.getAll(property),
+      };
+    });
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Puts back, one by one, the declarations a trial changed: each value
+ * through the Typed OM, so a length or a number written through `el.style`
+ * keeps every digit, where the style attribute's text has six (Chromium 115
+ * to 158). Where the Typed OM refuses a value (a `calc()` of a length and a
+ * percentage) or writes it as other text (`transform`'s `scale(1.5)` as
+ * `scale(1.5, 1.5)`; Chrome 115 a custom property's `1.23456789px` as
+ * `1.23457px`), and for an `!important` one, which it can't write, that
+ * declaration alone is written from its text: the others keep their digits
+ * (Opus). The declarations the trial didn't change aren't touched. False
+ * when something else threw.
+ */
+const putDeclarationsBack = (
+  { el, style }: Trial,
+  declarations: readonly Declaration[]
+): boolean => {
+  const map = (el as Partial<ElementCSSInlineStyle>).attributeStyleMap!;
+  /** Through the Typed OM, to the text it had; false where it can't. */
+  const typed = (property: string, values: CSSStyleValue[], text: string) => {
+    try {
+      map.set(property, ...values);
+    } catch {
+      return false;
+    }
+    return style.getPropertyValue(property) === text;
+  };
+  try {
+    for (const { property, text, priority, values } of declarations) {
+      if (values === null) style.removeProperty(property);
+      else if (priority !== '' || !typed(property, values, text)) {
+        style.setProperty(property, text, priority);
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 /** A document or a shadow root: where a constructed sheet is adopted. */
@@ -561,10 +653,23 @@ const recordName = (r: MutationRecord): string => {
 /**
  * Measure under a trial style. `trialStyles(el, { letterSpacing: '-1px' },
  * read)` writes the styles on the element's inline style, runs `read` to
- * read the layout, and puts the element's `style` attribute back exactly as
- * it was (or takes it away where it was absent), even when `read` throws.
- * Returns what `read` returns. Several elements at once, with one hold and
- * one flush: `trialStyles([[a, styles], [b, styles]], read)`.
+ * read the layout, and puts the element's `style` attribute back as it was,
+ * even when `read` throws: its text to the letter, or no attribute where it
+ * had none. The declarations the trial changed are put back one by one
+ * where the browser has the Typed OM (Chromium, not happy-dom). A length
+ * or a number comes back exactly, so one written through `el.style` keeps
+ * digits the text doesn't show; the text has six (issue 1, item 116). A
+ * custom property comes back as written. Others (a `calc()`, `transform`,
+ * `translate`, a shadow) come back with the text's digits, and so does an
+ * `!important` declaration the trial sets or removes; each alone, so the
+ * rest keep theirs. Where putting them back one by one doesn't give the
+ * text back, the attribute is written again, and every value is what its
+ * text says: for instance text written by hand (read again at no loss), a
+ * removed declaration that wasn't the last, a longhand whose logical or
+ * physical twin is inline (`margin-left` with `margin-inline-start`), or a
+ * shorthand holding `var()`. Returns what `read` returns. Several
+ * elements at once, with one hold and one flush:
+ * `trialStyles([[a, styles], [b, styles]], read)`.
  *
  * A style's key is a property, camelCase, kebab-case or custom (`--gap`);
  * its value a string, or null to remove the property for the trial. A
@@ -645,6 +750,7 @@ export function trialStyles<T>(
   const before = hold ? flush(list, checked) : new Set<CSSTransition>();
   // 2.
   const saved = list.map((el) => el.getAttribute('style'));
+  const declarations = trials.map(declarationsOf);
   const adopted: Root[] = [];
   const exits: (() => void)[] = [];
   let during = before;
@@ -793,18 +899,30 @@ export function trialStyles<T>(
     failed = true;
     failure = error;
   } finally {
-    // 9. Back to the letter, through the attribute: `el.style` would
-    // rewrite the text and leave an empty attribute behind.
+    // 9. Back as it was. The declarations the trial changed one by one,
+    // where the text comes out to the letter so: the attribute's text has
+    // six digits of a length written through `el.style`, and a write of it
+    // would round every inline value to them (issue 1, item 116). Else
+    // through the attribute, to the letter: hand-written text, a removal
+    // that moved a declaration to the end, a write in read. Not `el.style`
+    // for an absent attribute: it would leave an empty one behind.
     for (let i = list.length - 1; i >= 0; i--) {
       const el = list[i]!;
       const value = saved[i]!;
+      const before = declarations[i];
       if (value === null) {
         // Read first: Chromium (115 to 158) writes an inline style to the
         // attribute lazily, and a removeAttribute() right after an
         // `el.style` write leaves style="" behind.
         el.getAttribute('style');
         el.removeAttribute('style');
-      } else el.setAttribute('style', value);
+      } else if (
+        !before ||
+        !putDeclarationsBack(trials[i]!, before) ||
+        el.getAttribute('style') !== value
+      ) {
+        el.setAttribute('style', value);
+      }
     }
     if (adopted.length > 0) {
       // 10. The put-back's style computed under the hold, so it starts

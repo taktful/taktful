@@ -1378,6 +1378,164 @@ test.describe('trialStyles() in a hook (issue 1, item 74)', () => {
       }
     });
   }
+
+  // Issue 1, item 116: the put-back wrote the style attribute's text,
+  // which has six significant digits of a length written through
+  // el.style, so every inline value came back rounded (-1.16667px).
+  for (const [name, executablePath] of [
+    ['Chromium', undefined],
+    ['Chrome 115', CHROME_115],
+  ] as const) {
+    test(`${name}: the put-back keeps every digit of a value written through el.style, and the text to the letter (item 116)`, async ({
+      page,
+      baseURL,
+    }) => {
+      test.skip(
+        executablePath !== undefined && !existsSync(executablePath),
+        `${name} not installed`
+      );
+      const browser = executablePath
+        ? await chromium.launch({ executablePath })
+        : undefined;
+      try {
+        const own = browser ? await browser.newPage({ baseURL }) : page;
+        if (browser) expect(browser.version()).toMatch(/^115\./);
+        const result = await tryTrial(
+          own,
+          '.w { font: 28px Arial, sans-serif; }',
+          '<div class="w">Hello</div>',
+          `const el = root.querySelector('.w');
+          const write = () => {
+            el.removeAttribute('style');
+            el.style.letterSpacing = '-1.1666666666666667px';
+            el.style.width = '10.123456789px';
+            el.style.setProperty('--gap', '1.23456789px');
+          };
+          const values = () => [
+            el.attributeStyleMap.get('letter-spacing').value,
+            el.attributeStyleMap.get('width').value,
+            el.style.getPropertyValue('--gap'),
+          ];
+          const after = (styles) => {
+            write();
+            const text = el.getAttribute('style');
+            trialStyles(el, styles, () => el.getBoundingClientRect().width);
+            return { same: el.getAttribute('style') === text, values: values() };
+          };
+          write();
+          return {
+            text: el.getAttribute('style'),
+            before: values(),
+            color: after({ color: 'red' }),
+            letterSpacing: after({ letterSpacing: '-2px' }),
+            shorthand: after({ font: '700 20px Arial' }),
+            custom: after({ '--gap': '3px', width: null }),
+          };`
+        );
+        // As written; Chromium 158 keeps a width at float precision.
+        const before = [
+          -1.1666666666666667,
+          browser ? 10.123456789 : 10.1234567,
+          '1.23456789px',
+        ];
+        const exact = { same: true, values: before };
+        expect(result).toEqual({
+          text: 'letter-spacing: -1.16667px; width: 10.1235px; --gap: 1.23456789px;',
+          before,
+          color: exact,
+          letterSpacing: exact,
+          shorthand: exact,
+          // The width taken away and put back goes to the end: the text
+          // is written, to the letter.
+          custom: {
+            same: true,
+            values: [-1.16667, 10.1235, '1.23456789px'],
+          },
+        });
+      } finally {
+        await browser?.close();
+      }
+    });
+  }
+
+  // A declaration the Typed OM refuses or writes as other text is written
+  // alone from its text, so the others keep their digits (Opus, round 2).
+  for (const [name, executablePath] of [
+    ['Chromium', undefined],
+    ['Chrome 115', CHROME_115],
+  ] as const) {
+    test(`${name}: a declaration the Typed OM can't put back to its text is written alone, and the others keep every digit (item 116)`, async ({
+      page,
+      baseURL,
+    }) => {
+      test.skip(
+        executablePath !== undefined && !existsSync(executablePath),
+        `${name} not installed`
+      );
+      const browser = executablePath
+        ? await chromium.launch({ executablePath })
+        : undefined;
+      try {
+        const own = browser ? await browser.newPage({ baseURL }) : page;
+        if (browser) expect(browser.version()).toMatch(/^115\./);
+        const result = await tryTrial(
+          own,
+          '.w { font: 28px Arial, sans-serif; }',
+          '<div class="w">Hello world</div>',
+          `const el = root.querySelector('.w');
+          const cases = [
+            ['transform', 'translate(10px, 20px) scale(1.5)', { transform: 'none' }],
+            ['transform', 'translateX(-50%)', { transform: 'none' }],
+            ['width', 'calc(100% - 10.123456789px)', { width: '10px' }],
+            ['--gap', '1.23456789px', { '--gap': '3px' }],
+          ];
+          return cases.map(([property, value, styles]) => {
+            el.removeAttribute('style');
+            el.style.wordSpacing = '-1.1666666666666667px';
+            el.style.setProperty(property, value);
+            const text = el.getAttribute('style');
+            trialStyles(el, styles, () => el.getBoundingClientRect().width);
+            return {
+              property,
+              same: el.getAttribute('style') === text,
+              wordSpacing: el.attributeStyleMap.get('word-spacing').value,
+            };
+          });`
+        );
+        expect(result).toEqual(
+          ['transform', 'transform', 'width', '--gap'].map((property) => ({
+            property,
+            same: true,
+            wordSpacing: -1.1666666666666667,
+          }))
+        );
+      } finally {
+        await browser?.close();
+      }
+    });
+  }
+
+  test('the put-back writes the text, to the letter, where putting the declarations back one by one gives other text (item 116)', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        '',
+        `<div class="a" style="color: red;  letter-spacing:2px"></div>
+        <div class="b" style="colr: red; letter-spacing: 1px"></div>
+        <div class="c" style="letter-spacing: 3px !important; width: 10.123456789px"></div>`,
+        `const texts = [];
+        for (const el of root.querySelectorAll('div')) {
+          const text = el.getAttribute('style');
+          trialStyles(el, { letterSpacing: '-1px' }, () => el.getBoundingClientRect().width);
+          texts.push(el.getAttribute('style') === text);
+        }
+        const c = root.querySelector('.c');
+        return { texts, c: [c.style.getPropertyPriority('letter-spacing'), c.attributeStyleMap.get('width').value] };`
+      )
+    ).toEqual({ texts: [true, true, true], c: ['important', 10.123456789] });
+  });
 });
 
 test.describe('an empty style attribute in live-equals-export (issue 1, item 54)', () => {

@@ -202,8 +202,21 @@
       call costs style recalculations.
     </li>
     <li>
-      <code>style</code> attributes go back to the letter, through the
-      attribute, even when <code>read</code> throws. Calls may nest.
+      <code>style</code> attributes go back as they were, even when
+      <code>read</code> throws: their text to the letter. In Chromium the
+      declarations the trial changed are put back one by one: a length or a
+      number comes back exactly, so one written through
+      <code>el.style</code> keeps digits its text doesn't show (the text has
+      six), and a custom property comes back as written. A <code>calc()</code>,
+      <code>transform</code>, <code>translate</code> and shadows come back with
+      the text's digits, and so does an <code>!important</code> declaration the
+      trial sets or removes, each alone, so the others keep theirs. Where
+      putting the declarations back one by one doesn't give the text back, the
+      text is written again and every value is what it says: for instance text
+      written by hand, a removed declaration that wasn't the last, a longhand
+      whose logical or physical twin is inline (<code>margin-left</code> with
+      <code>margin-inline-start</code>), or a shorthand holding
+      <code>var()</code>. Calls may nest.
     </li>
     <li>
       While the trial styles are on, CSS transitions are held at zero inside the
