@@ -2,6 +2,7 @@ import { bindError, describeTarget } from './errors.ts';
 import { isDiscreteProp } from './keys.ts';
 import {
   angle,
+  finiteValue,
   num,
   parseString,
   parseValue,
@@ -546,6 +547,20 @@ export function asWritten(v: string | number | boolean): Value {
   return { type: 'discrete', v, text: String(v) };
 }
 
+/**
+ * An attribute's string, as `parseString` reads it, written as given: the
+ * value's text is the string itself, spaces around it included, so a set
+ * and a tween's ends write it unchanged. A string whose numbers are not
+ * finite (an id such as `6e193002`, which overflows) is discrete, kept as
+ * written: an attribute is a string, so any id can look like a number
+ * (issue 1, item 115).
+ */
+export function parseAttribute(s: string, srgb = false): Value {
+  const v = parseString(s, srgb);
+  if (!finiteValue(v)) return asWritten(s);
+  return v.text === s ? v : { ...v, text: s };
+}
+
 /** Reads a channel's baseline at its first bind in a period (§5.5). */
 export function readChannel(
   target: object,
@@ -583,7 +598,7 @@ export function readChannel(
   const el = target as Element;
   if (kind === 'attr') {
     const v = el.getAttribute(decl.prop);
-    const base = v === null ? null : parseValue(v, 'generic');
+    const base = v === null ? null : parseAttribute(v);
     return {
       target,
       name,
