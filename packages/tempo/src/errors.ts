@@ -329,10 +329,23 @@ function throwsOn(f: (v: object) => unknown, v: object): boolean {
   }
 }
 
-/** A built-in getter, called on `v`. */
+/**
+ * `Reflect.apply` as the module found it: the brand checks call through
+ * it, so a later change to `Function.prototype.call` or `Reflect.apply`
+ * runs nothing during them.
+ */
+const apply = Reflect.apply;
+/** A built-in method, taken when the module loads, called on `v`. */
+const method = (proto: object, key: PropertyKey, ...args: unknown[]) => {
+  const f = Object.getOwnPropertyDescriptor(proto, key)!.value as (
+    ...a: unknown[]
+  ) => unknown;
+  return (v: object): unknown => apply(f, v, args);
+};
+/** A built-in getter, taken when the module loads, called on `v`. */
 const getter = (proto: object, key: PropertyKey) => {
   const get = Object.getOwnPropertyDescriptor(proto, key)!.get!;
-  return (v: object): unknown => get.call(v);
+  return (v: object): unknown => apply(get, v, []);
 };
 /** A typed array's name, from its internal slot; undefined for a DataView. */
 const typedArrayName = getter(
@@ -345,14 +358,16 @@ const typedArrayName = getter(
  * object's code, so they hold across realms and whatever the object's
  * prototype or tag. Not a `Promise`: its one brand check, `then`, reads the
  * promise's `constructor` and `Symbol.species` and can run a subclass's
- * constructor, so a promise is an ordinary object here (§4.3).
+ * constructor, so a promise is an ordinary object here (§4.3). Each check
+ * is a built-in taken when the module loads, so a later change to a
+ * prototype runs nothing during the checks (issue 1, item 103).
  */
 const SLOTTED: [string, (v: object) => unknown][] = [
-  ['Date', (v) => Date.prototype.getTime.call(v)],
+  ['Date', method(Date.prototype, 'getTime')],
   ['Map', getter(Map.prototype, 'size')],
   ['Set', getter(Set.prototype, 'size')],
-  ['WeakMap', (v) => WeakMap.prototype.has.call(v, {})],
-  ['WeakSet', (v) => WeakSet.prototype.has.call(v, {})],
+  ['WeakMap', method(WeakMap.prototype, 'has', {})],
+  ['WeakSet', method(WeakSet.prototype, 'has', {})],
   ['RegExp', getter(RegExp.prototype, 'source')],
   ['ArrayBuffer', getter(ArrayBuffer.prototype, 'byteLength')],
   ...(typeof SharedArrayBuffer === 'function'
@@ -379,10 +394,50 @@ export function notOrdinary(v: object): string | undefined {
   if (ArrayBuffer.isView(v)) {
     return withArticle((typedArrayName(v) as string | undefined) ?? 'DataView');
   }
-  for (const [name, check] of SLOTTED) {
-    if (!throwsOn(check, v)) return withArticle(name);
+  // An index loop, not find() or for…of: nothing a script can change on
+  // Array.prototype runs while the limit is 0.
+  const name = withoutStacks(() => {
+    for (let i = 0; i < SLOTTED.length; i++) {
+      const slotted = SLOTTED[i]!;
+      if (!throwsOn(slotted[1], v)) return slotted[0];
+    }
+    return undefined;
+  });
+  return name === undefined ? undefined : withArticle(name);
+}
+
+/**
+ * `Error` (V8's `stackTraceLimit` is not in the DOM's types) and the
+ * functions that read its descriptor, as the module found them: a script
+ * that later replaces the global `Error` or `Object.getOwnPropertyDescriptor`
+ * runs nothing while the limit is 0.
+ */
+const ERROR = Error as ErrorConstructor & { stackTraceLimit: number };
+const describedOwn = Object.getOwnPropertyDescriptor;
+const hasOwn = Object.hasOwn;
+
+/**
+ * `f()` with `Error.stackTraceLimit` at 0, where it is a writable data
+ * property of `Error` (V8: Chromium, Node), and put back after; elsewhere
+ * `f()` as it is. An ordinary object fails every check in `SLOTTED`, and
+ * the error each check throws spends most of its time capturing a stack no
+ * one reads (issue 1, item 103). The checks are built-ins taken when the
+ * module loads (`SLOTTED`), called through the module's own
+ * `Reflect.apply`, and the limit is set and put back on the `Error` the
+ * module found, so no script runs while it is 0, even after one changes a
+ * prototype or a global. The descriptor's own fields only: an accessor's
+ * has no `writable`, and Object.prototype's isn't it.
+ */
+function withoutStacks<T>(f: () => T): T {
+  const limit = describedOwn(ERROR, 'stackTraceLimit');
+  if (!(limit && hasOwn(limit, 'writable') && limit.writable)) return f();
+  const before = limit.value as number;
+  ERROR.stackTraceLimit = 0;
+  try {
+    return f();
+  } finally {
+    ERROR.stackTraceLimit = before;
   }
-  return undefined;
 }
 
 /** `Function.prototype.toString` of a realm's `Object`, and only of it. */

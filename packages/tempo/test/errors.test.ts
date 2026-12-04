@@ -14,7 +14,12 @@ import {
   warp,
   TempoError,
 } from '../src/index.ts';
-import { enumerableValue, ownCopy, shownText } from '../src/errors.ts';
+import {
+  enumerableValue,
+  notOrdinary,
+  ownCopy,
+  shownText,
+} from '../src/errors.ts';
 
 // §6.13: every invalid input throws, at build or at bind as §2 says, with a
 // message naming the target and the property.
@@ -826,4 +831,197 @@ describe("TempoError's own fields (round 12's finding 1 of the WGSL design)", ()
       ]);
     });
   }
+});
+
+describe('the brand checks of an ordinary object (issue 1, item 103)', () => {
+  /** A getter of a built-in prototype, called on `v`. */
+  const getter = (proto: object, key: string) => {
+    const get = Object.getOwnPropertyDescriptor(proto, key)!.get!;
+    return (v: object): unknown => get.call(v);
+  };
+  /** The eight brand checks, each throwing on an ordinary object. */
+  const BRANDS = [
+    (v: object) => Date.prototype.getTime.call(v),
+    getter(Map.prototype, 'size'),
+    getter(Set.prototype, 'size'),
+    (v: object) => WeakMap.prototype.has.call(v, {}),
+    (v: object) => WeakSet.prototype.has.call(v, {}),
+    getter(RegExp.prototype, 'source'),
+    getter(ArrayBuffer.prototype, 'byteLength'),
+    getter(SharedArrayBuffer.prototype, 'byteLength'),
+  ];
+
+  test('an ordinary object costs well under eight thrown errors with their stacks', () => {
+    const N = 1000;
+    const objects = () =>
+      Array.from({ length: N }, (_, i) => ({ x: i, duration: 100 }));
+    const time = (f: (o: object) => unknown): number => {
+      const list = objects();
+      const t0 = performance.now();
+      for (const o of list) f(o);
+      return performance.now() - t0;
+    };
+    const thrown = (o: object) => {
+      for (const check of BRANDS) {
+        try {
+          check(o);
+        } catch {
+          // Each throws.
+        }
+      }
+    };
+    // Interleaved, the best of each: the checks with their stacks took
+    // about 50 µs an object in Node, as long as `thrown`; without, about
+    // 18 µs. The reference with stacks of ten frames, whatever the
+    // process's limit (--stack-trace-limit=0).
+    const own: number[] = [];
+    const reference: number[] = [];
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 10;
+    try {
+      for (let round = 0; round < 7; round++) {
+        own.push(time(notOrdinary));
+        reference.push(time(thrown));
+      }
+    } finally {
+      Error.stackTraceLimit = limit;
+    }
+    expect(notOrdinary({ x: 1 })).toBeUndefined();
+    expect(Math.min(...own)).toBeLessThan(0.6 * Math.min(...reference));
+  });
+
+  test.each([
+    ['a Map', () => new Map()],
+    ['a Date', () => new Date(0)],
+    ['a WeakSet', () => new WeakSet()],
+    ['a RegExp', () => /x/],
+    ['an ArrayBuffer', () => new ArrayBuffer(1)],
+    ['a SharedArrayBuffer', () => new SharedArrayBuffer(1)],
+    ['a Uint8Array', () => new Uint8Array(1)],
+  ] as const)(
+    '%s given Object.prototype is still named, by brand',
+    (name, make) => {
+      const v = Object.setPrototypeOf(make(), Object.prototype) as object;
+      expect(notOrdinary(v)).toBe(name);
+      buildError(
+        () => to({ x: 0 }, v as never),
+        new RegExp(`^to: vars must be an object, got ${name}$`)
+      );
+    }
+  );
+
+  test('a Proxy is ordinary, whatever its target, and runs no trap; a revoked one is named', () => {
+    const traps: string[] = [];
+    const handler = new Proxy(
+      {},
+      {
+        get(_, key) {
+          traps.push(String(key));
+          return undefined;
+        },
+      }
+    );
+    expect(notOrdinary(new Proxy(new Map(), handler))).toBeUndefined();
+    expect(notOrdinary(new Proxy({}, handler))).toBeUndefined();
+    expect(traps).toEqual([]);
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expect(notOrdinary(proxy)).toBe('a revoked Proxy');
+  });
+
+  test('a built-in or a global changed after the module loaded runs nothing during the checks (Sol, Opus)', () => {
+    const seen: [string, unknown][] = [];
+    const realError = Error;
+    const describe = Object.getOwnPropertyDescriptor;
+    /** What `key` saw: the limit at the time. */
+    const see = (key: string) => seen.push([key, realError.stackTraceLimit]);
+    const planted: [object, PropertyKey][] = [
+      [Date.prototype, 'getTime'],
+      [Map.prototype, 'size'],
+      [Set.prototype, 'size'],
+      [WeakMap.prototype, 'has'],
+      [WeakSet.prototype, 'has'],
+      [RegExp.prototype, 'source'],
+      [ArrayBuffer.prototype, 'byteLength'],
+      [SharedArrayBuffer.prototype, 'byteLength'],
+      [Function.prototype, 'call'],
+      [Function.prototype, 'apply'],
+      [Reflect, 'apply'],
+      [Array.prototype, 'find'],
+      [Array.prototype, Symbol.iterator],
+      [Object, 'hasOwn'],
+    ];
+    const saved = planted.map(([o, key]) => describe(o, key)!);
+    let got: (string | undefined)[] = [];
+    // A known limit, so 0 is the checks' own.
+    const limit = realError.stackTraceLimit;
+    realError.stackTraceLimit = 10;
+    try {
+      planted.forEach(([o, key], i) => {
+        const value = (saved[i]!.value ?? saved[i]!.get) as unknown;
+        Object.defineProperty(o, key, {
+          configurable: true,
+          get() {
+            see(String(key));
+            return value;
+          },
+        });
+      });
+      // The global Error a Proxy, and a descriptor reader whose value is
+      // a getter (Sol's probe).
+      globalThis.Error = new Proxy(realError, {
+        get(target, key) {
+          see(`Error.${String(key)}`);
+          return Reflect.get(target, key) as unknown;
+        },
+        set(target, key, value) {
+          see(`Error.${String(key)} =`);
+          return Reflect.set(target, key, value);
+        },
+      });
+      Object.getOwnPropertyDescriptor = (o: unknown, key: PropertyKey) => {
+        see('getOwnPropertyDescriptor');
+        const d = describe(o, key);
+        return o === realError && key === 'stackTraceLimit'
+          ? {
+              writable: true,
+              get value() {
+                see('descriptor value');
+                return d?.value as unknown;
+              },
+            }
+          : d;
+      };
+      got = [notOrdinary({ x: 1 }), notOrdinary(new Date(0))];
+    } finally {
+      Object.getOwnPropertyDescriptor = describe;
+      globalThis.Error = realError;
+      planted.forEach(([o, key], i) =>
+        Object.defineProperty(o, key, saved[i]!)
+      );
+      realError.stackTraceLimit = limit;
+    }
+    expect(got).toEqual([undefined, 'a Date']);
+    // Read outside the checks only, if at all: never with the limit at 0.
+    expect(seen.filter(([, limit]) => limit === 0)).toEqual([]);
+  });
+
+  test('Error.stackTraceLimit is as it was after each check, and left alone where it is not writable', () => {
+    const before = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit');
+    try {
+      Error.stackTraceLimit = 7;
+      expect(notOrdinary({})).toBeUndefined();
+      expect(notOrdinary(new Map())).toBe('a Map');
+      expect(Error.stackTraceLimit).toBe(7);
+      const frozen = { ...before, value: 5, writable: false };
+      Object.defineProperty(Error, 'stackTraceLimit', frozen);
+      expect(notOrdinary({})).toBeUndefined();
+      expect(notOrdinary(new Set())).toBe('a Set');
+      expect(Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit')).toEqual(
+        frozen
+      );
+    } finally {
+      Object.defineProperty(Error, 'stackTraceLimit', before!);
+    }
+  });
 });
