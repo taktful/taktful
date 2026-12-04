@@ -1286,6 +1286,98 @@ test.describe('trialStyles() in a hook (issue 1, item 74)', () => {
       }
     });
   }
+
+  // Issue 1, item 101: newer Chromium's ::details-content and
+  // ::scroll-marker were not held. Chromium 158 doesn't report the
+  // ::details-content transition in getAnimations(), so the read saw it
+  // mid-way (68 px, not 218); the ::scroll-marker one it reports, and the
+  // trial threw.
+  test('Chromium: a ::details-content transition is held, and the read sees the trial (item 101)', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `details { font: 16px/18px Arial, sans-serif; }
+        details::details-content { block-size: var(--h, 50px); overflow: hidden; transition: block-size 1s linear; }`,
+        '<details open class="w"><summary>s</summary><div style="height: 300px"></div></details>',
+        `const el = root.querySelector('.w');
+        const height = () => el.getBoundingClientRect().height;
+        const plain = height();
+        const read = trialStyles(el, { '--h': '200px' }, height);
+        await frame();
+        return { plain, read, after: height() };`
+      )
+    ).toEqual({ plain: 68, read: 218, after: 68 });
+  });
+
+  test('Chromium: a ::scroll-marker transition is held, and the read sees the trial (item 101)', async ({
+    page,
+  }) => {
+    expect(
+      await tryTrial(
+        page,
+        `.w { overflow: auto; scroll-marker-group: after; width: 100px; height: 40px; }
+        .w > div { height: 40px; }
+        .w > div::scroll-marker { content: ''; display: inline-block; width: 4px; height: var(--mh, 4px); transition: height 1s linear; }`,
+        '<div class="w"><div></div><div></div></div>',
+        `const el = root.querySelector('.w');
+        // The marker's own size, which moves no layout here.
+        const height = () => getComputedStyle(el.firstElementChild, '::scroll-marker').height;
+        const plain = height();
+        const read = trialStyles(el, { '--mh': '20px' }, height);
+        await frame();
+        return { plain, read, after: height(), running: document.getAnimations().length };`
+      )
+    ).toEqual({ plain: '4px', read: '20px', after: '4px', running: 0 });
+  });
+
+  for (const [name, executablePath, pseudos] of [
+    ['Chromium', undefined, ['::details-content', '::scroll-marker']],
+    ['Chrome 115', CHROME_115, []],
+  ] as const) {
+    test(`${name}: the hold sheet has a rule for each pseudo-element the browser knows (item 101)`, async ({
+      page,
+      baseURL,
+    }) => {
+      test.skip(
+        executablePath !== undefined && !existsSync(executablePath),
+        `${name} not installed`
+      );
+      const browser = executablePath
+        ? await chromium.launch({ executablePath })
+        : undefined;
+      try {
+        const own = browser ? await browser.newPage({ baseURL }) : page;
+        if (browser) expect(browser.version()).toMatch(/^115\./);
+        const result = await tryTrial(
+          own,
+          '.w { width: 20px; height: 4px; }',
+          '<div class="w"></div>',
+          `const el = root.querySelector('.w');
+          const read = trialStyles(el, { width: '40px' }, () => el.getBoundingClientRect().width);
+          const hold = window[Symbol.for('taktful.trialStyles.hold')];
+          const rules = [...hold.sheet.cssRules].map((r) => r.selectorText.slice(r.selectorText.indexOf(')') + 1));
+          return { read, rules };`
+        );
+        expect(result).toEqual({
+          read: 40,
+          rules: [
+            '',
+            '::before',
+            '::after',
+            '::marker',
+            '::placeholder',
+            '::backdrop',
+            '::file-selector-button',
+            ...pseudos,
+          ],
+        });
+      } finally {
+        await browser?.close();
+      }
+    });
+  }
 });
 
 test.describe('an empty style attribute in live-equals-export (issue 1, item 54)', () => {
