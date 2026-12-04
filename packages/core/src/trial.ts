@@ -401,15 +401,16 @@ interface Hold {
 }
 
 /**
- * The element itself and the pseudo-elements a transition runs on in
- * Chrome 115. Not `::first-letter`: Chromium (115 to 158) runs no
- * transition on it, and any rule that matches it splits a first-letter box
- * off every block, which moves text by a fraction of a pixel while the
- * trial runs (issue 1, item 100). None of the others here changes layout.
- * Newer Chromium has pseudo-elements this doesn't hold yet
- * (`::details-content`, `::scroll-marker`; issue 1, item 101). The check
- * after the trial catches a transition only where `getAnimations()`
- * reports it, which Chromium 158 doesn't for `::details-content`.
+ * The element itself and the pseudo-elements a transition runs on: those
+ * of Chrome 115, and newer Chromium's `::details-content` and
+ * `::scroll-marker` (issue 1, item 101), which a browser that doesn't know
+ * them drops, rule by rule. Chromium 158 doesn't report a
+ * `::details-content` transition in `getAnimations()`, so the checks can't
+ * catch one; only the hold stops it. Not `::first-letter`: Chromium (115
+ * to 158) runs no transition on it, and any rule that matches it splits a
+ * first-letter box off every block, which moves text by a fraction of a
+ * pixel while the trial runs (issue 1, item 100). None of the others here
+ * changes layout.
  */
 const HELD = [
   '',
@@ -419,6 +420,8 @@ const HELD = [
   '::placeholder',
   '::backdrop',
   '::file-selector-button',
+  '::details-content',
+  '::scroll-marker',
 ];
 
 /**
@@ -589,7 +592,8 @@ const recordName = (r: MutationRecord): string => {
  * transition on a property the trial changes is cancelled, not started, and
  * the read sees the trial style. Others keep running. The sheet holds them
  * on every element and its `::before`, `::after`, `::marker`,
- * `::placeholder`, `::backdrop` and `::file-selector-button`, and changes no
+ * `::placeholder`, `::backdrop` and `::file-selector-button`, and in newer
+ * Chromium its `::details-content` and `::scroll-marker`, and changes no
  * layout. It leaves `::first-letter` alone: Chromium runs no transition
  * there, and a rule on it would move text by a fraction of a pixel. It
  * throws, before `read`, when a CSS transition is still running inside a
