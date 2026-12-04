@@ -6,6 +6,7 @@ import {
   fromTo,
   set,
   steps,
+  timeline,
   to,
   type Animation,
   type Value,
@@ -2338,5 +2339,149 @@ describe("a length's units are own keys on a plain object (#1, proto options rev
       if (had) Object.defineProperty(Object.prototype, 'em', had);
       else delete (Object.prototype as Record<string, unknown>).em;
     }
+  });
+});
+
+describe("an attribute's string is written as given (issue 1, item 115)", () => {
+  /** The attribute `name` of `e` at each of `times`. */
+  const attrAt = (
+    p: ReturnType<typeof createProgram>,
+    e: Element,
+    name: string,
+    times: number[]
+  ) =>
+    times.map((t) => {
+      p.write(t);
+      return e.getAttribute(name);
+    });
+
+  test.each(['6e193002', '-1e400', '1e999px', '0 0 1e999 5', '#1e999'])(
+    'a set writes %j, whose numbers overflow, as given',
+    (id) => {
+      const e = el();
+      const p = createProgram();
+      p.place(timeline().set(e, { 'attr:data-loop': id }, 0), { at: 0 });
+      p.write(0);
+      expect(e.getAttribute('data-loop')).toBe(id);
+    }
+  );
+
+  test('a set, and a tween at its ends, write the spaces around a string', () => {
+    const e = el();
+    const p = createProgram();
+    p.place(set(e, { 'attr:data-a': ' a b ', 'attr:data-n': ' 5 ' }), {
+      at: 0,
+    });
+    p.place(
+      fromTo(
+        e,
+        { 'attr:data-n': ' 0 ' },
+        { 'attr:data-n': ' 1.50 ', duration: 100, ...lin }
+      ),
+      { at: 100 }
+    );
+    expect(attrAt(p, e, 'data-a', [0])).toEqual([' a b ']);
+    // Between the ends the number is written as tempo writes numbers.
+    expect(attrAt(p, e, 'data-n', [0, 100, 140, 200])).toEqual([
+      ' 5 ',
+      ' 0 ',
+      '0.6',
+      ' 1.50 ',
+    ]);
+  });
+
+  test('a tween between two such strings switches at eased progress 0.5, or at switch', () => {
+    const e = el();
+    const p = createProgram();
+    p.place(
+      fromTo(
+        e,
+        { 'attr:data-a': '6e193002', 'attr:data-b': '6e193002' },
+        {
+          'attr:data-a': '7e193002',
+          'attr:data-b': { to: '7e193002', switch: 1 },
+          duration: 100,
+          ...lin,
+        }
+      ),
+      { at: 0 }
+    );
+    expect(attrAt(p, e, 'data-a', [0, 40, 50, 100])).toEqual([
+      '6e193002',
+      '6e193002',
+      '7e193002',
+      '7e193002',
+    ]);
+    expect(attrAt(p, e, 'data-b', [0, 50, 99, 100])).toEqual([
+      '6e193002',
+      '6e193002',
+      '6e193002',
+      '7e193002',
+    ]);
+  });
+
+  test('a tween from a number to one is a mismatch that switch makes discrete; a captured one switches too', () => {
+    const e = el('<div data-a="0" data-c="6e193002"></div>');
+    const p = createProgram();
+    expect(() =>
+      p.place(to(e, { 'attr:data-a': '6e193002', duration: 100 }), { at: 0 })
+    ).toThrow(
+      '<div> attr:data-a: the captured value "0" does not match "6e193002"; set switch to make it discrete'
+    );
+    p.place(
+      to(e, {
+        'attr:data-a': { to: '6e193002', switch: 0.5 },
+        'attr:data-c': 'abc',
+        duration: 100,
+        ...lin,
+      }),
+      { at: 0 }
+    );
+    expect(attrAt(p, e, 'data-a', [0, 50])).toEqual(['0', '6e193002']);
+    expect(attrAt(p, e, 'data-c', [0, 40, 50])).toEqual([
+      '6e193002',
+      '6e193002',
+      'abc',
+    ]);
+  });
+
+  test('a relative amount that overflows is still refused as not finite (Opus)', () => {
+    const e = el('<div data-x="0"></div>');
+    expect(() =>
+      createProgram().place(
+        to(e, { 'attr:data-x': '+=1e999', duration: 100 }),
+        { at: 0 }
+      )
+    ).toThrow('<div> attr:data-x: "1e999" is not a finite number');
+  });
+
+  test('numbers, lengths and lists of numbers in an attribute tween as before', () => {
+    const e = el('<svg><rect x="0"></rect></svg>').querySelector('rect')!;
+    const p = createProgram();
+    p.place(
+      fromTo(
+        e,
+        {
+          'attr:viewBox': '0 0 100 50',
+          'attr:width': '10px',
+        },
+        {
+          'attr:x': '100',
+          'attr:viewBox': '0 0 200 100',
+          'attr:width': '20px',
+          duration: 100,
+          ...lin,
+        }
+      ),
+      { at: 0 }
+    );
+    const times = [0, 40, 100];
+    expect(attrAt(p, e, 'x', times)).toEqual(['0', '40', '100']);
+    expect(attrAt(p, e, 'viewBox', times)).toEqual([
+      '0 0 100 50',
+      '0 0 140 70',
+      '0 0 200 100',
+    ]);
+    expect(attrAt(p, e, 'width', times)).toEqual(['10px', '14px', '20px']);
   });
 });

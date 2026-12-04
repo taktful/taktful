@@ -13,6 +13,7 @@ import {
   chanOnElement,
   expandShorthand,
   longhandsOf,
+  parseAttribute,
   readChannel,
   readDecl,
   resolveCssValue,
@@ -875,7 +876,13 @@ function parseRaw(
       if (typeof raw === 'string') return parseString(raw, spec.srgb);
       return parseValue(raw, 'generic');
     case 'attr':
-      if (typeof raw === 'string') return parseString(raw, spec.srgb);
+      // Written as given, and discrete where its numbers overflow; a
+      // relative amount is a number, so parseFor() refuses an overflow.
+      if (typeof raw === 'string') {
+        return relativeAmount
+          ? parseString(raw, spec.srgb)
+          : parseAttribute(raw, spec.srgb);
+      }
       return parseValue(raw, 'generic');
     case 'custom':
     case 'css': {

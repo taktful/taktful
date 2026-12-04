@@ -152,6 +152,17 @@ to be none or inline, but a stylesheet sets matrix(…)</code></pre>
   </p>
   <div data-demo="properties-attr"></div>
   <p>
+    An attribute's value is a string, and tempo writes it as given: a set writes
+    it unchanged, spaces included, and a tween writes each end as given, with
+    the numbers between interpolated. A string that is, or has in it, a number
+    too large to hold, such as the id <code>'6e193002'</code> or
+    <code>'0 0 1e999 5'</code>, is a
+    <a href="#/properties/discrete">discrete</a> value: a set writes it, and a
+    tween between two of them switches. A tween between a number and such a
+    string is a bind error, as the ends don't match, until you set
+    <code>switch</code>.
+  </p>
+  <p>
     A <code>to</code> on an attribute the element does not have has nothing to
     start from, and is a bind error:
     <code
