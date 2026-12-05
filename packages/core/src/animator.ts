@@ -49,6 +49,10 @@
 // adapters pass their library's ReplayParts to replay().
 export { replay, type ReplayParts } from './replay.ts';
 
+// An in-place update's `whileOnAir`, checked: an export walk that asks
+// `update()` itself reads it as the controller does.
+export { whileOnAirOf } from './protocol.ts';
+
 // Planning in stretches (plan.ts): the planner a walk gets from the host's
 // stretch planning, a frame state, and the refusals the planning's check
 // reports. The tempo adapter walks the schedule with them; `statesFrom()`,

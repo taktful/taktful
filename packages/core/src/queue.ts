@@ -14,6 +14,18 @@ export interface AnimationHandle {
    * (a crawl, a clock). Without it, stopping finishes the animation.
    */
   cancel?(): void;
+  /**
+   * Read once `finished` has resolved: whether a later `cancel()` would
+   * still change anything (an end it fills forwards, a value it froze, an
+   * animation the graphic may play again). False lets the controller drop
+   * an update's `onAir()` handle that ended; without it, the controller
+   * keeps the handle until it lets go of what plays on air. It saves
+   * memory only: the reset at the takeout's end clears what the animation
+   * left. Only tempo's handles have it: the graphic can't play a tempo
+   * placement again, where it can a GSAP timeline or a Web Animation it
+   * keeps, so those are kept until the takeout's end.
+   */
+  holds?(): boolean;
 }
 
 /** What an action can see of the queue while it runs. */

@@ -364,6 +364,30 @@
       </tr>
       <tr>
         <td>
+          a loop that runs on through an update: the update builds its own
+          timelines and leaves the loop's alone
+        </td>
+        <td>
+          <code>whileOnAir: 'keep'</code> in that update's result: the loop runs
+          on as the take placed it, and <code>whileOnAir()</code> isn't called
+          again. Without it, each update builds the loop again over the new
+          data. <a href="#/hooks/updates">Updates</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          an update's timeline the graphic never returns to its host: it plays
+          on GSAP's global timeline, which neither a later update nor a takeout
+          cuts
+        </td>
+        <td>
+          <code>onAir()</code> in that update's result: not waited for, and not
+          cut by a later update; it runs through the takeout and goes at its
+          end. <a href="#/hooks/updates">Updates</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
           a takeout <code>to()</code> from a value the rest state doesn't set
           (<code>clip-path: none</code>)
         </td>

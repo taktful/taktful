@@ -8,7 +8,7 @@ import {
   type Ms,
 } from './clock.ts';
 import { TempoError, drawError, messageOf, report } from './errors.ts';
-import { effectiveQuiet, letGoSwitches } from './evaluate.ts';
+import { letGoSwitches, spentAt } from './evaluate.ts';
 import { drawFailure } from './keys.ts';
 import type { MarkerReport } from './markers.ts';
 import type { Control, Placement, Reset } from './model.ts';
@@ -131,6 +131,15 @@ export class Playback {
 
   get duration(): Ms {
     return this.placement.duration;
+  }
+
+  /**
+   * @internal When it can show nothing more (§5.7, memory), whatever comes
+   * after: Infinity while it can (a forward fill, a loop, a frozen value).
+   * Read by taktful's adapter once it has ended.
+   */
+  get spentAt(): Ms {
+    return spentAt(this.placement);
   }
 
   /** The effective end: start + duration, a control's time, a reset's time, or Infinity. */
@@ -735,11 +744,8 @@ export class Player {
    */
   #spendableUpdate(P: Placement): void {
     if (!letGoSwitches.drop) return;
-    const c = P.control;
-    let E = P.at + P.duration;
-    if (c !== null && c.at < E) E = c.at;
-    for (const chan of P.chans) E = Math.max(E, effectiveQuiet(P, chan));
-    if (c?.kind === 'release' || !Number.isFinite(E)) {
+    const E = spentAt(P);
+    if (P.control?.kind === 'release' || !Number.isFinite(E)) {
       this.#spendable.delete(P);
       return;
     }

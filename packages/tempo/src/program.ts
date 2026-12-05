@@ -34,6 +34,7 @@ import {
   morphPairing,
   quietControlled,
   quietRemoved,
+  spentAt,
   type WarnReason,
 } from './evaluate.ts';
 import { warpForward, warpInverse } from './ease.ts';
@@ -1724,6 +1725,14 @@ export class Program {
   release(p: Placed, options: { at: number }): void {
     const at = this.#core.checkAt(options?.at, 'release');
     this.#core.control(this.#placement(p, 'release'), 'release', at);
+  }
+
+  /**
+   * @internal When `p` can show nothing more (§5.7, memory), whatever comes
+   * after: Infinity while it can (a forward fill, a loop, a frozen value).
+   */
+  spentAt(p: Placed): number {
+    return spentAt(this.#placement(p, 'spentAt'));
   }
 
   /** Appends a reset and writes sample(r), so the host renders onto the rest state. */

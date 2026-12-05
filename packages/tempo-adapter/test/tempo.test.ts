@@ -1053,6 +1053,60 @@ describe('tempo, live equals export: an in-place update with a loop that takes l
   });
 });
 
+describe("tempo, live equals export: an update's onAir() that takes long to build (issue 1, item 43)", () => {
+  // onAir() takes 100 ms live: it starts at the update's mark, with in(),
+  // as export draws them, not 100 ms later; so does the loop it keeps or
+  // restarts.
+  const slowOwn =
+    (keep: boolean): NonNullable<Parameters<typeof makeGraphic>[0]>['hooks'] =>
+    (box, g) => ({
+      whileOnAir: () =>
+        to(box, {
+          x: 100,
+          duration: 1000,
+          ease: 'linear',
+          iterations: Infinity,
+        }),
+      update: (prev, next) =>
+        prev.mode === next.mode
+          ? {
+              whileOnAir: keep ? 'keep' : 'restart',
+              onAir: () => {
+                const stall = stalls.get(
+                  g.renderCharacteristics.v_clock as Clock
+                );
+                if (g.renderType === 'realtime') stall!(100);
+                return fromTo(
+                  box,
+                  { rotate: 0 },
+                  { rotate: 90, duration: 1000, ease: 'linear' }
+                );
+              },
+              in: () =>
+                fromTo(
+                  box,
+                  { scale: 0.5 },
+                  { scale: 1, duration: 300, ease: 'linear' }
+                ),
+            }
+          : undefined,
+    });
+
+  for (const keep of [true, false]) {
+    test(`with the loop ${keep ? 'kept' : 'restarted'}`, async () => {
+      await liveEqualsExport(
+        [
+          [1010, (g) => g.playAction({})],
+          [1730, (g) => g.updateAction({ data: { text: 'B' } })],
+          [2350, (g) => g.stopAction({})],
+        ],
+        3000,
+        { hooks: slowOwn(keep) }
+      );
+    });
+  }
+});
+
 describe('tempo, live equals export: stepCount 0 deadlines', () => {
   test('a take cut short by a custom action: the deadline from where it was cut', async () => {
     await liveEqualsExport(
