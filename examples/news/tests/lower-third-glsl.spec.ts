@@ -77,6 +77,48 @@ test('the canvas is the same at a device pixel ratio of 2', async ({
   expect(two.url).toBe(one.url);
 });
 
+test('an update keeps the shader clock running from the take, and a fresh take starts a new one', async ({
+  page,
+}) => {
+  type Entry = Parameters<Awaited<ReturnType<typeof mount>>['schedule']>[0][0];
+  const play = (timestamp: number): Entry => ({
+    timestamp,
+    action: { type: 'playAction', params: {} },
+  });
+  // The canvas at 6000 ms in non-real time: reveal and glow at 1 by then in
+  // every schedule below, so only the shader's time tells them apart.
+  const canvasAt6000 = async (data: object, schedule: Entry[]) => {
+    const g = await mount(page, 'lower-third-glsl', {
+      renderType: 'non-realtime',
+      data,
+    });
+    await g.schedule(schedule);
+    await g.goToTime(6000);
+    return g.host((el) => el.shadowRoot!.querySelector('canvas')!.toDataURL());
+  };
+  // Taken at 100, the glow updated to 1 at 2000: the clock reads 5.9 s.
+  const updated = await canvasAt6000({}, [
+    play(100),
+    {
+      timestamp: 2000,
+      action: { type: 'updateAction', params: { data: { glow: 1 } } },
+    },
+  ]);
+  const taken = await canvasAt6000({ glow: 1 }, [play(100)]);
+  // Taken again at 2000 after a stop: the clock reads 4 s, as a first take
+  // at 2000.
+  const retaken = await canvasAt6000({ glow: 1 }, [
+    play(100),
+    { timestamp: 1000, action: { type: 'stopAction', params: {} } },
+    play(2000),
+  ]);
+  const late = await canvasAt6000({ glow: 1 }, [play(2000)]);
+  expect(updated).toBe(taken);
+  expect(retaken).toBe(late);
+  // The time shows in the frame: 5.9 s is not 4 s.
+  expect(late).not.toBe(taken);
+});
+
 test('a name in latin-ext (Dvořák, Łukasz) is drawn, not refused', async ({
   page,
 }) => {
