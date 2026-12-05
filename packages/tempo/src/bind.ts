@@ -1,10 +1,11 @@
-import type {
-  CapturedKeywords,
-  EndSpec,
-  Fill,
-  Node,
-  RawValue,
-  TrackSpec,
+import {
+  absent,
+  type CapturedKeywords,
+  type EndSpec,
+  type Fill,
+  type Node,
+  type RawValue,
+  type TrackSpec,
 } from './anim.ts';
 import {
   APPENDED_COMPONENTS,
@@ -54,6 +55,7 @@ import {
 } from './model.ts';
 import { capturedKey, endOrigin, FROM_DEFAULTS, isRelative } from './tween.ts';
 import {
+  ABSENT_VALUE,
   addable,
   addsTo,
   arcFlagsDiffer,
@@ -66,6 +68,7 @@ import {
   formatInCalc,
   formatValue,
   interpolate,
+  isAbsent,
   isAngleUnit,
   mappedValue,
   neutral,
@@ -181,6 +184,7 @@ function mapProbeOnce(ctx: BindContext, spec: TrackSpec): boolean {
 function sameForAll(e: EndSpec): boolean {
   if (e.kind !== 'raw') return true;
   return (
+    e.raw === absent ||
     typeof e.raw === 'number' ||
     (typeof e.raw === 'string' && !/currentcolor|var\(/i.test(e.raw))
   );
@@ -609,7 +613,7 @@ function channelOf(
   return chan;
 }
 
-type Resolved = string | number | boolean | undefined;
+type Resolved = string | number | boolean | typeof absent | undefined;
 
 /**
  * A plain object's value check (`acceptsValue`, §5.3.1): a throw is a bind
@@ -737,10 +741,12 @@ function call(
     // an object, resolveHinted has already hinted where the property is
     // missing, and a property the object holds gets no hint.
     const hint = spec.element ? keyframeHint(spec) : '';
+    // absent is checked where it may go (checkAbsent).
     if (
       typeof v !== 'string' &&
       typeof v !== 'number' &&
-      typeof v !== 'boolean'
+      typeof v !== 'boolean' &&
+      v !== absent
     ) {
       throw bindError(
         `${describeTarget(target, spec.element)} ${spec.prop}: a function value returned ${shownValue(v)}${hint}`
@@ -957,6 +963,8 @@ function parseEnd(
       `${describeTarget(chan.target, chanOnElement(chan))} ${spec.prop}: value is undefined`
     );
   }
+  // Nothing to parse or check against the page (§4.3, issue 1, item 75).
+  if (raw === absent) return ABSENT_VALUE;
   if (isRelative(raw)) {
     if (chan.discrete) {
       throw bindError(
@@ -1032,6 +1040,113 @@ function checkStrict(
   }
 }
 
+/**
+ * Where `absent` may go (§4.3, issue 1, item 75), before any channel is
+ * bound: a set's value on a CSS property, a custom property, an attribute,
+ * or `translate`, `rotate` or `scale` whole, with no switch and no own
+ * `compose: 'add'`. `start`: the from value is absent.
+ */
+function checkAbsent(
+  spec: TrackSpec,
+  prop: PropertyTarget,
+  where: string,
+  start: boolean
+): void {
+  if (start || spec.start.kind !== 'none') {
+    throw bindError(
+      `${where}: absent is a set's value; a tween's from, to and keyframes need values to interpolate`
+    );
+  }
+  if (prop.kind === 'text') {
+    throw bindError(
+      `${where}: absent on text, which is no declaration or attribute to remove`
+    );
+  }
+  if (prop.kind === 'object') {
+    throw bindError(
+      `${where}: absent on a plain object's property, which is no declaration or attribute to remove`
+    );
+  }
+  if (spec.switchAt !== undefined) {
+    throw bindError(
+      `${where}: absent with switch; a set shows its value at its time`
+    );
+  }
+  if (spec.compose === 'add' && !spec.composeDefault) {
+    throw bindError(
+      `${where}: absent with compose: 'add', which has nothing to add`
+    );
+  }
+  if (prop.kind !== 'transform') return;
+  if (APPENDED_COMPONENTS.includes(spec.prop)) {
+    throw bindError(
+      `${where}: absent on ${spec.prop}, which tempo appends to transform; absent takes translate, rotate and scale`
+    );
+  }
+  const group = TRANSFORM_COMPONENTS[spec.prop]?.decl ?? spec.prop;
+  if (group !== spec.prop) {
+    throw bindError(
+      `${where}: absent on ${spec.prop}; absent takes ${group} whole, as ${group}: absent`
+    );
+  }
+  if (spec.withComponents) {
+    throw bindError(
+      `${where}: absent beside ${prop.names.length > 1 ? `${spec.prop}'s components` : spec.prop} in one set; ${spec.prop}: absent removes ${prop.names.join(', ')}`
+    );
+  }
+}
+
+/** Whether a part shows `absent`: a set's absent end. */
+function absentEnd(p: BPart): boolean {
+  return p.end.k === 'v' && isAbsent(p.end.v);
+}
+
+/**
+ * `absent` on one channel (§4.3, issue 1, item 75): not on a transform
+ * declaration the page had inline at bind, whose value under it tempo
+ * cannot read, and not with a `compose: 'add'` track on the channel in the
+ * same placement, which would have nothing to add to.
+ */
+function checkAbsentChannel(
+  ctx: BindContext,
+  chan: Channel,
+  where: string
+): void {
+  const r = chan.decl.restore;
+  if (chan.kind === 'transform' && r.kind === 'style' && r.value !== null) {
+    throw bindError(
+      `${where}: absent on ${chan.decl.prop}, which the page sets inline (${shownText(r.value)}); tempo cannot read the value under an inline ${chan.decl.prop}, so absent is not supported there`
+    );
+  }
+  if (ctx.parts.some((p) => p.chan === chan && p.compose === 'add')) {
+    throw bindError(
+      `${where}: absent and a compose: 'add' track on ${chan.name} in one placement; the add would have nothing to add to`
+    );
+  }
+}
+
+/**
+ * A `compose: 'add'` track over `absent` has nothing to add to (§4.3, issue
+ * 1, item 75): refused where an earlier placement in the period, or an
+ * earlier track of this one, sets the channel absent.
+ */
+function checkAddOverAbsent(
+  ctx: BindContext,
+  chan: Channel,
+  where: string,
+  soft: boolean
+): void {
+  const below =
+    ctx.period.byChan.get(chan)?.some((P) => P.absent?.has(chan)) ||
+    ctx.parts.some((p) => p.chan === chan && absentEnd(p));
+  if (below) {
+    const origin = soft ? ` (compose: 'add' ${FROM_DEFAULTS})` : '';
+    throw bindError(
+      `${where}: there is no value to add to: an absent set ranks below this track${origin}`
+    );
+  }
+}
+
 function bindTrack(
   spec: TrackSpec,
   s: number,
@@ -1062,11 +1177,32 @@ function bindTrack(
   }
   const t = target as object;
   const where = `${describeTarget(t, spec.element)} ${spec.prop}`;
-  const prop = resolveHinted(t, spec);
+  // A set's translate: absent stands for x, y and z (§4.3, issue 1, item
+  // 75); any other translate is refused as before, once its value is known.
+  const prop: PropertyTarget =
+    spec.element &&
+    spec.prop === 'translate' &&
+    spec.start.kind === 'none' &&
+    !spec.map &&
+    !spec.morph &&
+    resolveEnd(spec.end, spec, t, ctx) === absent
+      ? { kind: 'transform', names: ['x', 'y', 'z'] }
+      : resolveHinted(t, spec);
+  // The writer writes and puts back single inline declarations, which a
+  // write of the whole style attribute would overwrite unseen (§5.5,
+  // issue 1, item 75).
+  if (prop.kind === 'attr' && prop.name.toLowerCase() === 'style') {
+    throw bindError(
+      `${where}: the style attribute holds the inline declarations tempo writes and puts back one by one; animate the properties instead`
+    );
+  }
   if (spec.map) return bindMapped(spec, s, e, ctx, t, prop, where);
   if (spec.morph) return bindMorph(spec, s, e, inWrap, ctx, t, prop, where);
   let startRaw = resolveEnd(spec.start, spec, t, ctx);
   let endRaw = resolveEnd(spec.end, spec, t, ctx);
+  const isAbsentSet = endRaw === absent;
+  if (startRaw === absent || isAbsentSet)
+    checkAbsent(spec, prop, where, startRaw === absent);
   // A default compose: 'add' falls back to 'replace' where addition cannot
   // apply (§4.3), decided before the fill and the additive ends: for the
   // whole track on a relative value a function gave, or a shorthand that
@@ -1079,8 +1215,11 @@ function bindTrack(
   const softAdd = spec.compose === 'add' && spec.composeDefault === true;
   let chain: ChainRead | undefined;
   const relative = (r: Resolved) => r !== undefined && isRelative(r);
+  // absent adds nothing: a default 'add' falls back (an own one is refused
+  // by checkAbsent).
   let trackAdd =
     spec.compose === 'add' &&
+    !isAbsentSet &&
     !(softAdd && (relative(startRaw) || relative(endRaw)));
   // A CSS shorthand's expansion, kept to read a chain's other ends per
   // longhand, and its checks of a default 'add'.
@@ -1140,6 +1279,17 @@ function bindTrack(
         });
       break;
     case 'css': {
+      if (isAbsentSet) {
+        // A shorthand's longhands are each absent, by its name alone; a
+        // longhand must be one the page knows (§4.3, issue 1, item 75).
+        const longhands = longhandsOf(prop.name);
+        if (!longhands && !cssAccepts(prop.name, 'initial')) {
+          throw bindError(`${where}: unknown property`);
+        }
+        for (const name of longhands ?? [prop.name])
+          perChannel.push({ name, kind: 'css', start: undefined, end: absent });
+        break;
+      }
       const el = t as Element;
       // A relative value expands by its amount, to tell a shorthand.
       const expand = (
@@ -1230,7 +1380,7 @@ function bindTrack(
       // same longhands as under 'add' unless only calc() takes an end.
       const asReplace = (): void => {
         trackAdd = false;
-        for (const raw of [startRaw, endRaw]) {
+        for (const raw of [startRaw, endRaw] as Resolved[]) {
           if (raw !== undefined && expand(raw) === null) {
             throw bindError(
               `${where}: unknown property, or the page does not accept ${JSON.stringify(raw)}`
@@ -1318,10 +1468,12 @@ function bindTrack(
     const chan = channelOf(ctx, t, pc.name, pc.kind);
     startRaw = pc.start;
     endRaw = pc.end;
+    if (isAbsentSet) checkAbsentChannel(ctx, chan, where);
     let add = trackAdd;
     if (add && softAdd && (chan.discrete || !addsHere(chan, pc.name, pc))) {
       add = false;
     }
+    if (add) checkAddOverAbsent(ctx, chan, where, softAdd);
     // The track as this channel takes it: a default 'add' that fell back is
     // 'replace' everywhere below and after (captures, checks).
     const es: TrackSpec =
@@ -1336,6 +1488,7 @@ function bindTrack(
     // A value carries the track's precision from here on, so every check
     // below sees it as the track writes it (§5.3.1).
     const parsed = (raw: Resolved) => {
+      if (raw === absent) return ABSENT_VALUE;
       const key =
         known &&
         JSON.stringify([
@@ -1427,7 +1580,8 @@ function bindTrack(
             return shorthand.expand(raw)?.get(pc.name);
           })
         : undefined;
-    if (chan.kind === 'object') {
+    // absent is refused on a plain object (checkAbsent).
+    if (chan.kind === 'object' && startRaw !== absent && endRaw !== absent) {
       // Every authored value, each keyframe's, as the writer would write
       // it, in its type, with function and relative values resolved
       // (§5.3.1). A relative value over a capture resolves only at the
@@ -1502,7 +1656,7 @@ function bindTrack(
         `${where}: the endpoints do not match (${shownText(startRaw)} and ${shownText(endRaw)})${mismatchReason(start.v, end.v)}`
       );
     }
-    if (!needsCapture) {
+    if (!needsCapture && !isAbsentSet) {
       // Both ends are known now: check them as a capture would (§5.3.3).
       // They are the same for every target unless a start chained from a
       // relative keyframe takes the previous end. (An add track's captured
@@ -1719,6 +1873,9 @@ function bindMapped(
     // A set has no start; a captured end is refused at build.
     if (end.kind !== 'raw') return undefined;
     const r = resolveEnd(end, spec, t, ctx);
+    if (r === absent) {
+      throw bindError(`${where}: absent with map; a value map gives numbers`);
+    }
     if (typeof r !== 'number' || !Number.isFinite(r)) {
       throw bindError(
         `${where}: a value map's ${name} must be a finite number, got ${shownResult(r)}`
@@ -1808,6 +1965,7 @@ function bindMapped(
     const end: BEnd = { k: 'v', v: endValue(mTo) };
     const ends = [start, end].flatMap((x) => (x.k === 'v' ? [x.v] : []));
     if (add) {
+      checkAddOverAbsent(ctx, chan, where, spec.composeDefault === true);
       if (!chan.base) {
         throw bindError(
           `${where}: there is no value to add to${origin}; set it on the element`

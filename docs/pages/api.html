@@ -79,6 +79,17 @@
     </thead>
     <tbody>
       <tr>
+        <td><code>absent</code></td>
+        <td>constant</td>
+        <td>
+          A set's value that removes a declaration or an attribute while the set
+          wins.
+        </td>
+        <td>
+          <a href="#/properties/absent">Properties and values: absent</a>
+        </td>
+      </tr>
+      <tr>
         <td><code>Animation</code></td>
         <td>class</td>
         <td>The class of every animation value (above).</td>
@@ -180,6 +191,14 @@
         <td><a href="#/combinators/warp">Combinators: warp()</a></td>
       </tr>
       <tr>
+        <td><code>Absent</code></td>
+        <td>type</td>
+        <td>The type of <code>absent</code>.</td>
+        <td>
+          <a href="#/properties/absent">Properties and values: absent</a>
+        </td>
+      </tr>
+      <tr>
         <td><code>Compose</code></td>
         <td>type</td>
         <td>
@@ -218,9 +237,9 @@
         <td><code>RawValue</code></td>
         <td>type</td>
         <td>
-          A property value as written: a string, number or boolean, or a
-          function <code>(target, index, count)</code> that returns one, called
-          at bind.
+          A property value as written: a string, number or boolean,
+          <code>absent</code> in a set, or a function
+          <code>(target, index, count)</code> that returns one, called at bind.
         </td>
         <td>
           <a href="#/properties/function-values"

@@ -1,4 +1,5 @@
 import {
+  componentDefault,
   cssAccepts,
   declOnElement,
   type Channel,
@@ -12,6 +13,7 @@ import {
   fmt,
   formatInCalc,
   formatValue,
+  isAbsent,
   isBeyond,
   numberOf,
   precisionOf,
@@ -29,11 +31,18 @@ import {
 /** A value the writer writes: a discrete property's boolean stays one (§5.3.1). */
 export type Scalar = string | number | boolean;
 
-export type Writable = Scalar | typeof BASELINE;
+/**
+ * The declaration or attribute removed, where a set of `absent` wins (§4.3,
+ * issue 1, item 75): counted as written, so it stays the writer's until a
+ * write or a restore puts the baseline back.
+ */
+export const REMOVED: unique symbol = Symbol('removed');
+
+export type Writable = Scalar | typeof BASELINE | typeof REMOVED;
 
 interface Written {
   readonly decl: Decl;
-  readonly value: Scalar;
+  readonly value: Scalar | typeof REMOVED;
 }
 
 export interface Violation {
@@ -88,7 +97,11 @@ const scratches = new WeakMap<Document, CSSStyleDeclaration>();
  * normalises style values, so it is read back from a scratch declaration,
  * when `check()` needs it rather than after every write.
  */
-function shownAfterWrite(decl: Decl, value: Scalar): Scalar | null {
+function shownAfterWrite(
+  decl: Decl,
+  value: Scalar | typeof REMOVED
+): Scalar | null {
+  if (value === REMOVED) return null;
   if (decl.restore.kind !== 'style') {
     return decl.restore.kind === 'prop' ? value : String(value);
   }
@@ -161,8 +174,20 @@ export class Writer {
     this.generation++;
   }
 
-  #apply(decl: Decl, value: Scalar): void {
+  #apply(decl: Decl, value: Scalar | typeof REMOVED): void {
     const t = decl.target;
+    if (value === REMOVED) {
+      // Only a style declaration or an attribute is ever absent (bind).
+      if (decl.restore.kind === 'style') {
+        const el = t as HTMLElement;
+        if (!this.#styleAbsent.has(el))
+          this.#styleAbsent.set(el, !el.hasAttribute('style'));
+        el.style.removeProperty(decl.prop);
+      } else if (decl.restore.kind === 'attr') {
+        (t as Element).removeAttribute(decl.prop);
+      }
+      return;
+    }
     switch (decl.restore.kind) {
       case 'style': {
         const el = t as HTMLElement;
@@ -289,6 +314,8 @@ export class Writer {
       const invalid = this.#invalid.has(target);
       for (const [key, { decl, value }] of m) {
         const written = this.#record.get(target)?.get(key);
+        // REMOVED is written and counted as written even where the page had
+        // nothing, so a value the page sets meanwhile is put back (§4.3).
         if (value === BASELINE) {
           // The sampled period's baseline, which may not be the one the
           // page shows: recorded when the value was written, or put back
@@ -617,6 +644,8 @@ export function toDesired(
     }
     if (v === BASELINE) {
       put(chan.decl, BASELINE);
+    } else if (isAbsent(v)) {
+      put(chan.decl, REMOVED);
     } else if (chan.kind === 'object') {
       put(chan.decl, objectWritten(chan, v));
     } else if (chan.kind === 'css') {
@@ -628,15 +657,19 @@ export function toDesired(
     }
   }
   for (const [decl, group] of transforms) {
-    if ([...group.values()].every(({ v }) => v === BASELINE)) {
-      put(decl, BASELINE);
+    // With every component at its baseline or absent, the declaration is
+    // the baseline, or removed where one is absent (§4.3, issue 1, item 75).
+    const values = [...group.values()];
+    if (values.every(({ v }) => v === BASELINE || isAbsent(v))) {
+      put(decl, values.some(({ v }) => isAbsent(v)) ? REMOVED : BASELINE);
       continue;
     }
+    // A component with no value of its own, absent included, is written
+    // with its value computed at bind.
     const comp = (name: string): Value => {
       const g = group.get(name);
-      if (g && g.v !== BASELINE) return g.v;
-      if (g && g.chan.base) return g.chan.base;
-      return decl.defaults![name]!;
+      if (g && g.v !== BASELINE && !isAbsent(g.v)) return g.v;
+      return componentDefault(decl, name, g?.chan);
     };
     let s: string;
     switch (decl.key) {

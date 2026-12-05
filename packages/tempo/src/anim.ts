@@ -10,12 +10,27 @@ import type { MorphSpec } from './model.ts';
  * precedence inside its parent (§5.4.2).
  */
 
+/**
+ * A set's value that makes a declaration or an attribute absent while the
+ * set wins (§4.3, issue 1, item 75): removed from the element, even one the
+ * page had, until the set is released, rewound past or reset. Accepted in
+ * `set()` only, literal or from a function value; registered, so another
+ * copy of tempo reads it.
+ */
+export const absent: unique symbol = Symbol.for('tempo.absent');
+export type Absent = typeof absent;
+
 /** A value as authored: a literal, or a function of the target resolved at bind. */
 export type RawValue =
   | string
   | number
   | boolean
-  | ((target: any, index: number, count: number) => string | number | boolean);
+  | Absent
+  | ((
+      target: any,
+      index: number,
+      count: number
+    ) => string | number | boolean | Absent);
 
 /**
  * A captured keyword's stand-ins (§4.3), as authored: each keyword with
@@ -97,6 +112,11 @@ export interface TrackSpec {
   readonly fromTo?: true;
   /** From an object keyframe: a bind error for an unknown property may hint at the keyframe's options (§4.3). */
   readonly keyframe?: true;
+  /**
+   * A set's `translate` or `scale` beside one of its own components in the
+   * same set: `absent` on it is a bind error (§4.3, issue 1, item 75).
+   */
+  readonly withComponents?: true;
   readonly optional: boolean;
 }
 

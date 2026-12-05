@@ -1,4 +1,5 @@
 import {
+  absent,
   atNode,
   checkFlag,
   checkTime,
@@ -284,6 +285,15 @@ const OPTION_HINT = (prop: string): string =>
   `fill and gap are tween options: for the ${prop} property write `;
 
 export type TweenMode = 'to' | 'from' | 'fromTo' | 'set';
+
+/**
+ * The transform declarations `absent` takes whole, by the components each
+ * one stands for (§4.3, issue 1, item 75); `rotate` is its own component.
+ */
+const GROUP_COMPONENTS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['translate', ['x', 'y', 'z']],
+  ['scale', ['scaleX', 'scaleY']],
+]);
 
 export function isRelative(raw: unknown): boolean {
   return typeof raw === 'string' && /^\s*[+-]=/.test(raw);
@@ -1193,6 +1203,15 @@ export function lowerTween(
     throw buildError('set: keyframes are not allowed');
 
   const props = Object.keys(vars).filter((k) => !OPTION_KEYS.has(k));
+  // A set's translate or scale beside one of its own components: absent on
+  // it is refused at bind (§4.3, issue 1, item 75), which the track marks.
+  const withComponents = new Set(
+    mode === 'set'
+      ? props.filter((p) =>
+          GROUP_COMPONENTS.get(p)?.some((c) => props.includes(c))
+        )
+      : []
+  );
   // The from values' keys, read once; their values are read only once the
   // keys are checked, each at most once (fromValue below). With keyframes
   // they are read after the keyframes are resolved, as before, so a
@@ -1477,6 +1496,8 @@ export function lowerTween(
         ...(plan?.captured !== undefined && { captured: plan.captured }),
         ...(mode === 'fromTo' && { fromTo: true }),
         ...(plan === undefined && { keyframe: true }),
+        ...(plan !== undefined &&
+          withComponents.has(prop) && { withComponents: true as const }),
       };
       return Object.freeze(spec);
     };
@@ -1925,6 +1946,8 @@ function checkLiteral(end: EndSpec, where: string): void {
   }
   if (t === 'string' || t === 'number' || t === 'boolean' || isFunction(v))
     return;
+  // Where it may go is decided at bind, with a function value's (§4.3).
+  if (v === absent) return;
   if (v === undefined) return; // reported at bind, as a missing value
   throw buildError(
     `${where}: ${shown(v)} is not a value; give a string, number, boolean or function`
