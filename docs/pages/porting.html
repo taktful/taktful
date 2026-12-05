@@ -320,6 +320,36 @@
         </td>
       </tr>
       <tr>
+        <td>
+          two GSAP timelines that write one property: a <code>to()</code> in
+          one, a <code>set()</code> in the other
+        </td>
+        <td>
+          not GSAP's result unless the port works out which write wins at each
+          frame. At each tick GSAP's global timeline renders its timelines and
+          lone tweens in the order they were added to it: the order they were
+          made, whatever their start times, delays, or the positions of the
+          tweens inside them. One that has ended and is played again
+          (<code>restart()</code>) goes to the end. Inside a timeline, its
+          children render by start time, then in the order added. Each writes
+          what it has to. A running <code>to()</code> writes at every tick from
+          its first render through the first tick at or after its end; a
+          <code>set()</code>
+          writes once, at the first tick at or after its time. With the default
+          <code>overwrite: false</code>, a <code>set()</code> at 0.5 s in the
+          timeline made later shows for one tick, and the earlier timeline's
+          <code>to()</code> over 0 to 1 s writes over it at the next. A
+          <code>set()</code> at 0.99 s is written over by the tween's last write
+          when a tick falls between 0.99 s and 1 s; when the set's first tick is
+          at or after 1 s, it comes after that write in the same tick and stays.
+          With the <code>set()</code>'s timeline made first, the running tween
+          writes after it in the same tick, and the set never shows. tempo
+          writes once per frame what ranks highest: the later placement, and
+          inside one, the later start.
+          <a href="#/precedence">Capture and precedence</a>
+        </td>
+      </tr>
+      <tr>
         <td><code>onComplete</code>, <code>call()</code></td>
         <td>
           <code>.marker(name)</code> and the <code>marker()</code> hook, real
