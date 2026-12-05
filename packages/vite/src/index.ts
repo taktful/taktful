@@ -26,6 +26,7 @@ import { graphicProblems, graphicWarnings } from './problems.ts';
 import { findGraphicDirs } from './graphic-dirs.ts';
 import {
   checkBeside,
+  fileTimes,
   importGraphic,
   loadGraphics,
   type GraphicEntry,
@@ -824,6 +825,15 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         } satisfies ProblemsEvent);
       };
       const recheck = (g: GraphicEntry) => {
+        // As queued, so edited() doesn't queue it again; an edit between
+        // now and the import makes one check more, never one less.
+        let queued: Map<string, string> | undefined;
+        try {
+          queued = fileTimes(g.dir, g.dependencies);
+          g.seen = queued;
+        } catch {
+          // The folder is gone: the check says so, and discovery drops it.
+        }
         const run = async () => {
           // Removed since (rescan()).
           if (closed || !graphics.includes(g)) return;
@@ -833,6 +843,18 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             if (closed) return;
             g.descriptor = fresh.descriptor;
             g.dependencies = fresh.dependencies;
+            // The import's own stamps, but a file's stamp as queued where
+            // both have it: the import marks each file it imports outside
+            // the folder as unknown, as it can't know their stamps from
+            // before it; those it imported last time have them here, so
+            // only a file it imports for the first time is checked once
+            // more. Unless a later check is queued, which set its own.
+            if (queued && g.seen === queued) {
+              for (const [file, stamp] of queued) {
+                if (fresh.seen.has(file)) fresh.seen.set(file, stamp);
+              }
+              g.seen = fresh.seen;
+            }
             for (const file of g.dependencies) server.watcher.add(file);
             found = graphicProblems(fresh.descriptor, g.dir);
             warn(g);
@@ -1008,8 +1030,33 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           })
         );
       };
+      /**
+       * Whether a file whose edit has `g` checked again (one in its folder
+       * or one its manifest imports) was added, removed or changed since its
+       * last check was queued: an edit Vite's watcher reported nothing for,
+       * made in the first milliseconds after the server listens (see
+       * unseen(); issue 1, item 123).
+       */
+      const edited = (g: GraphicEntry, stats: Map<string, string | null>) => {
+        let now: Map<string, string>;
+        try {
+          now = fileTimes(g.dir, g.dependencies, stats);
+        } catch {
+          // The folder is gone: unseen() finds that.
+          return false;
+        }
+        if (now.size !== g.seen.size) return true;
+        for (const [file, stamp] of now) {
+          if (g.seen.get(file) !== stamp) return true;
+        }
+        return false;
+      };
       server.middlewares.use(async (req, res, next) => {
         if (req.url?.split('?')[0] !== PROBLEMS_PATH) return next();
+        // The harness asks on every load, so a page load checks too. Each
+        // file once, though graphics share it.
+        const stats = new Map<string, string | null>();
+        for (const g of graphics) if (edited(g, stats)) recheck(g);
         // After the checks started by an edit, which also reloads the page.
         await scanning;
         await Promise.all(checks.values());

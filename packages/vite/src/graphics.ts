@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
 import { idProblem, type GraphicDescriptor } from '@taktful/schema';
 import { normalizePath, runnerImport } from 'vite';
 import { findGraphicDirs } from './graphic-dirs.ts';
@@ -23,6 +23,60 @@ export interface GraphicEntry {
   descriptor: GraphicDescriptor;
   /** The files `manifest.ts` imports, itself included, normalized. */
   dependencies: Set<string>;
+  /**
+   * The stamps of the files whose edit has the dev server check the graphic
+   * again, as the last check started (fileTimes()).
+   */
+  seen: Map<string, string>;
+}
+
+/**
+ * A stamp that matches no file's: a file whose stamp from before a check is
+ * not known, so the next comparison checks it again.
+ */
+export const UNKNOWN = '?';
+
+/**
+ * Per file directly in the folder `dir` and per file in `dependencies`, its
+ * stamp, its modification time and size (size too, for a file system with
+ * coarse times): the files whose edit has the dev server check a graphic
+ * again. A dependency that is gone is left out. `stats` keeps each file's
+ * stamp for one walk over several graphics, so a file they share is read
+ * once. Throws when `dir` can't be read.
+ */
+export function fileTimes(
+  dir: string,
+  dependencies: Iterable<string>,
+  stats = new Map<string, string | null>()
+): Map<string, string> {
+  const times = new Map<string, string>();
+  const add = (file: string) => {
+    const stamp = stampOf(file, stats);
+    if (stamp !== null) times.set(file, stamp);
+  };
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isFile()) add(`${dir}/${entry.name}`);
+  }
+  for (const file of dependencies) {
+    if (!times.has(file)) add(file);
+  }
+  return times;
+}
+
+/** The stamp of `file`, from `stats` or read into it; null when gone. */
+function stampOf(file: string, stats: Map<string, string | null>) {
+  let stamp = stats.get(file);
+  if (stamp === undefined) {
+    try {
+      const { mtimeMs, size } = statSync(file);
+      stamp = `${mtimeMs} ${size}`;
+    } catch {
+      // Removed since: left out.
+      stamp = null;
+    }
+    stats.set(file, stamp);
+  }
+  return stamp;
 }
 
 /**
@@ -43,6 +97,8 @@ export async function importGraphic(
       throw new Error(`taktful: ${dir} has no ${file.slice(abs.length + 1)}`);
     }
   }
+  // Before the import, so an edit made while it runs differs from these.
+  const seen = fileTimes(abs, []);
   const { module, dependencies } = await runnerImport<{
     default: GraphicDescriptor;
   }>(manifest, { root, configFile: false, logLevel: 'error' });
@@ -60,6 +116,18 @@ export async function importGraphic(
   // here with it.
   const problem = idProblem(descriptor.id);
   if (problem) throw new Error(`taktful: ${manifest}: ${problem}`);
+  const imported = new Set(
+    [manifest, ...dependencies].map((file) => normalizePath(resolve(file)))
+  );
+  // The files it imports outside its folder, known only now: their stamps
+  // from before the import are not known, so each is checked again once.
+  // A time read now can't tell whether the file changed while the import
+  // ran, after it was read: file times need not follow this clock (a
+  // network drive's). One in the folder and not in `seen` was made during
+  // the import: left out, so it differs.
+  for (const file of imported) {
+    if (!seen.has(file) && dirname(file) !== abs) seen.set(file, UNKNOWN);
+  }
   return {
     id: descriptor.id,
     name: outputName(descriptor.id),
@@ -67,9 +135,8 @@ export async function importGraphic(
     manifest,
     main,
     descriptor,
-    dependencies: new Set(
-      [manifest, ...dependencies].map((file) => normalizePath(resolve(file)))
-    ),
+    dependencies: imported,
+    seen,
   };
 }
 
