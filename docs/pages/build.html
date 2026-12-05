@@ -47,6 +47,13 @@
     same data, and on air if the graphic was.
   </p>
   <p>
+    The form shows an object or array field as JSON. An optional one with no
+    value and no default starts empty, and an empty one is left out of the data
+    the graphic gets, so an update keeps what the field had. Write
+    <code>null</code> to send <code>null</code>, which puts a top-level field
+    back to its default, or clears it (<a href="#/manifest/fields">Fields</a>).
+  </p>
+  <p>
     A field of the data form that is an image path
     (<code>gdd.imagePath()</code>), or holds some at any depth, has a
     <em>Placeholder picture</em> menu below it. Most pictures sit in an object
