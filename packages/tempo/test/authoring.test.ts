@@ -3890,7 +3890,8 @@ describe('a default that cannot act on a tween is not applied (§4.3)', () => {
         });
         for (const kind of ['own', 'replace'] as const) {
           expect(placed(kind, prop)).toEqual({
-            error: '<div>: --step has no value',
+            error:
+              '<div>: --step has no value; tempo resolves var() once, as it places the value, so a value that follows a tweened custom property goes in a stylesheet rule that reads it',
             calls: 0,
           });
         }

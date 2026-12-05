@@ -372,7 +372,9 @@ export function resolveCssValue(el: Element, value: string): string {
         const v = trimValue(getComputedStyle(el).getPropertyValue(name));
         if (v) return v;
         if (fallback !== undefined) return trimValue(fallback);
-        throw bindError(`${describeTarget(el, true)}: ${name} has no value`);
+        throw bindError(
+          `${describeTarget(el, true)}: ${name} has no value; tempo resolves var() once, as it places the value, so a value that follows a tweened custom property goes in a stylesheet rule that reads it`
+        );
       }
     );
   }

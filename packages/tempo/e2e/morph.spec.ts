@@ -765,7 +765,7 @@ for (const [name, executablePath] of [
       expect(result.resolved).toEqual([
         'path("M 0 0 L 10 10")',
         'path("M 0 0 L 20 20")',
-        '<div>: --astra-missing has no value',
+        '<div>: --astra-missing has no value; tempo resolves var() once, as it places the value, so a value that follows a tweened custom property goes in a stylesheet rule that reads it',
       ]);
       expect(result.eurl).toEqual([
         'éurl(a() path("M0 0L10 10"))',
