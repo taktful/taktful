@@ -113,7 +113,10 @@ export default defineGraphic({
     );
   };
 
-  describe('in dev', () => {
+  // Most of these wait on the dev server's file watcher, which on a loaded
+  // runner can take seconds to report an edit: past the default 5 s (issue
+  // 1, item 99).
+  describe('in dev', { timeout: 30_000 }, () => {
     const start = async () => {
       server = await createServer({
         root,
@@ -308,7 +311,7 @@ export default defineGraphic({ id: 'new', name: 'New', schema: gdd.object({}) })
       await expect
         .poll(problems, { timeout: 10_000 })
         .toEqual([expect.stringMatching(/^the defaults do not match/)]);
-    }, 30_000);
+    });
 
     it('lists a graphic folder the watcher saw no event for once the harness loads (issue 1, item 121)', async ({
       annotate,
@@ -368,7 +371,7 @@ export default defineGraphic({ id: 'new', name, schema: gdd.object({}) });
       } finally {
         rmSync(made, { recursive: true, force: true });
       }
-    }, 30_000);
+    });
 
     it('lists a new graphic left out for a broken import once that file is mended, in a folder of its own', async () => {
       await start();
@@ -423,7 +426,7 @@ export default defineGraphic({ id: 'new', name, schema: gdd.object({}) });
 
       writeFileSync(join(dir, 'lib/name.ts'), "export const name = 'New';\n");
       await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'new']);
-    }, 30_000);
+    });
 
     it('runs no check or discovery queued just before it closes (issue 1, item 120)', async () => {
       await start();
@@ -483,7 +486,7 @@ export default defineGraphic({ id: 'new', name: 'New', schema: gdd.object({}) })
       await new Promise((r) => setTimeout(r, 3000));
       expect(after).toEqual([]);
       expect(logged.join('\n')).not.toMatch(/found "new"|would not build/);
-    }, 20_000);
+    });
 
     it('makes one discovery pass for a burst of files under a folder it could not list (issue 1, item 122)', async () => {
       await start();
@@ -520,6 +523,7 @@ throw new Error('broken');
       await fetch(new URL(PROBLEMS_PATH.slice(1), url));
       expect(count()).toBeGreaterThan(0);
       expect(count()).toBeLessThanOrEqual(3);
+      // Longer: it waits for the watcher to report 500 files.
     }, 60_000);
 
     it('finds a graphic added while a discovery pass runs (issue 1, item 122)', async () => {
@@ -572,7 +576,7 @@ export default defineGraphic({ id: 'zz', name: 'ZZ', schema: gdd.object({}) });
         'export default class extends HTMLElement {}\n'
       );
       await expect.poll(ids, { timeout: 15_000 }).toEqual(['card', 'zz']);
-    }, 30_000);
+    });
 
     it('draws placeholder pictures for the harness, in any size up to the limit', async () => {
       await start();
