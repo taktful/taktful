@@ -776,6 +776,16 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
     configureServer(server) {
       const { root, publicDir, logger } = server.config;
 
+      // Closing, for a close or a restart, starts by closing the watcher.
+      // From then a check or a discovery pass queued before does nothing:
+      // no log, no watched file, no message to the page (issue 1, item 120).
+      let closed = false;
+      const closeWatcher = server.watcher.close.bind(server.watcher);
+      server.watcher.close = () => {
+        closed = true;
+        return closeWatcher();
+      };
+
       // The checks the build makes, run at start and again after an edit to
       // a manifest, a file it imports, or a file next to it (a thumbnail).
       // Problems go to the terminal and the harness; the server carries on.
@@ -816,10 +826,11 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       const recheck = (g: GraphicEntry) => {
         const run = async () => {
           // Removed since (rescan()).
-          if (!graphics.includes(g)) return;
+          if (closed || !graphics.includes(g)) return;
           let found: string[];
           try {
             const fresh = await importGraphic(root, g.dir);
+            if (closed) return;
             g.descriptor = fresh.descriptor;
             g.dependencies = fresh.dependencies;
             for (const file of g.dependencies) server.watcher.add(file);
@@ -833,7 +844,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           } catch (error) {
             found = [(error as Error).message.replace(/^taktful: /, '')];
           }
-          if (graphics.includes(g)) report(g, found);
+          if (!closed && graphics.includes(g)) report(g, found);
         };
         checks.set(g.id, (checks.get(g.id) ?? Promise.resolve()).then(run));
       };
@@ -859,6 +870,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       let scanning = Promise.resolve();
       const rescan = () => {
         scanning = scanning.then(async () => {
+          if (closed) return;
           // Relative, as at start, so messages name the folder as the
           // project does; absolute in `dirs`, as each GraphicEntry has it.
           const found = findGraphicDirs(root);
@@ -889,6 +901,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
               g = await importGraphic(root, found[i]!);
               checkBeside(root, graphics, g);
             } catch (error) {
+              if (closed) return;
               const why = (error as Error).message.replace(/^taktful: /, '');
               if (unlisted.get(dir) !== why) {
                 logger.warn(`taktful: not listed: ${why}`, {
@@ -898,6 +911,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
               unlisted.set(dir, why);
               continue;
             }
+            if (closed) return;
             unlisted.delete(dir);
             graphics.push(g);
             for (const file of g.dependencies) server.watcher.add(file);
@@ -918,6 +932,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         });
         // A folder removed while it was read: the next event finds again.
         scanning = scanning.catch((error: unknown) => {
+          if (closed) return;
           logger.warn(
             `taktful: could not find the graphics again: ${(error as Error).message}`,
             { timestamp: true }
