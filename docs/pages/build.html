@@ -119,6 +119,20 @@
     never settles) keeps the page from loading until it is fixed. With the
     plugin's <code>graphics</code> option the list stays as given.
   </p>
+  <p>
+    The packages the graphics import, such as GSAP, are bundled for the browser
+    by Vite's dependency optimizer, which finds them from the graphics there are
+    when the dev server starts (the plugin gives it their modules as
+    <code>optimizeDeps.entries</code>). A graphic added while it runs that
+    imports a package no graphic imported at start gets it optimized only when
+    the harness first loads that graphic, and Vite can then reload the page once
+    more: it does when the new bundle changes files the page already loaded.
+    Vite reads <code>optimizeDeps.entries</code> only at start and has no
+    documented way for a plugin to add to them, or to find a new module's
+    packages, later. Restarting the dev server after adding such a graphic
+    optimizes the package at start instead, but the restart reloads the open
+    harness too.
+  </p>
 </section>
 
 <section id="output">
