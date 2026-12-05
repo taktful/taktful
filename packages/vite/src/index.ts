@@ -940,6 +940,10 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           for (const dir of unlisted.keys()) {
             if (!dirs.includes(dir)) unlisted.delete(dir);
           }
+          // A folder that stops being a graphic folder is no longer hung:
+          // one without its manifest.ts here, one without its graphic.ts in
+          // the loop below. Its stamps would not match again, so unseen()
+          // would find it changed on every page load (issue 1, item 136).
           for (const dir of hung.keys()) {
             if (!dirs.includes(dir)) hung.delete(dir);
           }
@@ -954,6 +958,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             // waits for graphic.ts, whose arrival finds it again.
             if (!existsSync(resolve(dir, 'graphic.ts'))) {
               unlisted.set(dir, '');
+              hung.delete(dir);
               continue;
             }
             if (stillHung(dir)) continue;
