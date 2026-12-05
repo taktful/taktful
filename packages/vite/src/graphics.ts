@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { dirname, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { idProblem, type GraphicDescriptor } from '@taktful/schema';
 import { normalizePath, runnerImport } from 'vite';
 import { findGraphicDirs } from './graphic-dirs.ts';
@@ -98,8 +98,18 @@ function stampOf(file: string, stats: Map<string, string | null>) {
  */
 export const IMPORT_TIMEOUT = 10_000;
 
-/** The error importGraphic() throws for an import past IMPORT_TIMEOUT. */
-export class ImportTimeoutError extends Error {}
+/**
+ * The error importGraphic() throws for an import past IMPORT_TIMEOUT.
+ * `loaded`: each file the import had read by then, normalized, with its
+ * stamp from just before it was read: where it hung is among them.
+ */
+export class ImportTimeoutError extends Error {
+  readonly loaded: ReadonlyMap<string, string>;
+  constructor(message: string, loaded: ReadonlyMap<string, string>) {
+    super(message);
+    this.loaded = loaded;
+  }
+}
 
 /**
  * One stamp for every file under `dir`, at any depth: each file's path,
@@ -151,10 +161,28 @@ export async function importGraphic(
   }
   // Before the import, so an edit made while it runs differs from these.
   const seen = fileTimes(abs, []);
+  // Each file the import reads, stamped just before it is read, so an edit
+  // after the stamp differs from it: Vite's runner tells which modules an
+  // import loaded only once it finishes, and a timed-out import reports
+  // these (issue 1, item 141).
+  const loaded = new Map<string, string>();
   const importing = runnerImport<{ default: GraphicDescriptor }>(manifest, {
     root,
     configFile: false,
     logLevel: 'error',
+    plugins: [
+      {
+        name: 'taktful:loaded',
+        enforce: 'pre',
+        load(id) {
+          const file = normalizePath(id.split('?')[0]!);
+          if (!isAbsolute(file) || loaded.has(file)) return null;
+          const stamp = stampOf(file, new Map());
+          if (stamp !== null) loaded.set(file, stamp);
+          return null;
+        },
+      },
+    ],
   });
   // Not an unhandled rejection when it fails after the timeout.
   importing.catch(() => {});
@@ -166,7 +194,8 @@ export async function importGraphic(
         () =>
           reject(
             new ImportTimeoutError(
-              `taktful: the import of ${manifest} did not finish within ${IMPORT_TIMEOUT / 1000} s`
+              `taktful: the import of ${manifest} did not finish within ${IMPORT_TIMEOUT / 1000} s`,
+              new Map(loaded)
             )
           ),
         IMPORT_TIMEOUT

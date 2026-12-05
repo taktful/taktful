@@ -126,9 +126,11 @@
     manifests keep the page waiting 10 seconds, not 10 each. A check of a listed
     graphic gives up the same way and reports it as a problem, and the build and
     the dev server's start stop on it. After a check that gave up, the dev
-    server checks that graphic again only once one of its files changes, and
-    edits made while a check runs make one check after it, not one each. With
-    the plugin's <code>graphics</code> option the list stays as given.
+    server checks that graphic again only once one of its files changes: one in
+    its folder, one its manifest imported at the last check that finished, or
+    one the check that gave up had read, the file it hung in among them. Edits
+    made while a check runs make one check after it, not one each. With the
+    plugin's <code>graphics</code> option the list stays as given.
   </p>
   <p>
     The packages the graphics import, such as GSAP, are bundled for the browser

@@ -897,6 +897,18 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             }
           } catch (error) {
             if (error instanceof ImportTimeoutError && queued) {
+              // The files the import had read, the one it hung in among
+              // them, perhaps imported for the first time: an edit to one
+              // checks it again, as to any file it imports (issue 1, item
+              // 141). Stamped as read, so a page load imports it again only
+              // once one changes.
+              for (const [file, stamp] of error.loaded) {
+                if (!g.dependencies.has(file)) {
+                  g.dependencies.add(file);
+                  server.watcher.add(file);
+                }
+                if (!queued.has(file)) queued.set(file, stamp);
+              }
               hungChecks.set(g, queued);
             }
             found = [(error as Error).message.replace(/^taktful: /, '')];
