@@ -24,7 +24,12 @@ import {
 import { chunkFileName } from './chunk-name.ts';
 import { graphicProblems, graphicWarnings } from './problems.ts';
 import { findGraphicDirs } from './graphic-dirs.ts';
-import { importGraphic, loadGraphics, type GraphicEntry } from './graphics.ts';
+import {
+  checkBeside,
+  importGraphic,
+  loadGraphics,
+  type GraphicEntry,
+} from './graphics.ts';
 import { findThumbnails } from './thumbnails.ts';
 import { placeholderSize, placeholderSvg } from './placeholder.ts';
 
@@ -38,7 +43,8 @@ export interface TaktfulOptions {
    * Default: every directory under `src/` with a `manifest.ts`, at any
    * depth (`src/news/lower-third`); the search does not go inside a
    * graphic's directory, nor into `node_modules` or a directory whose name
-   * starts with a dot.
+   * starts with a dot. The dev server finds them again when one is added
+   * or removed; a list given here stays as given.
    */
   graphics?: string[];
   /** How the build splits npm packages into chunks. */
@@ -809,6 +815,8 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       };
       const recheck = (g: GraphicEntry) => {
         const run = async () => {
+          // Removed since (rescan()).
+          if (!graphics.includes(g)) return;
           let found: string[];
           try {
             const fresh = await importGraphic(root, g.dir);
@@ -825,7 +833,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           } catch (error) {
             found = [(error as Error).message.replace(/^taktful: /, '')];
           }
-          report(g, found);
+          if (graphics.includes(g)) report(g, found);
         };
         checks.set(g.id, (checks.get(g.id) ?? Promise.resolve()).then(run));
       };
@@ -834,7 +842,103 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         report(g, graphicProblems(g.descriptor, g.dir));
         warn(g);
       }
-      const changed = (file: string) => {
+      // Graphics added or removed while the server runs, where the plugin
+      // finds them itself (no `graphics` option): found again as at start
+      // after a manifest.ts or graphic.ts under src/ is added or removed, a
+      // folder there is removed, or a file changes anywhere under a folder
+      // that has a manifest.ts but couldn't be listed. A new graphic is
+      // checked as at start; one that can't be listed is logged and left
+      // out, and one without its graphic.ts yet waits for it. The harness's
+      // list is built again and the page reloaded.
+      const srcDir = normalizePath(resolve(root, 'src')) + '/';
+      /**
+       * Per folder found but not listed, the reason last logged; empty while
+       * it waits for its graphic.ts.
+       */
+      const unlisted = new Map<string, string>();
+      let scanning = Promise.resolve();
+      const rescan = () => {
+        scanning = scanning.then(async () => {
+          // Relative, as at start, so messages name the folder as the
+          // project does; absolute in `dirs`, as each GraphicEntry has it.
+          const found = findGraphicDirs(root);
+          const dirs = found.map((dir) => normalizePath(resolve(root, dir)));
+          let listChanged = false;
+          for (const g of [...graphics]) {
+            if (dirs.includes(g.dir)) continue;
+            graphics.splice(graphics.indexOf(g), 1);
+            problems.delete(g.id);
+            warned.delete(g.id);
+            checks.delete(g.id);
+            listChanged = true;
+            logger.info(`taktful: "${g.id}" is gone`, { timestamp: true });
+          }
+          for (const dir of unlisted.keys()) {
+            if (!dirs.includes(dir)) unlisted.delete(dir);
+          }
+          for (const [i, dir] of dirs.entries()) {
+            if (graphics.some((g) => g.dir === dir)) continue;
+            // A manifest.ts saved before its graphic.ts: no warning, it
+            // waits for graphic.ts, whose arrival finds it again.
+            if (!existsSync(resolve(dir, 'graphic.ts'))) {
+              unlisted.set(dir, '');
+              continue;
+            }
+            let g: GraphicEntry;
+            try {
+              g = await importGraphic(root, found[i]!);
+              checkBeside(root, graphics, g);
+            } catch (error) {
+              const why = (error as Error).message.replace(/^taktful: /, '');
+              if (unlisted.get(dir) !== why) {
+                logger.warn(`taktful: not listed: ${why}`, {
+                  timestamp: true,
+                });
+              }
+              unlisted.set(dir, why);
+              continue;
+            }
+            unlisted.delete(dir);
+            graphics.push(g);
+            for (const file of g.dependencies) server.watcher.add(file);
+            logger.info(
+              `taktful: found "${g.id}" in ${normalizePath(relative(root, dir))}`,
+              { timestamp: true }
+            );
+            report(g, graphicProblems(g.descriptor, g.dir));
+            warn(g);
+            listChanged = true;
+          }
+          if (!listChanged) return;
+          const list = server.moduleGraph.getModuleById(
+            RESOLVED_VIRTUAL_GRAPHICS
+          );
+          if (list) server.moduleGraph.invalidateModule(list);
+          server.ws.send({ type: 'full-reload' });
+        });
+        // A folder removed while it was read: the next event finds again.
+        scanning = scanning.catch((error: unknown) => {
+          logger.warn(
+            `taktful: could not find the graphics again: ${(error as Error).message}`,
+            { timestamp: true }
+          );
+        });
+      };
+      /** Whether a file event under src/ can change which graphics there are. */
+      const mayFind = (path: string, event: string) => {
+        if (options.graphics !== undefined || !path.startsWith(srcDir)) {
+          return false;
+        }
+        const name = path.slice(path.lastIndexOf('/') + 1);
+        if (event === 'unlinkDir') return true;
+        if (event !== 'change' && /^(manifest|graphic)\.ts$/.test(name)) {
+          return true;
+        }
+        // Any file under a folder not listed: a file its manifest imports,
+        // in a folder of its own, may be what was broken.
+        return [...unlisted.keys()].some((dir) => path.startsWith(dir + '/'));
+      };
+      const changed = (file: string, event: string) => {
         const path = normalizePath(resolve(file));
         for (const g of graphics) {
           const inDir =
@@ -842,13 +946,15 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             !path.slice(g.dir.length + 1).includes('/');
           if (inDir || g.dependencies.has(path)) recheck(g);
         }
+        if (mayFind(path, event)) rescan();
       };
-      server.watcher.on('change', changed);
-      server.watcher.on('add', changed);
-      server.watcher.on('unlink', changed);
+      for (const event of ['change', 'add', 'unlink', 'unlinkDir'] as const) {
+        server.watcher.on(event, (file: string) => changed(file, event));
+      }
       server.middlewares.use(async (req, res, next) => {
         if (req.url?.split('?')[0] !== PROBLEMS_PATH) return next();
         // After the checks started by an edit, which also reloads the page.
+        await scanning;
         await Promise.all(checks.values());
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify(Object.fromEntries(problems)));
@@ -879,9 +985,8 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       // path in the data (a GDD image-path) resolves against the module to a
       // file from public/. In dev the module is in the graphic's directory:
       // serve public/ under each graphic's directory too.
-      const prefixes = graphics.map(
-        (g) => '/' + normalizePath(relative(root, g.dir)) + '/'
-      );
+      const prefixes = () =>
+        graphics.map((g) => '/' + normalizePath(relative(root, g.dir)) + '/');
       server.middlewares.use((req, res, next) => {
         if (!publicDir) return next();
         // A malformed escape is not a file here; Vite answers it.
@@ -891,7 +996,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         } catch {
           return next();
         }
-        const prefix = prefixes.find((p) => url.startsWith(p));
+        const prefix = prefixes().find((p) => url.startsWith(p));
         if (!prefix) return next();
         if (existsSync(resolve(root, url.slice(1)))) return next();
         // Compared with forward slashes: resolve() gives backslashes on
