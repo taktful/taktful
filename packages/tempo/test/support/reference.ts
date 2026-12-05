@@ -464,14 +464,18 @@ export class Reference {
           }
         }
         const odd = node.yoyo && i % 2 === 1;
-        const copy = (uu: number) =>
-          odd ? flip(kid(node.child, d - uu, bw)) : kid(node.child, uu, bw);
-        if (node.k !== Infinity && i === Math.ceil(node.k) - 1) {
-          const cutEnd = (node.k - Math.ceil(node.k) + 1) * d;
-          if (u > cutEnd)
-            return copy(cutEnd).filter((it) => it.sentinel || it.fwd);
-        }
-        return copy(u);
+        const last = node.k !== Infinity && i === Math.ceil(node.k) - 1;
+        const end = last ? (node.k - Math.ceil(node.k) + 1) * d : d;
+        // Past a reversed copy's end: the child where the copy stopped,
+        // frozen, its own forward fills, not flipped.
+        if (odd && u > end)
+          return kid(node.child, d - end, bw).filter(
+            (it) => it.sentinel || it.fwd
+          );
+        if (odd) return flip(kid(node.child, d - u, bw));
+        if (last && u > end)
+          return kid(node.child, end, bw).filter((it) => it.sentinel || it.fwd);
+        return kid(node.child, u, bw);
       }
       case 'speed':
         return kid(
