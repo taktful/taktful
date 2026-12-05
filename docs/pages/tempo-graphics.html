@@ -137,6 +137,16 @@
       than real time did.
     </li>
     <li>
+      A <code>whileOnAir()</code> loop can be built again after a seek back
+      without <code>update()</code> or its <code>out()</code> being called again
+      (an <a href="#/tempo-graphics/checkpoints">on-air checkpoint</a>). It
+      reads the data it is called with and the page; state it needs from an
+      earlier hook is keyed by that data, not kept in a closure
+      <code>out()</code> sets. Such a variable holds what the last
+      <code>out()</code> to run left, which after a seek back can be a later
+      update's.
+    </li>
+    <li>
       Whether <code>render(data)</code> refuses depends on the data and the
       prepared data alone.
     </li>
@@ -273,8 +283,10 @@
   <p>
     A graphic that stays on air and updates in place, such as a scoreboard or
     the ticker, gets on-air checkpoints: export rewinds to the update before the
-    time sought, renders its data again and calls its <code>in()</code> again.
-    So <code>in()</code> reads only the page, the animations, and what its own
+    time sought, renders its data again, builds the
+    <code>whileOnAir()</code> loop again and calls its <code>in()</code> again,
+    without calling <code>update()</code> or <code>out()</code>. So
+    <code>in()</code> reads only the page, the animations, and what its own
     <code>update()</code> returned; an <code>update()</code> result holds
     elements only as targets <code>in()</code> animates, or as elements no
     render replaces. A FLIP animation keeps that by holding each row's position
