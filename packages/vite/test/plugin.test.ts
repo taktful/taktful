@@ -533,6 +533,49 @@ while (!existsSync(${JSON.stringify(gate)})) {
       expect(await problems()).toEqual([]);
     });
 
+    it('gives up on a manifest whose import never finishes, and says so (issue 1, item 125)', async () => {
+      const problems = await start();
+      const url = server!.resolvedUrls!.local[0]!;
+      const warnings: string[] = [];
+      const warn = server!.config.logger.warn;
+      server!.config.logger.warn = (message, options) => {
+        warnings.push(stripVTControlCharacters(message));
+        warn(message, options);
+      };
+      // Vite's watcher reports nothing written in the first milliseconds
+      // after listen(), before it watches src/: write after that.
+      await new Promise((r) => setTimeout(r, 1000));
+      const hang = 'await new Promise(() => {});\nexport default {};\n';
+      // A new graphic, and the one there edited.
+      const dir = join(root, 'src/hang');
+      mkdirSync(dir);
+      writeFileSync(
+        join(dir, 'graphic.ts'),
+        'export default class extends HTMLElement {}\n'
+      );
+      writeFileSync(join(dir, 'manifest.ts'), hang);
+      write('manifest.ts', hang);
+
+      // The files' events can queue a second discovery pass, which waits on
+      // the import again: up to 20 s.
+      const page = await fetch(url, { signal: AbortSignal.timeout(40_000) });
+      expect(page.status).toBe(200);
+      expect(
+        await (
+          await fetch(new URL('/@id/__x00__virtual:taktful/graphics', url))
+        ).text()
+      ).not.toContain('"hang"');
+      const imported = (folder: string) =>
+        `the import of ${normalizePath(root)}/src/${folder}/manifest.ts did not finish within 10 s`;
+      expect(warnings.join('\n')).toContain(`not listed: ${imported('hang')}`);
+      await expect
+        .poll(problems, { timeout: 20_000 })
+        .toEqual([imported('card')]);
+      expect(warnings.join('\n')).toContain(
+        `"card" would not build:\n  - ${imported('card')}`
+      );
+    }, 60_000);
+
     it('lists a new graphic left out for a broken import once that file is mended, in a folder of its own', async () => {
       await start();
       const url = server!.resolvedUrls!.local[0]!;

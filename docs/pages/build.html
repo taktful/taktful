@@ -115,12 +115,15 @@
     listening, before it watches <code>src/</code>, so a graphic folder copied
     in then, or an edit made then, gets no event. Loading the harness's page
     looks for graphic folders added or removed without one first, and waits for
-    a look already running, so a manifest whose import never finishes (a
-    top-level <code>await</code> that never settles) keeps the page from loading
-    until it is fixed. The harness then asks for the problems, which first check
-    again each graphic with a file in its folder, or one its manifest imports,
-    added, removed or changed since its last check. With the plugin's
-    <code>graphics</code> option the list stays as given.
+    a look already running. The harness then asks for the problems, which first
+    check again each graphic with a file in its folder, or one its manifest
+    imports, added, removed or changed since its last check. A look gives up on
+    a manifest whose import hasn't finished after 10 seconds (a top-level
+    <code>await</code> that never settles): that folder is left out, the
+    terminal says so, and the page loads; one usually imports in well under a
+    second. A check of a listed graphic gives up the same way and reports it as
+    a problem, and the build and the dev server's start stop on it. With the
+    plugin's <code>graphics</code> option the list stays as given.
   </p>
   <p>
     The packages the graphics import, such as GSAP, are bundled for the browser

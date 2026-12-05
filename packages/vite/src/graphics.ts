@@ -80,9 +80,25 @@ function stampOf(file: string, stats: Map<string, string | null>) {
 }
 
 /**
+ * How long a manifest's import may take before importGraphic() gives up on
+ * it, in milliseconds. One usually takes well under a second (tens of
+ * milliseconds once warm); ten seconds leaves room for a slow import on a
+ * loaded machine while the dev server's page, which waits on discovery,
+ * still loads soon enough to be told why a graphic is missing.
+ */
+export const IMPORT_TIMEOUT = 10_000;
+
+/**
  * A graphic's `manifest.ts`, imported fresh. Throws when the directory is
  * not a graphic: a file missing, or a default export not from
- * `defineGraphic()`.
+ * `defineGraphic()`; and when the import has not finished after
+ * IMPORT_TIMEOUT (a top-level `await` that never settles), though the
+ * import goes on in the background. Vite's runnerImport() closes the
+ * environment it imports in only once the import settles, and gives no way
+ * to close it sooner, so an import that never settles keeps that
+ * environment and the modules it loaded for as long as the process runs:
+ * one more for each try (a restart of the dev server in the same process
+ * does not free them).
  */
 export async function importGraphic(
   root: string,
@@ -99,9 +115,28 @@ export async function importGraphic(
   }
   // Before the import, so an edit made while it runs differs from these.
   const seen = fileTimes(abs, []);
-  const { module, dependencies } = await runnerImport<{
-    default: GraphicDescriptor;
-  }>(manifest, { root, configFile: false, logLevel: 'error' });
+  const importing = runnerImport<{ default: GraphicDescriptor }>(manifest, {
+    root,
+    configFile: false,
+    logLevel: 'error',
+  });
+  // Not an unhandled rejection when it fails after the timeout.
+  importing.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const { module, dependencies } = await Promise.race([
+    importing,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new Error(
+              `taktful: the import of ${manifest} did not finish within ${IMPORT_TIMEOUT / 1000} s`
+            )
+          ),
+        IMPORT_TIMEOUT
+      );
+    }),
+  ]).finally(() => clearTimeout(timer));
   const descriptor = module.default;
   if (
     typeof descriptor?.id !== 'string' ||
