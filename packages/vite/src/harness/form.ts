@@ -31,7 +31,8 @@ export interface ObjectSchema {
 
 interface Field {
   key: string;
-  read(): { value: unknown } | { error: string };
+  /** `unset`: nothing written, so left out of the data, and not an error. */
+  read(): { value: unknown } | { error: string } | { unset: true };
   /**
    * Shows a value, for the fields a placeholder picture or an example can
    * go in: text and JSON.
@@ -41,7 +42,10 @@ interface Field {
 
 export interface DataForm {
   element: HTMLElement;
-  /** The form's values; fields that do not parse are left out and marked. */
+  /**
+   * The form's values; fields that do not parse are left out and marked,
+   * and JSON fields left empty are left out.
+   */
   read(): Record<string, unknown>;
 }
 
@@ -170,13 +174,19 @@ function input(
     rows="6"
     spellcheck="false"
   ></textarea>` as HTMLTextAreaElement;
-  json.value = JSON.stringify(value ?? prop.default ?? null, null, 2);
+  // No value and no default: empty, and left out of the data until
+  // something is written. A null in the data is a value: it puts a
+  // top-level field back to its default, or clears it (issue 1, item 112).
+  const shown = value === undefined ? prop.default : value;
+  json.value = shown === undefined ? '' : JSON.stringify(shown, null, 2);
+  json.placeholder = 'Not set: left out of the data';
   json.addEventListener('input', onChange);
   return {
     control: json,
     field: {
       key,
       read: () => {
+        if (json.value.trim() === '') return { unset: true };
         try {
           return { value: JSON.parse(json.value) as unknown };
         } catch {
@@ -221,7 +231,8 @@ function placeholderMenu(
     if (!size || 'error' in current) return;
     const [width, height] = size.split('x').map(Number) as [number, number];
     const url = new URL(placeholderPath(width, height), location.origin).href;
-    field.write?.(fillImagePaths(prop, current.value, url));
+    const value = 'value' in current ? current.value : undefined;
+    field.write?.(fillImagePaths(prop, value, url));
     onChange();
   });
   return menu;

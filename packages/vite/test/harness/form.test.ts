@@ -168,6 +168,44 @@ describe('buildForm', () => {
     expect(read()).toEqual({ constructor: '' });
   });
 
+  it('leaves out a JSON field with no value and no default, until something is written; a null written is sent (issue 1, item 112)', () => {
+    const { read } = form(
+      gdd.object({
+        // Optional, as an optional field gets no value from createDefault().
+        picture: Type.Optional(gdd.object({ url: gdd.imagePath() })),
+        source: Type.Optional(gdd.list(gdd.singleLine())),
+        title: gdd.singleLine({ default: 'T' }),
+      }),
+      { title: 'T' }
+    );
+    const picture = control<HTMLTextAreaElement>('picture');
+    const row = picture.closest('.field')!;
+    expect(picture.value).toBe('');
+    expect(control<HTMLTextAreaElement>('source').value).toBe('');
+    expect(read()).toEqual({ title: 'T' });
+    expect(row.classList.contains('invalid')).toBe(false);
+
+    type(picture, 'null');
+    expect(read()).toEqual({ title: 'T', picture: null });
+    type(picture, '{ "url": "a.png" }');
+    expect(read()).toEqual({ title: 'T', picture: { url: 'a.png' } });
+    // Emptied again: left out, not an error.
+    type(picture, '  \n');
+    expect(read()).toEqual({ title: 'T' });
+    expect(row.classList.contains('invalid')).toBe(false);
+  });
+
+  it('shows a null given as a value as null, and sends it', () => {
+    const { read } = form(
+      gdd.object({
+        picture: Type.Optional(gdd.object({ url: gdd.imagePath() })),
+      }),
+      { picture: null }
+    );
+    expect(control<HTMLTextAreaElement>('picture').value).toBe('null');
+    expect(read()).toEqual({ picture: null });
+  });
+
   it('keeps the ids of two forms on a page apart', () => {
     const a = buildForm(schema as ObjectSchema, values, () => {}, 'data');
     const b = buildForm(schema as ObjectSchema, values, () => {}, 'action-x');
