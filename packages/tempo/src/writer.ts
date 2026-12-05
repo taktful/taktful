@@ -182,7 +182,17 @@ export class Writer {
         const el = t as HTMLElement;
         if (!this.#styleAbsent.has(el))
           this.#styleAbsent.set(el, !el.hasAttribute('style'));
+        const had = el.style.length;
+        const hadAttr = el.hasAttribute('style');
         el.style.removeProperty(decl.prop);
+        // Chrome leaves style="" where the last declaration goes, and once
+        // an element's inline style was written, writes style="" for the
+        // removal of one it lacks even with no attribute. absent removes
+        // that empty attribute; it keeps one the call found there with no
+        // declarations. Restore puts back the page's attribute, an empty
+        // one included, as #styleAbsent records it (issue 1, item 132).
+        if (el.style.length === 0 && (had > 0 || !hadAttr))
+          el.removeAttribute('style');
       } else if (decl.restore.kind === 'attr') {
         (t as Element).removeAttribute(decl.prop);
       }

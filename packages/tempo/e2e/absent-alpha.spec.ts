@@ -10,9 +10,10 @@ import {
 } from '@playwright/test';
 
 // absent removes an inline declaration and an attribute the page had and
-// puts them back (issue 1, item 75), and alpha: 'straight' draws a
-// gradient's colour as GSAP mixes it (item 106), in Chromium and in
-// Chrome 115, which rounds a colour's channels as it parses them.
+// puts them back (issue 1, item 75), removes the style attribute it empties
+// (item 132), and alpha: 'straight' draws a gradient's colour as GSAP mixes
+// it (item 106), in Chromium and in Chrome 115, which rounds a colour's
+// channels as it parses them.
 
 type Tempo = typeof import('../src/index.ts');
 
@@ -88,6 +89,84 @@ function checkAbsent(r: Awaited<ReturnType<typeof absentRun>>): void {
     display: 'none',
     shown: '0.5',
   });
+}
+
+/**
+ * absent that removes the last inline declaration (issue 1, item 132): the
+ * style attribute while absent wins and after restore() and a reset, as
+ * `"<declarations>"` or `none`; and what a bare removeProperty() leaves.
+ */
+async function styleRun(page: Page) {
+  return page.evaluate(() => {
+    const { absent, createProgram, fromTo, set } = (
+      window as unknown as { tempo: Tempo }
+    ).tempo;
+    const stage = document.getElementById('stage')!;
+    const make = (html: string) => {
+      const host = document.createElement('div');
+      host.innerHTML = html;
+      const box = host.firstElementChild as HTMLElement;
+      stage.append(box);
+      return box;
+    };
+    const style = (e: HTMLElement) =>
+      e.hasAttribute('style')
+        ? `"${Array.from(e.style)
+            .sort()
+            .map((n) => `${n}: ${e.style.getPropertyValue(n)};`)
+            .join(' ')}"`
+        : 'none';
+    const bare = make('<div style="opacity:.5"></div>');
+    bare.style.removeProperty('opacity');
+    const removeProperty = bare.outerHTML;
+    bare.remove();
+    const out: string[] = [];
+    for (const how of ['restore', 'reset'] as const) {
+      for (const [html, tween] of [
+        ['<div style="opacity:.5"></div>', false],
+        ['<div style="opacity:.5; color: red"></div>', false],
+        ['<div></div>', true],
+        ['<div style=""></div>', true],
+        ['<div style=""></div>', false],
+      ] as const) {
+        const box = make(html);
+        const before = style(box);
+        const p = createProgram();
+        if (tween)
+          p.place(fromTo(box, { opacity: 0 }, { opacity: 1, duration: 100 }), {
+            at: 0,
+          });
+        p.place(set(box, { opacity: absent }), { at: 200 });
+        p.write(50);
+        p.write(200);
+        const during = style(box);
+        const check = p.check().length;
+        if (how === 'restore') p.restore();
+        else {
+          p.reset({ at: 300 });
+          p.write(300);
+        }
+        out.push(
+          `${how} ${html}${tween ? ' tween' : ''}: ${before} -> ${during} (${check}) -> ${style(box)}`
+        );
+        box.remove();
+      }
+    }
+    return { removeProperty, out };
+  });
+}
+
+function checkStyle(r: Awaited<ReturnType<typeof styleRun>>): void {
+  // Chrome keeps the emptied attribute; tempo removes it.
+  expect(r.removeProperty).toBe('<div style=""></div>');
+  const rows = (how: string) => [
+    `${how} <div style="opacity:.5"></div>: "opacity: 0.5;" -> none (0) -> "opacity: 0.5;"`,
+    `${how} <div style="opacity:.5; color: red"></div>: "color: red; opacity: 0.5;" -> "color: red;" (0) -> "color: red; opacity: 0.5;"`,
+    `${how} <div></div> tween: none -> none (0) -> none`,
+    `${how} <div style=""></div> tween: "" -> none (0) -> ""`,
+    `${how} <div style=""></div>: "" -> "" (0) -> ""`,
+  ];
+  expect(r.out).toEqual([...rows('restore'), ...rows('reset')]);
 }
 
 /**
@@ -184,6 +263,13 @@ test('absent removes an inline declaration and attributes the page had, and rest
   checkAbsent(await absentRun(page));
 });
 
+test('absent that empties the inline style removes the style attribute, and restore and reset put it back', async ({
+  page,
+}) => {
+  await open(page);
+  checkStyle(await styleRun(page));
+});
+
 test("alpha: 'straight' half way writes a gradient's 231.5, which Chromium draws as it is", async ({
   page,
 }) => {
@@ -210,6 +296,16 @@ test.describe('in Chrome 115', () => {
     const page = await browser!.newPage({ baseURL });
     await open(page);
     checkAbsent(await absentRun(page));
+    await page.close();
+  });
+
+  test('absent that empties the inline style removes the style attribute', async ({
+    baseURL,
+  }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    const page = await browser!.newPage({ baseURL });
+    await open(page);
+    checkStyle(await styleRun(page));
     await page.close();
   });
 

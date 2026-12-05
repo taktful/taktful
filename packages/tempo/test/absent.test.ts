@@ -272,6 +272,59 @@ describe('what absent does', () => {
     expect(b.style.getPropertyPriority('opacity')).toBe('important');
   });
 
+  // Issue 1, item 132: absent that empties the inline style removes the
+  // style attribute, and restore and reset put back the page's. happy-dom
+  // drops an emptied attribute on its own, where Chrome keeps style="", so
+  // the removal itself is shown in e2e/absent-alpha.spec.ts.
+  test("absent that empties the inline style leaves no style attribute; restore and reset put back the page's", () => {
+    // The style attribute, or none, by its declarations in name order.
+    const style = (e: HTMLElement) =>
+      e.hasAttribute('style')
+        ? `"${Array.from(e.style)
+            .sort()
+            .map((n) => `${n}: ${e.style.getPropertyValue(n)};`)
+            .join(' ')}"`
+        : 'none';
+    // The markup, whether a tween writes before absent, and what shows
+    // while absent wins.
+    const cases = [
+      ['<div style="opacity:.5"></div>', false, 'none'],
+      ['<div style="opacity:.5; color: red"></div>', false, '"color: red;"'],
+      ['<div></div>', true, 'none'],
+      ['<div style=""></div>', true, 'none'],
+      // Nothing for absent to remove, the page's style="" stays: e2e only,
+      // as happy-dom's removeProperty drops an empty attribute too.
+    ] as const;
+    for (const how of ['restore', 'reset'] as const) {
+      for (const [html, tween, during] of cases) {
+        const a = el(html);
+        const before = style(a);
+        const p = createProgram();
+        if (tween)
+          p.place(fromTo(a, { opacity: 0 }, { opacity: 1, duration: 100 }), {
+            at: 0,
+          });
+        p.place(set(a, { opacity: absent }), { at: 200 });
+        p.write(50);
+        p.write(200);
+        expect([html, tween, style(a)]).toEqual([html, tween, during]);
+        expect(p.check()).toEqual([]);
+        if (how === 'restore') p.restore();
+        else {
+          p.reset({ at: 300 });
+          p.write(300);
+        }
+        expect([how, html, tween, style(a)]).toEqual([
+          how,
+          html,
+          tween,
+          before,
+        ]);
+        a.remove();
+      }
+    }
+  });
+
   test('it masks what ranks below, a higher track writes over it, and release shows what is below', () => {
     sheet('.s { opacity: 0.6; }');
     const a = el('<div class="s" style="opacity: 0.8"></div>');

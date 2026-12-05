@@ -331,14 +331,16 @@ to(card, { label: 'Top 20', live: true, duration: 400 }); // both switch at ease
     A set's value may be <code>absent</code>. While the set wins, the
     declaration or attribute is not on the element at all, even one the page
     had: a <code>hidden</code> attribute in the markup, any other attribute, an
-    inline style. It masks every track that ranks below it. A track that ranks
-    above it writes over it, and where that track lets go the value is absent
-    again. Released, or seeked to before the set, the value below shows again: a
-    lower track's, or the page's. A reset or <code>restore()</code> puts the
-    page's value back, with its <code>!important</code>, and an attribute the
-    page had. While the set wins, <code>check()</code> expects the declaration
-    or attribute to be absent. Where the page had nothing, absent is the
-    baseline.
+    inline style. Where it removes the last inline declaration, the empty
+    <code>style</code> attribute goes too. It masks every track that ranks below
+    it. A track that ranks above it writes over it, and where that track lets go
+    the value is absent again. Released, or seeked to before the set, the value
+    below shows again: a lower track's, or the page's. A reset or
+    <code>restore()</code> puts the page's value back, with its
+    <code>!important</code>, and an attribute the page had, an empty
+    <code>style</code> attribute included. While the set wins,
+    <code>check()</code> expects the declaration or attribute to be absent.
+    Where the page had nothing, absent is the baseline.
   </p>
   <pre><code>import { absent, set } from '@taktful/tempo';
 
