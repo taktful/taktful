@@ -175,9 +175,10 @@
   <p>
     With <code>yoyo: true</code>, every second play runs backwards, so the tween
     goes there and back. With a whole, even <code>iterations</code>, it ends at
-    the start values. The backward play is the forward one reflected in time, so
-    the ease is mirrored too: an <code>'outQuad'</code> eases in on the way
-    back.
+    the start values, and holds them after the end where its fill holds after an
+    end, as after a forward play. The backward play is the forward one reflected
+    in time, so the ease is mirrored too: an <code>'outQuad'</code> eases in on
+    the way back.
   </p>
   <div data-demo="tween-options-yoyo"></div>
 </section>
@@ -186,8 +187,11 @@
   <h2>gap</h2>
   <p>
     A pause between iterations, in ms, 0 by default. During a gap each property
-    shows what its fill gives at that end: the end values, or the page's own
-    value with <code>fill: 'none'</code>.
+    holds what the play before it ended on, where its fill holds after an end
+    (<code>'auto'</code>, <code>'forwards'</code> or <code>'both'</code>): the
+    end values, or the start values after a backward <code>yoyo</code> play.
+    With <code>'backwards'</code> or <code>'none'</code> it shows the page's own
+    value there.
   </p>
   <div data-demo="tween-options-gap"></div>
   <p>

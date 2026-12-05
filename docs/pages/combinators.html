@@ -179,7 +179,10 @@
     </li>
     <li>
       <code>yoyo</code> (default <code>false</code>) plays every second copy
-      backwards, so with an even count it ends where it started.
+      backwards, so with an even count it ends where it started. After a
+      backward copy, in the gap or past the end, a track holds the start values
+      where its fill holds after an end, as it holds the end values after a
+      forward copy.
     </li>
     <li><code>gap</code> (default 0) is the time between plays, in ms.</li>
   </ul>

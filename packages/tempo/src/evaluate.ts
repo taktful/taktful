@@ -751,18 +751,29 @@ export function stack(
       const { i, u } =
         exact !== undefined ? { i: 0, u: exact } : copyAt(t, p, node.k);
       const reversed = node.yoyo && i % 2 === 1;
-      const evalCopy = (uu: number) =>
-        reversed
-          ? swapped(stack(node.child, d - uu, chan, ctx, nr))
-          : stack(node.child, uu, chan, ctx, nr);
-      if (node.k !== Infinity && i === Math.ceil(node.k) - 1) {
-        const cutEnd = (node.k - Math.ceil(node.k) + 1) * d;
-        if (u > cutEnd) {
-          // Beyond an end cut: the stack at the cut, frozen, forward fills only.
-          return evalCopy(cutEnd).filter((it) => it.sentinel || it.fwd);
+      const last = node.k !== Infinity && i === Math.ceil(node.k) - 1;
+      const end = last ? (node.k - Math.ceil(node.k) + 1) * d : d;
+      if (reversed) {
+        // Past a reversed copy's end (its gap, or past the last copy's
+        // cut): what the copy ended on, the child's stack where the copy
+        // stopped, frozen, held as after any end by the tracks whose fill
+        // holds after an end, their own forward fills, not swapped: the
+        // start values after a whole copy, as the forward copy before it
+        // started from.
+        if (u > end) {
+          return stack(node.child, d - end, chan, ctx, nr).filter(
+            (it) => it.sentinel || it.fwd
+          );
         }
+        return swapped(stack(node.child, d - u, chan, ctx, nr));
       }
-      return evalCopy(u);
+      // Beyond an end cut: the stack at the cut, frozen, forward fills only.
+      if (last && u > end) {
+        return stack(node.child, end, chan, ctx, nr).filter(
+          (it) => it.sentinel || it.fwd
+        );
+      }
+      return stack(node.child, u, chan, ctx, nr);
     }
     case 'reverse': {
       const nr = noResolved || (node.wrap !== null && t < node.wrap.wIn);

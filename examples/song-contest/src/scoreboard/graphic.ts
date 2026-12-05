@@ -364,8 +364,9 @@ export default tempoElement(descriptor, {
             );
             // The winner pulses: an even yoyo ends at scale 1, which the
             // stylesheet already shows, so the pulse fills neither way. A
-            // backward fill would fill forwards too, from the reversed last
-            // copy, and keep the step on air.
+            // fill that holds after an end ('auto', 'forwards' or 'both')
+            // would hold scale 1 past the reversed last copy, and keep the
+            // step on air.
             if (winner) {
               into.fromTo(
                 winner.parts.el,

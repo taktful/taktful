@@ -354,6 +354,106 @@ describe('golden frames (§6.5)', () => {
     close(value(p, 1000, box, 'x'), 0);
   });
 
+  describe("a gap after a reversed yoyo copy holds the copy's end, the start values, where the fill holds after an end (issue 1, item 104)", () => {
+    // Copy 0 on [500, 1500], gap, copy 1 reversed on [2500, 3500], gap,
+    // copy 2 from 4500.
+    const looped = (child: Animation) =>
+      delay(loop(child, { yoyo: true, gap: 1000 }), 500);
+    const tween = (o: object, fill: string) =>
+      to(o, {
+        x: { from: 0.3, to: 1, fill },
+        duration: 1000,
+        ease: 'linear',
+      } as never);
+    const rows: [
+      string,
+      (o: object) => Animation,
+      [number, number | 'baseline'][],
+    ][] = [
+      [
+        "the issue's case: a set at 0 and a forward fill",
+        (o) =>
+          looped(
+            timeline()
+              .set(o, { x: 0 }, 0)
+              .to(
+                o,
+                {
+                  x: { from: 0, to: 1, fill: 'forwards' },
+                  duration: 1000,
+                  ease: 'linear',
+                } as never,
+                0
+              )
+          ),
+        [
+          [250, 'baseline'],
+          [1000, 0.5],
+          [2000, 1],
+          [3400, 0.1],
+          [3600, 0],
+          [4000, 0],
+          [4400, 0],
+          [5000, 0.5],
+        ],
+      ],
+      [
+        'a forward fill',
+        (o) => looped(tween(o, 'forwards')),
+        [
+          [250, 'baseline'],
+          [2000, 1],
+          [3000, 0.65],
+          [4000, 0.3],
+          [5000, 0.65],
+        ],
+      ],
+      [
+        'fills both ways: the start before the delay too, as the fill says',
+        (o) => looped(tween(o, 'both')),
+        [
+          [250, 0.3],
+          [2000, 1],
+          [4000, 0.3],
+        ],
+      ],
+      [
+        'a backward fill, which holds nothing after an end, either way',
+        (o) => looped(tween(o, 'backwards')),
+        [
+          [250, 0.3],
+          [2000, 'baseline'],
+          [3000, 0.65],
+          [4000, 'baseline'],
+        ],
+      ],
+      [
+        'a whole, even yoyo repeat with a forward fill ends on the start values',
+        (o) =>
+          repeat(tween(o, 'forwards'), { iterations: 2, yoyo: true, gap: 100 }),
+        [
+          [1050, 1],
+          [2200, 0.3],
+          [5000, 0.3],
+        ],
+      ],
+    ];
+    for (const [name, make, expected] of rows) {
+      test(name, () => {
+        const o = { x: 7 };
+        const q = createProgram();
+        q.place(make(o), { at: 0 });
+        const ref = new Reference(q.core);
+        for (const [T, want] of expected) {
+          if (want === 'baseline') {
+            expect(value(q, T, o, 'x'), `at ${T}`).toBe('baseline');
+          } else close(value(q, T, o, 'x'), want);
+          expect(flat(q.sample(T))).toEqual(flat(sampleOf(ref.sample(T))));
+        }
+      });
+    }
+  });
+
   test('an add track inside a repeat: copies never add up', () => {
     const box = { x: 10 };
     const p = createProgram();
@@ -614,10 +714,13 @@ describe('golden frames (§6.5)', () => {
         50,
       ],
       [
+        // In the gap after the reversed copy: it holds what the copy ended
+        // on, the clip's start at x = 50, as fw fills forwards (issue 1,
+        // item 104).
         'repeat(at(-50, fw), 3, yoyo, gap 20) at 130',
         (o) => repeat(at(-50, fw(o)), { iterations: 3, yoyo: true, gap: 20 }),
         130,
-        'baseline',
+        50,
       ],
       [
         'seq(hold(100), reverse(seq(hold(50), at(-50, seq(set, hold(100)))))) at 170',
