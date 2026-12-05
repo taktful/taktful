@@ -725,6 +725,27 @@ ${hang}`
         await expect.poll(problems, { timeout: 20_000 }).toEqual([]);
       }, 90_000);
 
+      it('a listed graphic whose check hangs in a file its manifest imports for the first time is checked again once that file changes (issue 1, item 141)', async () => {
+        const problems = await start();
+        await new Promise((r) => setTimeout(r, 1000));
+        mkdirSync(join(root, 'src/lib'));
+        const data = join(root, 'src/lib/data.ts');
+        writeFileSync(data, hang);
+        write('manifest.ts', `import '../lib/data.ts';\n${manifest('Hello')}`);
+        const timedOut = [
+          `the import of ${normalizePath(root)}/src/card/manifest.ts did not finish within 10 s`,
+        ];
+        expect(await problems()).toEqual(timedOut);
+        // Nothing changed since: a page load doesn't import it again.
+        const from = performance.now();
+        expect(await problems()).toEqual(timedOut);
+        expect(performance.now() - from).toBeLessThan(5_000);
+        // Mended where it hung: checked again, from the watcher's event or
+        // the page's load.
+        writeFileSync(data, 'export {};\n');
+        await expect.poll(problems, { timeout: 20_000 }).toEqual([]);
+      }, 90_000);
+
       it('a hung folder whose graphic.ts is removed: page loads start no discovery pass (issue 1, item 136)', async () => {
         await start();
         const url = server!.resolvedUrls!.local[0]!;
