@@ -2485,3 +2485,131 @@ describe("an attribute's string is written as given (issue 1, item 115)", () => 
     expect(attrAt(p, e, 'width', times)).toEqual(['10px', '14px', '20px']);
   });
 });
+
+describe("a plain object's string and a custom property whose numbers overflow are discrete (issue 1, item 118)", () => {
+  test.each(['6e193002', '-1e400', '1e999px', '0 0 1e999 5'])(
+    'a set writes %j as given, on a plain object and a custom property',
+    (id) => {
+      const o = { id: 'x' };
+      const e = el();
+      const p = createProgram();
+      p.place(set(o, { id }), { at: 0 });
+      p.place(set(e, { '--id': id }), { at: 0 });
+      p.write(0);
+      expect(o.id).toBe(id);
+      expect(e.style.getPropertyValue('--id')).toBe(id);
+    }
+  );
+
+  test("on a plain object it is trimmed, as the object's other strings are", () => {
+    const o = { a: '', b: '' };
+    const p = createProgram();
+    p.place(set(o, { a: ' 6e193002 ', b: ' abc ' }), { at: 0 });
+    p.write(0);
+    expect(o).toEqual({ a: '6e193002', b: 'abc' });
+    // Read from the object, as a captured start.
+    const q = { a: ' 6e193002 ' };
+    const r = createProgram();
+    r.place(to(q, { a: 'abc', duration: 100, ...lin }), { at: 0 });
+    r.write(40);
+    expect(q.a).toBe('6e193002');
+  });
+
+  test('a tween between two such strings switches at eased progress 0.5, or at switch', () => {
+    const o = { a: '6e193002', b: '6e193002' };
+    const e = el();
+    const p = createProgram();
+    p.place(
+      to(o, {
+        a: '7e193002',
+        b: { to: '7e193002', switch: 1 },
+        duration: 100,
+        ...lin,
+      }),
+      { at: 0 }
+    );
+    p.place(
+      fromTo(
+        e,
+        { '--a': '6e193002' },
+        { '--a': '7e193002', duration: 100, ...lin }
+      ),
+      { at: 0 }
+    );
+    const at = (t: number) => {
+      p.write(t);
+      return [o.a, o.b, e.style.getPropertyValue('--a')];
+    };
+    expect(at(40)).toEqual(['6e193002', '6e193002', '6e193002']);
+    expect(at(50)).toEqual(['7e193002', '6e193002', '7e193002']);
+    expect(at(100)).toEqual(['7e193002', '7e193002', '7e193002']);
+  });
+
+  test('a captured one switches too; from a number it is a mismatch that switch makes discrete', () => {
+    const o = { a: '6e193002', n: 0 };
+    const e = el('<div style="--c: 6e193002"></div>');
+    expect(() =>
+      createProgram().place(to(o, { n: '6e193002', duration: 100 }), {
+        at: 0,
+      })
+    ).toThrow('does not match "6e193002"; set switch to make it discrete');
+    const p = createProgram();
+    p.place(
+      to(o, {
+        a: 'abc',
+        n: { to: '6e193002', switch: 0.5 },
+        duration: 100,
+        ...lin,
+      }),
+      { at: 0 }
+    );
+    p.place(to(e, { '--c': 'abc', duration: 100, ...lin }), { at: 0 });
+    p.write(40);
+    expect([o.a, o.n, e.style.getPropertyValue('--c')]).toEqual([
+      '6e193002',
+      0,
+      '6e193002',
+    ]);
+    p.write(50);
+    expect([o.a, o.n, e.style.getPropertyValue('--c')]).toEqual([
+      'abc',
+      '6e193002',
+      'abc',
+    ]);
+  });
+
+  test('a relative amount that overflows is still refused as not finite', () => {
+    const e = el('<div style="--x: 0"></div>');
+    expect(() =>
+      createProgram().place(to({ x: '0' }, { x: '+=1e999', duration: 100 }), {
+        at: 0,
+      })
+    ).toThrow('object x: "1e999" is not a finite number');
+    expect(() =>
+      createProgram().place(to(e, { '--x': '+=1e999', duration: 100 }), {
+        at: 0,
+      })
+    ).toThrow('<div> --x: "1e999" is not a finite number');
+  });
+
+  test('numbers and lists of numbers tween as before', () => {
+    const o = { a: '0 0 100 50', b: '10px' };
+    const e = el();
+    const p = createProgram();
+    p.place(to(o, { a: '0 0 200 100', b: '20px', duration: 100, ...lin }), {
+      at: 0,
+    });
+    p.place(
+      fromTo(
+        e,
+        { '--a': '0 0 100 50', '--b': ' 10px ' },
+        { '--a': '0 0 200 100', '--b': '20px', duration: 100, ...lin }
+      ),
+      { at: 0 }
+    );
+    p.write(40);
+    expect(o).toEqual({ a: '0 0 140 70', b: '14px' });
+    expect(e.style.getPropertyValue('--a')).toBe('0 0 140 70');
+    expect(e.style.getPropertyValue('--b')).toBe('14px');
+  });
+});

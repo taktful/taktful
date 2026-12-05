@@ -106,14 +106,19 @@ describe('relative values and finite numbers (finding 7)', () => {
     expect(value(p, 100, o, 'x')).toBe(6);
   });
 
-  test('non-finite numbers from a function or a string are bind errors; literal ones build errors', () => {
+  test('non-finite numbers from a function are bind errors, a string that overflows is discrete; literal ones build errors', () => {
     const o = { x: 0 };
-    for (const v of [() => NaN, '1e999']) {
-      bindError(
-        () => createProgram().place(to(o, { x: v as never }), { at: 0 }),
-        /object x: .*not a finite number/
-      );
-    }
+    bindError(
+      () =>
+        createProgram().place(to(o, { x: (() => NaN) as never }), { at: 0 }),
+      /object x: .*not a finite number/
+    );
+    // A string is kept as written (issue 1, item 118): beside a number it
+    // is a mismatch.
+    bindError(
+      () => createProgram().place(to(o, { x: '1e999' }), { at: 0 }),
+      /object x: the captured value "0" does not match "1e999"; set switch/
+    );
     // A literal is checked once per tween, on an element too (§4.3).
     for (const v of [NaN, Infinity, -Infinity]) {
       for (const target of [o, el()]) {

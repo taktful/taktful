@@ -187,6 +187,12 @@ to be none or inline, but a stylesheet sets matrix(…)</code></pre>
     <code>'"100"'</code> is a string, which switches rather than counting; use
     <a href="#/properties/text">text</a> for a counter.
   </p>
+  <p>
+    A value that is, or has in it, a number too large to hold, such as
+    <code>'6e193002'</code>, is a
+    <a href="#/properties/discrete">discrete</a> value kept as written, as on an
+    attribute.
+  </p>
 </section>
 
 <section id="colours">
@@ -260,7 +266,10 @@ to be none or inline, but a stylesheet sets matrix(…)</code></pre>
     as on an element. Name a property in a set under the
     <code>discreteProps</code> symbol to make every tween on it discrete; its
     values are then kept exactly as written, never parsed. A boolean property
-    must be named there.
+    must be named there. A string that is, or has in it, a number too large to
+    hold, such as <code>'6e193002'</code>, is discrete, as on an attribute, and
+    written as given less the spaces around it, which the object's other strings
+    lose too.
   </p>
   <pre><code>import { discreteProps, to } from '@taktful/tempo';
 

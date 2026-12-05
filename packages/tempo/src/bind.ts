@@ -14,6 +14,7 @@ import {
   expandShorthand,
   longhandsOf,
   parseAttribute,
+  parseOrWritten,
   readChannel,
   readDecl,
   resolveCssValue,
@@ -873,7 +874,13 @@ function parseRaw(
     case 'object':
       // A discrete property's value is kept as written (§5.3.1).
       if (chan.discrete) return asWritten(raw);
-      if (typeof raw === 'string') return parseString(raw, spec.srgb);
+      // Discrete where its numbers overflow; a relative amount is a
+      // number, so parseFor() refuses an overflow.
+      if (typeof raw === 'string') {
+        return relativeAmount
+          ? parseString(raw, spec.srgb)
+          : parseOrWritten(raw, spec.srgb, true);
+      }
       return parseValue(raw, 'generic');
     case 'attr':
       // Written as given, and discrete where its numbers overflow; a
@@ -913,7 +920,11 @@ function parseRaw(
           `${where}: unknown property, or the page does not accept ${JSON.stringify(raw)}${keyframeHint(spec)}`
         );
       }
-      return parseString(str, spec.srgb);
+      // A custom property's value is its text, so its numbers can
+      // overflow: discrete then, as an attribute's (issue 1, item 118).
+      return chan.kind === 'custom' && !relativeAmount
+        ? parseOrWritten(str, spec.srgb)
+        : parseString(str, spec.srgb);
     }
   }
 }
