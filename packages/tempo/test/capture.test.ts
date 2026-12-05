@@ -22,6 +22,7 @@ import { Reference } from './support/reference.ts';
 import { close, value } from './support/helpers.ts';
 import { formatValue, numberOf, type Value } from '../src/values.ts';
 import { BASELINE } from '../src/model.ts';
+import { exportFrames, live } from './support/live.ts';
 
 // Captures at fractional positions, the virtual run and the finish virtual
 // run (§5.4.3), with hand-computed values, checked on the library and on the
@@ -739,5 +740,130 @@ describe('a capture keeps the kind of the composite below it (§5.4.2, §5.4.3)'
   test('a capture equals the composite below it in one placement', () => {
     const one = (o: { x: unknown }) => par(toLength(o), above(5, 20)(o));
     expect(run(() => hold(0), one, [0, 50, 100])).toEqual([0, 10, 20]);
+  });
+});
+
+// A capture that finds no value below it after bind (issue 1, item 130):
+// refused at bind, it shows the end a missing capture shows, and warns.
+describe('a capture with no value below it after bind', () => {
+  const NONE =
+    'there is no value to capture (no track below has a value, and the page had none at bind), so ';
+
+  // A held set gives the attribute a value; a delayed to() is placed over
+  // it, then the set is released before the to()'s capture moment.
+  function released(anim: (a: HTMLElement) => Animation) {
+    const a = document.createElement('div');
+    document.body.append(a);
+    const warnings: string[] = [];
+    const p = createProgram({ onWarning: (m) => warnings.push(m) });
+    const h = p.place(set(a, { 'attr:data-n': 5 }), { at: 0 });
+    p.place(anim(a), { at: 100 });
+    p.release(h, { at: 200 });
+    const shown = [300, 600, 650, 700].map((T) => {
+      p.write(T);
+      return a.getAttribute('data-n');
+    });
+    a.remove();
+    return { shown, warnings };
+  }
+
+  test('a to() shows its end and warns', () => {
+    expect(
+      released((a) =>
+        timeline().to(a, { 'attr:data-n': 10, duration: 100, ...lin }, 500)
+      )
+    ).toEqual({
+      shown: [null, '10', '10', '10'],
+      warnings: [
+        `<div> attr:data-n: ${NONE}the track shows its end; give a from value`,
+      ],
+    });
+  });
+
+  test('a from() shows its start and asks for a to value', () => {
+    expect(
+      released((a) =>
+        timeline().from(a, { 'attr:data-n': 2, duration: 100, ...lin }, 500)
+      )
+    ).toEqual({
+      shown: ['2', '2', '2', '2'],
+      warnings: [
+        `<div> attr:data-n: ${NONE}the track shows its start; give a to value`,
+      ],
+    });
+  });
+
+  test('a relative to() counts from 0, and says so', () => {
+    expect(
+      released((a) =>
+        timeline().to(a, { 'attr:data-n': '+=4', duration: 100, ...lin }, 500)
+      )
+    ).toEqual({
+      shown: [null, '0', '2', '4'],
+      warnings: [
+        `<div> attr:data-n: ${NONE}the track takes 0 as the captured value, which its relative value counts from; give a from value`,
+      ],
+    });
+  });
+
+  test('at bind it is still refused, and warns nothing', () => {
+    const a = document.createElement('div');
+    document.body.append(a);
+    const warnings: string[] = [];
+    const p = createProgram({ onWarning: (m) => warnings.push(m) });
+    expect(() =>
+      p.place(to(a, { 'attr:data-n': 10, duration: 100 }), { at: 0 })
+    ).toThrow(
+      '<div> attr:data-n: there is no value to capture; give a from value or set the property on the element'
+    );
+    p.write(50);
+    expect(warnings).toEqual([]);
+    a.remove();
+  });
+
+  test('live equals export (§6.4)', () => {
+    const a = document.createElement('div');
+    document.body.append(a);
+    const load = () => a.removeAttribute('data-n');
+    const run = live(() => [a]);
+    const { clock, player } = run;
+    const warnings: string[] = [];
+    player.on('warning', (m) => warnings.push(m));
+    clock.advance(16);
+    clock.tick();
+    const held = player.play(set(a, { 'attr:data-n': 5 }));
+    clock.advance(40);
+    clock.tick();
+    player.play(
+      timeline().to(a, { 'attr:data-n': 10, duration: 200, ...lin }, 300)
+    );
+    for (let t = 57; t < 200; t += 13 + (t % 5)) {
+      clock.advance(t);
+      clock.tick();
+    }
+    held.release();
+    for (let t = 200; t < 700; t += 17 + (t % 7)) {
+      clock.advance(t);
+      clock.tick();
+    }
+    expect(warnings).toEqual([
+      `<div> attr:data-n: ${NONE}the track shows its end; give a from value`,
+    ]);
+    const exported = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const order of ['forward', 'shuffled', 'backward'] as const) {
+        const { expected, actual } = exportFrames(run, load, () => [a], order);
+        expect(actual).toEqual(expected);
+      }
+      // Export warns too, with the text live gave.
+      expect(
+        exported.mock.calls.some((args) =>
+          args.some((x) => String(x).includes(warnings[0]!))
+        )
+      ).toBe(true);
+    } finally {
+      exported.mockRestore();
+      a.remove();
+    }
   });
 });

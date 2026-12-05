@@ -119,10 +119,12 @@ export type WarnReason =
   | 'morph'
   | 'pins'
   | 'overflow'
-  | 'absent';
+  | 'absent'
+  | 'missing';
 /**
  * `detail`: for `morph` and `pins`, what the morph's check found (§5.12);
- * for `absent`, what the track does instead (`absentFallback`).
+ * for `absent` and `missing`, what the track does instead
+ * (`missingFallback`).
  */
 export type Warn = (part: BPart, reason: WarnReason, detail?: string) => void;
 
@@ -1146,21 +1148,26 @@ export class Evaluator {
       // all see the stand-in (§4.3).
       const stand = keywordStart(part, taken);
       const value = stand === taken ? taken : withPrecision(stand, prec);
+      const missing =
+        absentBelow || (v === BASELINE && part.chan.base === null);
       const rec: StoredCapture = {
         value,
         ...(value !== taken && { keyword: taken }),
         m: lowerTime,
-        ...((absentBelow || (v === BASELINE && part.chan.base === null)) && {
-          missing: true,
-        }),
+        ...(missing && { missing: true }),
         ...this.decide?.(part, value),
       };
       P.captures.set(part, rec);
       this.onStore?.(P, part, rec);
-      if (absentBelow) {
+      if (missing) {
         // At bind the missing capture is refused, and the warning, held
-        // for the new placement, goes with it.
-        this.warn?.(part, 'absent', absentFallback(part));
+        // for the new placement, goes with it. After bind (a release, say,
+        // leaves nothing below) the track shows what fallbackValue gives.
+        this.warn?.(
+          part,
+          absentBelow ? 'absent' : 'missing',
+          missingFallback(part)
+        );
       } else if (this.warn && part.morph) {
         // A morph warns from its check: a failure after bind makes the
         // track discrete, a geometry misfit drops the pins (§5.12).
@@ -1276,12 +1283,12 @@ function earlier(a: BPart, b: BPart): boolean {
 }
 
 /**
- * What a track does where its capture finds `absent` after bind (§4.3,
- * issue 1, item 75), as `fallbackValue` decides it, and which value to give
- * instead: a `from` where it captures its start, a `to` where it captures
- * its end (a `from()`).
+ * What a track does where its capture finds no value after bind, `absent`
+ * (§4.3, issue 1, item 75) or nothing at all (item 130), as `fallbackValue`
+ * decides it, and which value to give instead: a `from` where it captures
+ * its start, a `to` where it captures its end (a `from()`).
  */
-export function absentFallback(part: BPart): string {
+export function missingFallback(part: BPart): string {
   const give = part.end.k === 'c' ? 'give a to value' : 'give a from value';
   const relative = part.start.k === 'c+' || part.end.k === 'c+';
   const taken =

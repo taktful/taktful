@@ -355,6 +355,8 @@ function warningText(reason: WarnReason, detail: string | undefined): string {
       return 'the morph is at an eased progress outside ±1e150, so the track is left out there';
     case 'absent':
       return `there is no value to capture (the value below is absent), so ${detail}`;
+    case 'missing':
+      return `there is no value to capture (no track below has a value, and the page had none at bind), so ${detail}`;
     case 'discrete':
       return 'the captured value no longer matches the authored end, so the track is discrete';
     case 'bound':
