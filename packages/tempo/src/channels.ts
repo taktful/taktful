@@ -548,16 +548,26 @@ export function asWritten(v: string | number | boolean): Value {
 }
 
 /**
- * An attribute's string, as `parseString` reads it, written as given: the
- * value's text is the string itself, spaces around it included, so a set
- * and a tween's ends write it unchanged. A string whose numbers are not
+ * A string as `parseString` reads it, except that one whose numbers are not
  * finite (an id such as `6e193002`, which overflows) is discrete, kept as
- * written: an attribute is a string, so any id can look like a number
- * (issue 1, item 115).
+ * written: any id can look like a number (issue 1, items 115 and 118). An
+ * attribute's string, a plain object's and a custom property's. `trim`: the
+ * discrete value is trimmed as `parseString` trims, for a plain object,
+ * whose other strings are trimmed too.
+ */
+export function parseOrWritten(s: string, srgb = false, trim = false): Value {
+  const v = parseString(s, srgb);
+  if (finiteValue(v)) return v;
+  return asWritten(trim ? trimValue(s) : s);
+}
+
+/**
+ * An attribute's string, as `parseOrWritten` reads it, written as given: the
+ * value's text is the string itself, spaces around it included, so a set
+ * and a tween's ends write it unchanged (issue 1, item 115).
  */
 export function parseAttribute(s: string, srgb = false): Value {
-  const v = parseString(s, srgb);
-  if (!finiteValue(v)) return asWritten(s);
+  const v = parseOrWritten(s, srgb);
   return v.text === s ? v : { ...v, text: s };
 }
 
@@ -581,7 +591,7 @@ export function readChannel(
         : typeof v === 'number'
           ? num(v)
           : typeof v === 'string'
-            ? parseString(v)
+            ? parseOrWritten(v, false, true)
             : null;
     return {
       target,
@@ -655,8 +665,13 @@ export function readChannel(
   }
   const inline = inlineStyle(el, name).value;
   const text = inline ?? computed(el, name);
+  // A custom property's value is its text, so its numbers can overflow.
   const base =
-    text === '' ? null : parseValue(resolveCssValue(el, text), 'generic');
+    text === ''
+      ? null
+      : kind === 'custom'
+        ? parseOrWritten(resolveCssValue(el, text))
+        : parseValue(resolveCssValue(el, text), 'generic');
   return {
     target,
     name,
