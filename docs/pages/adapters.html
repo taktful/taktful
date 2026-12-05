@@ -18,7 +18,11 @@
       <code>toHandle(animation)</code>: an <code>AnimationHandle</code> for an
       animation a hook built, with <code>finished</code>,
       <code>finish()</code> and <code>cancel()</code>, which the action queue
-      waits for, finishes and cancels.
+      waits for, finishes and cancels. For a <code>whileOnAir()</code> loop
+      built right after a take, the controller passes the take's handle as a
+      third argument (the second is <code>'loop'</code>), so an animator that
+      can start an animation at a given time starts the loop where the take
+      starts, however long building the loop took.
     </li>
     <li>
       <code>hookKeys</code>: hooks the adapter adds, such as GSAP's

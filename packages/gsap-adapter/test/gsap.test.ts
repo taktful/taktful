@@ -3,6 +3,7 @@ import { gsap } from 'gsap';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   createGsapGraphic,
+  gsapAnimator,
   gsapElement,
   gsapSetup,
   timelineHandle,
@@ -505,6 +506,60 @@ describe('timelineHandle', () => {
       clock.stop();
       gsap.globalTimeline.timeScale(1);
     }
+  });
+
+  test('a loop made after the take, in the same task, starts where the take does (issue 1, item 109)', async () => {
+    const clock = watch(() => 0);
+    const animator = gsapAnimator({} as never);
+    const take = gsap.timeline().to({ v: 0 }, { v: 1, duration: 0.5 });
+    const handle = animator.toHandle(take);
+    // whileOnAir() takes 100 ms to build the loop.
+    const until = Date.now() + 100;
+    while (Date.now() < until);
+    const loop = gsap
+      .timeline({ repeat: -1 })
+      .to({ v: 0 }, { v: 1, duration: 0.5 });
+    animator.toHandle(loop, 'loop', handle);
+    try {
+      await frames(2);
+    } finally {
+      clock.stop();
+      loop.kill();
+    }
+    expectNear(loop.startTime(), take.startTime());
+    take.kill();
+  });
+
+  test('a loop made after a take handed over part way starts where the take went on from (issue 1, item 109)', async () => {
+    const animator = gsapAnimator({} as never);
+    // Kept paused part way, as a hook may hand back a timeline it made
+    // before.
+    const take = gsap
+      .timeline({ paused: true })
+      .to({ v: 0 }, { v: 1, duration: 1, ease: 'none' })
+      .totalTime(0.25);
+    const clock = watch(() => 0);
+    // The take hook takes 100 ms after the last frame, and whileOnAir()
+    // 100 ms more to build the loop.
+    let until = Date.now() + 100;
+    while (Date.now() < until);
+    const handle = animator.toHandle(take);
+    until = Date.now() + 100;
+    while (Date.now() < until);
+    const loop = gsap
+      .timeline({ repeat: -1 })
+      .to({ v: 0 }, { v: 1, duration: 1, ease: 'none' });
+    animator.toHandle(loop, 'loop', handle);
+    try {
+      await frames(2);
+    } finally {
+      clock.stop();
+      loop.kill();
+      take.kill();
+    }
+    // Where the take went on from, 0.25 s into it; read from the take, as
+    // GSAP moves every start on its root when one would go below 0.
+    expectNear(loop.startTime(), take.startTime() + 0.25);
   });
 
   test('a handover from a ticker listener does not run it twice', async () => {

@@ -77,10 +77,49 @@ const applyRest = (rest: GsapRestState) => {
  * never settles; nothing waits on it then. See gsap-then.test.ts.
  */
 export function timelineHandle(timeline: Timeline): AnimationHandle {
+  return handleOf(timeline);
+}
+
+/**
+ * Per handle made for a timeline on GSAP's root: the frame before it was
+ * handed over (GSAP's time then), and when it was handed over (Date.now())
+ * if its start moves by the stall since that frame; null for one handed
+ * over part way, which goes on from that frame's time and is not moved. A
+ * loop made after the same frame is placed as the take is (handleOf()).
+ */
+const handedOver = new WeakMap<
+  AnimationHandle,
+  { made: number | null; tick: number }
+>();
+
+/**
+ * timelineHandle(), and for a loop, `take`: the take's handle, made just
+ * before it in the same task. Then the loop's start moves as the take's
+ * did: as if it were made when the take was handed over, or not at all
+ * after a take handed over part way, which went on from the last frame's
+ * time. So the loop starts where the take starts or went on from, as the
+ * replay draws them, rather than as late as building it took.
+ */
+function handleOf(timeline: Timeline, take?: AnimationHandle): AnimationHandle {
   // A killed timeline has left its parent and would never complete.
   if (!timeline.parent) return { finished: Promise.resolve(), finish() {} };
   // A paused one would wait for whoever paused it.
   if (timeline.paused()) timeline.paused(false);
+  let handover: { made: number | null; tick: number } | undefined;
+  if (timeline.parent === gsap.globalTimeline) {
+    const tick = gsap.ticker.time;
+    // A take handed over after the same frame is at the same root time.
+    const first = take && handedOver.get(take);
+    handover = {
+      made:
+        first?.tick === tick
+          ? first.made
+          : timeline.totalTime() === 0
+            ? Date.now()
+            : null,
+      tick,
+    };
+  }
   // GSAP's clock moves on animation frames: a timeline made between frames
   // starts at the last frame's time, so a stall since then (a busy
   // renderer) would be cut from its start, and lagSmoothing(0) does not
@@ -94,9 +133,8 @@ export function timelineHandle(timeline: Timeline): AnimationHandle {
   // where it stood once GSAP resumes. The listener is added from a
   // microtask: added while the ticker dispatches, it would run the
   // dispatching listener again.
-  if (timeline.totalTime() === 0 && timeline.parent === gsap.globalTimeline) {
-    const made = Date.now();
-    const tick = gsap.ticker.time;
+  if (handover?.made != null && timeline.totalTime() === 0) {
+    const { made, tick } = handover;
     const start = timeline.startTime();
     queueMicrotask(() =>
       gsap.ticker.add(
@@ -123,13 +161,15 @@ export function timelineHandle(timeline: Timeline): AnimationHandle {
     );
   }
   const finished = timeline.then(() => undefined) as Promise<unknown>;
-  return {
+  const handle: AnimationHandle = {
     finished: finished as Promise<void>,
     // The whole timeline, repeats included, not only this iteration; a
     // reversed one to its start, where it ends.
     finish: () => void timeline.totalProgress(timeline.reversed() ? 0 : 1),
     cancel: () => void timeline.kill(),
   };
+  if (handover) handedOver.set(handle, handover);
+  return handle;
 }
 
 /** The hooks of a GSAP graphic: timelines, and the rest state declared once. */
@@ -157,7 +197,7 @@ export function gsapAnimator<D extends GraphicDescriptor>(
   // Read when needed: the hooks exist once setup() has run, in load().
   const rest = () => (graphic.hooks as GsapHooks<D>).rest?.() ?? [];
   return {
-    toHandle: timelineHandle,
+    toHandle: (timeline, _role, take) => handleOf(timeline, take),
     hookKeys: ['rest'],
     restAfterOffAirRender: true,
     reset: () => applyRest(rest()),
