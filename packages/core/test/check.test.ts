@@ -410,14 +410,56 @@ describe('check', () => {
     expect(reads).toBeLessThan(10);
   });
 
-  test('a oneOf that none matches gives each alternative its problem', () => {
+  test('a oneOf of required fields names them', () => {
     const one = {
+      type: 'object',
       oneOf: [{ required: ['name'] }, { required: ['title'] }],
     } as JsonSchema;
+    expect(check(one, { name: 'N' }, '', 'data')).toBeUndefined();
     expect(check(one, {}, '', 'data')).toBe(
-      'data matches none of the alternatives (name is required; title is required)'
+      'data needs exactly one of name or title'
     );
     expect(check(one, { name: 'N', title: 'T' }, '', 'data')).toBe(
+      'data needs exactly one of name or title; it has name and title'
+    );
+    expect(check({ items: one }, [{}], 'rows')).toBe(
+      'rows[0] needs exactly one of name or title'
+    );
+    const groups = (...required: string[][]) =>
+      ({ oneOf: required.map((r) => ({ required: r })) }) as JsonSchema;
+    expect(check(groups(['a'], ['b', 'c'], ['d']), { b: 1 })).toBe(
+      'value needs exactly one of a, or both b and c, or d'
+    );
+    expect(check(groups(['a'], ['b'], ['c']), { a: 1, b: 2, c: 3 })).toBe(
+      'value needs exactly one of a, b or c; it has a, b and c'
+    );
+    expect(check(groups(['a', 'b'], ['c'], ['d']), { a: 1, b: 2, c: 3 })).toBe(
+      'value needs exactly one of both a and b, or c, or d; it has a, b and c'
+    );
+    // Alternatives that overlap: each field once.
+    expect(check(groups(['a'], ['a', 'b']), { a: 1, b: 2 })).toBe(
+      'value needs exactly one of a or both a and b; it has a and b'
+    );
+    // A single alternative: what it needs, as for an anyOf.
+    expect(check(groups(['a']), {})).toBe('value needs a');
+    // Any value but an object matches every such alternative.
+    expect(check(groups(['a'], ['b']), 5)).toBe(
+      'value matches more than one of the alternatives'
+    );
+  });
+
+  test('a oneOf that asks more than fields gives each alternative its problem', () => {
+    const filled = {
+      type: 'object',
+      oneOf: [
+        { required: ['name'], properties: { name: { minLength: 1 } } },
+        { required: ['title'], properties: { title: { minLength: 1 } } },
+      ],
+    } as JsonSchema;
+    expect(check(filled, { name: '' }, '', 'data')).toBe(
+      'data matches none of the alternatives (name must be at least 1 characters; title is required)'
+    );
+    expect(check(filled, { name: 'N', title: 'T' }, '', 'data')).toBe(
       'data matches more than one of the alternatives'
     );
   });

@@ -114,10 +114,34 @@ const listOf = (words: string[], last: 'and' | 'or', comma = false) =>
     : `${words.slice(0, -1).join(', ')}${comma ? ',' : ''} ${last} ${words.at(-1)}`;
 
 /**
- * Why a value matches none of `alternatives` (an `anyOf`, or a `oneOf`
- * with `fields` false), given each alternative's problem with it. When
- * every alternative only requires fields: the fields, as "name or title",
- * "name or both title and date". (Such an alternative matches any value
+ * The alternatives as fields, when every alternative only requires fields:
+ * "name or title", "a or both b and c" (or with "and": "a and both b and
+ * c"); undefined otherwise. A group of several fields before the last ends
+ * at a comma, so each group's end is plain: "both a and b, or c".
+ */
+const fieldsOf = (
+  alternatives: JsonSchema[],
+  last: 'and' | 'or'
+): string | undefined => {
+  const groups = alternatives.map(requiredOnly);
+  if (!groups.every((group): group is string[] => !!group)) return undefined;
+  const words = groups.map((group) =>
+    group.length === 1
+      ? group[0]!
+      : `${group.length === 2 ? 'both' : 'all of'} ${listOf(group, 'and')}`
+  );
+  if (groups.slice(0, -1).some((group) => group.length > 1)) {
+    return words.join(`, ${last} `);
+  }
+  const comma = words.length > 2 && groups.at(-1)!.length > 1;
+  return listOf(words, last, comma);
+};
+
+/**
+ * Why a value matches none of `alternatives`, given each alternative's
+ * problem with it. When every alternative only requires fields: the
+ * fields, as "needs name or title" for an `anyOf` and "needs exactly one
+ * of name or title" for a `oneOf`. (Such an alternative matches any value
  * that is not an object, so the value is one.) Otherwise the problems, in
  * order: what an alternative asks besides its fields can be anything.
  */
@@ -125,21 +149,13 @@ const noneOf = (
   alternatives: JsonSchema[],
   reasons: string[],
   at: string,
-  fields: boolean
+  exactlyOne: boolean
 ): string => {
-  const groups = alternatives.map(requiredOnly);
-  if (fields && groups.every((group): group is string[] => !!group)) {
-    const words = groups.map((group) =>
-      group.length === 1
-        ? group[0]!
-        : `${group.length === 2 ? 'both' : 'all of'} ${listOf(group, 'and')}`
-    );
-    // A group of several fields before the last ends at a comma.
-    if (groups.slice(0, -1).some((group) => group.length > 1)) {
-      return `${at} needs ${words.join(', or ')}`;
-    }
-    const comma = words.length > 2 && groups.at(-1)!.length > 1;
-    return `${at} needs ${listOf(words, 'or', comma)}`;
+  const fields = fieldsOf(alternatives, 'or');
+  if (fields) {
+    // "Exactly one of" a single alternative is that alternative.
+    const one = exactlyOne && alternatives.length > 1;
+    return `${at} needs ${one ? 'exactly one of ' : ''}${fields}`;
   }
   return `${at} matches none of the alternatives (${reasons.join('; ')})`;
 };
@@ -177,17 +193,27 @@ export function check(
   const at = path || root;
   if (schema.anyOf) {
     const reasons = problemsWith(schema.anyOf, value, path, root);
-    if (reasons) return noneOf(schema.anyOf, reasons, at, true);
+    if (reasons) return noneOf(schema.anyOf, reasons, at, false);
   }
   if (schema.oneOf) {
     const reasons: string[] = [];
+    const matched: JsonSchema[] = [];
     for (const alternative of schema.oneOf) {
       const reason = check(alternative, value, path, root);
       if (reason) reasons.push(reason);
+      else matched.push(alternative);
     }
-    const matches = schema.oneOf.length - reasons.length;
-    if (matches === 0) return noneOf(schema.oneOf, reasons, at, false);
-    if (matches > 1) return `${at} matches more than one of the alternatives`;
+    if (matched.length === 0) return noneOf(schema.oneOf, reasons, at, true);
+    if (matched.length > 1) {
+      // Fields name the alternatives only for an object: any other value
+      // matches every alternative that only requires fields.
+      const fields =
+        typeOf(value) === 'object' ? fieldsOf(schema.oneOf, 'or') : undefined;
+      if (!fields) return `${at} matches more than one of the alternatives`;
+      // The fields of the alternatives it matches, each once.
+      const has = [...new Set(matched.flatMap((m) => m.required!))];
+      return `${at} needs exactly one of ${fields}; it has ${listOf(has, 'and')}`;
+    }
   }
   // A number, but not one: NaN fails every comparison, so limits pass it.
   if (typeof value === 'number' && Number.isNaN(value)) {
