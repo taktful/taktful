@@ -332,6 +332,8 @@ export function tempoAnimator<D extends GraphicDescriptor>(
     return player;
   };
   const playbacks = new WeakMap<AnimationHandle, Playback>();
+  /** Per handle startMark() made, the command time it was made at. */
+  const marks = new WeakMap<AnimationHandle, number>();
 
   // Non-real time: the export walk's module, imported by beforeSetup() on
   // a non-real-time load (real time never imports it), and the walk, made
@@ -431,12 +433,13 @@ export function tempoAnimator<D extends GraphicDescriptor>(
     ownsError: (error) =>
       !realtime() && nrt !== undefined && nrt.ownsError(error),
     // Called by the controller inside player.outside() or an after().
-    toHandle(animation, role, take) {
+    toHandle(animation, role, start) {
       const p = live();
-      // A loop at the take's time, as export places both at the walk's:
-      // building it (whileOnAir(), the bind) takes time after the take's
-      // command time, which would make the loop that much later.
-      const at = take && playbacks.get(take)?.at;
+      // A loop at the take's time, and an in-place update's loop and in()
+      // at the time of its mark, as export places them at the walk's:
+      // building them (whileOnAir(), in(), the bind) takes time after that
+      // command time, which would make them that much later.
+      const at = start && (playbacks.get(start)?.at ?? marks.get(start));
       let playback: Playback;
       try {
         playback =
@@ -453,6 +456,16 @@ export function tempoAnimator<D extends GraphicDescriptor>(
       );
       playbacks.set(handle, playback);
       return handle;
+    },
+    // The command time, written as play() writes it; inside an after(),
+    // the time it is pinned to.
+    startMark() {
+      const mark: AnimationHandle = {
+        finished: Promise.resolve(),
+        finish() {},
+      };
+      if (realtime()) marks.set(mark, live().write());
+      return mark;
     },
     after(first, next) {
       const p = live();
@@ -519,10 +532,11 @@ export function tempoAnimator<D extends GraphicDescriptor>(
 
 /**
  * `p.play(animation)` at `at`, or at the command time when the player no
- * longer allows `at`. The controller makes the loop in the take's task, so
- * no frame comes between them; only something that writes or places on the
- * player at a later time between the take and the loop makes the fallback
- * apply, which nothing in this adapter does.
+ * longer allows `at`. The controller makes the loop in the take's task, and
+ * an in-place update's loop and in() in its mark's, so no frame comes
+ * between them; only something that writes or places on the player at a
+ * later time in between makes the fallback apply, which nothing in this
+ * adapter does.
  */
 function playAt(p: Player, animation: Animation, at: number): Playback {
   try {

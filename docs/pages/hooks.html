@@ -600,7 +600,8 @@
     such as a crawl or a clock, goes in <code>whileOnAir(data)</code>: an
     animation that runs from the take to the end of the takeout. With tempo and
     GSAP it starts where the take starts, however long
-    <code>whileOnAir()</code> takes to build it, as non-real time draws it; Web
+    <code>whileOnAir()</code> takes to build it, as non-real time draws it, and
+    after an in-place update it starts again together with <code>in</code>; Web
     Animations start everything played in one task on the same frame. A take
     that never ends leaves the play pending until the next action cuts it short.
     <a href="#/examples/features">Examples</a> lists the graphics that run on

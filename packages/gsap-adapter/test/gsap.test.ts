@@ -530,6 +530,237 @@ describe('timelineHandle', () => {
     take.kill();
   });
 
+  test("an in-place update's loop and in() start where the update renders, however long whileOnAir() takes (issue 1, item 126)", async () => {
+    const descriptor = defineGraphic({
+      id: 'update-loop',
+      name: 'Update loop',
+      schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+    });
+    const clock = watch(() => 0);
+    let rendered = NaN;
+    let loop: gsap.core.Timeline | undefined;
+    let into: gsap.core.Timeline | undefined;
+    const controller = createGsapGraphic(
+      document.createElement('div'),
+      descriptor,
+      {
+        url: 'https://x/update-loop.mjs',
+        setup: () => ({
+          render(data) {
+            if (data.text === 'B') rendered = clock.rootAt(clock.now());
+          },
+          whileOnAir(data) {
+            loop?.kill();
+            // On the update, whileOnAir() takes 100 ms to build the loop.
+            if (data.text === 'B') {
+              const until = Date.now() + 100;
+              while (Date.now() < until);
+            }
+            loop = gsap
+              .timeline({ repeat: -1 })
+              .to({ v: 0 }, { v: 1, duration: 0.5 });
+            return loop;
+          },
+          update: () => ({
+            in: () => {
+              into = gsap.timeline().to({ v: 0 }, { v: 1, duration: 0.5 });
+              return into;
+            },
+          }),
+        }),
+      }
+    );
+    try {
+      await controller.load({
+        renderType: 'realtime',
+        renderCharacteristics: {},
+      });
+      await controller.playAction({});
+      await controller.updateAction({ data: { text: 'B' } });
+      await frames(2);
+    } finally {
+      clock.stop();
+      loop?.kill();
+      into?.kill();
+    }
+    expectNear(loop!.startTime(), rendered);
+    expectNear(into!.startTime(), rendered);
+  });
+
+  /**
+   * As watch(), with no ticker listener, which would keep GSAP's ticker
+   * from going to sleep: the root's time at GSAP's time now, read from
+   * Date.now() and a manual tick (which leaves a sleeping ticker asleep).
+   */
+  /**
+   * Two GSAP frames from now, however late they come on a loaded machine:
+   * the first moves a start handed over between frames (handleOf()).
+   */
+  const gsapFrames = async () => {
+    const frame = gsap.ticker.frame;
+    await expect
+      .poll(() => gsap.ticker.frame, { interval: 10, timeout: 5000 })
+      .toBeGreaterThanOrEqual(frame + 2);
+  };
+  const rootClock = () => {
+    gsap.ticker.tick();
+    const tick = gsap.ticker.time;
+    const offset = Date.now() - tick * 1000;
+    const root = gsap.globalTimeline.time();
+    return () =>
+      root +
+      ((Date.now() - offset) / 1000 - tick) * gsap.globalTimeline.timeScale();
+  };
+
+  test('a mark made while the ticker sleeps: the loop and in() built after it start there (issue 1, item 126)', async () => {
+    const rootNow = rootClock();
+    gsap.ticker.sleep();
+    const animator = gsapAnimator({} as never);
+    const marked = rootNow();
+    const mark = animator.startMark!();
+    // whileOnAir() takes 120 ms.
+    const until = Date.now() + 120;
+    while (Date.now() < until);
+    const loop = gsap
+      .timeline({ repeat: -1 })
+      .to({ v: 0 }, { v: 1, duration: 1 });
+    animator.toHandle(loop, 'loop', mark);
+    const into = gsap.timeline().to({ v: 0 }, { v: 1, duration: 1 });
+    animator.toHandle(into, undefined, mark);
+    try {
+      await gsapFrames();
+    } finally {
+      loop.kill();
+      into.kill();
+    }
+    expectNear(loop.startTime(), marked);
+    expectNear(into.startTime(), marked);
+  });
+
+  test("an in-place update that adds a loop after GSAP's ticker went to sleep starts it and in() where the update renders (issue 1, item 126)", async () => {
+    gsap.config({ autoSleep: 1 });
+    const rootNow = rootClock();
+    const descriptor = defineGraphic({
+      id: 'update-asleep',
+      name: 'Update asleep',
+      schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+    });
+    let rendered = NaN;
+    let loop: gsap.core.Timeline | undefined;
+    let into: gsap.core.Timeline | undefined;
+    const controller = createGsapGraphic(
+      document.createElement('div'),
+      descriptor,
+      {
+        url: 'https://x/update-asleep.mjs',
+        setup: () => ({
+          render(data) {
+            if (data.text === 'B') rendered = rootNow();
+          },
+          // No take, and a loop only for B, so nothing keeps the ticker
+          // awake before the update.
+          whileOnAir(data) {
+            if (data.text !== 'B') return undefined;
+            const until = Date.now() + 120;
+            while (Date.now() < until);
+            loop = gsap
+              .timeline({ repeat: -1 })
+              .to({ v: 0 }, { v: 1, duration: 1 });
+            return loop;
+          },
+          update: () => ({
+            in: () => {
+              into = gsap.timeline().to({ v: 0 }, { v: 1, duration: 0.5 });
+              return into;
+            },
+          }),
+        }),
+      }
+    );
+    try {
+      await controller.load({
+        renderType: 'realtime',
+        renderCharacteristics: {},
+      });
+      await controller.playAction({});
+      // Asleep: no frame for a while.
+      await new Promise((r) => setTimeout(r, 800));
+      const idle = gsap.ticker.frame;
+      await new Promise((r) => setTimeout(r, 150));
+      expect(gsap.ticker.frame).toBe(idle);
+      await controller.updateAction({ data: { text: 'B' } });
+      await gsapFrames();
+    } finally {
+      await controller.dispose();
+      loop?.kill();
+      into?.kill();
+      gsap.config({ autoSleep: 120 });
+    }
+    expectNear(loop!.startTime(), rendered);
+    expectNear(into!.startTime(), rendered);
+  });
+
+  test('a take made while the ticker sleeps wakes it, and the loop after it starts where it does (issue 1, item 109)', async () => {
+    const rootNow = rootClock();
+    gsap.ticker.sleep();
+    const animator = gsapAnimator({} as never);
+    const made = rootNow();
+    const take = gsap.timeline().to({ v: 0 }, { v: 1, duration: 0.5 });
+    const handle = animator.toHandle(take);
+    const until = Date.now() + 100;
+    while (Date.now() < until);
+    const loop = gsap
+      .timeline({ repeat: -1 })
+      .to({ v: 0 }, { v: 1, duration: 0.5 });
+    animator.toHandle(loop, 'loop', handle);
+    try {
+      await gsapFrames();
+    } finally {
+      loop.kill();
+      take.kill();
+    }
+    expectNear(take.startTime(), made);
+    expectNear(loop.startTime(), take.startTime());
+  });
+
+  test('a mark holds when building the loop would wake a sleeping ticker twice (issue 1, item 126)', async () => {
+    const busy = (ms: number) => {
+      const until = Date.now() + ms;
+      while (Date.now() < until);
+    };
+    gsap.config({ autoSleep: 1 });
+    // A frame that checks for sleep comes every frame then; manual ticks
+    // reach the next one, and fps() puts the next frame's deadline back.
+    for (let i = 0; i < 300; i++) gsap.ticker.tick();
+    gsap.ticker.fps(240);
+    gsap.ticker.sleep();
+    const animator = gsapAnimator({} as never);
+    const marked = gsap.globalTimeline.time();
+    const mark = animator.startMark!();
+    busy(120);
+    // Without the ticker kept awake from the mark: building the timeline
+    // wakes it, before the timeline is on the root, and that frame finds
+    // the root empty and puts it to sleep again; its first tween, 20 ms
+    // later, wakes it once more, and that frame draws the timeline part
+    // way before its handle is made.
+    const loop = gsap.timeline({ repeat: -1 });
+    busy(20);
+    loop.to({ v: 0 }, { v: 1, duration: 1, ease: 'none' });
+    animator.toHandle(loop, 'loop', mark);
+    const into = gsap.timeline().to({ v: 0 }, { v: 1, duration: 1 });
+    animator.toHandle(into, undefined, mark);
+    try {
+      await gsapFrames();
+    } finally {
+      loop.kill();
+      into.kill();
+      gsap.config({ autoSleep: 120 });
+      gsap.ticker.fps(240);
+    }
+    expectNear(loop.startTime(), marked);
+    expectNear(into.startTime(), marked);
+  });
+
   test('a loop made after a take handed over part way starts where the take went on from (issue 1, item 109)', async () => {
     const animator = gsapAnimator({} as never);
     // Kept paused part way, as a hook may hand back a timeline it made

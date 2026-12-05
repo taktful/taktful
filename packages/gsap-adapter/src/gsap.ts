@@ -86,39 +86,58 @@ export function timelineHandle(timeline: Timeline): AnimationHandle {
  * if its start moves by the stall since that frame; null for one handed
  * over part way, which goes on from that frame's time and is not moved. A
  * loop made after the same frame is placed as the take is (handleOf()).
+ * Also per mark startMark() made: the frame before it, and when it was
+ * made. `floor`: the earliest GSAP time its start may move back to: the
+ * frame before the take or mark it starts with, or its own frame (`tick`),
+ * so a timeline placed by its own stall never moves back.
  */
-const handedOver = new WeakMap<
-  AnimationHandle,
-  { made: number | null; tick: number }
->();
+interface Handover {
+  made: number | null;
+  tick: number;
+  floor: number;
+}
+const handedOver = new WeakMap<AnimationHandle, Handover>();
 
 /**
- * timelineHandle(), and for a loop, `take`: the take's handle, made just
- * before it in the same task. Then the loop's start moves as the take's
- * did: as if it were made when the take was handed over, or not at all
- * after a take handed over part way, which went on from the last frame's
- * time. So the loop starts where the take starts or went on from, as the
- * replay draws them, rather than as late as building it took.
+ * timelineHandle(), and `start`: for a loop, the take's handle, made just
+ * before it in the same task; for an in-place update's loop and in(), the
+ * mark startMark() made before either was built. Then the timeline's start
+ * moves as the take's did: as if it were made when the take was handed
+ * over (or the mark made), or not at all after a take handed over part
+ * way, which went on from the last frame's time. So it starts where the
+ * take starts or went on from, or at the mark, as the replay draws them,
+ * rather than as late as building it took.
  */
-function handleOf(timeline: Timeline, take?: AnimationHandle): AnimationHandle {
+function handleOf(
+  timeline: Timeline,
+  start?: AnimationHandle
+): AnimationHandle {
   // A killed timeline has left its parent and would never complete.
   if (!timeline.parent) return { finished: Promise.resolve(), finish() {} };
   // A paused one would wait for whoever paused it.
   if (timeline.paused()) timeline.paused(false);
-  let handover: { made: number | null; tick: number } | undefined;
+  let handover: Handover | undefined;
   if (timeline.parent === gsap.globalTimeline) {
     const tick = gsap.ticker.time;
-    // A take handed over after the same frame is at the same root time.
-    const first = take && handedOver.get(take);
-    handover = {
-      made:
-        first?.tick === tick
-          ? first.made
-          : timeline.totalTime() === 0
-            ? Date.now()
-            : null,
-      tick,
-    };
+    const first = start && handedOver.get(start);
+    if (first && first.made !== null) {
+      // As if made when the take was handed over (the mark made). That
+      // may be before this frame: building it (the first timeline built
+      // after GSAP's ticker went to sleep) can wake the ticker, whose
+      // frame moves GSAP's time on past it. Then the start moves back, to
+      // no earlier than the frame before the take (the mark).
+      handover = { made: first.made, tick, floor: first.floor };
+    } else if (first && first.tick === tick) {
+      // After a take handed over part way, after the same frame: at the
+      // same root time.
+      handover = { made: null, tick, floor: tick };
+    } else {
+      handover = {
+        made: timeline.totalTime() === 0 ? Date.now() : null,
+        tick,
+        floor: tick,
+      };
+    }
   }
   // GSAP's clock moves on animation frames: a timeline made between frames
   // starts at the last frame's time, so a stall since then (a busy
@@ -134,7 +153,7 @@ function handleOf(timeline: Timeline, take?: AnimationHandle): AnimationHandle {
   // microtask: added while the ticker dispatches, it would run the
   // dispatching listener again.
   if (handover?.made != null && timeline.totalTime() === 0) {
-    const { made, tick } = handover;
+    const { made, tick, floor } = handover;
     const start = timeline.startTime();
     queueMicrotask(() =>
       gsap.ticker.add(
@@ -147,10 +166,16 @@ function handleOf(timeline: Timeline, take?: AnimationHandle): AnimationHandle {
           ) {
             return;
           }
-          // From the frame before it was made to when it was made; never
-          // negative (lag smoothing turned back on, or a slow listener
-          // ahead of this one, can make the difference go below 0).
-          const stall = Math.max(0, time - tick - (Date.now() - made) / 1000);
+          // From the frame before it was made to when it was made (or the
+          // take handed over, the mark made), back to `floor` at most: back
+          // only to a take's or mark's time when a wake moved GSAP's time
+          // past it, never for one placed by its own stall (lag smoothing
+          // turned back on, or a slow listener ahead of this one, can make
+          // the difference go below 0).
+          const stall = Math.max(
+            floor - tick,
+            time - tick - (Date.now() - made) / 1000
+          );
           const root = gsap.globalTimeline;
           const speed = root.paused() ? 0 : root.timeScale();
           timeline.startTime(start + stall * speed);
@@ -197,7 +222,29 @@ export function gsapAnimator<D extends GraphicDescriptor>(
   // Read when needed: the hooks exist once setup() has run, in load().
   const rest = () => (graphic.hooks as GsapHooks<D>).rest?.() ?? [];
   return {
-    toHandle: (timeline, _role, take) => handleOf(timeline, take),
+    toHandle: (timeline, _role, start) => handleOf(timeline, start),
+    startMark: () => {
+      const mark: AnimationHandle = {
+        finished: Promise.resolve(),
+        finish() {},
+      };
+      // GSAP's ticker kept awake until a frame has run. A ticker gone to
+      // sleep (autoSleep, with nothing running) wakes here, on adding the
+      // listener, before the loop and in() are built: woken by building
+      // them, its frames would run before their handles are made, one with
+      // the root still empty that can put it to sleep again, and the next,
+      // woken by a tween, drawing the timeline part way already, so it
+      // would not be moved (handleOf()). Adding the listener wakes a
+      // sleeping ticker now, and its wake frame, seeing two listeners,
+      // doesn't put it back to sleep; an awake ticker runs no frame in
+      // this task, so building the loop and in() draws nothing. Added at
+      // the end of the listeners, not first: added while the ticker
+      // dispatches, first would run the dispatching listener again.
+      gsap.ticker.add(() => {}, true);
+      const tick = gsap.ticker.time;
+      handedOver.set(mark, { made: Date.now(), tick, floor: tick });
+      return mark;
+    },
     hookKeys: ['rest'],
     restAfterOffAirRender: true,
     reset: () => applyRest(rest()),
