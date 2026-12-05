@@ -1,3 +1,5 @@
+import { utimesSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 
 // The dev harness at the root of `vite dev` on the fixture project (the
@@ -19,6 +21,10 @@ const expectCall = async (page: Page, method: string, ...parts: string[]) => {
     /^(threw|not implemented)/
   );
 };
+/** The board's module in the fixture, whose time a test changes. */
+const boardModule = fileURLToPath(
+  new URL('./fixture/src/board/graphic.ts', import.meta.url)
+);
 const button = (page: Page, name: string) =>
   page.locator('.panel').getByRole('button', { name, exact: true });
 const skipAnimation = (page: Page) =>
@@ -115,7 +121,7 @@ test('a custom action sends what its payload form says', async ({ page }) => {
   await expectCall(page, 'customAction', '"id":"flash"', '"team":"away"');
 });
 
-test('a reload puts an on-air graphic back on air, without animating', async ({
+test('a reload Vite makes for an edit puts an on-air graphic back on air, without animating', async ({
   page,
 }) => {
   await open(page, '?graphic=board');
@@ -123,9 +129,39 @@ test('a reload puts an on-air graphic back on air, without animating', async ({
   await skipAnimation(page);
   await button(page, 'Play').click();
   await expectCall(page, 'playAction');
-  await page.reload();
+  // An edit, as far as the dev server can tell: the module's time changes.
+  const reloaded = page.waitForEvent('load');
+  const now = new Date();
+  utimesSync(boardModule, now, now);
+  await reloaded;
   await expectCall(page, 'playAction', '"goto":0', '"skipAnimation":true');
   await expect(page.locator('.canvas .board')).toBeVisible();
+});
+
+test('a reload of its own, or picking the graphic again, loads it off air, and Play takes it (issue 1, item 113)', async ({
+  page,
+}) => {
+  await open(page, '?graphic=board');
+  await expectCall(page, 'load');
+  await skipAnimation(page);
+  await button(page, 'Play').click();
+  await expectCall(page, 'playAction', '"currentStep":0');
+  await page.reload();
+  await expectCall(page, 'load');
+  await expect(page.locator('.log li')).toHaveCount(1);
+  await button(page, 'Play').click();
+  await expectCall(page, 'playAction', '"currentStep":0');
+  await expect(page.locator('.canvas [data-ref="score"]')).toHaveText('0');
+
+  // Away to another graphic and back, on air when it left.
+  const picker = page.locator('.panel').getByLabel('Graphic');
+  await picker.selectOption('slate');
+  await expect(page.locator('.panel h1')).toHaveText('Slate');
+  await picker.selectOption('board');
+  await expect(page.locator('.panel h1')).toHaveText('Board');
+  await expectCall(page, 'load');
+  await button(page, 'Play').click();
+  await expectCall(page, 'playAction', '"currentStep":0');
 });
 
 test('non-real time: the schedule is set, and the slider seeks it', async ({
