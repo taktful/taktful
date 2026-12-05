@@ -363,6 +363,65 @@ export default defineGraphic({ id: 'new', name, schema: gdd.object({}) });
       await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'new']);
     }, 30_000);
 
+    it('runs no check or discovery queued just before it closes (issue 1, item 120)', async () => {
+      await start();
+      const s = server!;
+      server = undefined;
+      const logged: string[] = [];
+      let closedAt: number | undefined;
+      const after: string[] = [];
+      for (const level of ['info', 'warn'] as const) {
+        const log = s.config.logger[level];
+        s.config.logger[level] = (message, options) => {
+          logged.push(stripVTControlCharacters(message));
+          if (closedAt !== undefined) after.push(message);
+          log(message, options);
+        };
+      }
+      const add = s.watcher.add.bind(s.watcher);
+      s.watcher.add = (paths) => {
+        if (closedAt !== undefined) after.push(`watch ${String(paths)}`);
+        return add(paths);
+      };
+      const seen = (name: string) =>
+        new Promise((r) =>
+          s.watcher.on('all', (_event: string, f: string) => {
+            if (f.endsWith(name)) r(f);
+          })
+        );
+      // After the watcher's first scan, which reports nothing it finds.
+      await new Promise((r) => setTimeout(r, 1000));
+      // A new graphic, whose discovery is queued by its graphic.ts, and an
+      // edit to the one there, whose check is queued by the event.
+      const dir = join(root, 'src/new');
+      mkdirSync(dir);
+      writeFileSync(
+        join(dir, 'manifest.ts'),
+        `import { defineGraphic, gdd } from '@taktful/schema';
+export default defineGraphic({ id: 'new', name: 'New', schema: gdd.object({}) });
+`
+      );
+      await seen('new/manifest.ts');
+      // The discovery the manifest started, which waits for graphic.ts.
+      await new Promise((r) => setTimeout(r, 1000));
+      const events = Promise.all([
+        seen('new/graphic.ts'),
+        seen('card/manifest.ts'),
+      ]);
+      writeFileSync(
+        join(dir, 'graphic.ts'),
+        'export default class extends HTMLElement {}\n'
+      );
+      write('manifest.ts', manifest('x'));
+      await events;
+      await s.close();
+      closedAt = Date.now();
+      // Long enough for both to have ended and logged.
+      await new Promise((r) => setTimeout(r, 3000));
+      expect(after).toEqual([]);
+      expect(logged.join('\n')).not.toMatch(/found "new"|would not build/);
+    }, 20_000);
+
     it('draws placeholder pictures for the harness, in any size up to the limit', async () => {
       await start();
       const get = (path: string) =>
