@@ -1710,3 +1710,89 @@ describe('across a reset, after a detour off air', () => {
     }
   }
 });
+
+// Issue 1, item 114.
+describe("a seek back rebuilds an update's loop without calling its update() or out() again", () => {
+  /**
+   * out() keeps what it read in a closure for the next whileOnAir(); the
+   * loop writes that, and the data it is called with, to the box.
+   */
+  const hooks =
+    (calls: string[]): O['hooks'] =>
+    (box) => {
+      let fromOut = 'none';
+      return {
+        update: (_prev: Data, next: Data) => {
+          calls.push(`update ${next.text}`);
+          return {
+            out: () => {
+              calls.push(`out ${next.text}`);
+              fromOut = next.text;
+              return fromTo(
+                box,
+                { y: 0 },
+                { y: -10, duration: 100, ease: 'linear', fill: 'none' }
+              );
+            },
+            in: () => {
+              calls.push(`in ${next.text}`);
+              return fromTo(
+                box,
+                { y: 10 },
+                { y: 0, duration: 100, ease: 'linear', fill: 'backwards' }
+              );
+            },
+          };
+        },
+        whileOnAir: (data: Data) => {
+          calls.push(`whileOnAir ${data.text}`);
+          return set(box, {
+            'attr:data-from-out': fromOut,
+            'attr:data-from-data': data.text,
+          });
+        },
+      };
+    };
+  const schedule = [
+    at(10, 'updateAction', { data: { text: 'A' } }),
+    play(50),
+    upd(1001, 'B'),
+    upd(2001, 'C'),
+  ];
+
+  test('seeks 2500, 1500: the loop over B gets the closure C left, and the data B', async () => {
+    const calls: string[] = [];
+    const entered: NonNullable<TempoProbe['entered']>[] = [];
+    const seek = await exportOf(
+      { hooks: hooks(calls) },
+      schedule,
+      undefined,
+      [],
+      entered
+    );
+    const loopAttrs = (styles: string) =>
+      /data-from-data=(\w+) data-from-out=(\w+)/.exec(styles)?.slice(1);
+    expect(loopAttrs(await seek(2500))).toEqual(['C', 'C']);
+    entered.length = 0;
+    calls.length = 0;
+    const back = loopAttrs(await seek(1500));
+    // A rewind to B's mark, not a build from the load.
+    expect(entered.map((e) => e.how)).toEqual(['rewind']);
+    expect(calls).toEqual(['whileOnAir B', 'in B']);
+    expect(back).toEqual(['B', 'C']);
+  });
+
+  test('with checkpoints off, the seek back builds from the load and calls them again', async () => {
+    const calls: string[] = [];
+    const seek = await exportOf({ hooks: hooks(calls) }, schedule, 'load');
+    const loopAttrs = (styles: string) =>
+      /data-from-data=(\w+) data-from-out=(\w+)/.exec(styles)?.slice(1);
+    expect(loopAttrs(await seek(2500))).toEqual(['C', 'C']);
+    calls.length = 0;
+    const back = loopAttrs(await seek(1500));
+    expect(calls).toEqual(
+      expect.arrayContaining(['update B', 'out B', 'whileOnAir B', 'in B'])
+    );
+    expect(back).toEqual(['B', 'B']);
+  });
+});
