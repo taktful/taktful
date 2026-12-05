@@ -1,6 +1,6 @@
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   at,
   createPlayer,
@@ -1709,21 +1709,41 @@ describe('writing on CSS', () => {
       ),
       { at: 0 }
     );
-    const css = globalThis.CSS as {
+    // happy-dom gives a new CSS object on each read, so an assignment to
+    // CSS.supports never reaches tempo: the global is stubbed whole (issue
+    // 1, item 134). A path tween without a morph, at the same frames, shows
+    // the stub is read: its frames beyond its ends are checked.
+    const css = globalThis.CSS as unknown as {
       supports: (p: string, v: string) => boolean;
     };
-    const orig = css.supports;
-    let checks = 0;
-    css.supports = (prop, v) => {
-      if (v.includes('C')) checks++;
-      return orig.call(css, prop, v);
-    };
+    const checked: string[] = [];
+    vi.stubGlobal('CSS', {
+      supports: (prop: string, v: string) => {
+        checked.push(v);
+        return css.supports(prop, v);
+      },
+    });
+    let plain: string[];
     try {
       for (let T = 600; T <= 950; T += 50) p.write(T);
+      const morphed = checked.splice(0);
+      const q = createProgram();
+      q.place(
+        fromTo(
+          svgPath(),
+          { d: `path("${A}")` },
+          { d: `path("${D}")`, duration: 1000, ease: 'outBack' }
+        ),
+        { at: 0 }
+      );
+      checked.length = 0;
+      for (let T = 600; T <= 950; T += 50) q.write(T);
+      plain = checked.splice(0);
+      expect(morphed).toEqual([]);
     } finally {
-      css.supports = orig;
+      vi.unstubAllGlobals();
     }
-    expect(checks).toBe(0);
+    expect(plain.length).toBeGreaterThan(0);
     expect(el.style.getPropertyValue('d')).toMatch(/^path\("M/);
     p.place(to(el, { d: { to: `path("${A}")`, morph: morph() } }), { at: 960 });
     const P = p.core.entries.at(-1) as Placement;
