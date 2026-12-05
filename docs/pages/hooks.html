@@ -251,6 +251,17 @@
     block of <code>position: fixed</code> elements (<code>contain: layout</code
     >), so they are placed and clipped by the stage.
   </p>
+  <p>
+    The element has <code>pointer-events: none</code>, so clicks pass through
+    the graphic to the page under it, and every element of the graphic inherits
+    <code>none</code>, where an element on a plain page has <code>auto</code>.
+    Chromium can group elements into composited layers differently for the two,
+    and text drawn in a layer of its own can be antialiased differently
+    (grayscale instead of subpixel). So a graphic compared pixel for pixel with
+    the same markup on a plain page can differ in the text. Such a graphic can
+    set <code>pointer-events: auto</code> on the element it puts in the stage,
+    which matches the plain page and makes that element take the clicks over it.
+  </p>
   <ul>
     <li>
       <code>styles</code>, next to <code>setup</code>: the CSS for the shadow
