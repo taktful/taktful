@@ -25,6 +25,14 @@
       starts, however long building the loop took.
     </li>
     <li>
+      <code>startMark()</code>, optional: a handle for now. An in-place update
+      takes one after its render, once the old loop is stopped, and passes it as
+      <code>toHandle()</code>'s third argument for its loop and its
+      <code>in</code>, so both start there, however long building the loop took.
+      Tempo and GSAP have one; Web Animations start everything played in one
+      task on the same frame.
+    </li>
+    <li>
       <code>hookKeys</code>: hooks the adapter adds, such as GSAP's
       <code>rest</code>. A key outside them and core's fails the load.
     </li>

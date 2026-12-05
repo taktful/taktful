@@ -6,7 +6,9 @@ import type { AnimationHandle } from '../src/queue.ts';
 /**
  * The animator gets the take's handle with the loop's, so it can start the
  * loop where the take starts rather than as late as building the loop took
- * (issue 1, item 109).
+ * (issue 1, item 109); and an in-place update's loop and in() get one mark,
+ * taken once the old loop is stopped, so it can start both there (item
+ * 126).
  */
 
 const schema = gdd.object({
@@ -26,16 +28,20 @@ const ended = (name: string) =>
 
 afterEach(() => document.body.replaceChildren());
 
-test("the loop's handle is made with the take's, and an in-place update's with none", async () => {
+test("the loop's handle is made with the take's, and an in-place update's loop and in() with one mark", async () => {
   const calls: [string, string | undefined, string | undefined][] = [];
   const animator = (): Animator<AnimationHandle & { name: string }> => ({
-    toHandle(animation, role, take) {
+    toHandle(animation, role, start) {
       calls.push([
         animation.name,
         role,
-        (take as { name?: string } | undefined)?.name,
+        (start as { name?: string } | undefined)?.name,
       ]);
       return animation;
+    },
+    startMark() {
+      calls.push(['mark', undefined, undefined]);
+      return ended('mark');
     },
   });
   const host = document.createElement('div');
@@ -46,7 +52,11 @@ test("the loop's handle is made with the take's, and an in-place update's with n
       render: () => {},
       take: () => ended('take'),
       takeout: () => ended('takeout'),
-      whileOnAir: () => ended('loop'),
+      // Its cancel is noted: the old loop is stopped before the mark.
+      whileOnAir: () => ({
+        ...ended('loop'),
+        cancel: () => void calls.push(['cancel', 'loop', undefined]),
+      }),
       update: (prev, next) =>
         prev.mode === next.mode
           ? { out: () => ended('out'), in: () => ended('in') }
@@ -64,14 +74,17 @@ test("the loop's handle is made with the take's, and an in-place update's with n
   await controller.updateAction({ data: { text: 'B' } });
   expect(calls).toEqual([
     ['out', undefined, undefined],
-    ['loop', 'loop', undefined],
-    ['in', undefined, undefined],
+    ['cancel', 'loop', undefined],
+    ['mark', undefined, undefined],
+    ['loop', 'loop', 'mark'],
+    ['in', undefined, 'mark'],
   ]);
   calls.length = 0;
   // A retake: the takeout, then the take and its loop.
   await controller.updateAction({ data: { mode: 'b' } });
   expect(calls).toEqual([
     ['takeout', undefined, undefined],
+    ['cancel', 'loop', undefined],
     ['take', undefined, undefined],
     ['loop', 'loop', 'take'],
   ]);

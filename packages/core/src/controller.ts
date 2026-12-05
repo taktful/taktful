@@ -156,17 +156,27 @@ export interface Animator<R> {
    * author's bug) takes the graphic off air at once, as a takeout with no
    * animation, and fails the action (500).
    *
-   * For a loop built right after a take, in the same task, `take` is the
-   * take's handle: an animator that can start an animation at a time it
-   * gives starts the loop where the take starts, as non-real time draws
-   * them, rather than as late as building the loop took. A loop with no
-   * take (an in-place update's) gets none.
+   * `start`, where the animation starts: for a loop built right after a
+   * take, in the same task, the take's handle; for an in-place update's
+   * loop and its `in()`, what `startMark()` returned before either was
+   * built. An animator that can start an animation at a time it gives
+   * starts it there, as non-real time draws them, rather than as late as
+   * building it (and the loop before an `in()`) took.
    */
   toHandle(
     animation: R,
     role?: 'loop' | 'takeout',
-    take?: AnimationHandle
+    start?: AnimationHandle
   ): AnimationHandle;
+  /**
+   * A handle for now, given to `toHandle()` as `start`. An in-place update
+   * takes one after its render, once the old loop is stopped, and builds
+   * its loop and then its `in()` in the same task, both with it. It has
+   * nothing to wait for and nothing to stop. Without it, each starts as
+   * late as building it and what was built before it took (Web Animations
+   * needs none: everything played in one task starts on the same frame).
+   */
+  startMark?(): AnimationHandle;
   /** Hooks this animator adds, such as GSAP's `rest`. */
   hookKeys?: readonly string[];
   /**
@@ -768,13 +778,13 @@ export class GraphicController<
     animation: R | undefined,
     hook = 'A hook',
     role?: 'loop' | 'takeout',
-    take?: AnimationHandle
+    start?: AnimationHandle
   ): AnimationHandle | undefined {
     if (animation === undefined || animation === null) return undefined;
     assertNotPromise(animation, `${hook} of "${this.descriptor.id}"`);
-    return take === undefined
+    return start === undefined
       ? this.#animator.toHandle(animation, role)
-      : this.#animator.toHandle(animation, role, take);
+      : this.#animator.toHandle(animation, role, start);
   }
 
   /** Play an animation as part of the action `ctx`. */
@@ -1248,14 +1258,19 @@ export class GraphicController<
     this.#deadline = undefined;
   }
 
-  /** `take`: the take's handle, made just before in the same task. */
-  #startLoop(take?: AnimationHandle) {
+  /**
+   * `start`: where the loop starts (Animator.toHandle()); `'mark'` for the
+   * animator's startMark(), taken once the old loop is stopped (an in-place
+   * update's). Returns the start it used, for the update's `in`.
+   */
+  #startLoop(start?: AnimationHandle | 'mark'): AnimationHandle | undefined {
     this.#stopLoop();
+    const from = start === 'mark' ? this.#animator.startMark?.() : start;
     const loop = this.#handle(
       this.#hooks.whileOnAir?.(this.#data),
       'whileOnAir()',
       'loop',
-      take
+      from
     );
     if (loop) {
       this.#loop = loop;
@@ -1294,6 +1309,7 @@ export class GraphicController<
         );
       });
     }
+    return from;
   }
 
   /**
@@ -1301,14 +1317,18 @@ export class GraphicController<
    * take. The take's handle comes first, so its animations are the take's
    * before the loop's handle is made (a whileOnAir() that returns
    * getAnimations() would list them), and the animator gets it to start
-   * the loop where the take starts (Animator.toHandle()). A refusal here is
-   * a failure: building the take may have changed the screen already (a CSS
-   * transition applies its change when built), so "nothing changed" would
-   * not hold; the controller recovers instead.
+   * the loop where the take starts (Animator.toHandle()); an in-place
+   * update has no take, and gives `'mark'` (see #startLoop) instead. A
+   * refusal here is a failure: building the take may have changed the
+   * screen already (a CSS transition applies its change when built), so
+   * "nothing changed" would not hold; the controller recovers instead.
    */
-  #startLoopAfter(take: AnimationHandle | undefined) {
+  #startLoopAfter(
+    take: AnimationHandle | undefined,
+    start: AnimationHandle | 'mark' | undefined = take
+  ): AnimationHandle | undefined {
     try {
-      this.#startLoop(take);
+      return this.#startLoop(start);
     } catch (error) {
       cancel(take);
       if (error instanceof UnsupportedError) {
@@ -1516,8 +1536,10 @@ export class GraphicController<
         this.#render(next, prepared);
         // A loop over the old data starts again over the new, and one the
         // new data asks for starts; refused, a failure, as after a take.
-        this.#startLoopAfter(undefined);
-        const into = this.#handle(inPlace.in?.());
+        // Both it and `in` start at one time, taken once the old loop is
+        // let go, as non-real time draws them (Animator.startMark()).
+        const start = this.#startLoopAfter(undefined, 'mark');
+        const into = this.#handle(inPlace.in?.(), 'A hook', undefined, start);
         this.#passed(into);
         await this.#playHandle(ctx, into);
         return;
@@ -1592,8 +1614,8 @@ export class GraphicController<
             if ('refused' in outcome) throw outcome.refused;
             if (inPlace) {
               this.#render(next, outcome.prepared);
-              this.#startLoopAfter(undefined);
-              second = this.#handle(inPlace.in?.());
+              const start = this.#startLoopAfter(undefined, 'mark');
+              second = this.#handle(inPlace.in?.(), 'A hook', undefined, start);
             } else {
               this.#stopLoop();
               this.#reset();

@@ -991,6 +991,68 @@ describe('tempo, live equals export: a loop that takes long to build (issue 1, i
   });
 });
 
+describe('tempo, live equals export: an in-place update with a loop that takes long to build (issue 1, item 126)', () => {
+  // whileOnAir() takes 100 ms live: the update's loop and in() start where
+  // its render is, as export draws them, not 100 ms later.
+  const slowLoop =
+    (out: boolean): NonNullable<Parameters<typeof makeGraphic>[0]>['hooks'] =>
+    (box, g) => ({
+      whileOnAir: () => {
+        const stall = stalls.get(g.renderCharacteristics.v_clock as Clock);
+        if (g.renderType === 'realtime') stall!(100);
+        return to(box, {
+          x: 100,
+          duration: 1000,
+          ease: 'linear',
+          iterations: Infinity,
+        });
+      },
+      update: (prev, next) =>
+        prev.mode === next.mode
+          ? {
+              out: out
+                ? () =>
+                    fromTo(
+                      box,
+                      { scale: 1 },
+                      { scale: 0.5, duration: 200, ease: 'linear' }
+                    )
+                : undefined,
+              in: () =>
+                fromTo(
+                  box,
+                  { scale: 0.5 },
+                  { scale: 1, duration: 300, ease: 'linear' }
+                ),
+            }
+          : undefined,
+    });
+
+  test('an update with in() only', async () => {
+    await liveEqualsExport(
+      [
+        [1010, (g) => g.playAction({})],
+        [1730, (g) => g.updateAction({ data: { text: 'B' } })],
+        [2350, (g) => g.stopAction({})],
+      ],
+      3000,
+      { hooks: slowLoop(false) }
+    );
+  });
+
+  test('an update with out() and in()', async () => {
+    await liveEqualsExport(
+      [
+        [1010, (g) => g.playAction({})],
+        [1730, (g) => g.updateAction({ data: { text: 'B' } })],
+        [2350, (g) => g.stopAction({})],
+      ],
+      3000,
+      { hooks: slowLoop(true) }
+    );
+  });
+});
+
 describe('tempo, live equals export: stepCount 0 deadlines', () => {
   test('a take cut short by a custom action: the deadline from where it was cut', async () => {
     await liveEqualsExport(
