@@ -21,8 +21,13 @@ import './harness.css';
  * The page `vite dev` serves at `/`: a renderer for the graphics of the
  * project with controls for every OGraf call. Settings live in the URL so a
  * reload, which Vite does on every edit, comes back to the same place; the
- * data and whether the graphic was on air live in sessionStorage, and the
- * graphic is put back on air with `skipAnimation`.
+ * data and whether the graphic was on air live in sessionStorage. After a
+ * reload Vite makes for an edit, or a change of renderer settings, the
+ * graphic is put back on air with `skipAnimation`; opened any other way (a
+ * page load or reload of one's own, picked in the menu, Reload) it loads
+ * off air, so a Play takes it as on a fresh page. Put back on air, a Play
+ * goes to the next step, which past the last one takes it out, as OGraf has
+ * it (issue 1, item 113).
  */
 
 const resolutions = ['1920x1080', '1280x720', '3840x2160'] as const;
@@ -90,6 +95,31 @@ function store(patch: Stored) {
     // Private mode or storage blocked: the harness works without it.
   }
 }
+
+/**
+ * Set just before Vite reloads the page for an edit, and taken at start: only
+ * that reload puts the graphic back on air.
+ */
+const EDIT_RELOAD_KEY = 'taktful:edit-reload';
+function takeEditReload(): boolean {
+  try {
+    const set = sessionStorage.getItem(EDIT_RELOAD_KEY) !== null;
+    sessionStorage.removeItem(EDIT_RELOAD_KEY);
+    return set;
+  } catch {
+    return false;
+  }
+}
+const editReload = takeEditReload();
+import.meta.hot?.on('vite:beforeFullReload', ({ path }: { path?: string }) => {
+  // Vite reloads for an HTML file only when it is this page, at the root.
+  if (path?.endsWith('.html') && path !== '/index.html') return;
+  try {
+    sessionStorage.setItem(EDIT_RELOAD_KEY, '1');
+  } catch {
+    // Storage blocked: the graphic loads off air.
+  }
+});
 
 // ------------------------------------------------------------------ layout
 
@@ -252,7 +282,12 @@ async function update() {
   });
 }
 
-async function mount() {
+/**
+ * Mounts the graphic, with the data stored. `restore`: put it back on air if
+ * it was (a reload for an edit, a change of renderer settings); otherwise it
+ * loads off air, and is stored so.
+ */
+async function mount({ restore = false } = {}) {
   const leaving = mounted;
   mounted = undefined;
   enableActions();
@@ -290,7 +325,9 @@ async function mount() {
       await applySchedule();
     } else {
       const { onAir, step } = stored();
-      if (onAir && descriptor.stepCount !== 0) {
+      if (!restore) {
+        if (onAir) store({ onAir: false, step: undefined });
+      } else if (onAir && descriptor.stepCount !== 0) {
         await call('playAction', { goto: step ?? 0, skipAnimation: true });
       }
     }
@@ -418,10 +455,11 @@ function changeSetting<K extends keyof typeof settings>(
   settings[key] = value;
   saveSettings();
   fitScreen();
-  if (remount) void render();
+  if (remount) void render({ restore: true });
 }
 
-async function render() {
+/** The panel for the graphic picked, and the graphic mounted (see mount()). */
+async function render({ restore = false } = {}) {
   const entry = graphics.find((g) => g.id === settings.graphic);
   if (!entry) {
     panel.replaceChildren(
@@ -446,7 +484,7 @@ async function render() {
   if (!realtime && !desc.supportsNonRealTime) {
     settings.renderType = 'realtime';
     saveSettings();
-    return render();
+    return render({ restore });
   }
 
   form = buildForm(
@@ -529,7 +567,7 @@ async function render() {
       </div>
       <div class="row">
         ${checkbox('Safe areas', settings.guide, (v) => changeSetting('guide', v, false))}
-        ${button('Reload', mount)}
+        ${button('Reload', () => mount())}
       </div>
     </section>`,
     realtime
@@ -590,7 +628,7 @@ async function render() {
     </details>`
   );
   fitScreen();
-  await mount();
+  await mount({ restore });
 }
 
 let autoUpdate = false;
@@ -629,4 +667,4 @@ function customActionControl(
 slider.addEventListener('input', () => void seek(Number(slider.value)));
 
 saveSettings();
-void render();
+void render({ restore: editReload });

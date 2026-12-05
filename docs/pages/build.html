@@ -44,7 +44,11 @@
     root, listed by id. It mounts a graphic the way OGraf DevTool does, with
     controls for every OGraf call, a form for its data, and a choice of
     resolution and backdrop. It reloads on every edit, and comes back with the
-    same data, and on air if the graphic was.
+    same data, and on air if the graphic was, without animating; so does a
+    change of a renderer setting. Opened any other way (a reload of your own,
+    picked in the menu, <em>Reload</em>) it comes back with the data, off air,
+    so <em>Play</em> takes it. On air, <em>Play</em> goes to the next step, and
+    past the last one takes the graphic out, as OGraf has it.
   </p>
   <p>
     The form shows an object or array field as JSON. An optional one with no
