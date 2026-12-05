@@ -428,6 +428,28 @@ export const minLength = ${minLength};
       expect(readFileSync(imports, 'utf8').length).toBe(checked);
     });
 
+    it('checks a graphic whose import was edited within one file time step, keeping its size, when asked for the problems (issue 1, item 139)', async () => {
+      const limits = join(root, 'src/shared/limits.ts');
+      // A whole second, as a file system with 2 s times keeps it.
+      const at = new Date(Math.floor(Date.now() / 2000) * 2000);
+      utimesSync(limits, at, at);
+      const problems = await start();
+      // No watcher event for src/, as in the first milliseconds after
+      // listen(): only the stamps tell.
+      const emit = server!.watcher.emit.bind(server!.watcher);
+      server!.watcher.emit = ((event: string, ...args: unknown[]) =>
+        args.some((a) => typeof a === 'string' && a.includes('/src/'))
+          ? false
+          : emit(event, ...args)) as typeof emit;
+      expect(await problems()).toEqual([]);
+      // As long, with the same time: "Hello" is now too short.
+      write('../shared/limits.ts', 'export const minLength = 9;\n');
+      utimesSync(limits, at, at);
+      expect(await problems()).toEqual([
+        expect.stringMatching(/^the defaults do not match/),
+      ]);
+    });
+
     for (const [what, behind] of [
       ['', 0],
       [', with file times 10 s behind the clock (a network drive)', 10_000],

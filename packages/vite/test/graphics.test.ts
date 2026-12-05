@@ -1,9 +1,22 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { findGraphicDirs } from '../src/graphic-dirs.ts';
-import { graphicDirOf, loadGraphics } from '../src/graphics.ts';
+import {
+  fileTimes,
+  folderStamp,
+  graphicDirOf,
+  loadGraphics,
+  sameTimes,
+} from '../src/graphics.ts';
 
 let root: string;
 /** A graphic in `dir` whose manifest gives `id`. */
@@ -71,5 +84,31 @@ describe('loadGraphics()', () => {
     ).rejects.toThrow(
       'taktful: two graphics with id "ticker": src/sport/football/crawl and src/news/ticker'
     );
+  });
+});
+
+// Issue 1, item 139: on a file system with coarse times, an edit within
+// one time step that keeps the size keeps the modification time too.
+describe('file stamps', () => {
+  it('differ after an edit of equal size whose modification time is set back', () => {
+    const dir = join(root, 'src/card');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'limits.ts');
+    writeFileSync(file, 'export const minLength = 3;\n');
+    // A whole second, as a file system with 2 s times keeps it.
+    const at = new Date(Math.floor(Date.now() / 2000) * 2000);
+    utimesSync(file, at, at);
+    const times = fileTimes(dir, []);
+    const stamp = folderStamp(dir);
+    writeFileSync(file, 'export const minLength = 9;\n');
+    utimesSync(file, at, at);
+    expect(statSync(file).mtimeMs).toBe(at.getTime());
+    expect(sameTimes(fileTimes(dir, []), times)).toBe(false);
+    expect(folderStamp(dir)).not.toBe(stamp);
+    // The same text again: the same stamps.
+    writeFileSync(file, 'export const minLength = 3;\n');
+    utimesSync(file, at, at);
+    expect(sameTimes(fileTimes(dir, []), times)).toBe(true);
+    expect(folderStamp(dir)).toBe(stamp);
   });
 });

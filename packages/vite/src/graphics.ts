@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { idProblem, type GraphicDescriptor } from '@taktful/schema';
 import { normalizePath, runnerImport } from 'vite';
@@ -37,10 +38,31 @@ export interface GraphicEntry {
 export const UNKNOWN = '?';
 
 /**
+ * Files up to this size, in bytes, have a hash of their text in their stamp
+ * (fileStamp()). Larger ones, such as most thumbnails, keep the time and
+ * size alone.
+ */
+const HASHED_MAX = 256 * 1024;
+
+/**
+ * A file's stamp: its modification time and size, and for a file up to
+ * HASHED_MAX a hash of its text. On a file system with coarse times (2 s
+ * on FAT) an edit within one step that keeps the size keeps the time too,
+ * and only the text tells (issue 1, item 139). Hashing the files a page
+ * load stamps takes about 10 ms for 200 files of 2 MB; stat alone, under
+ * 1 ms. Throws when the file can't be read.
+ */
+function fileStamp(file: string): string {
+  const { mtimeMs, size } = statSync(file);
+  if (size > HASHED_MAX) return `${mtimeMs} ${size}`;
+  const hash = createHash('sha1').update(readFileSync(file)).digest('base64');
+  return `${mtimeMs} ${size} ${hash}`;
+}
+
+/**
  * Per file directly in the folder `dir` and per file in `dependencies`, its
- * stamp, its modification time and size (size too, for a file system with
- * coarse times): the files whose edit has the dev server check a graphic
- * again. A dependency that is gone is left out. `stats` keeps each file's
+ * stamp (fileStamp()): the files whose edit has the dev server check a
+ * graphic again. A dependency that is gone is left out. `stats` keeps each file's
  * stamp for one walk over several graphics, so a file they share is read
  * once. Throws when `dir` can't be read.
  */
@@ -78,8 +100,7 @@ function stampOf(file: string, stats: Map<string, string | null>) {
   let stamp = stats.get(file);
   if (stamp === undefined) {
     try {
-      const { mtimeMs, size } = statSync(file);
-      stamp = `${mtimeMs} ${size}`;
+      stamp = fileStamp(file);
     } catch {
       // Removed since: left out.
       stamp = null;
@@ -112,8 +133,8 @@ export class ImportTimeoutError extends Error {
 }
 
 /**
- * One stamp for every file under `dir`, at any depth: each file's path,
- * modification time and size. It differs once a file under it is added,
+ * One stamp for every file under `dir`, at any depth: each file's path and
+ * stamp (fileStamp()). It differs once a file under it is added,
  * removed or changed. Throws when `dir` can't be read.
  */
 export function folderStamp(dir: string): string {
@@ -125,8 +146,7 @@ export function folderStamp(dir: string): string {
     if (!entry.isFile()) continue;
     const file = `${entry.parentPath}/${entry.name}`;
     try {
-      const { mtimeMs, size } = statSync(file);
-      lines.push(`${file} ${mtimeMs} ${size}`);
+      lines.push(`${file} ${fileStamp(file)}`);
     } catch {
       // Removed while read: left out, so the stamp differs.
     }
