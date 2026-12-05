@@ -342,19 +342,32 @@ export function oklabToRgb({ L, a, b, alpha }: Oklab): Rgba {
   };
 }
 
-/** Interpolates two colours at p in [0, 1], with premultiplied alpha. */
-export function mixOklab(x: Rgba, y: Rgba, p: number): Oklab {
+/**
+ * Interpolates two colours at p in [0, 1], with premultiplied alpha, or
+ * with `straight`, each coordinate and the alpha on their own: a fully
+ * transparent end keeps its colour, as it was parsed.
+ */
+export function mixOklab(x: Rgba, y: Rgba, p: number, straight = false): Oklab {
   const a = rgbToOklab(x);
   const b = rgbToOklab(y);
   const alpha = a.alpha + (b.alpha - a.alpha) * p;
+  if (straight) {
+    const l = (u: number, v: number) => u + (v - u) * p;
+    return { L: l(a.L, b.L), a: l(a.a, b.a), b: l(a.b, b.b), alpha };
+  }
   if (alpha === 0) return { L: 0, a: 0, b: 0, alpha: 0 };
   const pm = (u: number, v: number) =>
     (u * a.alpha + (v * b.alpha - u * a.alpha) * p) / alpha;
   return { L: pm(a.L, b.L), a: pm(a.a, b.a), b: pm(a.b, b.b), alpha };
 }
 
-export function mixSrgb(x: Rgba, y: Rgba, p: number): Rgba {
+/** As `mixOklab`, in sRGB: GSAP's mix with `straight`. */
+export function mixSrgb(x: Rgba, y: Rgba, p: number, straight = false): Rgba {
   const alpha = x.alpha + (y.alpha - x.alpha) * p;
+  if (straight) {
+    const l = (u: number, v: number) => u + (v - u) * p;
+    return { r: l(x.r, y.r), g: l(x.g, y.g), b: l(x.b, y.b), alpha };
+  }
   if (alpha === 0) return { r: 0, g: 0, b: 0, alpha: 0 };
   const pm = (u: number, v: number) =>
     (u * x.alpha + (v * y.alpha - u * x.alpha) * p) / alpha;

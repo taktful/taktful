@@ -158,19 +158,21 @@
       <tr>
         <td>
           a colour tween to or from a transparent colour, such as
-          <code>rgba(0,0,0,0)</code>
+          <code>rgba(0,0,0,0)</code> or <code>transparent</code>
         </td>
         <td>
-          tempo mixes with premultiplied alpha, in OKLab and with
-          <code>space: 'srgb'</code>; GSAP mixes each channel. From
-          <code>rgb(20,100,200)</code> to <code>rgba(0,0,0,0)</code>, halfway is
-          the same colour at alpha 0.5 in tempo (<code
-            >rgb(20 100 200 / 0.5)</code
-          >
-          with <code>space: 'srgb'</code>): the colour fades and keeps its hue.
-          In GSAP it is <code>rgba(10,50,100,0.5)</code>: it darkens towards the
-          black as it fades. A transparent end's channels don't count in tempo's
-          mix, so changing them doesn't help.
+          tempo mixes with premultiplied alpha by default; GSAP mixes each
+          channel. From <code>rgb(20,100,200)</code> to
+          <code>rgba(0,0,0,0)</code>, halfway is the same colour at alpha 0.5 in
+          tempo (<code>rgb(20 100 200 / 0.5)</code> with
+          <code>space: 'srgb'</code>): the colour fades and keeps its hue. In
+          GSAP it is <code>rgba(10,50,100,0.5)</code>: it darkens towards the
+          black as it fades. For GSAP's mix write
+          <code>{ to: 'rgba(0,0,0,0)', space: 'srgb', alpha: 'straight' }</code
+          >. GSAP reads <code>transparent</code> as
+          <code>rgba(255,255,255,0)</code>, and CSS, so tempo, as black at alpha
+          0, so a port writes the white form where GSAP's tween said
+          <code>transparent</code>.
           <a href="#/properties/colours">Colours</a>
         </td>
       </tr>

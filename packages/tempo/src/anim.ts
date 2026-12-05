@@ -79,6 +79,8 @@ export interface TrackSpec {
    */
   readonly precision?: number;
   readonly srgb?: boolean;
+  /** Colours interpolate with straight alpha (§4.3), not premultiplied. */
+  readonly straight?: true;
   readonly format?: (n: number) => unknown;
   /** A value map (§4.3): the track's value is `map(parameter, index, count)`. */
   readonly map?: MapFn;

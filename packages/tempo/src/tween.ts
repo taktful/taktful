@@ -168,6 +168,12 @@ export interface PropertyOptions {
   switch?: number;
   /** `'srgb'` interpolates colours in sRGB instead of OKLab. */
   space?: 'oklab' | 'srgb';
+  /**
+   * `'straight'` interpolates a colour's coordinates and its alpha each on
+   * their own, as GSAP does; the default `'premultiplied'` weights the
+   * colour by its alpha, as CSS does.
+   */
+  alpha?: 'premultiplied' | 'straight';
   /** How a `text` counter writes its number; default `Math.round`. */
   format?: (n: number) => unknown;
   /**
@@ -211,6 +217,7 @@ const PROPERTY_OPTION_KEYS = [
   'ease',
   'switch',
   'space',
+  'alpha',
   'format',
   'map',
   'unit',
@@ -1462,6 +1469,7 @@ export function lowerTween(
           precision: precisionOf(plan),
         }),
         ...(po?.space === 'srgb' && { srgb: true }),
+        ...(po?.alpha === 'straight' && { straight: true as const }),
         ...(po?.format !== undefined && { format: po.format }),
         ...(po?.map !== undefined && { map: po.map }),
         ...(plan?.unit !== undefined && { unit: plan.unit }),
@@ -1610,6 +1618,15 @@ function planProperty(
   if (po?.space !== undefined && po.space !== 'oklab' && po.space !== 'srgb') {
     throw buildError(
       `${where}: unknown space ${shown(po.space)}; give 'oklab' or 'srgb'`
+    );
+  }
+  if (
+    po?.alpha !== undefined &&
+    po.alpha !== 'premultiplied' &&
+    po.alpha !== 'straight'
+  ) {
+    throw buildError(
+      `${where}: unknown alpha ${shown(po.alpha)}; give 'premultiplied' or 'straight'`
     );
   }
   const switchAt =
@@ -1876,6 +1893,11 @@ function checkMorph(
   if (po.space !== undefined) {
     throw buildError(
       `${where}: morph with space; space mixes colours, a morph has none`
+    );
+  }
+  if (po.alpha !== undefined) {
+    throw buildError(
+      `${where}: morph with alpha; alpha mixes colours, a morph has none`
     );
   }
   const shape =

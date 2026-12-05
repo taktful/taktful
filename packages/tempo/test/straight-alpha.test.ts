@@ -1,0 +1,380 @@
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+  createProgram,
+  formatValue,
+  fromTo,
+  set,
+  timeline,
+  to,
+  type Value,
+} from '../src/index.ts';
+import { mixOklab, mixSrgb, parseColor, rgbToOklab } from '../src/color.ts';
+import { morph } from '../src/morph.ts';
+import { exportFrames, live } from './support/live.ts';
+
+// Straight alpha (issue 1, item 106): `alpha: 'straight'` interpolates a
+// colour's coordinates and its alpha each on their own, as GSAP does.
+
+const lin = { ease: 'linear' } as const;
+
+function el(html = '<div></div>'): HTMLElement {
+  const host = document.createElement('div');
+  host.innerHTML = html;
+  const e = host.firstElementChild as HTMLElement;
+  document.body.append(e);
+  return e;
+}
+
+afterEach(() => {
+  document.body.innerHTML = '';
+  document.head.innerHTML = '';
+});
+
+function sampled(
+  p: ReturnType<typeof createProgram>,
+  T: number,
+  t: object,
+  ch: string
+): string {
+  const v = p.sample(T).get(t)?.get(ch);
+  return v === undefined
+    ? 'missing'
+    : typeof v === 'string'
+      ? v
+      : formatValue(v as Value);
+}
+
+/** A number as tempo writes it by default: 4 decimals. */
+function round(n: number): string {
+  const r = Math.round(n * 1e4) / 1e4;
+  return String(r === 0 ? 0 : r);
+}
+
+/** A tween of `prop` from `from` to `to` with these options, sampled at `at` of 100. */
+function mid(
+  from: string,
+  to: string,
+  options: object,
+  at = 50,
+  prop = '--c'
+): string {
+  const a = el();
+  const p = createProgram();
+  p.place(
+    fromTo(
+      a,
+      { [prop]: from },
+      { [prop]: { to, ...options }, duration: 100, ...lin }
+    ),
+    { at: 0 }
+  );
+  return sampled(p, at, a, prop);
+}
+
+const srgb = { space: 'srgb', alpha: 'straight' } as const;
+
+const oklabOf = (L: number, A: number, B: number, alpha: number) =>
+  `oklab(${round(L)} ${round(A)} ${round(B)}${alpha === 1 ? '' : ` / ${round(alpha)}`})`;
+
+/** Two colours' straight OKLab mix at p, as tempo writes it. */
+function straightOklab(x: string, y: string, p: number): string {
+  const a = rgbToOklab(parseColor(x)!);
+  const b = rgbToOklab(parseColor(y)!);
+  const l = (u: number, v: number) => u + (v - u) * p;
+  return oklabOf(l(a.L, b.L), l(a.a, b.a), l(a.b, b.b), l(a.alpha, b.alpha));
+}
+
+describe('the mixes', () => {
+  test('straight sRGB and OKLab interpolate every channel and the alpha', () => {
+    const x = parseColor('rgba(255, 0, 0, 0.2)')!;
+    const y = parseColor('rgba(0, 0, 255, 0.8)')!;
+    const s = mixSrgb(x, y, 0.25, true);
+    expect([s.r, s.g, s.b]).toEqual([0.75, 0, 0.25]);
+    expect(s.alpha).toBeCloseTo(0.35, 12);
+    const a = rgbToOklab(x);
+    const b = rgbToOklab(y);
+    const m = mixOklab(x, y, 0.25, true);
+    expect(m.L).toBeCloseTo(a.L + (b.L - a.L) * 0.25, 12);
+    expect(m.a).toBeCloseTo(a.a + (b.a - a.a) * 0.25, 12);
+    expect(m.b).toBeCloseTo(a.b + (b.b - a.b) * 0.25, 12);
+    expect(m.alpha).toBeCloseTo(0.35, 12);
+    // Premultiplied by default.
+    expect(mixSrgb(x, y, 0.25)).toEqual(mixSrgb(x, y, 0.25, false));
+    expect(mixSrgb(x, y, 0.25).r).toBeCloseTo(0.15 / 0.35, 12);
+  });
+});
+
+describe("alpha: 'straight' on a track (issue 1, item 106)", () => {
+  test('a transparent white end keeps its white: GSAP mix in sRGB', () => {
+    expect(mid('rgb(208, 208, 208)', 'rgba(255, 255, 255, 0)', srgb)).toBe(
+      'rgb(231.5 231.5 231.5 / 0.5)'
+    );
+    // Premultiplied, the end's colour has no weight.
+    expect(
+      mid('rgb(208, 208, 208)', 'rgba(255, 255, 255, 0)', { space: 'srgb' })
+    ).toBe('rgb(208 208 208 / 0.5)');
+    expect(
+      mid('rgb(208, 208, 208)', 'rgba(255, 255, 255, 0)', {
+        space: 'srgb',
+        alpha: 'premultiplied',
+      })
+    ).toBe('rgb(208 208 208 / 0.5)');
+  });
+
+  test('a transparent black end darkens on the way', () => {
+    expect(mid('rgb(208, 208, 208)', 'rgba(0, 0, 0, 0)', srgb)).toBe(
+      'rgb(104 104 104 / 0.5)'
+    );
+    // CSS reads transparent as black at 0.
+    expect(mid('rgb(208, 208, 208)', 'transparent', srgb)).toBe(
+      'rgb(104 104 104 / 0.5)'
+    );
+  });
+
+  test('two fully transparent ends interpolate their hidden colours', () => {
+    expect(mid('rgba(255, 0, 0, 0)', 'rgba(0, 0, 255, 0)', srgb)).toBe(
+      'rgb(127.5 0 127.5 / 0)'
+    );
+    expect(
+      mid('rgba(255, 0, 0, 0)', 'rgba(0, 0, 255, 0)', { space: 'srgb' })
+    ).toBe('rgb(0 0 0 / 0)');
+  });
+
+  test('unequal translucent alphas: each channel on its own', () => {
+    expect(mid('rgba(255, 0, 0, 0.2)', 'rgba(0, 0, 255, 0.8)', srgb)).toBe(
+      'rgb(127.5 0 127.5 / 0.5)'
+    );
+    expect(
+      mid('rgba(255, 0, 0, 0.2)', 'rgba(0, 0, 255, 0.8)', { space: 'srgb' })
+    ).toBe('rgb(51 0 204 / 0.5)');
+  });
+
+  test('opaque ends interpolate as premultiplied ones do, in both spaces', () => {
+    for (const space of ['srgb', 'oklab'] as const) {
+      for (const at of [30, 50, 85]) {
+        expect(
+          mid(
+            'rgb(255 0 0)',
+            'rgb(0 128 255)',
+            { space, alpha: 'straight' },
+            at
+          )
+        ).toBe(mid('rgb(255 0 0)', 'rgb(0 128 255)', { space }, at));
+      }
+    }
+  });
+
+  test('in OKLab, L, a, b and alpha each interpolate', () => {
+    for (const [x, y] of [
+      ['rgb(208, 208, 208)', 'rgba(255, 255, 255, 0)'],
+      ['rgba(255, 0, 0, 0.2)', 'rgba(0, 0, 255, 0.8)'],
+      ['rgba(255, 0, 0, 0)', 'rgba(0, 0, 255, 0)'],
+    ] as const) {
+      expect(mid(x, y, { alpha: 'straight' }, 30)).toBe(
+        straightOklab(x, y, 0.3)
+      );
+    }
+    // Premultiplied, a transparent white end gives the start's coordinates.
+    const gray = rgbToOklab(parseColor('rgb(208, 208, 208)')!);
+    expect(mid('rgb(208, 208, 208)', 'rgba(255, 255, 255, 0)', {})).toBe(
+      oklabOf(gray.L, gray.a, gray.b, 0.5)
+    );
+  });
+
+  test('every colour in a structured value, a gradient or a shadow', () => {
+    const g = (c: string) => `linear-gradient(${c}, rgb(0, 0, 255))`;
+    const straight = mid(
+      g('rgb(208, 208, 208)'),
+      g('rgba(255, 255, 255, 0)'),
+      srgb,
+      50,
+      'background-image'
+    );
+    expect(straight).toContain('rgb(231.5 231.5 231.5 / 0.5)');
+    const pre = mid(
+      g('rgb(208, 208, 208)'),
+      g('rgba(255, 255, 255, 0)'),
+      { space: 'srgb' },
+      50,
+      'background-image'
+    );
+    expect(pre).toContain('rgb(208 208 208 / 0.5)');
+    expect(pre).not.toContain('231.5');
+    const s = (c: string) => `0px 0px 4px ${c}`;
+    const shadow = mid(
+      s('rgba(255, 0, 0, 0.2)'),
+      s('rgba(0, 0, 255, 0.8)'),
+      srgb,
+      50,
+      'box-shadow'
+    );
+    expect(shadow).toContain('rgb(127.5 0 127.5 / 0.5)');
+    // In OKLab too.
+    const ok = mid(
+      g('rgba(255, 0, 0, 0)'),
+      g('rgba(0, 0, 255, 0)'),
+      { alpha: 'straight' },
+      30,
+      'background-image'
+    );
+    expect(ok).toContain(
+      straightOklab('rgba(255, 0, 0, 0)', 'rgba(0, 0, 255, 0)', 0.3)
+    );
+  });
+
+  test('a captured start mixes by the mode of the track that captures it', () => {
+    for (const [alpha, want] of [
+      ['straight', 'rgb(231.5 231.5 231.5 / 0.5)'],
+      ['premultiplied', 'rgb(208 208 208 / 0.5)'],
+    ] as const) {
+      const a = el('<div style="--c: rgb(208, 208, 208)"></div>');
+      const p = createProgram();
+      p.place(
+        to(a, {
+          '--c': { to: 'rgba(255, 255, 255, 0)', space: 'srgb', alpha },
+          duration: 100,
+          ...lin,
+        }),
+        { at: 0 }
+      );
+      p.write(50);
+      expect(a.style.getPropertyValue('--c')).toBe(want);
+      // Captured from a set below it, in an earlier placement.
+      const b = el();
+      const q = createProgram();
+      q.place(set(b, { '--c': 'rgb(208, 208, 208)' }), { at: 0 });
+      q.place(
+        to(b, {
+          '--c': { to: 'rgba(255, 255, 255, 0)', space: 'srgb', alpha },
+          duration: 100,
+          ...lin,
+        }),
+        { at: 100 }
+      );
+      q.write(150);
+      expect(b.style.getPropertyValue('--c')).toBe(want);
+    }
+  });
+
+  test("the page checks a straight track's values between its ends though a premultiplied one with the same ends passed", () => {
+    // One bind checks a CSS track's ends once for every target with the
+    // same ends and options (BindContext.passed): the alpha mode is one of
+    // the options, so the straight track is probed too.
+    // happy-dom gives a new CSS object on each read, so the global is
+    // stubbed whole.
+    const css = globalThis.CSS as unknown as {
+      supports: (p: string, v: string) => boolean;
+    };
+    const asked: string[] = [];
+    vi.stubGlobal('CSS', {
+      supports: (prop: string, value: string) => {
+        asked.push(`${prop}: ${value}`);
+        return css.supports(prop, value);
+      },
+    });
+    try {
+      const a = el();
+      const b = el();
+      const track = (t: HTMLElement, alpha: 'premultiplied' | 'straight') =>
+        fromTo(
+          t,
+          { color: 'rgb(208, 208, 208)' },
+          {
+            color: { to: 'rgba(255, 255, 255, 0)', space: 'srgb', alpha },
+            duration: 100,
+            ...lin,
+          }
+        );
+      createProgram().place(
+        timeline()
+          .add(track(a, 'premultiplied'), 0)
+          .add(track(b, 'straight'), 0),
+        { at: 0 }
+      );
+      expect(asked).toContain('color: rgb(208 208 208 / 0.5)');
+      expect(asked).toContain('color: rgb(231.5 231.5 231.5 / 0.5)');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test('an unknown alpha is a build error, and a morph refuses alpha', () => {
+    expect(() =>
+      to(el(), { color: { to: 'red', alpha: 'linear' as never } })
+    ).toThrow(
+      /^to color: unknown alpha "linear"; give 'premultiplied' or 'straight'$/
+    );
+    expect(() =>
+      to(el(), {
+        d: { to: 'M0 0 L10 0', morph: morph(), alpha: 'straight' },
+      })
+    ).toThrow(
+      /^to d: morph with alpha; alpha mixes colours, a morph has none$/
+    );
+  });
+});
+
+describe("live equals export with alpha: 'straight' (§6.4)", () => {
+  test('a straight fade, a captured one above it, and a release', () => {
+    const a = el(
+      '<div style="background-color: rgb(208, 208, 208); --c: rgba(255, 0, 0, 0.2)"></div>'
+    );
+    const load = () =>
+      a.setAttribute(
+        'style',
+        'background-color: rgb(208, 208, 208); --c: rgba(255, 0, 0, 0.2)'
+      );
+    const run = live(() => [a]);
+    const { clock, player } = run;
+    clock.advance(16);
+    clock.tick();
+    const fade = player.play(
+      fromTo(
+        a,
+        { backgroundColor: 'rgb(208, 208, 208)' },
+        {
+          backgroundColor: {
+            to: 'rgba(255, 255, 255, 0)',
+            space: 'srgb',
+            alpha: 'straight',
+          },
+          '--c': { to: 'rgba(0, 0, 255, 0.8)', alpha: 'straight' },
+          duration: 300,
+          ...lin,
+        }
+      )
+    );
+    for (let t = 33; t < 200; t += 13 + (t % 5)) {
+      clock.advance(t);
+      clock.tick();
+    }
+    // Captured mid-fade, mixed straight to a transparent end.
+    player.play(
+      to(a, {
+        backgroundColor: {
+          to: 'rgba(0, 0, 0, 0)',
+          space: 'srgb',
+          alpha: 'straight',
+        },
+        duration: 200,
+        ...lin,
+      })
+    );
+    for (let t = 200; t < 320; t += 17 + (t % 7)) {
+      clock.advance(t);
+      clock.tick();
+    }
+    fade.release();
+    for (let t = 320; t < 600; t += 19 + (t % 3)) {
+      clock.advance(t);
+      clock.tick();
+    }
+    const states = new Set(run.frames.map((f) => f.state));
+    expect(states.size).toBeGreaterThan(10);
+    expect([...states].some((s) => /\d\.\d/.test(s))).toBe(true);
+    for (const order of ['forward', 'shuffled', 'backward'] as const) {
+      const { expected, actual } = exportFrames(run, load, () => [a], order);
+      expect(actual).toEqual(expected);
+    }
+  });
+});

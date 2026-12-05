@@ -213,8 +213,25 @@ to be none or inline, but a stylesheet sets matrix(…)</code></pre>
   </p>
   <div data-demo="properties-colour"></div>
   <p>
+    With premultiplied alpha, a colour weighs by its alpha, so a fully
+    transparent end has no colour of its own: a fade to
+    <code>rgba(255,255,255,0)</code> and one to <code>rgba(0,0,0,0)</code> are
+    the same fade, the start's colour going to alpha 0. The property option
+    <code>alpha: 'straight'</code> interpolates each channel and the alpha on
+    their own instead, in either space: in sRGB the red, green and blue, in
+    OKLab the L, a and b. A transparent end then keeps its colour, so from
+    <code>rgb(208,208,208)</code> to <code>rgba(255,255,255,0)</code> with
+    <code>space: 'srgb'</code>, halfway is
+    <code>rgb(231.5 231.5 231.5 / 0.5)</code>, lighter on the way, where
+    premultiplied gives <code>rgb(208 208 208 / 0.5)</code>. Between two opaque
+    colours both give the same values. The default is
+    <code>alpha: 'premultiplied'</code>.
+  </p>
+  <pre><code>to(el, { backgroundColor: { to: 'rgba(255, 255, 255, 0)', space: 'srgb', alpha: 'straight' } });</code></pre>
+  <p>
     Colours inside structured values, such as a <code>box-shadow</code> or a
-    gradient, interpolate the same way.
+    gradient, interpolate the same way, with the property's
+    <code>space</code> and <code>alpha</code>.
   </p>
 </section>
 
@@ -409,7 +426,10 @@ to(card, { label: 'Top 20', live: true, duration: 400 }); // both switch at ease
       </tr>
       <tr>
         <td>colour</td>
-        <td>OKLab, or sRGB with <code>space: 'srgb'</code></td>
+        <td>
+          OKLab, or sRGB with <code>space: 'srgb'</code>; premultiplied alpha,
+          or straight with <code>alpha: 'straight'</code>
+        </td>
       </tr>
       <tr>
         <td>structured</td>
