@@ -12,6 +12,32 @@ import {
 import { UnsupportedError, type ScheduledAction } from '@taktful/core';
 
 /**
+ * `Date.now`, which can be held at one moment: GSAP keeps the `Date.now` it
+ * finds when it loads as its clock, and vi.hoisted() runs before the imports,
+ * so GSAP, the adapter and the tests all read this one. Unheld it is the
+ * real clock. Held around reads that must see one moment (a manual tick and
+ * the offset read from it, a time and the handover read with it), a loaded
+ * machine stopping the process between them moves none of them (issue 1,
+ * item 138).
+ */
+const now = vi.hoisted(() => {
+  const real = Date.now.bind(Date);
+  let held: number | null = null;
+  Date.now = () => held ?? real();
+  return {
+    /** Runs `f` with Date.now() at one moment, now. */
+    held<T>(f: () => T): T {
+      held = real();
+      try {
+        return f();
+      } finally {
+        held = null;
+      }
+    },
+  };
+});
+
+/**
  * A GSAP graphic whose hooks tween a plain object instead of the DOM, so the
  * timelines can be checked exactly: `v` is 0 off screen and 1 on, the take
  * lasts 0.5 s and the takeout 0.4 s.
@@ -364,7 +390,8 @@ describe('timelineHandle', () => {
   /**
    * GSAP's clock, as GSAP reads it: Date.now() in s since its start, which
    * lag smoothing, turned off, leaves alone. A manual tick() first, so the
-   * last frame is now and what is made next starts at the root's time now.
+   * last frame is now and what is made next starts at the root's time now;
+   * the clock held across it and the read of its offset.
    * `seen` is what `read()` gives at every frame from here on, after GSAP
    * renders, with the frame's time: a test that checks those, and where a
    * timeline sits on the root, holds whenever the frames come, where one
@@ -372,9 +399,11 @@ describe('timelineHandle', () => {
    * frame late.
    */
   function watch<T>(read: () => T) {
-    gsap.ticker.tick();
-    const tick = gsap.ticker.time;
-    const offset = Date.now() - tick * 1000;
+    const { tick, offset } = now.held(() => {
+      gsap.ticker.tick();
+      const tick = gsap.ticker.time;
+      return { tick, offset: Date.now() - tick * 1000 };
+    });
     const root = gsap.globalTimeline.time();
     const seen: Array<[time: number, value: T]> = [];
     const listener = (time: number) => void seen.push([time, read()]);
@@ -395,12 +424,14 @@ describe('timelineHandle', () => {
   /**
    * How far off GSAP's clock a start or a frame may be, in s. The test and
    * timelineHandle read Date.now() a few statements apart (when it was
-   * made, the clock's offset, and the time timelineHandle moves the start
-   * from, read again after the frame's), in whole ms, so up to 3 ms off;
-   * but a loaded machine can stop the process between two reads until its
-   * next turn, seen 6 to 10 ms with three processes to a core. 30 ms is
-   * room for three such waits; a fault is off by a stall, a delay, or a
-   * speed, 125 ms or more.
+   * made, and the time timelineHandle moves the start from, read again
+   * after the frame's), in whole ms, so up to 3 ms off; but a loaded
+   * machine can stop the process between two reads until its next turn,
+   * seen 6 to 10 ms with three processes to a core, and once 55 ms at a
+   * load average of 8. 30 ms is room for three short waits; a fault is off
+   * by a stall, a delay, or a speed, 125 ms or more. The stall tests hold
+   * the clock across those reads (now.held()), so a wait moves nothing
+   * there.
    */
   const slack = 0.03;
   /** A start where it should be on the root, within `slack`. */
@@ -816,7 +847,11 @@ describe('timelineHandle', () => {
     // handover. Plain GSAP would cut the 250 ms from the timeline. The
     // stall is real time, as it is the point; what follows is read from
     // GSAP's clock (see watch()), as a frame a loaded machine runs late
-    // would push an end timed in wall time out of any window.
+    // would push an end timed in wall time out of any window. The timeline
+    // is made and handed over at one moment, and the frame that moves its
+    // start is ticked by hand at another (now.held()), so a loaded machine
+    // stopping the process between two reads of the clock moves nothing
+    // (issue 1, item 138).
     const stalled = async (
       vars: gsap.TimelineVars,
       duration: number,
@@ -833,13 +868,19 @@ describe('timelineHandle', () => {
         }
       };
       busy(stall.before);
-      const made = clock.now();
-      const timeline = gsap
-        .timeline(vars)
-        .to(model, { v: 1, duration, ease: 'none' });
+      const { made, timeline, handle } = now.held(() => {
+        const made = clock.now();
+        const timeline = gsap
+          .timeline(vars)
+          .to(model, { v: 1, duration, ease: 'none' });
+        return { made, timeline, handle: timelineHandle(timeline) };
+      });
       try {
-        const handle = timelineHandle(timeline);
         busy(stall.after);
+        // The adapter adds its listener from a microtask; then the next
+        // frame, by hand: GSAP's time and the adapter's Date.now() agree.
+        await Promise.resolve();
+        now.held(() => gsap.ticker.tick());
         await handle.finished;
       } finally {
         awake.kill();
