@@ -27,7 +27,9 @@ import { findGraphicDirs } from './graphic-dirs.ts';
 import {
   checkBeside,
   fileTimes,
+  folderStamp,
   importGraphic,
+  ImportTimeoutError,
   loadGraphics,
   type GraphicEntry,
 } from './graphics.ts';
@@ -889,6 +891,25 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
        * it waits for its graphic.ts.
        */
       const unlisted = new Map<string, string>();
+      /**
+       * Per folder left out because its manifest's import did not finish in
+       * time, the stamp of the files under it as that import started
+       * (folderStamp()). It isn't imported again until a file under it
+       * changes: the import would most likely hang again, keeping the page
+       * waiting as long once more and one more Vite environment for good
+       * (importGraphic()). It stays left out with its message meanwhile.
+       */
+      const hung = new Map<string, string>();
+      /** Whether `dir` is in `hung` and no file under it has changed. */
+      const stillHung = (dir: string) => {
+        const stamp = hung.get(dir);
+        if (stamp === undefined) return false;
+        try {
+          return folderStamp(dir) === stamp;
+        } catch {
+          return false;
+        }
+      };
       let scanning = Promise.resolve();
       /**
        * A pass is queued and has not started: it will see what a later
@@ -919,6 +940,14 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           for (const dir of unlisted.keys()) {
             if (!dirs.includes(dir)) unlisted.delete(dir);
           }
+          for (const dir of hung.keys()) {
+            if (!dirs.includes(dir)) hung.delete(dir);
+          }
+          const imports: {
+            dir: string;
+            rel: string;
+            stamp: string | undefined;
+          }[] = [];
           for (const [i, dir] of dirs.entries()) {
             if (graphics.some((g) => g.dir === dir)) continue;
             // A manifest.ts saved before its graphic.ts: no warning, it
@@ -927,12 +956,39 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
               unlisted.set(dir, '');
               continue;
             }
+            if (stillHung(dir)) continue;
+            hung.delete(dir);
+            let stamp: string | undefined;
+            try {
+              stamp = folderStamp(dir);
+            } catch {
+              // Gone: the import says so.
+            }
+            imports.push({ dir, rel: found[i]!, stamp });
+          }
+          // All at once, so n hung imports keep the pass waiting for one
+          // timeout, not n: each runs in a Vite environment of its own
+          // (runnerImport()). Listed in the order found, as one at a time.
+          const results = await Promise.all(
+            imports.map(({ rel }) =>
+              importGraphic(root, rel).then(
+                (g) => ({ g }),
+                (error: unknown) => ({ error })
+              )
+            )
+          );
+          if (closed) return;
+          for (const [i, { dir, stamp }] of imports.entries()) {
+            const result = results[i]!;
             let g: GraphicEntry;
             try {
-              g = await importGraphic(root, found[i]!);
+              if ('error' in result) throw result.error;
+              g = result.g;
               checkBeside(root, graphics, g);
             } catch (error) {
-              if (closed) return;
+              if (error instanceof ImportTimeoutError && stamp !== undefined) {
+                hung.set(dir, stamp);
+              }
               const why = (error as Error).message.replace(/^taktful: /, '');
               if (unlisted.get(dir) !== why) {
                 logger.warn(`taktful: not listed: ${why}`, {
@@ -942,7 +998,6 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
               unlisted.set(dir, why);
               continue;
             }
-            if (closed) return;
             unlisted.delete(dir);
             graphics.push(g);
             for (const file of g.dependencies) server.watcher.add(file);
@@ -1000,7 +1055,10 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       /**
        * Whether the folders under src/ differ from what discovery last saw:
        * a graphic folder neither listed nor left out, one left out while
-       * it waited for a graphic.ts that is there now, or a listed one gone.
+       * it waited for a graphic.ts that is there now, one left out for an
+       * import that did not finish in time with a file under it changed
+       * since (one changed while that import ran gets no event that finds
+       * it again when it was new), or a listed one gone.
        * Vite's watcher reports nothing written into src/ in the first
        * milliseconds after the server listens, before it watches src/, so
        * a folder copied in then gets no event at all; each watcher.add()
@@ -1020,6 +1078,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         }
         return (
           graphics.some((g) => !dirs.includes(g.dir)) ||
+          [...hung.keys()].some((dir) => !stillHung(dir)) ||
           dirs.some((dir) => {
             if (graphics.some((g) => g.dir === dir)) return false;
             const why = unlisted.get(dir);

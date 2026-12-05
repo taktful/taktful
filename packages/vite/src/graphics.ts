@@ -88,6 +88,32 @@ function stampOf(file: string, stats: Map<string, string | null>) {
  */
 export const IMPORT_TIMEOUT = 10_000;
 
+/** The error importGraphic() throws for an import past IMPORT_TIMEOUT. */
+export class ImportTimeoutError extends Error {}
+
+/**
+ * One stamp for every file under `dir`, at any depth: each file's path,
+ * modification time and size. It differs once a file under it is added,
+ * removed or changed. Throws when `dir` can't be read.
+ */
+export function folderStamp(dir: string): string {
+  const lines: string[] = [];
+  for (const entry of readdirSync(dir, {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    if (!entry.isFile()) continue;
+    const file = `${entry.parentPath}/${entry.name}`;
+    try {
+      const { mtimeMs, size } = statSync(file);
+      lines.push(`${file} ${mtimeMs} ${size}`);
+    } catch {
+      // Removed while read: left out, so the stamp differs.
+    }
+  }
+  return lines.sort().join('\n');
+}
+
 /**
  * A graphic's `manifest.ts`, imported fresh. Throws when the directory is
  * not a graphic: a file missing, or a default export not from
@@ -129,7 +155,7 @@ export async function importGraphic(
       timer = setTimeout(
         () =>
           reject(
-            new Error(
+            new ImportTimeoutError(
               `taktful: the import of ${manifest} did not finish within ${IMPORT_TIMEOUT / 1000} s`
             )
           ),

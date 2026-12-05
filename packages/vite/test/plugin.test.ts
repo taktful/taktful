@@ -556,8 +556,8 @@ while (!existsSync(${JSON.stringify(gate)})) {
       writeFileSync(join(dir, 'manifest.ts'), hang);
       write('manifest.ts', hang);
 
-      // The files' events can queue a second discovery pass, which waits on
-      // the import again: up to 20 s.
+      // The files' events can queue a second discovery pass, which doesn't
+      // import the hung folder again (item 127): about 10 s.
       const page = await fetch(url, { signal: AbortSignal.timeout(40_000) });
       expect(page.status).toBe(200);
       expect(
@@ -575,6 +575,89 @@ while (!existsSync(${JSON.stringify(gate)})) {
         `"card" would not build:\n  - ${imported('card')}`
       );
     }, 60_000);
+
+    describe('hung manifests (issue 1, item 127)', () => {
+      const hang = 'await new Promise(() => {});\nexport default {};\n';
+      /** A new graphic in src/`folder` whose manifest's import never ends. */
+      const hungGraphic = (folder: string) => {
+        const dir = join(root, 'src', folder);
+        mkdirSync(dir);
+        writeFileSync(
+          join(dir, 'graphic.ts'),
+          'export default class extends HTMLElement {}\n'
+        );
+        writeFileSync(join(dir, 'manifest.ts'), hang);
+        return dir;
+      };
+      /** How long the harness's page takes to answer, in ms. */
+      const pageTime = async (url: string) => {
+        const from = performance.now();
+        const page = await fetch(url, { signal: AbortSignal.timeout(50_000) });
+        expect(page.status).toBe(200);
+        await page.text();
+        return performance.now() - from;
+      };
+      /** Once the watcher has reported `file` added. */
+      const added = (file: string) =>
+        new Promise<void>((resolve) => {
+          const on = (f: string) => {
+            if (normalizePath(f) !== normalizePath(file)) return;
+            server!.watcher.off('add', on);
+            resolve();
+          };
+          server!.watcher.on('add', on);
+        });
+      const listed = async (url: string) =>
+        (
+          await fetch(new URL('/@id/__x00__virtual:taktful/graphics', url))
+        ).text();
+
+      it('a hung manifest and a burst of file events: the page answers within about one timeout, and the folder is imported again once a file under it changes', async () => {
+        await start();
+        const url = server!.resolvedUrls!.local[0]!;
+        // Vite's watcher reports nothing written in the first milliseconds
+        // after listen(), before it watches src/: write after that.
+        await new Promise((r) => setTimeout(r, 1000));
+        const last = added(join(root, 'src/hang/c.ts'));
+        const dir = hungGraphic('hang');
+        // A burst: more events while the first pass imports, which queue a
+        // second pass before the page asks.
+        for (const name of ['a', 'b', 'c']) {
+          writeFileSync(join(dir, `${name}.ts`), `export const ${name} = 1;\n`);
+        }
+        await last;
+        // One import, timed out at 10 s; a second pass would make it 20 s.
+        expect(await pageTime(url)).toBeLessThan(15_000);
+        expect(await listed(url)).not.toContain('"hang"');
+
+        // Mended: imported again, and listed.
+        writeFileSync(
+          join(dir, 'manifest.ts'),
+          `import { defineGraphic, gdd } from '@taktful/schema';
+export default defineGraphic({ id: 'hang', name: 'Hang', schema: gdd.object({}) });
+`
+        );
+        await expect
+          .poll(() => listed(url), { timeout: 20_000 })
+          .toContain('"hang"');
+      }, 60_000);
+
+      it('two hung manifests: the page answers within about one timeout, not two', async () => {
+        await start();
+        const url = server!.resolvedUrls!.local[0]!;
+        await new Promise((r) => setTimeout(r, 1000));
+        const last = added(join(root, 'src/hang-two/manifest.ts'));
+        hungGraphic('hang-one');
+        hungGraphic('hang-two');
+        await last;
+        // Imported at once, both timed out at 10 s; one after the other
+        // would make it 20 s.
+        expect(await pageTime(url)).toBeLessThan(15_000);
+        const list = await listed(url);
+        expect(list).not.toContain('"hang-one"');
+        expect(list).not.toContain('"hang-two"');
+      }, 60_000);
+    });
 
     it('lists a new graphic left out for a broken import once that file is mended, in a folder of its own', async () => {
       await start();
