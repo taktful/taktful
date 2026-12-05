@@ -1,12 +1,14 @@
 import {
   copyFileSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,6 +36,7 @@ import { chunkName } from '../src/chunk-name.ts';
 import {
   PLACEHOLDER_MAX,
   PLACEHOLDER_PATH,
+  PROBLEMS_EVENT,
   PROBLEMS_PATH,
   placeholderPath,
 } from '../src/dev-paths.ts';
@@ -371,6 +374,163 @@ export default defineGraphic({ id: 'new', name, schema: gdd.object({}) });
       } finally {
         rmSync(made, { recursive: true, force: true });
       }
+    });
+
+    it('checks a graphic edited without a watcher event when asked for the problems (issue 1, item 123)', async () => {
+      // A file the manifest imports, which counts its imports.
+      const imports = join(root, 'imports.txt');
+      writeFileSync(imports, '');
+      const limits = (minLength: number) =>
+        `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(imports)}, 'x');
+export const minLength = ${minLength};
+`;
+      write('../shared/limits.ts', limits(3));
+      const problems = await start();
+      const url = server!.resolvedUrls!.local[0]!;
+      // As in the first milliseconds after listen(), before Vite's watcher
+      // watches src/: it reports nothing written there.
+      const emit = server!.watcher.emit.bind(server!.watcher);
+      server!.watcher.emit = ((event: string, ...args: unknown[]) =>
+        args.some((a) => typeof a === 'string' && a.includes('/src/'))
+          ? false
+          : emit(event, ...args)) as typeof emit;
+      expect(await problems()).toEqual([]);
+
+      // The manifest: the problems, which the harness asks for on every
+      // load, check it again.
+      write('manifest.ts', manifest('x'));
+      expect(await problems()).toEqual([
+        expect.stringMatching(/^the defaults do not match/),
+      ]);
+      // A thumbnail added, then removed: the problems check again.
+      copyFileSync(
+        new URL('./fixtures/size.jpg', import.meta.url),
+        join(root, 'src/card/thumbnail.png')
+      );
+      expect(await problems()).toEqual([
+        expect.stringMatching(/^the defaults do not match/),
+        'thumbnail.png: a JPEG image named .png',
+      ]);
+      rmSync(join(root, 'src/card/thumbnail.png'));
+      expect(await problems()).toEqual([
+        expect.stringMatching(/^the defaults do not match/),
+      ]);
+      // A file it imports, outside its folder.
+      write('../shared/limits.ts', limits(1));
+      expect(await problems()).toEqual([]);
+
+      // Nothing edited since: no check.
+      const checked = readFileSync(imports, 'utf8').length;
+      await fetch(url);
+      expect(await problems()).toEqual([]);
+      expect(readFileSync(imports, 'utf8').length).toBe(checked);
+    });
+
+    for (const [what, behind] of [
+      ['', 0],
+      [', with file times 10 s behind the clock (a network drive)', 10_000],
+    ] as const) {
+      it(`checks again a file the manifest imports that changed while the first import ran${what} (issue 1, item 123)`, async () => {
+        // The manifest says when it has been read, then waits for `gate`;
+        // the file it imports, which counts its imports, is read by then.
+        const imported = join(root, 'imported');
+        const gate = join(root, 'continue');
+        const imports = join(root, 'imports.txt');
+        writeFileSync(imports, '');
+        const limits = (minLength: number) => {
+          write(
+            '../shared/limits.ts',
+            `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(imports)}, 'x');
+export const minLength = ${minLength};
+`
+          );
+          const at = new Date(Date.now() - behind);
+          utimesSync(join(root, 'src/shared/limits.ts'), at, at);
+        };
+        limits(3);
+        write(
+          'manifest.ts',
+          `import { writeFileSync, existsSync } from 'node:fs';
+${manifest('x')}
+writeFileSync(${JSON.stringify(imported)}, '');
+while (!existsSync(${JSON.stringify(gate)})) {
+  await new Promise((r) => setTimeout(r, 5));
+}
+`
+        );
+        const starting = createServer({
+          root,
+          configFile: false,
+          logLevel: 'silent',
+          plugins: [taktful()],
+          server: { port: 0, strictPort: false },
+          optimizeDeps: { noDiscovery: true, include: [] },
+        });
+        while (!existsSync(imported)) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        // Before the dev server watches anything: no event for it, ever.
+        limits(1);
+        writeFileSync(gate, '');
+        server = await starting;
+        await server.listen();
+        const url = server.resolvedUrls!.local[0]!;
+        const problems = async () =>
+          (
+            (await (
+              await fetch(new URL(PROBLEMS_PATH.slice(1), url))
+            ).json()) as Record<string, string[]>
+          )['card'];
+        expect(await problems()).toEqual([]);
+        // Checked again once, then settled.
+        const checked = readFileSync(imports, 'utf8').length;
+        expect(await problems()).toEqual([]);
+        expect(await problems()).toEqual([]);
+        expect(readFileSync(imports, 'utf8').length).toBe(checked);
+      });
+    }
+
+    it('checks again a file the manifest imports that changed while a later check ran (issue 1, item 123)', async () => {
+      const problems = await start();
+      // As in the first milliseconds after listen(): the watcher reports
+      // nothing written under src/.
+      const emit = server!.watcher.emit.bind(server!.watcher);
+      server!.watcher.emit = ((event: string, ...args: unknown[]) =>
+        args.some((a) => typeof a === 'string' && a.includes('/src/'))
+          ? false
+          : emit(event, ...args)) as typeof emit;
+      const reported: unknown[] = [];
+      const send = server!.ws.send.bind(server!.ws);
+      server!.ws.send = ((...args: Parameters<typeof send>) => {
+        if (args[0] === PROBLEMS_EVENT) reported.push(args[1]);
+        return send(...args);
+      }) as typeof send;
+      const imported = join(root, 'imported');
+      const gate = join(root, 'continue');
+      write(
+        'manifest.ts',
+        `import { writeFileSync, existsSync } from 'node:fs';
+${manifest('xy')}
+writeFileSync(${JSON.stringify(imported)}, '');
+while (!existsSync(${JSON.stringify(gate)})) {
+  await new Promise((r) => setTimeout(r, 5));
+}
+`
+      );
+      // The problems start the check, and wait for it: not awaited yet.
+      const first = problems();
+      while (!existsSync(imported)) await new Promise((r) => setTimeout(r, 5));
+      write('../shared/limits.ts', 'export const minLength = 1;\n');
+      writeFileSync(gate, '');
+      // The check read minLength 3: "xy" is too short.
+      expect(await first).toEqual([
+        expect.stringMatching(/^the defaults do not match/),
+      ]);
+      expect(reported.length).toBeGreaterThan(0);
+      // The file it imports changed after it was read: checked again.
+      expect(await problems()).toEqual([]);
     });
 
     it('lists a new graphic left out for a broken import once that file is mended, in a folder of its own', async () => {

@@ -113,11 +113,14 @@
     it again. Vite's file watcher reports nothing written under
     <code>src/</code> in the first milliseconds after the dev server starts
     listening, before it watches <code>src/</code>, so a graphic folder copied
-    in then gets no event; loading the harness's page looks for graphic folders
-    added or removed without one first, and waits for a look already running, so
-    a manifest whose import never finishes (a top-level <code>await</code> that
-    never settles) keeps the page from loading until it is fixed. With the
-    plugin's <code>graphics</code> option the list stays as given.
+    in then, or an edit made then, gets no event. Loading the harness's page
+    looks for graphic folders added or removed without one first, and waits for
+    a look already running, so a manifest whose import never finishes (a
+    top-level <code>await</code> that never settles) keeps the page from loading
+    until it is fixed. The harness then asks for the problems, which first check
+    again each graphic with a file in its folder, or one its manifest imports,
+    added, removed or changed since its last check. With the plugin's
+    <code>graphics</code> option the list stays as given.
   </p>
   <p>
     The packages the graphics import, such as GSAP, are bundled for the browser
