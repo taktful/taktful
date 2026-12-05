@@ -85,9 +85,16 @@
     A text or JSON field with <code>examples</code> in its schema has an
     <em>Example…</em> menu below it, listing them. Picking one puts it in the
     field, as an edit would, so a list of objects shows its shape without
-    reading the manifest. An example is never the field's value unless picked;
+    reading the manifest. Each item is labelled as picking it writes it in the
+    field: the text in a text field, JSON on one line in a JSON field, where a
+    string has its quotes. An example is never the field's value unless picked;
     that is what <code>default</code> is for, which playout systems fill their
-    forms with.
+    forms with. The build and the dev server check each example against its own
+    schema as it is written, without filling in defaults, though data sent to
+    the graphic gets them for a field left out of an object (not in a list's
+    items, nor for a field only an <code>anyOf</code> or
+    <code>oneOf</code> alternative declares). So an object example has every
+    field its schema requires, even one with a default.
   </p>
   <p>
     It makes the checks the build makes, when it starts and after each edit to a

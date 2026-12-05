@@ -38,6 +38,8 @@ interface Field {
    * go in: text and JSON.
    */
   write?(value: unknown): void;
+  /** write() puts the value in as JSON (a string with its quotes). */
+  json?: boolean;
 }
 
 export interface DataForm {
@@ -194,6 +196,7 @@ function input(
         }
       },
       write: (next) => (json.value = JSON.stringify(next ?? null, null, 2)),
+      json: true,
     },
   };
 }
@@ -238,10 +241,15 @@ function placeholderMenu(
   return menu;
 }
 
-/** An example as a menu item: a text as it is, anything else as JSON. */
-function exampleLabel(example: unknown): string {
-  const text =
-    typeof example === 'string' ? example : (JSON.stringify(example) ?? '');
+/**
+ * An example as a menu item, as picking it writes it in the field: in a
+ * text field the text as it is, in a JSON field JSON on one line (a string
+ * with its quotes, so "5" and 5 differ).
+ */
+function exampleLabel(example: unknown, json: boolean): string {
+  const text = json
+    ? (JSON.stringify(example ?? null) ?? '')
+    : String(example ?? '');
   return text.length > 60 ? `${text.slice(0, 59)}…` : text;
 }
 
@@ -255,11 +263,12 @@ function exampleMenu(
   name: string,
   onChange: () => void
 ): HTMLElement {
+  const json = field.json === true;
   const menu = html`<select class="example" aria-label=${`Example for ${name}`}>
     <option value="">Example…</option>
     ${examples.map(
       (example, i) =>
-        html`<option value=${String(i)}>${exampleLabel(example)}</option>`
+        html`<option value=${String(i)}>${exampleLabel(example, json)}</option>`
     )}
   </select>` as HTMLSelectElement;
   menu.addEventListener('change', () => {
