@@ -263,6 +263,23 @@
   </p>
 </section>
 
+<section id="unit">
+  <h2>Unit tests and the style attribute</h2>
+  <p>
+    A unit test in a DOM emulation, such as the happy-dom that taktful's own
+    package tests use, cannot show what happens to the
+    <code>style</code> attribute. happy-dom's
+    <code>removeProperty()</code> removes the attribute once its last
+    declaration is gone, and removes even an empty <code>style=""</code> the
+    page had. Chrome keeps both: on <code>&lt;div style=""&gt;</code>,
+    <code>el.style.removeProperty('opacity')</code> leaves
+    <code>&lt;div style=""&gt;</code> in Chrome and
+    <code>&lt;div&gt;&lt;/div&gt;</code> in happy-dom. tempo writes and removes
+    inline declarations one by one, and puts back the attribute as the page had
+    it, so test that in Playwright, against the built folder.
+  </p>
+</section>
+
 <section id="chunks">
   <h2>What a load fetches</h2>
   <p>
