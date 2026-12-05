@@ -58,6 +58,8 @@ export class TempoError extends Error {
   }
 }
 
+const TEMPO_ABSENT = Symbol.for('tempo.absent');
+
 /**
  * A value for a build error's message. Never throws, as `JSON.stringify`
  * does on a bigint: a string is quoted, a bigint keeps its `n`, and an
@@ -69,6 +71,8 @@ export function shownValue(v: unknown): string {
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
   if (v === null || v === undefined) return String(v);
   if (typeof v === 'bigint') return `${v}n`;
+  // tempo's absent (anim.ts), by its registered key.
+  if (v === TEMPO_ABSENT) return 'absent';
   if (isRevokedProxy(v)) return 'a revoked Proxy';
   if (Array.isArray(v)) return 'an array';
   return typeof v === 'object' ? 'an object' : `a ${typeof v}`;

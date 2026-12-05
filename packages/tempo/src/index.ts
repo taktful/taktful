@@ -1,4 +1,5 @@
 export {
+  absent,
   Animation,
   at,
   delay,
@@ -12,6 +13,7 @@ export {
   seq,
   speed,
   warp,
+  type Absent,
   type Compose,
   type Fill,
   type LoopOptions,

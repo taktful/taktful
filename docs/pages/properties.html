@@ -60,7 +60,11 @@
   </p>
   <p>
     <code>translate</code> as a property is a bind error,
-    <code>&lt;div&gt; translate: use x, y and z instead of translate</code>.
+    <code>&lt;div&gt; translate: use x, y and z instead of translate</code>,
+    except <code>translate: absent</code> in a set (<a
+      href="#/properties/absent"
+      >absent</a
+    >).
   </p>
 </section>
 
@@ -313,6 +317,83 @@ const card = { label: 'Top 10', live: false, [discreteProps]: new Set(['label', 
 to(card, { label: 'Top 20', live: true, duration: 400 }); // both switch at eased progress 0.5</code></pre>
 </section>
 
+<section id="absent">
+  <h2>Removing a value: absent</h2>
+  <p>
+    A set's value may be <code>absent</code>. While the set wins, the
+    declaration or attribute is not on the element at all, even one the page
+    had: a <code>hidden</code> attribute in the markup, any other attribute, an
+    inline style. It masks every track that ranks below it. A track that ranks
+    above it writes over it, and where that track lets go the value is absent
+    again. Released, or seeked to before the set, the value below shows again: a
+    lower track's, or the page's. A reset or <code>restore()</code> puts the
+    page's value back, with its <code>!important</code>, and an attribute the
+    page had. While the set wins, <code>check()</code> expects the declaration
+    or attribute to be absent. Where the page had nothing, absent is the
+    baseline.
+  </p>
+  <pre><code>import { absent, set } from '@taktful/tempo';
+
+set(card, { 'attr:hidden': absent, backgroundColor: absent });</code></pre>
+  <p>
+    It goes in a <code>set()</code> only, written as it is or returned by a
+    function value, on a CSS property, a custom property or an attribute. A
+    shorthand is absent in each of its longhands. Anywhere else it is a bind
+    error: in a tween's from, to or keyframes, on <code>text</code> or a plain
+    object's property, and with <code>map</code>, <code>switch</code> or
+    <code>compose: 'add'</code>. A <code>compose: 'add'</code> track over it
+    would have nothing to add to, so one placed later on the same channel is a
+    bind error, and so is one on the channel in the same placement.
+    <code>attr:style</code> is a bind error whatever its value, since the style
+    attribute holds the inline declarations tempo writes and puts back one by
+    one.
+  </p>
+  <p>
+    Over an absent value a captured start has nothing to capture, a bind error,
+    <code
+      >&lt;div&gt; opacity: there is no value to capture; give a from value or
+      set the property on the element</code
+    >. A capture can also find it only after the tween is placed, where a value
+    between them is released before the capture's moment. From the capture on,
+    the track then shows its end (its start, for a <code>from()</code>), never
+    the value read when the tween was placed, and tempo warns:
+    <code
+      >&lt;div&gt; opacity: there is no value to capture (the value below is
+      absent), so the track shows its end; give a from value</code
+    >. For a <code>from()</code> it says
+    <code>so the track shows its start; give a to value</code>. A relative value
+    (<code>'+=0.2'</code>) counts from 0 there, or from the other end where it
+    has one, and the warning says which:
+    <code
+      >so the track takes 0 as the captured value, which its relative value
+      counts from; give a from value</code
+    >.
+  </p>
+  <h3>Transforms</h3>
+  <p>
+    <code>translate: absent</code>, <code>rotate: absent</code> and
+    <code>scale: absent</code> take the declaration whole, every component of it
+    absent. A component on its own (<code>x: absent</code>), one of
+    <code>rotateX</code>, <code>rotateY</code>, <code>skewX</code> and
+    <code>skewY</code>, and a set with both <code>translate: absent</code> and
+    one of <code>x</code>, <code>y</code> and <code>z</code> (or
+    <code>scale</code> and <code>scaleX</code> or <code>scaleY</code>) are bind
+    errors. With every component absent, the declaration is removed. A track on
+    one component that ranks above writes the declaration again, and the absent
+    components in it are written with their values read at bind: the
+    stylesheet's, or 0 (1 for a scale). A <code>to()</code> on another component
+    captures that value while the track writes, and has nothing to capture after
+    it lets go.
+  </p>
+  <p>
+    On a <code>translate</code>, <code>rotate</code> or <code>scale</code> the
+    page sets inline, <code>none</code> included, absent is a bind error. tempo
+    cannot read the value under an inline declaration, so it could not tell what
+    the other components are once a track writes one again:
+  </p>
+  <pre><code>&lt;div&gt; translate: absent on translate, which the page sets inline ("10px 5px"); tempo cannot read the value under an inline translate, so absent is not supported there</code></pre>
+</section>
+
 <section id="units">
   <h2>Units and mixed units</h2>
   <p>
@@ -473,8 +554,9 @@ to(card, { label: 'Top 20', live: true, duration: 400 }); // both switch at ease
 &lt;div&gt; opacity: true is not a CSS value
 object n: the object has no property n</code></pre>
   <p>
-    A value that is not a string, a finite number, a boolean or a function is
-    refused when the tween is built, before anything is placed:
+    A value that is not a string, a finite number, a boolean, a function or
+    <code>absent</code> is refused when the tween is built, before anything is
+    placed:
     <code
       >to x: null is not a value; give a string, number, boolean or
       function</code

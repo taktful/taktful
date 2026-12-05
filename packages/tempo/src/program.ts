@@ -62,6 +62,7 @@ import {
   compatible,
   finiteValue,
   formatValue,
+  isAbsent,
   mismatchHint,
   type Value,
 } from './values.ts';
@@ -117,7 +118,11 @@ interface MarkRecord extends Mark {
   readonly drops: number;
 }
 
-/** What `sample(T)` returns: per target, per channel, a value or "baseline". */
+/**
+ * What `sample(T)` returns: per target, per channel, a value or "baseline".
+ * Where a set of `absent` wins it is a discrete value with `absent: true`
+ * (§4.3).
+ */
 export type Sample = Map<object, Map<string, Value | 'baseline'>>;
 
 export interface UpdateResult {
@@ -314,6 +319,16 @@ function checkBound(v: unknown, what: string): number {
 /** No parts: shared by every placement without a morph. */
 const NO_PARTS: readonly BPart[] = [];
 
+/** A placement's absent channels (§4.3, issue 1, item 75), if any. */
+function absentOf(parts: readonly BPart[]): {
+  absent?: ReadonlySet<Channel>;
+} {
+  const chans = new Set<Channel>();
+  for (const p of parts)
+    if (p.end.k === 'v' && isAbsent(p.end.v)) chans.add(p.chan);
+  return chans.size > 0 ? { absent: chans } : {};
+}
+
 /**
  * Idle periods a morph's estimate may miss before idle work stops asking for
  * it until the next command; it then pairs at its first sample, as without
@@ -338,6 +353,8 @@ function warningText(reason: WarnReason, detail: string | undefined): string {
       return `the morph's pins are dropped and it pairs automatically${detail ? `: ${detail}` : ''}`;
     case 'overflow':
       return 'the morph is at an eased progress outside ±1e150, so the track is left out there';
+    case 'absent':
+      return `there is no value to capture (the value below is absent), so ${detail}`;
     case 'discrete':
       return 'the captured value no longer matches the authored end, so the track is discrete';
     case 'bound':
@@ -722,6 +739,7 @@ export class Core {
       morphParts: ctx.parts.some((p) => p.morph)
         ? ctx.parts.filter((p) => p.morph)
         : NO_PARTS,
+      ...absentOf(ctx.parts),
       hasMarkers: ctx.nextMarker > 0,
       quiet: null,
       quietOverflow: false,

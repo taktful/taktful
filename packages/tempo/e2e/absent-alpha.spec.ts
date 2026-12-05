@@ -1,0 +1,223 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import {
+  chromium,
+  expect,
+  test,
+  type Browser,
+  type Page,
+} from '@playwright/test';
+
+// absent removes an inline declaration and an attribute the page had and
+// puts them back (issue 1, item 75), and alpha: 'straight' draws a
+// gradient's colour as GSAP mixes it (item 106), in Chromium and in
+// Chrome 115, which rounds a colour's channels as it parses them.
+
+type Tempo = typeof import('../src/index.ts');
+
+/** Chrome for Testing 115, where it is installed. */
+const CHROME_115 =
+  process.env.CHROME_115 ??
+  join(
+    homedir(),
+    '.cache/cft/chrome/linux-115.0.5790.170/chrome-linux64/chrome'
+  );
+
+async function open(page: Page): Promise<void> {
+  await page.goto('/');
+  await page.waitForFunction(
+    () => (window as unknown as { ready?: boolean }).ready === true
+  );
+}
+
+async function absentRun(page: Page) {
+  return page.evaluate(() => {
+    const { absent, createProgram, set } = (
+      window as unknown as { tempo: Tempo }
+    ).tempo;
+    const host = document.createElement('div');
+    host.innerHTML =
+      '<div hidden data-n="3" style="opacity: 0.5 !important; color: red"></div>';
+    const box = host.firstElementChild as HTMLElement;
+    document.getElementById('stage')!.append(box);
+    const read = () => ({
+      hidden: box.hasAttribute('hidden'),
+      n: box.getAttribute('data-n'),
+      opacity: box.style.getPropertyValue('opacity'),
+      priority: box.style.getPropertyPriority('opacity'),
+      color: box.style.color,
+      display: getComputedStyle(box).display,
+      shown: getComputedStyle(box).opacity,
+    });
+    const p = createProgram();
+    p.place(
+      set(box, {
+        opacity: absent,
+        'attr:hidden': absent,
+        'attr:data-n': absent,
+      }),
+      { at: 0 }
+    );
+    p.write(0);
+    const during = { ...read(), check: p.check().length };
+    p.restore();
+    const after = read();
+    box.remove();
+    return { during, after };
+  });
+}
+
+function checkAbsent(r: Awaited<ReturnType<typeof absentRun>>): void {
+  expect(r.during).toEqual({
+    hidden: false,
+    n: null,
+    opacity: '',
+    priority: '',
+    color: 'red',
+    display: 'block',
+    shown: '1',
+    check: 0,
+  });
+  expect(r.after).toEqual({
+    hidden: true,
+    n: '3',
+    opacity: '0.5',
+    priority: 'important',
+    color: 'red',
+    display: 'none',
+    shown: '0.5',
+  });
+}
+
+/**
+ * A gradient whose two stops are one colour, from rgb(208, 208, 208) to
+ * rgba(255, 255, 255, 0) with straight sRGB, written half way: what tempo
+ * wrote, what the page reads back, and that read for
+ * `rgb(232 232 232 / 0.5)`.
+ */
+async function gradientRun(page: Page) {
+  return page.evaluate(() => {
+    const { createProgram, formatValue, fromTo } = (
+      window as unknown as { tempo: Tempo }
+    ).tempo;
+    const g = (c: string) => `linear-gradient(${c}, ${c})`;
+    document.body.style.background = 'white';
+    const box = document.createElement('div');
+    box.id = 'grad';
+    box.style.cssText =
+      'position: fixed; top: 0; left: 0; width: 40px; height: 40px;';
+    document.getElementById('stage')!.append(box);
+    const shown = document.createElement('div').style;
+    shown.backgroundImage = g('rgb(232 232 232 / 0.5)');
+    const p = createProgram();
+    p.place(
+      fromTo(
+        box,
+        { backgroundImage: g('rgb(208, 208, 208)') },
+        {
+          backgroundImage: {
+            to: g('rgba(255, 255, 255, 0)'),
+            space: 'srgb',
+            alpha: 'straight',
+          },
+          duration: 100,
+          ease: 'linear',
+        }
+      ),
+      { at: 0 }
+    );
+    const v = p.sample(50).get(box)?.get('background-image');
+    const written = v && v !== 'baseline' ? formatValue(v) : String(v);
+    p.write(50);
+    return {
+      written,
+      inline: box.style.backgroundImage,
+      ref: shown.backgroundImage,
+    };
+  });
+}
+
+/**
+ * The box as drawn with tempo's value, then with each of `colours` in its
+ * place: Chromium dithers a gradient by its position, so all are drawn at
+ * one place.
+ */
+async function shots(page: Page, colours: string[]): Promise<Buffer[]> {
+  const clip = { x: 10, y: 10, width: 20, height: 20 };
+  const out = [await page.screenshot({ clip })];
+  for (const c of colours) {
+    await page.evaluate((c) => {
+      document.getElementById('grad')!.style.backgroundImage =
+        `linear-gradient(${c}, ${c})`;
+    }, c);
+    out.push(await page.screenshot({ clip }));
+  }
+  return out;
+}
+
+/**
+ * Half way is written 231.5 and read back as 232. Chrome 115 draws it as
+ * 232 (`rounds`); Chromium draws the fraction, neither 231 nor 232.
+ */
+async function checkGradient(page: Page, rounds: boolean): Promise<void> {
+  const r = await gradientRun(page);
+  expect(r.written.match(/rgb\(231\.5 231\.5 231\.5 \/ 0\.5\)/g)).toHaveLength(
+    2
+  );
+  expect(r.inline).toBe(r.ref);
+  expect(r.inline).toContain('232');
+  const [drawn, half, whole, below] = await shots(page, [
+    'rgb(231.5 231.5 231.5 / 0.5)',
+    'rgb(232 232 232 / 0.5)',
+    'rgb(231 231 231 / 0.5)',
+  ]);
+  expect(drawn!.equals(half!)).toBe(true);
+  expect(drawn!.equals(whole!)).toBe(rounds);
+  expect(drawn!.equals(below!)).toBe(false);
+}
+
+test('absent removes an inline declaration and attributes the page had, and restore puts them back', async ({
+  page,
+}) => {
+  await open(page);
+  checkAbsent(await absentRun(page));
+});
+
+test("alpha: 'straight' half way writes a gradient's 231.5, which Chromium draws as it is", async ({
+  page,
+}) => {
+  await open(page);
+  await checkGradient(page, false);
+});
+
+test.describe('in Chrome 115', () => {
+  let browser: Browser | undefined;
+  test.beforeAll(async () => {
+    if (!existsSync(CHROME_115)) return;
+    browser = await chromium.launch({
+      executablePath: CHROME_115,
+      args: ['--headless=new', '--no-sandbox'],
+    });
+  });
+  test.afterAll(async () => {
+    await browser?.close();
+  });
+
+  test('absent removes and restore puts back', async ({ baseURL }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    expect(browser!.version()).toMatch(/^115\./);
+    const page = await browser!.newPage({ baseURL });
+    await open(page);
+    checkAbsent(await absentRun(page));
+    await page.close();
+  });
+
+  test("alpha: 'straight' half way draws 231.5 as 232", async ({ baseURL }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    const page = await browser!.newPage({ baseURL });
+    await open(page);
+    await checkGradient(page, true);
+    await page.close();
+  });
+});

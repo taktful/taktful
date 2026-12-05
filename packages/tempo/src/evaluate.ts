@@ -1,5 +1,5 @@
 import { warpForward } from './ease.ts';
-import type { Channel } from './channels.ts';
+import { componentDefault, type Channel } from './channels.ts';
 import { nextUp } from './clock.ts';
 import {
   BASELINE,
@@ -28,6 +28,7 @@ import {
   precisionOf,
   withPrecision,
   interpolate,
+  isAbsent,
   isBeyond,
   isZeroNumber,
   mappedValue,
@@ -117,8 +118,12 @@ export type WarnReason =
   | 'map'
   | 'morph'
   | 'pins'
-  | 'overflow';
-/** `detail`: for `morph` and `pins`, what the morph's check found (§5.12). */
+  | 'overflow'
+  | 'absent';
+/**
+ * `detail`: for `morph` and `pins`, what the morph's check found (§5.12);
+ * for `absent`, what the track does instead (`absentFallback`).
+ */
 export type Warn = (part: BPart, reason: WarnReason, detail?: string) => void;
 
 /** An eased progress beyond this leaves a morph track out (§5.12, step 7). */
@@ -915,7 +920,9 @@ export function composeKind(
     const delta = it.value();
     if (delta === BASELINE) continue;
     const b: Value | null = base === BASELINE ? chan.base : base;
-    if (b === null || kind === null) continue;
+    // Over absent there is nothing to add to; bind refuses such a track
+    // (§4.3, issue 1, item 75).
+    if (b === null || kind === null || isAbsent(b)) continue;
     const dKind = kindOf(it.part, delta);
     if (!addsTo(kind, dKind, chan.isScale)) {
       if (it.part) warn?.(it.part, 'add');
@@ -963,16 +970,20 @@ export class Evaluator {
     this.#periodAt = periodAt;
   }
 
-  /** The context for evaluating a placement's own tree. */
+  /**
+   * The context for evaluating a placement's own tree. `prune: false` visits
+   * subtrees that do not write the channel, so a sentinel there is found.
+   */
   ctx(
     P: Placement,
     sentinel: BNode | null = null,
-    along?: PathTimes
+    along?: PathTimes,
+    prune = true
   ): EvalContext {
     return {
       sentinel,
       capture: (part) => this.captured(P, part),
-      prune: true,
+      prune,
       ...(this.warn && { warn: this.warn }),
       ...(along && { along }),
     };
@@ -1070,22 +1081,51 @@ export class Evaluator {
         const c = this.compositeKind(chan, finish ?? time, P);
         return baseItem(c.v, c.kind);
       };
-      let v: Sampled;
       const slot = part.slot;
-      if (slot.kind === 'direct') {
+      // A channel's value below this track at its moment: its own, or a
+      // sibling component's, whose stack is not pruned, so the sentinel is
+      // found where the sibling has no track (prune).
+      const lowerOf = (chan: Channel, prune = true): Sampled => {
+        if (slot.kind !== 'direct')
+          return this.#wrapperCapture(
+            P,
+            part,
+            slot.wrap,
+            lower,
+            fz,
+            chan,
+            prune
+          );
         const own = below(
           stack(
             P.root,
             slot.mLocal,
-            part.chan,
-            this.ctx(P, part.track, slot.along),
+            chan,
+            this.ctx(P, part.track, slot.along, prune),
             false,
             fz
           )
         );
-        v = compose([lower(part.chan, mAbs), ...own], part.chan, this.warn);
-      } else {
-        v = this.#wrapperCapture(P, part, slot.wrap, lower, fz);
+        return compose([lower(chan, mAbs), ...own], chan, this.warn);
+      };
+      let v: Sampled = lowerOf(part.chan);
+      // Absent below: no value to capture (§4.3, issue 1, item 75). A
+      // transform component under a declaration a sibling component has a
+      // value in captures what the writer writes for it; any other capture
+      // is missing: refused at bind, and after bind the track shows the end
+      // a missing capture shows, never the baseline, with a warning.
+      let absentBelow = false;
+      if (isAbsent(v)) {
+        const chan = part.chan;
+        const written =
+          chan.kind === 'transform' &&
+          (P.period.byTarget.get(chan.target) ?? []).some((sib) => {
+            if (sib === chan || sib.decl !== chan.decl) return false;
+            const sv = lowerOf(sib, false);
+            return sv !== BASELINE && !isAbsent(sv);
+          });
+        if (written) v = componentDefault(chan.decl, chan.name, chan);
+        else absentBelow = true;
       }
       // The capture is kept as this track writes it, with its precision
       // (§5.3.1), so what accepts it and what reads it again go by that.
@@ -1093,7 +1133,11 @@ export class Evaluator {
       const taken = flattenFallback(
         part.chan,
         withPrecision(
-          v === BASELINE ? (part.chan.base ?? fallbackValue(part)) : v,
+          absentBelow
+            ? fallbackValue(part)
+            : v === BASELINE
+              ? (part.chan.base ?? fallbackValue(part))
+              : v,
           prec
         )
       );
@@ -1106,12 +1150,18 @@ export class Evaluator {
         value,
         ...(value !== taken && { keyword: taken }),
         m: lowerTime,
-        ...(v === BASELINE && part.chan.base === null && { missing: true }),
+        ...((absentBelow || (v === BASELINE && part.chan.base === null)) && {
+          missing: true,
+        }),
         ...this.decide?.(part, value),
       };
       P.captures.set(part, rec);
       this.onStore?.(P, part, rec);
-      if (this.warn && part.morph) {
+      if (absentBelow) {
+        // At bind the missing capture is refused, and the warning, held
+        // for the new placement, goes with it.
+        this.warn?.(part, 'absent', absentFallback(part));
+      } else if (this.warn && part.morph) {
         // A morph warns from its check: a failure after bind makes the
         // track discrete, a geometry misfit drops the pins (§5.12).
         const m = rec.morph;
@@ -1136,9 +1186,10 @@ export class Evaluator {
     part: BPart,
     wrap: WrapInfo,
     lower: (chan: Channel, time: number) => Item,
-    fz: number | undefined
+    fz: number | undefined,
+    chan: Channel = part.chan,
+    prune = true
   ): Sampled {
-    const chan = part.chan;
     const slot = part.slot as Extract<BPart['slot'], { kind: 'wrapper' }>;
     const W = P.at + wrap.wLocal;
     const outside = below(
@@ -1146,7 +1197,7 @@ export class Evaluator {
         P.root,
         wrap.wLocal,
         chan,
-        this.ctx(P, wrap.node, wrap.along),
+        this.ctx(P, wrap.node, wrap.along, prune),
         false,
         fz
       )
@@ -1160,7 +1211,7 @@ export class Evaluator {
         wrap.node.child,
         slot.uInner,
         chan,
-        this.ctx(P, part.track, slot.along)
+        this.ctx(P, part.track, slot.along, prune)
       )
     ).filter((it) => !it.part || !it.needs || earlier(it.part, part));
     return compose([baseItem(base.v, base.kind), ...inner], chan, this.warn);
@@ -1222,6 +1273,22 @@ function earlier(a: BPart, b: BPart): boolean {
   const ua = a.slot.kind === 'wrapper' ? a.slot.uInner : -Infinity;
   const ub = b.slot.kind === 'wrapper' ? b.slot.uInner : -Infinity;
   return ua < ub || (ua === ub && a.id < b.id);
+}
+
+/**
+ * What a track does where its capture finds `absent` after bind (§4.3,
+ * issue 1, item 75), as `fallbackValue` decides it, and which value to give
+ * instead: a `from` where it captures its start, a `to` where it captures
+ * its end (a `from()`).
+ */
+export function absentFallback(part: BPart): string {
+  const give = part.end.k === 'c' ? 'give a to value' : 'give a from value';
+  const relative = part.start.k === 'c+' || part.end.k === 'c+';
+  const taken =
+    part.end.k === 'v' ? 'its end' : part.start.k === 'v' ? 'its start' : '0';
+  if (relative)
+    return `the track takes ${taken} as the captured value, which its relative value counts from; ${give}`;
+  return `the track shows ${taken}; ${give}`;
 }
 
 /** What a capture shows when there is nothing to capture: the end, unmoved. */

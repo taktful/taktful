@@ -145,7 +145,11 @@
         <td>
           <code>fill: 'none'</code> on the tween: the end value shows at its end
           time and is let go of after it.
-          <a href="#/tween-options/fill">fill</a>
+          <a href="#/tween-options/fill">fill</a>. To remove a value the page
+          had, as <code>clearProps</code> does an inline style the markup set,
+          <code>set(el, { backgroundColor: absent })</code>, which
+          <code>taktful</code> exports; it removes attributes too.
+          <a href="#/properties/absent">absent</a>
         </td>
       </tr>
       <tr>

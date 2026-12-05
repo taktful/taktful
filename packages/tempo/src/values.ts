@@ -148,6 +148,30 @@ export interface DiscreteValue extends Precise {
   readonly type: 'discrete';
   readonly v: string | number | boolean;
   readonly text?: string;
+  /** `absent` (`ABSENT_VALUE`): the declaration or attribute is removed. */
+  readonly absent?: true;
+}
+
+/**
+ * `absent` as a set's value (§4.3, issue 1, item 75): the writer removes
+ * the declaration or attribute while it wins. Told by `isAbsent`, which a
+ * copy with its precision still passes.
+ */
+export const ABSENT_VALUE: DiscreteValue = Object.freeze({
+  type: 'discrete',
+  v: '',
+  text: '',
+  absent: true,
+});
+
+/** Whether a value, or a sample, is `absent` (`ABSENT_VALUE`). */
+export function isAbsent(v: unknown): v is DiscreteValue {
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    (v as DiscreteValue).type === 'discrete' &&
+    (v as DiscreteValue).absent === true
+  );
 }
 
 /** One subpath of a morph's value: absolute cubics `x0 y0 … x3 y3`. */

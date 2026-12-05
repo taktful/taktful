@@ -544,6 +544,22 @@ export function readDecl(
   };
 }
 
+/**
+ * What the writer writes for a transform component no track gives a value
+ * (§5.3.2): its value computed at bind, the declaration's default, which a
+ * bound channel's baseline always equals (`readChannel` reads it from there).
+ * An absent component under a declaration a
+ * sibling writes is written so, and a capture of it takes the same value
+ * (§4.3, issue 1, item 75).
+ */
+export function componentDefault(
+  decl: Decl,
+  name: string,
+  chan?: Channel
+): Value {
+  return chan?.base ?? decl.defaults![name]!;
+}
+
 /** A discrete property's value, kept exactly as written (§5.3.1). */
 export function asWritten(v: string | number | boolean): Value {
   return { type: 'discrete', v, text: String(v) };
