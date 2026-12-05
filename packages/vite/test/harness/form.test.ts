@@ -362,6 +362,34 @@ describe('examples', () => {
       expect(menu(key), key).toBeNull();
   });
 
+  it('labels an example as picking it writes it in the field', () => {
+    // A text field holds the text as it is, quotes and all; a JSON field
+    // (here a text or null) holds JSON, so a string has its quotes there
+    // and "5" is not 5.
+    form(
+      gdd.object({
+        title: gdd.singleLine({ examples: ['"Title"', 'Title'] }),
+        either: Type.Union([Type.String(), Type.Number(), Type.Null()], {
+          examples: ['Title', '"Title"', '5', 5, null],
+        }),
+      })
+    );
+    const labels = (key: string) =>
+      [...menu(key).options].slice(1).map((o) => o.textContent);
+    expect(labels('title')).toEqual(['"Title"', 'Title']);
+    expect(labels('either')).toEqual([
+      '"Title"',
+      '"\\"Title\\""',
+      '"5"',
+      '5',
+      'null',
+    ]);
+    pick('title', 0);
+    expect(control<HTMLInputElement>('title').value).toBe('"Title"');
+    pick('either', 0);
+    expect(control<HTMLTextAreaElement>('either').value).toBe('"Title"');
+  });
+
   it('fills the field with the example picked, then calls onChange', () => {
     const onChange = vi.fn();
     const { read } = form(withExamples, {}, onChange);
