@@ -172,7 +172,15 @@ to be none or inline, but a stylesheet sets matrix(…)</code></pre>
     <code
       >&lt;circle&gt; attr:cy: there is no value to capture; give a from value
       or set the property on the element</code
-    >. Use <code>fromTo</code>, or set the attribute in the markup.
+    >. Use <code>fromTo</code>, or set the attribute in the markup. Where a set
+    gave it a value when the <code>to</code> was placed and is released before
+    the capture's moment, the track shows its end (its start, for a
+    <code>from()</code>) from the capture on, and tempo warns:
+    <code
+      >&lt;circle&gt; attr:cy: there is no value to capture (no track below has
+      a value, and the page had none at bind), so the track shows its end; give
+      a from value</code
+    >.
   </p>
 </section>
 
