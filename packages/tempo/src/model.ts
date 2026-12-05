@@ -201,6 +201,8 @@ export interface BPart {
   readonly openStart?: true;
   readonly switchAt?: number;
   readonly srgb?: boolean;
+  /** Colours interpolate with straight alpha (§4.3). */
+  readonly straight?: true;
   readonly format?: (n: number) => unknown;
   /** A value map (§4.3); its ends are `start` and `end`, mapped at bind. */
   readonly map?: BMap;

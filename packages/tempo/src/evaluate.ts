@@ -448,6 +448,7 @@ export function evalPart(
   const v = interpolate(start, end, ep, {
     ...(switchAt !== undefined && { switchAt }),
     ...(part.srgb && { srgb: true }),
+    ...(part.straight && { straight: true }),
     ...(part.format && { format: part.format }),
     ...(prec !== undefined && { precision: prec }),
   });

@@ -1900,10 +1900,16 @@ function clampedNegative(v: Value): Value {
   }
 }
 
-function colorFromMix(a: Rgba, b: Rgba, p: number, srgb: boolean): ColorValue {
-  if (srgb) return { type: 'color', c: mixSrgb(a, b, p), srgb: true };
+function colorFromMix(
+  a: Rgba,
+  b: Rgba,
+  p: number,
+  srgb: boolean,
+  straight: boolean
+): ColorValue {
+  if (srgb) return { type: 'color', c: mixSrgb(a, b, p, straight), srgb: true };
   // Keep sRGB for further mixing, and the OKLab coordinates for writing.
-  const oklab = mixOklab(a, b, p);
+  const oklab = mixOklab(a, b, p, straight);
   return { type: 'color', c: oklabToRgb(oklab), oklab };
 }
 
@@ -1912,6 +1918,8 @@ export interface InterpolateOptions {
   switchAt?: number;
   /** Interpolate colours in sRGB. */
   srgb?: boolean;
+  /** Interpolate colours with straight alpha, not premultiplied. */
+  straight?: boolean;
   /** Format of a `text` counter, carried to the result. */
   format?: (n: number) => unknown;
   /**
@@ -1962,7 +1970,13 @@ function mix(
     const p = clamp01(ep);
     if (p === 0) return a;
     if (p === 1) return b;
-    return colorFromMix(a.c, b.c, p, options.srgb ?? !!(a.srgb || b.srgb));
+    return colorFromMix(
+      a.c,
+      b.c,
+      p,
+      options.srgb ?? !!(a.srgb || b.srgb),
+      !!options.straight
+    );
   }
   const s0 = asStruct(a);
   const s1 = asStruct(b);
@@ -1992,7 +2006,13 @@ function mix(
           : { k: 'num', n, unit };
       }
       if (x.k === 'color' && y.k === 'color') {
-        const c = colorFromMix(x.c, y.c, clamp01(ep), !!options.srgb);
+        const c = colorFromMix(
+          x.c,
+          y.c,
+          clamp01(ep),
+          !!options.srgb,
+          !!options.straight
+        );
         return { k: 'color', c: c.c, text: formatColor(c, precision) };
       }
       return x;
