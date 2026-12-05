@@ -155,8 +155,18 @@ export interface Animator<R> {
    * where an error that is not a refusal (tempo: a bind error, the
    * author's bug) takes the graphic off air at once, as a takeout with no
    * animation, and fails the action (500).
+   *
+   * For a loop built right after a take, in the same task, `take` is the
+   * take's handle: an animator that can start an animation at a time it
+   * gives starts the loop where the take starts, as non-real time draws
+   * them, rather than as late as building the loop took. A loop with no
+   * take (an in-place update's) gets none.
    */
-  toHandle(animation: R, role?: 'loop' | 'takeout'): AnimationHandle;
+  toHandle(
+    animation: R,
+    role?: 'loop' | 'takeout',
+    take?: AnimationHandle
+  ): AnimationHandle;
   /** Hooks this animator adds, such as GSAP's `rest`. */
   hookKeys?: readonly string[];
   /**
@@ -757,11 +767,14 @@ export class GraphicController<
   #handle(
     animation: R | undefined,
     hook = 'A hook',
-    role?: 'loop' | 'takeout'
+    role?: 'loop' | 'takeout',
+    take?: AnimationHandle
   ): AnimationHandle | undefined {
     if (animation === undefined || animation === null) return undefined;
     assertNotPromise(animation, `${hook} of "${this.descriptor.id}"`);
-    return this.#animator.toHandle(animation, role);
+    return take === undefined
+      ? this.#animator.toHandle(animation, role)
+      : this.#animator.toHandle(animation, role, take);
   }
 
   /** Play an animation as part of the action `ctx`. */
@@ -1235,12 +1248,14 @@ export class GraphicController<
     this.#deadline = undefined;
   }
 
-  #startLoop() {
+  /** `take`: the take's handle, made just before in the same task. */
+  #startLoop(take?: AnimationHandle) {
     this.#stopLoop();
     const loop = this.#handle(
       this.#hooks.whileOnAir?.(this.#data),
       'whileOnAir()',
-      'loop'
+      'loop',
+      take
     );
     if (loop) {
       this.#loop = loop;
@@ -1285,14 +1300,15 @@ export class GraphicController<
    * Start the loop after the take's handle is made; if it fails, cancel the
    * take. The take's handle comes first, so its animations are the take's
    * before the loop's handle is made (a whileOnAir() that returns
-   * getAnimations() would list them). A refusal here is a failure: building
-   * the take may have changed the screen already (a CSS transition applies
-   * its change when built), so "nothing changed" would not hold; the
-   * controller recovers instead.
+   * getAnimations() would list them), and the animator gets it to start
+   * the loop where the take starts (Animator.toHandle()). A refusal here is
+   * a failure: building the take may have changed the screen already (a CSS
+   * transition applies its change when built), so "nothing changed" would
+   * not hold; the controller recovers instead.
    */
   #startLoopAfter(take: AnimationHandle | undefined) {
     try {
-      this.#startLoop();
+      this.#startLoop(take);
     } catch (error) {
       cancel(take);
       if (error instanceof UnsupportedError) {

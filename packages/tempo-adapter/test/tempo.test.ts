@@ -62,6 +62,12 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
  * paint has not run yet), so an action can be delivered inside it;
  * `endWindow()` ends it.
  */
+/**
+ * Per clock manualClock() made, a function that moves it on by `ms` at
+ * once, with no frame or timer: as a task that long would.
+ */
+const stalls = new WeakMap<Clock, (ms: number) => void>();
+
 function manualClock({ lateTimers = false } = {}) {
   let now = 0;
   const frames = new Set<(t: number) => void>();
@@ -84,6 +90,7 @@ function manualClock({ lateTimers = false } = {}) {
       afterFrame.push(cb);
     },
   };
+  stalls.set(clock, (ms) => (now += ms));
   const endWindow = () => {
     const ends = afterFrame;
     afterFrame = [];
@@ -938,6 +945,48 @@ describe('tempo, live equals export: the loop', () => {
           whileOnAir: () => to(box, { y: 100, duration: 1000, ease: 'linear' }),
         }),
       }
+    );
+  });
+});
+
+describe('tempo, live equals export: a loop that takes long to build (issue 1, item 109)', () => {
+  // whileOnAir() takes 100 ms live: the loop starts at the take's time all
+  // the same, as export draws it, not 100 ms later.
+  const slowLoop: NonNullable<Parameters<typeof makeGraphic>[0]>['hooks'] = (
+    box,
+    g
+  ) => ({
+    whileOnAir: () => {
+      const stall = stalls.get(g.renderCharacteristics.v_clock as Clock);
+      if (g.renderType === 'realtime') stall!(100);
+      return to(box, {
+        x: 100,
+        duration: 1000,
+        ease: 'linear',
+        iterations: Infinity,
+      });
+    },
+  });
+
+  test('a take, a loop built in 100 ms, a takeout', async () => {
+    await liveEqualsExport(
+      [
+        [1010, (g) => g.playAction({})],
+        [2350, (g) => g.stopAction({})],
+      ],
+      3000,
+      { hooks: slowLoop }
+    );
+  });
+
+  test('a retake in place of the take', async () => {
+    await liveEqualsExport(
+      [
+        [1010, (g) => g.playAction({})],
+        [1730, (g) => g.updateAction({ data: { mode: 'b', text: 'B' } })],
+      ],
+      3000,
+      { hooks: slowLoop }
     );
   });
 });

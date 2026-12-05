@@ -431,11 +431,16 @@ export function tempoAnimator<D extends GraphicDescriptor>(
     ownsError: (error) =>
       !realtime() && nrt !== undefined && nrt.ownsError(error),
     // Called by the controller inside player.outside() or an after().
-    toHandle(animation, role) {
+    toHandle(animation, role, take) {
       const p = live();
+      // A loop at the take's time, as export places both at the walk's:
+      // building it (whileOnAir(), the bind) takes time after the take's
+      // command time, which would make the loop that much later.
+      const at = take && playbacks.get(take)?.at;
       let playback: Playback;
       try {
-        playback = p.play(animation);
+        playback =
+          at === undefined ? p.play(animation) : playAt(p, animation, at);
       } catch (error) {
         // A takeout that does not bind is a failure, not a refusal: the
         // controller takes the graphic off air.
@@ -510,6 +515,22 @@ export function tempoAnimator<D extends GraphicDescriptor>(
       nrt?.teardown();
     },
   };
+}
+
+/**
+ * `p.play(animation)` at `at`, or at the command time when the player no
+ * longer allows `at`. The controller makes the loop in the take's task, so
+ * no frame comes between them; only something that writes or places on the
+ * player at a later time between the take and the loop makes the fallback
+ * apply, which nothing in this adapter does.
+ */
+function playAt(p: Player, animation: Animation, at: number): Playback {
+  try {
+    return p.play(animation, { at });
+  } catch (error) {
+    if (!(error instanceof TempoError && error.code === 'time')) throw error;
+    return p.play(animation);
+  }
 }
 
 /**

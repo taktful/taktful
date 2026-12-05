@@ -1,0 +1,78 @@
+import { defineGraphic, gdd } from '@taktful/schema';
+import { afterEach, expect, test } from 'vitest';
+import { GraphicController, type Animator } from '../src/controller.ts';
+import type { AnimationHandle } from '../src/queue.ts';
+
+/**
+ * The animator gets the take's handle with the loop's, so it can start the
+ * loop where the take starts rather than as late as building the loop took
+ * (issue 1, item 109).
+ */
+
+const schema = gdd.object({
+  text: gdd.singleLine({ default: 'Hello' }),
+  mode: gdd.singleLine({ default: 'a' }),
+});
+const load = { renderType: 'realtime', renderCharacteristics: {} } as const;
+const descriptor = defineGraphic({ id: 'loop-start', name: 'L', schema });
+
+/** An animation that has ended, named for the test. */
+const ended = (name: string) =>
+  ({
+    name,
+    finished: Promise.resolve(),
+    finish() {},
+  }) as AnimationHandle & { name: string };
+
+afterEach(() => document.body.replaceChildren());
+
+test("the loop's handle is made with the take's, and an in-place update's with none", async () => {
+  const calls: [string, string | undefined, string | undefined][] = [];
+  const animator = (): Animator<AnimationHandle & { name: string }> => ({
+    toHandle(animation, role, take) {
+      calls.push([
+        animation.name,
+        role,
+        (take as { name?: string } | undefined)?.name,
+      ]);
+      return animation;
+    },
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const controller = new GraphicController(host, descriptor, {
+    url: 'https://x/l.mjs',
+    setup: () => ({
+      render: () => {},
+      take: () => ended('take'),
+      takeout: () => ended('takeout'),
+      whileOnAir: () => ended('loop'),
+      update: (prev, next) =>
+        prev.mode === next.mode
+          ? { out: () => ended('out'), in: () => ended('in') }
+          : undefined,
+    }),
+    animator,
+  });
+  await controller.load(load);
+  await controller.playAction({});
+  expect(calls).toEqual([
+    ['take', undefined, undefined],
+    ['loop', 'loop', 'take'],
+  ]);
+  calls.length = 0;
+  await controller.updateAction({ data: { text: 'B' } });
+  expect(calls).toEqual([
+    ['out', undefined, undefined],
+    ['loop', 'loop', undefined],
+    ['in', undefined, undefined],
+  ]);
+  calls.length = 0;
+  // A retake: the takeout, then the take and its loop.
+  await controller.updateAction({ data: { mode: 'b' } });
+  expect(calls).toEqual([
+    ['takeout', undefined, undefined],
+    ['take', undefined, undefined],
+    ['loop', 'loop', 'take'],
+  ]);
+});
