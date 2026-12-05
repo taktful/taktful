@@ -251,6 +251,118 @@ export default defineGraphic({ id: '${id}', name: '${id}', schema: gdd.object({}
       await expect.poll(problems, { timeout: 10_000 }).toEqual([]);
     });
 
+    it('lists a graphic added while it runs, and drops one removed (issue 1, item 110)', async () => {
+      const problems = await start();
+      const url = server!.resolvedUrls!.local[0]!;
+      const ids = async () =>
+        [
+          ...(
+            await (
+              await fetch(new URL('/@id/__x00__virtual:taktful/graphics', url))
+            ).text()
+          ).matchAll(/id: "([^"]+)"/g),
+        ].map((m) => m[1]);
+      const checked = async () =>
+        Object.keys(
+          (await (
+            await fetch(new URL(PROBLEMS_PATH.slice(1), url))
+          ).json()) as Record<string, string[]>
+        ).sort();
+      const reloads: unknown[] = [];
+      const send = server!.ws.send.bind(server!.ws);
+      server!.ws.send = ((...args: Parameters<typeof send>) => {
+        if ((args[0] as { type?: string }).type === 'full-reload') {
+          reloads.push(args[0]);
+        }
+        return send(...args);
+      }) as typeof send;
+      expect(await ids()).toEqual(['card']);
+      expect(await problems()).toEqual([]);
+
+      // The manifest first, the module after it, as an editor saves them.
+      const dir = join(root, 'src/news/new');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'manifest.ts'),
+        `import { defineGraphic, gdd } from '@taktful/schema';
+export default defineGraphic({ id: 'new', name: 'New', schema: gdd.object({}) });
+`
+      );
+      writeFileSync(
+        join(dir, 'graphic.ts'),
+        'export default class extends HTMLElement {}\n'
+      );
+      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'new']);
+      await expect.poll(checked, { timeout: 10_000 }).toEqual(['card', 'new']);
+      expect(reloads.length).toBeGreaterThan(0);
+
+      reloads.length = 0;
+      rmSync(join(root, 'src/news'), { recursive: true });
+      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card']);
+      await expect.poll(checked, { timeout: 10_000 }).toEqual(['card']);
+      expect(reloads.length).toBeGreaterThan(0);
+      // The graphic left is checked as before.
+      write('manifest.ts', manifest('x'));
+      await expect
+        .poll(problems, { timeout: 10_000 })
+        .toEqual([expect.stringMatching(/^the defaults do not match/)]);
+    }, 30_000);
+
+    it('lists a new graphic left out for a broken import once that file is mended, in a folder of its own', async () => {
+      await start();
+      const url = server!.resolvedUrls!.local[0]!;
+      const ids = async () =>
+        [
+          ...(
+            await (
+              await fetch(new URL('/@id/__x00__virtual:taktful/graphics', url))
+            ).text()
+          ).matchAll(/id: "([^"]+)"/g),
+        ].map((m) => m[1]);
+      const warnings: string[] = [];
+      const warn = server!.config.logger.warn;
+      server!.config.logger.warn = (message, options) => {
+        warnings.push(stripVTControlCharacters(message));
+        warn(message, options);
+      };
+      const dir = join(root, 'src/new');
+      mkdirSync(join(dir, 'lib'), { recursive: true });
+      writeFileSync(join(dir, 'lib/name.ts'), 'export const name = ;\n');
+      // The watcher misses files written as their folder is made: the
+      // manifest after it has the folder.
+      await new Promise((r) => setTimeout(r, 1000));
+      // The manifest first: no word about the graphic.ts not there yet.
+      const seen = new Promise((r) =>
+        server!.watcher.on('add', (f: string) => {
+          if (f.endsWith('manifest.ts')) r(f);
+        })
+      );
+      writeFileSync(
+        join(dir, 'manifest.ts'),
+        `import { defineGraphic, gdd } from '@taktful/schema';
+import { name } from './lib/name.ts';
+export default defineGraphic({ id: 'new', name, schema: gdd.object({}) });
+`
+      );
+      await seen;
+      // The problems wait for the discovery the manifest started.
+      await fetch(new URL(PROBLEMS_PATH.slice(1), url));
+      writeFileSync(
+        join(dir, 'graphic.ts'),
+        'export default class extends HTMLElement {}\n'
+      );
+      await expect
+        .poll(() => warnings.filter((w) => w.includes('not listed')).length, {
+          timeout: 10_000,
+        })
+        .toBe(1);
+      expect(warnings.join('\n')).not.toContain('has no graphic.ts');
+      expect(await ids()).toEqual(['card']);
+
+      writeFileSync(join(dir, 'lib/name.ts'), "export const name = 'New';\n");
+      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'new']);
+    }, 30_000);
+
     it('draws placeholder pictures for the harness, in any size up to the limit', async () => {
       await start();
       const get = (path: string) =>

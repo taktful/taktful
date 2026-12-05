@@ -86,6 +86,15 @@
     and above the harness's controls, and keeps running; the build stops on
     them.
   </p>
+  <p>
+    A graphic folder added under <code>src/</code> while it runs, with its
+    <code>manifest.ts</code> and <code>graphic.ts</code>, is checked and listed
+    in the harness, which reloads; a folder removed is dropped from the list. A
+    folder whose manifest doesn't import, or whose id another graphic has, is
+    left out, and the terminal says why; an edit to any file in the folder tries
+    it again. With the plugin's <code>graphics</code> option the list stays as
+    given.
+  </p>
 </section>
 
 <section id="output">

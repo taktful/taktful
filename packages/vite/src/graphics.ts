@@ -84,30 +84,42 @@ export async function loadGraphics(
   dirs: string[]
 ): Promise<GraphicEntry[]> {
   const entries: GraphicEntry[] = [];
-  /** A graphic's folder as the project names it: src/news/score. */
-  const folder = (entry: GraphicEntry) =>
-    normalizePath(relative(root, entry.dir));
   for (const dir of dirs) {
     const entry = await importGraphic(root, dir);
-    const twin = entries.find((e) => e.id === entry.id);
-    if (twin) {
-      throw new Error(
-        `taktful: two graphics with id "${entry.id}": ${folder(twin)} and ${folder(entry)}`
-      );
-    }
-    // One file for both, on a system that ignores case or once names are
-    // made from the ids.
-    const clash = entries.find(
-      (e) => e.name.toLowerCase() === entry.name.toLowerCase()
-    );
-    if (clash) {
-      throw new Error(
-        `taktful: graphics "${clash.id}" (${folder(clash)}) and "${entry.id}" (${folder(entry)}) would both be built as ${entry.name}.mjs; give one another id`
-      );
-    }
+    checkBeside(root, entries, entry);
     entries.push(entry);
   }
   return entries;
+}
+
+/**
+ * Throws when `entry` can't be listed beside `entries`: another graphic has
+ * its id, naming both folders, or its id gives the same output file as
+ * another's, naming both ids and folders.
+ */
+export function checkBeside(
+  root: string,
+  entries: readonly GraphicEntry[],
+  entry: GraphicEntry
+): void {
+  /** A graphic's folder as the project names it: src/news/score. */
+  const folder = (e: GraphicEntry) => normalizePath(relative(root, e.dir));
+  const twin = entries.find((e) => e.id === entry.id);
+  if (twin) {
+    throw new Error(
+      `taktful: two graphics with id "${entry.id}": ${folder(twin)} and ${folder(entry)}`
+    );
+  }
+  // One file for both, on a system that ignores case or once names are
+  // made from the ids.
+  const clash = entries.find(
+    (e) => e.name.toLowerCase() === entry.name.toLowerCase()
+  );
+  if (clash) {
+    throw new Error(
+      `taktful: graphics "${clash.id}" (${folder(clash)}) and "${entry.id}" (${folder(entry)}) would both be built as ${entry.name}.mjs; give one another id`
+    );
+  }
 }
 
 /** Per project root, the graphics found under its src/ in this process. */
