@@ -440,8 +440,8 @@ export interface Placement {
   /** Every part with a morph (§5.12), for idle work. */
   readonly morphParts: readonly BPart[];
   /**
-   * The channels a set of it makes absent (§4.3, issue 1, item 75): a
-   * later `compose: 'add'` track on one is a bind error.
+   * The channels a set of it makes absent (§4.3, issue 1, item 75), where
+   * a later `compose: 'add'` track looks for one below it (item 133).
    */
   readonly absent?: ReadonlySet<Channel>;
   readonly hasMarkers: boolean;

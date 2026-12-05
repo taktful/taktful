@@ -1,6 +1,7 @@
 import { checkFlag, nodeOf, type Animation } from './anim.ts';
 import {
   bindTree,
+  checkAddsOverAbsent,
   checkEnds,
   checkResolved,
   decideEnds,
@@ -725,6 +726,7 @@ export class Core {
     };
     const root = bindTree(node, ctx);
     recheckAnswers(ctx);
+    checkAddsOverAbsent(ctx, root, at);
     const chans = new Set<Channel>(ctx.parts.map((p) => p.chan));
     const P: Placement = {
       kind: 'place',

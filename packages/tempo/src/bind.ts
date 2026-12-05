@@ -37,7 +37,16 @@ import {
   TempoError,
 } from './errors.ts';
 import { valueCheck } from './keys.ts';
-import { endsFrom, keywordKey } from './evaluate.ts';
+import { nextUp } from './clock.ts';
+import {
+  copyAt,
+  endsFrom,
+  finishStack,
+  keywordKey,
+  stack,
+  type EvalContext,
+  type Item,
+} from './evaluate.ts';
 import {
   PathTimes,
   type BEnd,
@@ -51,6 +60,7 @@ import {
   type BTrack,
   type CaptureSlot,
   type Period,
+  type Placement,
   type WrapInfo,
 } from './model.ts';
 import { capturedKey, endOrigin, FROM_DEFAULTS, isRelative } from './tween.ts';
@@ -1104,46 +1114,409 @@ function absentEnd(p: BPart): boolean {
 /**
  * `absent` on one channel (§4.3, issue 1, item 75): not on a transform
  * declaration the page had inline at bind, whose value under it tempo
- * cannot read, and not with a `compose: 'add'` track on the channel in the
- * same placement, which would have nothing to add to.
+ * cannot read.
  */
-function checkAbsentChannel(
-  ctx: BindContext,
-  chan: Channel,
-  where: string
-): void {
+function checkAbsentChannel(chan: Channel, where: string): void {
   const r = chan.decl.restore;
   if (chan.kind === 'transform' && r.kind === 'style' && r.value !== null) {
     throw bindError(
       `${where}: absent on ${chan.decl.prop}, which the page sets inline (${shownText(r.value)}); tempo cannot read the value under an inline ${chan.decl.prop}, so absent is not supported there`
     );
   }
-  if (ctx.parts.some((p) => p.chan === chan && p.compose === 'add')) {
-    throw bindError(
-      `${where}: absent and a compose: 'add' track on ${chan.name} in one placement; the add would have nothing to add to`
-    );
+}
+
+/** At most this many times where a stack can change are listed at bind. */
+const STACK_TIMES_MAX = 10000;
+/**
+ * The work one placement's check may do (checkAddsOverAbsent), shared by
+ * every channel and every earlier placement it lists: one step for each
+ * node a search or a stack visits and each item a node's stack holds
+ * (EvalContext.work). A step took 40 to 170 ns on the machine this was
+ * measured on, so WORK_MAX of them about 0.2 to 0.9 s; that is a
+ * measurement, not a bound. 100 adds take about 0.4 million, 300 adds or
+ * 100 adds nested 40 deep about 3.5 million.
+ */
+interface Work {
+  n: number;
+}
+const WORK_MAX = 5_000_000;
+const WORK_WHY = `looking at them would take more than the ${WORK_MAX} steps tempo spends on one placement`;
+
+/**
+ * The first double in [-MAX_VALUE, MAX_VALUE] where `P` holds, for a `P`
+ * that never goes from true back to false as its argument grows; null
+ * where it holds at -MAX_VALUE already or not at MAX_VALUE. Searched from
+ * `guess` outward, then by halving, down to two adjacent doubles.
+ */
+function firstTrue(P: (u: number) => boolean, guess: number): number | null {
+  const MAX = Number.MAX_VALUE;
+  if (P(-MAX) || !P(MAX)) return null;
+  const g = Number.isFinite(guess) ? guess : 0;
+  let step = Math.max(Math.abs(g) * Number.EPSILON, Number.MIN_VALUE);
+  let lo: number;
+  let hi: number;
+  if (P(g)) {
+    hi = g;
+    lo = Math.max(g - step, -MAX);
+    while (P(lo)) {
+      hi = lo;
+      step *= 2;
+      lo = Math.max(g - step, -MAX);
+    }
+  } else {
+    lo = g;
+    hi = Math.min(g + step, MAX);
+    while (!P(hi)) {
+      lo = hi;
+      step *= 2;
+      hi = Math.min(g + step, MAX);
+    }
+  }
+  for (;;) {
+    const next = nextUp(lo);
+    if (next >= hi) return hi;
+    let mid = lo / 2 + hi / 2;
+    if (!(mid > lo && mid < hi)) mid = next;
+    if (P(mid)) hi = mid;
+    else lo = mid;
   }
 }
 
 /**
- * A `compose: 'add'` track over `absent` has nothing to add to (§4.3, issue
- * 1, item 75): refused where an earlier placement in the period, or an
- * earlier track of this one, sets the channel absent.
+ * How a node's local time follows the root's: `inn` computes it from a
+ * root time with the same double arithmetic stack() uses on the way down,
+ * so it never decreases (`dir` 1) or never increases (`dir` -1) as the root
+ * time grows; `out` maps a local time back out, roughly, as a place to
+ * start searching.
  */
-function checkAddOverAbsent(
-  ctx: BindContext,
+interface Frame {
+  readonly inn: (u: number) => number;
+  readonly dir: 1 | -1;
+  readonly out: (v: number) => number;
+}
+
+/**
+ * The root times to list `root`'s stack for `chan` at, from `from` on, so
+ * that every state the stack has at a root time at or after `from` is
+ * listed. Each comparison stack() makes between a node's local time and a
+ * number (a track's start, end and held end, a child's start in a seq or
+ * par, a start cut, a repeat's copy, a copy's end, a wrapper's W) changes
+ * at the first root double where the local time, as stack() computes it,
+ * reaches the number, and at the first where it passes it. Those doubles
+ * are found by search through `inn`, not by mapping the number out, which
+ * could land an ulp or more off: between two of them no comparison
+ * changes, so the stack is the same, and each of them, `from` and Infinity
+ * (where a finish shows the end) are listed. A string says why there is no
+ * such list: a loop never ends, a warp's ease need not be monotone at
+ * every double, there are more than STACK_TIMES_MAX times, or the
+ * placement's check has done more than WORK_MAX steps (`work`). Exported
+ * for tests. @internal
+ */
+export function stackTimes(
+  root: BNode,
   chan: Channel,
-  where: string,
-  soft: boolean
+  from: number,
+  work: Work = { n: 0 }
+): number[] | string {
+  const flips = new Set<number>();
+  let why: string | null = null;
+  /** The first root doubles where key(u) reaches c, and passes it. */
+  const flip = (
+    key: (u: number) => number,
+    dir: 1 | -1,
+    c: number,
+    guess: number
+  ): void => {
+    if (why !== null || !Number.isFinite(c)) return;
+    if (work.n > WORK_MAX) {
+      why = WORK_WHY;
+      return;
+    }
+    const k = dir > 0 ? key : (u: number) => -key(u);
+    const cc = dir * c;
+    // Each evaluation goes down through every node above this one.
+    for (const x of [
+      firstTrue((u) => ((work.n += depth), k(u) >= cc), guess),
+      firstTrue((u) => ((work.n += depth), k(u) > cc), guess),
+    ]) {
+      if (x !== null && x > from) flips.add(x);
+    }
+    if (flips.size > STACK_TIMES_MAX)
+      why = `there are more than ${STACK_TIMES_MAX} of them`;
+  };
+  const at = (f: Frame, c: number) => flip(f.inn, f.dir, c, f.out(c));
+  let depth = 0;
+  const walk = (node: BNode, f: Frame): void => {
+    if (why !== null || !node.chans.has(chan)) return;
+    work.n++;
+    depth++;
+    try {
+      visit(node, f);
+    } finally {
+      depth--;
+    }
+  };
+  const visit = (node: BNode, f: Frame): void => {
+    switch (node.kind) {
+      case 'track':
+        at(f, node.s);
+        at(f, node.e);
+        if (node.hold !== undefined) at(f, node.hold);
+        return;
+      case 'marker':
+      case 'hold':
+        return;
+      case 'seq':
+      case 'par':
+        node.children.forEach((c, i) => {
+          if (!c.chans.has(chan)) return;
+          const off = node.kind === 'seq' ? node.offsets[i]! : 0;
+          // A child's rank turns at its start, `off + c.lead` in the
+          // node's time (order()).
+          at(f, off + c.lead);
+          walk(c, {
+            inn: (u) => f.inn(u) - off,
+            dir: f.dir,
+            out: (v) => f.out(v + off),
+          });
+        });
+        return;
+      case 'at': {
+        const cf: Frame = {
+          inn: (u) => f.inn(u) - node.offset,
+          dir: f.dir,
+          out: (v) => f.out(v + node.offset),
+        };
+        // Before a start cut the child is held at the cut.
+        if (node.offset < 0) at(cf, -node.offset);
+        walk(node.child, cf);
+        return;
+      }
+      case 'speed':
+        walk(node.child, {
+          inn: (u) => f.inn(u) * node.f,
+          dir: f.dir,
+          out: (v) => f.out(v / node.f),
+        });
+        return;
+      case 'warp':
+        why = 'inside a warp() they are not exact';
+        return;
+      case 'reverse':
+        if (node.wrap) at(f, node.wrap.wIn);
+        walk(node.child, {
+          inn: (u) => node.d - f.inn(u),
+          dir: f.dir > 0 ? -1 : 1,
+          out: (v) => f.out(node.d - v),
+        });
+        return;
+      case 'repeat': {
+        if (node.k === Infinity) {
+          why = 'a loop has no last one';
+          return;
+        }
+        if (node.wrap) at(f, node.wrap.wIn);
+        const d = node.child.d;
+        const p = d + node.gap;
+        const n = Math.ceil(node.k);
+        const lastEnd = (node.k - Math.ceil(node.k) + 1) * d;
+        const copy = (u: number) => copyAt(f.inn(u), p, node.k);
+        for (let i = 0; i < n && why === null; i++) {
+          const base = i * p;
+          if (i > 0) flip((u) => copy(u).i, f.dir, i, f.out(base));
+          // The copy's own time, below and above it while another copy
+          // plays, so it never turns back.
+          const inCopy = (u: number) => {
+            const r = copy(u);
+            return r.i < i ? -Infinity : r.i > i ? Infinity : r.u;
+          };
+          // Past its end a copy is held at the end.
+          const end = i === n - 1 ? lastEnd : d;
+          flip(inCopy, f.dir, end, f.out(base + end));
+          const reversed = node.yoyo && i % 2 === 1;
+          walk(
+            node.child,
+            reversed
+              ? {
+                  inn: (u) => d - inCopy(u),
+                  dir: f.dir > 0 ? -1 : 1,
+                  out: (v) => f.out(base + d - v),
+                }
+              : { inn: inCopy, dir: f.dir, out: (v) => f.out(base + v) }
+          );
+        }
+        return;
+      }
+    }
+  };
+  walk(root, { inn: (u) => u, dir: 1, out: (v) => v });
+  if (why !== null) return why;
+  return [from, ...[...flips].sort((a, b) => a - b), Infinity];
+}
+
+/**
+ * A context to list stacks at bind: what is present, no value read, each
+ * item that may be left out near the time listed says so (`mayOut`), and
+ * the work is counted in `work`.
+ */
+function listing(work: Work): EvalContext {
+  return {
+    sentinel: null,
+    capture: () => {
+      throw new Error('tempo: a capture was read while listing a stack');
+    },
+    prune: true,
+    listing: true,
+    work,
+  };
+}
+
+/**
+ * The index of the highest `replace` in a stack that stays, or -1. An item
+ * that may be left out (a morph past ±1e150 that needs its capture, a track
+ * inside its interval with a value map, an ease that may give no finite
+ * number or, for a morph, one that may pass ±1e148) is passed over as if
+ * it were, so where it might uncover an absent set, it does.
+ */
+function topReplace(items: readonly Item[]): number {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i]!;
+    if (it.compose === 'replace' && !it.sentinel && !it.out && !it.mayOut)
+      return i;
+  }
+  return -1;
+}
+
+/** Whether a stack's highest `replace` that stays is an absent set. */
+function topIsAbsent(items: readonly Item[]): boolean {
+  const i = topReplace(items);
+  const part = i < 0 ? null : items[i]!.part;
+  return part !== null && absentEnd(part);
+}
+
+/**
+ * Whether an earlier placement can show an absent set on `chan` at or after
+ * `at`, the new placement's time, whatever controls come later: a release
+ * shows nothing; a cancel or a finish appended before `at` holds it as it
+ * was then; with no control yet it plays on, and a later cancel holds it
+ * where it is, a later finish shows its end. A string says why its stack
+ * can't be listed (stackTimes), so it may.
+ */
+function showsAbsentFrom(
+  A: Placement,
+  chan: Channel,
+  at: number,
+  work: Work
+): boolean | string {
+  const c = A.control;
+  if (c?.kind === 'release') return false;
+  if (work.n > WORK_MAX) return WORK_WHY;
+  const ctx = listing(work);
+  if (c?.kind === 'cancel' || c?.kind === 'finish') {
+    const held =
+      c.kind === 'cancel'
+        ? stack(A.root, c.at - A.at, chan, ctx)
+        : finishStack(A.root, c.at - A.at, chan, ctx);
+    if (topIsAbsent(held)) return true;
+    return work.n > WORK_MAX ? WORK_WHY : false;
+  }
+  const times = stackTimes(A.root, chan, at - A.at, work);
+  if (typeof times === 'string') return times;
+  for (const u of times) {
+    if (topIsAbsent(stack(A.root, u, chan, ctx))) return true;
+    if (work.n > WORK_MAX) return WORK_WHY;
+  }
+  return false;
+}
+
+/**
+ * A `compose: 'add'` track over `absent` has nothing to add to (§4.3, issue
+ * 1, items 75 and 133): refused where, at some moment the track is
+ * composed, the value below it is an absent set, by rank and time,
+ * whatever controls come later. The placement's stack for each channel is
+ * listed once at the first double of every stretch of root time over
+ * which it stays the same (stackTimes): there a cancel holds it, and
+ * Infinity is where a finish shows its end. An add below the
+ * highest `replace` that stays is not composed there (composeKind); one
+ * above it is refused where that `replace` is an absent set, or where
+ * there is none and an earlier placement can show an absent set from `at`
+ * on (showsAbsentFrom). A placement between them that covers it does not
+ * count, since a release can take it away. An item that may be left out
+ * between the times listed counts as left out (topReplace). Called once
+ * the tree is bound, before anything is kept.
+ */
+export function checkAddsOverAbsent(
+  ctx: BindContext,
+  root: BNode,
+  at: number
 ): void {
-  const below =
-    ctx.period.byChan.get(chan)?.some((P) => P.absent?.has(chan)) ||
-    ctx.parts.some((p) => p.chan === chan && absentEnd(p));
-  if (below) {
-    const origin = soft ? ` (compose: 'add' ${FROM_DEFAULTS})` : '';
-    throw bindError(
-      `${where}: there is no value to add to: an absent set ranks below this track${origin}`
-    );
+  const own = new Set<Channel>();
+  const adds = new Map<Channel, BPart>();
+  for (const p of ctx.parts) {
+    if (absentEnd(p)) own.add(p.chan);
+    if (p.compose === 'add' && !adds.has(p.chan)) adds.set(p.chan, p);
+  }
+  const work: Work = { n: 0 };
+  const listed = listing(work);
+  for (const [chan, first] of adds) {
+    const list = ctx.period.byChan.get(chan) ?? [];
+    // The first earlier placement that can show an absent set, or else the
+    // first that may, with why tempo can't tell.
+    let lower: Placement | undefined;
+    let maybe: { A: Placement; why: string } | undefined;
+    for (const A of list) {
+      if (!A.absent?.has(chan)) continue;
+      const shows = showsAbsentFrom(A, chan, at, work);
+      if (shows === true) {
+        lower = A;
+        break;
+      }
+      if (typeof shows === 'string') maybe ??= { A, why: shows };
+    }
+    lower ??= maybe?.A;
+    const lowerWhy = lower === maybe?.A ? maybe?.why : undefined;
+    if (!lower && !own.has(chan)) continue;
+    const origin = (d: BPart) =>
+      d.spec.composeDefault === true
+        ? ` (compose: 'add' ${FROM_DEFAULTS})`
+        : '';
+    const over = (d: BPart) =>
+      `${d.where}: there is no value to add to: an absent set ranks below this track${origin(d)}`;
+    const undecided = (why: string) =>
+      bindError(
+        `${first.where}: an absent set may rank below this track${origin(first)}; tempo decides that at bind from the times the tracks start and end, and ${why}`
+      );
+    const earlierMay = (d: BPart) =>
+      bindError(
+        `${d.where}: an absent set in an earlier animation may rank below this track${origin(d)}; tempo decides that at bind from the times its tracks start and end, and ${lowerWhy}`
+      );
+    // The earlier placements used up the work: they are why.
+    if (lowerWhy !== undefined && work.n > WORK_MAX) throw earlierMay(first);
+    const times = stackTimes(root, chan, 0, work);
+    if (typeof times === 'string') throw undecided(times);
+    for (const u of times) {
+      if (work.n > WORK_MAX) throw undecided(WORK_WHY);
+      const items = stack(root, u, chan, listed);
+      const top = topReplace(items);
+      const part = top < 0 ? null : items[top]!.part;
+      const absentTop = part !== null && absentEnd(part);
+      if (top >= 0 && !absentTop) continue;
+      if (!absentTop && !lower) continue;
+      for (let i = top + 1; i < items.length; i++) {
+        const d = items[i]!.part;
+        if (d === null || d.compose !== 'add') continue;
+        if (absentTop) throw bindError(over(d));
+        if (lowerWhy !== undefined) throw earlierMay(d);
+        const covered = list.some(
+          (X) => X.index > lower!.index && X.control?.kind !== 'release'
+        );
+        throw bindError(
+          covered
+            ? `${over(d)}; a release of the animation that covers it would uncover it`
+            : over(d)
+        );
+      }
+    }
   }
 }
 
@@ -1468,12 +1841,11 @@ function bindTrack(
     const chan = channelOf(ctx, t, pc.name, pc.kind);
     startRaw = pc.start;
     endRaw = pc.end;
-    if (isAbsentSet) checkAbsentChannel(ctx, chan, where);
+    if (isAbsentSet) checkAbsentChannel(chan, where);
     let add = trackAdd;
     if (add && softAdd && (chan.discrete || !addsHere(chan, pc.name, pc))) {
       add = false;
     }
-    if (add) checkAddOverAbsent(ctx, chan, where, softAdd);
     // The track as this channel takes it: a default 'add' that fell back is
     // 'replace' everywhere below and after (captures, checks).
     const es: TrackSpec =
@@ -1965,7 +2337,6 @@ function bindMapped(
     const end: BEnd = { k: 'v', v: endValue(mTo) };
     const ends = [start, end].flatMap((x) => (x.k === 'v' ? [x.v] : []));
     if (add) {
-      checkAddOverAbsent(ctx, chan, where, spec.composeDefault === true);
       if (!chan.base) {
         throw bindError(
           `${where}: there is no value to add to${origin}; set it on the element`
