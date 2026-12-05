@@ -2,6 +2,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -421,6 +422,94 @@ export default defineGraphic({ id: 'new', name: 'New', schema: gdd.object({}) })
       expect(after).toEqual([]);
       expect(logged.join('\n')).not.toMatch(/found "new"|would not build/);
     }, 20_000);
+
+    it('makes one discovery pass for a burst of files under a folder it could not list (issue 1, item 122)', async () => {
+      await start();
+      const url = server!.resolvedUrls!.local[0]!;
+      // Each pass imports the folder's manifest, which counts it and fails.
+      const passes = join(root, 'passes.txt');
+      writeFileSync(passes, '');
+      const count = () => readFileSync(passes, 'utf8').length;
+      const adds = { n: 0 };
+      server!.watcher.on('add', () => adds.n++);
+      // After the watcher's first scan, which reports nothing it finds.
+      await new Promise((r) => setTimeout(r, 1000));
+      const dir = join(root, 'src/broken');
+      mkdirSync(dir);
+      writeFileSync(
+        join(dir, 'graphic.ts'),
+        'export default class extends HTMLElement {}\n'
+      );
+      writeFileSync(
+        join(dir, 'manifest.ts'),
+        `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(passes)}, 'x');
+throw new Error('broken');
+`
+      );
+      await expect.poll(count, { timeout: 10_000 }).toBeGreaterThan(0);
+      await fetch(new URL(PROBLEMS_PATH.slice(1), url));
+      writeFileSync(passes, '');
+      adds.n = 0;
+      for (let i = 0; i < 500; i++) writeFileSync(join(dir, `f${i}.txt`), '');
+      await expect.poll(() => adds.n, { timeout: 10_000 }).toBe(500);
+      // The problems wait for the passes queued.
+      await fetch(new URL(PROBLEMS_PATH.slice(1), url));
+      expect(count()).toBeGreaterThan(0);
+      expect(count()).toBeLessThanOrEqual(3);
+    }, 60_000);
+
+    it('finds a graphic added while a discovery pass runs (issue 1, item 122)', async () => {
+      await start();
+      const url = server!.resolvedUrls!.local[0]!;
+      const ids = async () =>
+        [
+          ...(
+            await (
+              await fetch(new URL('/@id/__x00__virtual:taktful/graphics', url))
+            ).text()
+          ).matchAll(/id: "([^"]+)"/g),
+        ].map((m) => m[1]);
+      // Vite's watcher reports nothing written in the first milliseconds
+      // after listen(), before it watches src/: write after that.
+      await new Promise((r) => setTimeout(r, 1000));
+      // A folder whose manifest takes a second to import, then fails: each
+      // pass marks when it starts the import.
+      const started = join(root, 'started.txt');
+      writeFileSync(started, '');
+      const dir = join(root, 'src/slow');
+      mkdirSync(dir);
+      writeFileSync(
+        join(dir, 'graphic.ts'),
+        'export default class extends HTMLElement {}\n'
+      );
+      writeFileSync(
+        join(dir, 'manifest.ts'),
+        `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(started)}, 'x');
+await new Promise((r) => setTimeout(r, 1000));
+throw new Error('slow');
+`
+      );
+      await expect
+        .poll(() => readFileSync(started, 'utf8').length, { timeout: 10_000 })
+        .toBeGreaterThan(0);
+      // While that pass waits on the import: the burst's events must queue
+      // a pass after it, which finds the graphic.
+      const added = join(root, 'src/zz');
+      mkdirSync(added);
+      writeFileSync(
+        join(added, 'manifest.ts'),
+        `import { defineGraphic, gdd } from '@taktful/schema';
+export default defineGraphic({ id: 'zz', name: 'ZZ', schema: gdd.object({}) });
+`
+      );
+      writeFileSync(
+        join(added, 'graphic.ts'),
+        'export default class extends HTMLElement {}\n'
+      );
+      await expect.poll(ids, { timeout: 15_000 }).toEqual(['card', 'zz']);
+    }, 30_000);
 
     it('draws placeholder pictures for the harness, in any size up to the limit', async () => {
       await start();

@@ -868,8 +868,17 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
        */
       const unlisted = new Map<string, string>();
       let scanning = Promise.resolve();
+      /**
+       * A pass is queued and has not started: it will see what a later
+       * event saw, so a burst of events makes one pass after the one
+       * running, not one each (issue 1, item 122).
+       */
+      let waiting = false;
       const rescan = () => {
+        if (waiting) return;
+        waiting = true;
         scanning = scanning.then(async () => {
+          waiting = false;
           if (closed) return;
           // Relative, as at start, so messages name the folder as the
           // project does; absolute in `dirs`, as each GraphicEntry has it.
