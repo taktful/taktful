@@ -975,6 +975,39 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       for (const event of ['change', 'add', 'unlink', 'unlinkDir'] as const) {
         server.watcher.on(event, (file: string) => changed(file, event));
       }
+      /**
+       * Whether the folders under src/ differ from what discovery last saw:
+       * a graphic folder neither listed nor left out, one left out while
+       * it waited for a graphic.ts that is there now, or a listed one gone.
+       * Vite's watcher reports nothing written into src/ in the first
+       * milliseconds after the server listens, before it watches src/, so
+       * a folder copied in then gets no event at all; each watcher.add()
+       * fires its own "ready", so no event marks when that ends (issue 1,
+       * item 121).
+       */
+      const unseen = () => {
+        if (options.graphics !== undefined) return false;
+        let dirs: string[];
+        try {
+          dirs = findGraphicDirs(root).map((dir) =>
+            normalizePath(resolve(root, dir))
+          );
+        } catch {
+          // A folder removed while it was read: discovery says so.
+          return true;
+        }
+        return (
+          graphics.some((g) => !dirs.includes(g.dir)) ||
+          dirs.some((dir) => {
+            if (graphics.some((g) => g.dir === dir)) return false;
+            const why = unlisted.get(dir);
+            return (
+              why === undefined ||
+              (why === '' && existsSync(resolve(dir, 'graphic.ts')))
+            );
+          })
+        );
+      };
       server.middlewares.use(async (req, res, next) => {
         if (req.url?.split('?')[0] !== PROBLEMS_PATH) return next();
         // After the checks started by an edit, which also reloads the page.
@@ -1041,6 +1074,11 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       server.middlewares.use(async (req, res, next) => {
         const url = req.url?.split('?')[0];
         if (url !== '/' && url !== '/index.html') return next();
+        // The page lists what discovery found: find again first if the
+        // folders differ from what it saw, and wait for a pass running or
+        // queued, so the page doesn't load the list a pass is changing.
+        if (unseen()) rescan();
+        await scanning;
         const html = await server.transformIndexHtml(
           req.url ?? '/',
           harnessHtml

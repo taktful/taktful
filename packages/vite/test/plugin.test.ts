@@ -1,5 +1,6 @@
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -309,6 +310,66 @@ export default defineGraphic({ id: 'new', name: 'New', schema: gdd.object({}) })
         .toEqual([expect.stringMatching(/^the defaults do not match/)]);
     }, 30_000);
 
+    it('lists a graphic folder the watcher saw no event for once the harness loads (issue 1, item 121)', async ({
+      annotate,
+    }) => {
+      // A folder made elsewhere, copied in at once, as cp -r does.
+      const made = mkdtempSync(join(packageDir, '.test-made-'));
+      try {
+        mkdirSync(join(made, 'new/lib'), { recursive: true });
+        writeFileSync(
+          join(made, 'new/lib/name.ts'),
+          "export const name = 'New';\n"
+        );
+        writeFileSync(
+          join(made, 'new/manifest.ts'),
+          `import { defineGraphic, gdd } from '@taktful/schema';
+import { name } from './lib/name.ts';
+export default defineGraphic({ id: 'new', name, schema: gdd.object({}) });
+`
+        );
+        writeFileSync(
+          join(made, 'new/graphic.ts'),
+          'export default class extends HTMLElement {}\n'
+        );
+        await start();
+        const url = server!.resolvedUrls!.local[0]!;
+        const events: string[] = [];
+        server!.watcher.on('all', (event: string, f: string) => {
+          if (f.includes('/src/new')) events.push(event);
+        });
+        // Right after listen(), before Vite's watcher watches src/, which
+        // then reports nothing for it.
+        cpSync(join(made, 'new'), join(root, 'src/new'), { recursive: true });
+        const ids = async () =>
+          [
+            ...(
+              await (
+                await fetch(
+                  new URL('/@id/__x00__virtual:taktful/graphics', url)
+                )
+              ).text()
+            ).matchAll(/id: "([^"]+)"/g),
+          ].map((m) => m[1]);
+        await new Promise((r) => setTimeout(r, 2000));
+        // The page lists the graphic either way; the copy was missed only if
+        // the watcher reported nothing for it.
+        await annotate(
+          events.length === 0
+            ? 'the watcher reported nothing for the copy'
+            : `the watcher reported the copy (${events.length} events)`
+        );
+        // The harness's page finds the folder before it is served.
+        expect((await fetch(url)).status).toBe(200);
+        expect(await ids()).toEqual(['card', 'new']);
+        rmSync(join(root, 'src/new'), { recursive: true });
+        await fetch(url);
+        await expect.poll(ids, { timeout: 10_000 }).toEqual(['card']);
+      } finally {
+        rmSync(made, { recursive: true, force: true });
+      }
+    }, 30_000);
+
     it('lists a new graphic left out for a broken import once that file is mended, in a folder of its own', async () => {
       await start();
       const url = server!.resolvedUrls!.local[0]!;
@@ -329,8 +390,8 @@ export default defineGraphic({ id: 'new', name: 'New', schema: gdd.object({}) })
       const dir = join(root, 'src/new');
       mkdirSync(join(dir, 'lib'), { recursive: true });
       writeFileSync(join(dir, 'lib/name.ts'), 'export const name = ;\n');
-      // The watcher misses files written as their folder is made: the
-      // manifest after it has the folder.
+      // Vite's watcher reports nothing written in the first milliseconds
+      // after listen(), before it watches src/: the manifest after that.
       await new Promise((r) => setTimeout(r, 1000));
       // The manifest first: no word about the graphic.ts not there yet.
       const seen = new Promise((r) =>
@@ -390,7 +451,8 @@ export default defineGraphic({ id: 'new', name, schema: gdd.object({}) });
             if (f.endsWith(name)) r(f);
           })
         );
-      // After the watcher's first scan, which reports nothing it finds.
+      // Vite's watcher reports nothing written in the first milliseconds
+      // after listen(), before it watches src/: write after that.
       await new Promise((r) => setTimeout(r, 1000));
       // A new graphic, whose discovery is queued by its graphic.ts, and an
       // edit to the one there, whose check is queued by the event.
@@ -432,7 +494,8 @@ export default defineGraphic({ id: 'new', name: 'New', schema: gdd.object({}) })
       const count = () => readFileSync(passes, 'utf8').length;
       const adds = { n: 0 };
       server!.watcher.on('add', () => adds.n++);
-      // After the watcher's first scan, which reports nothing it finds.
+      // Vite's watcher reports nothing written in the first milliseconds
+      // after listen(), before it watches src/: write after that.
       await new Promise((r) => setTimeout(r, 1000));
       const dir = join(root, 'src/broken');
       mkdirSync(dir);
