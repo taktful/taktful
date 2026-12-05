@@ -31,6 +31,7 @@ import {
   importGraphic,
   ImportTimeoutError,
   loadGraphics,
+  sameTimes,
   type GraphicEntry,
 } from './graphics.ts';
 import { findThumbnails } from './thumbnails.ts';
@@ -795,6 +796,23 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       const problems = new Map<string, string[]>();
       /** Per graphic, the check running, so results land in order. */
       const checks = new Map<string, Promise<void>>();
+      /**
+       * Per graphic, its check queued and not started, with the stamps of
+       * its files as last queued: an edit meanwhile updates them rather than
+       * queue one more, so a burst of edits makes one check after the one
+       * running, not one each (issue 1, item 131).
+       */
+      const queuedChecks = new WeakMap<
+        GraphicEntry,
+        { queued: Map<string, string> | undefined }
+      >();
+      /**
+       * Per graphic, the stamps queued for its last check whose import did
+       * not finish in time. A check queued with the same stamps isn't made:
+       * its files are as that import found them, and it would wait as long
+       * once more (issue 1, item 131; for discovery, `hung`, item 127).
+       */
+      const hungChecks = new WeakMap<GraphicEntry, Map<string, string>>();
       /** Per graphic, the warnings last logged. */
       const warned = new Map<string, string>();
       const warn = (g: GraphicEntry) => {
@@ -829,16 +847,28 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       const recheck = (g: GraphicEntry) => {
         // As queued, so edited() doesn't queue it again; an edit between
         // now and the import makes one check more, never one less.
-        let queued: Map<string, string> | undefined;
+        let times: Map<string, string> | undefined;
         try {
-          queued = fileTimes(g.dir, g.dependencies);
-          g.seen = queued;
+          times = fileTimes(g.dir, g.dependencies);
+          g.seen = times;
         } catch {
           // The folder is gone: the check says so, and discovery drops it.
         }
+        const waiting = queuedChecks.get(g);
+        if (waiting) {
+          waiting.queued = times;
+          return;
+        }
+        const job = { queued: times };
+        queuedChecks.set(g, job);
         const run = async () => {
+          queuedChecks.delete(g);
+          const { queued } = job;
           // Removed since (rescan()).
           if (closed || !graphics.includes(g)) return;
+          const hung = hungChecks.get(g);
+          if (hung && queued && sameTimes(hung, queued)) return;
+          hungChecks.delete(g);
           let found: string[];
           try {
             const fresh = await importGraphic(root, g.dir);
@@ -866,6 +896,9 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
               );
             }
           } catch (error) {
+            if (error instanceof ImportTimeoutError && queued) {
+              hungChecks.set(g, queued);
+            }
             found = [(error as Error).message.replace(/^taktful: /, '')];
           }
           if (!closed && graphics.includes(g)) report(g, found);
@@ -1109,11 +1142,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           // The folder is gone: unseen() finds that.
           return false;
         }
-        if (now.size !== g.seen.size) return true;
-        for (const [file, stamp] of now) {
-          if (g.seen.get(file) !== stamp) return true;
-        }
-        return false;
+        return !sameTimes(now, g.seen);
       };
       server.middlewares.use(async (req, res, next) => {
         if (req.url?.split('?')[0] !== PROBLEMS_PATH) return next();

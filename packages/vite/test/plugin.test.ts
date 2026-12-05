@@ -659,6 +659,72 @@ export default defineGraphic({ id: 'hang', name: 'Hang', schema: gdd.object({}) 
         expect(list).not.toContain('"hang-two"');
       }, 60_000);
 
+      it('a burst of edits to a listed graphic while its check imports makes one check more, not one each (issue 1, item 131)', async () => {
+        const problems = await start();
+        await new Promise((r) => setTimeout(r, 1000));
+        // The manifest counts its imports, says it has been read, and waits
+        // for `gate`.
+        const imports = join(root, 'imports.txt');
+        const imported = join(root, 'imported');
+        const gate = join(root, 'continue');
+        writeFileSync(imports, '');
+        const file = join(root, 'src/card/manifest.ts');
+        write(
+          'manifest.ts',
+          `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+${manifest('Hello')}
+appendFileSync(${JSON.stringify(imports)}, 'x');
+writeFileSync(${JSON.stringify(imported)}, '');
+while (!existsSync(${JSON.stringify(gate)})) {
+  await new Promise((r) => setTimeout(r, 5));
+}
+`
+        );
+        while (!existsSync(imported)) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        for (let i = 0; i < 5; i++) {
+          server!.watcher.emit('change', file);
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        writeFileSync(gate, '');
+        expect(await problems()).toEqual([]);
+        // The one running, and one after it for the five events.
+        expect(readFileSync(imports, 'utf8')).toBe('xx');
+      });
+
+      it("a burst of edits to a listed graphic's hung manifest: one import, and the problems answer within about one timeout (issue 1, item 131)", async () => {
+        const problems = await start();
+        await new Promise((r) => setTimeout(r, 1000));
+        const imports = join(root, 'imports.txt');
+        writeFileSync(imports, '');
+        const file = join(root, 'src/card/manifest.ts');
+        const from = performance.now();
+        write(
+          'manifest.ts',
+          `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(imports)}, 'x');
+${hang}`
+        );
+        // A save the watcher reports as several events, the later ones
+        // while the first check imports.
+        for (let i = 0; i < 3; i++) {
+          server!.watcher.emit('change', file);
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        expect(await problems()).toEqual([
+          `the import of ${normalizePath(root)}/src/card/manifest.ts did not finish within 10 s`,
+        ]);
+        // One import, timed out at 10 s; one per event would make it 30 s
+        // or more.
+        expect(performance.now() - from).toBeLessThan(15_000);
+        expect(readFileSync(imports, 'utf8')).toBe('x');
+
+        // Mended: checked again.
+        write('manifest.ts', manifest('Hello'));
+        await expect.poll(problems, { timeout: 20_000 }).toEqual([]);
+      }, 90_000);
+
       it('a hung folder whose graphic.ts is removed: page loads start no discovery pass (issue 1, item 136)', async () => {
         await start();
         const url = server!.resolvedUrls!.local[0]!;

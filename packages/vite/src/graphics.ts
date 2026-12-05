@@ -63,6 +63,16 @@ export function fileTimes(
   return times;
 }
 
+/** Whether two `fileTimes()` results have the same files and stamps. */
+export function sameTimes(
+  a: ReadonlyMap<string, string>,
+  b: ReadonlyMap<string, string>
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [file, stamp] of a) if (b.get(file) !== stamp) return false;
+  return true;
+}
+
 /** The stamp of `file`, from `stats` or read into it; null when gone. */
 function stampOf(file: string, stats: Map<string, string | null>) {
   let stamp = stats.get(file);
