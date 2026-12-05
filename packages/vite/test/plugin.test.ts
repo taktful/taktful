@@ -11,6 +11,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -656,6 +657,66 @@ export default defineGraphic({ id: 'hang', name: 'Hang', schema: gdd.object({}) 
         const list = await listed(url);
         expect(list).not.toContain('"hang-one"');
         expect(list).not.toContain('"hang-two"');
+      }, 60_000);
+
+      it('a hung folder whose graphic.ts is removed: page loads start no discovery pass (issue 1, item 136)', async () => {
+        await start();
+        const url = server!.resolvedUrls!.local[0]!;
+        await new Promise((r) => setTimeout(r, 1000));
+        const last = added(join(root, 'src/hang/manifest.ts'));
+        const dir = hungGraphic('hang');
+        await last;
+        await pageTime(url);
+        expect(await listed(url)).not.toContain('"hang"');
+        const gone = new Promise<void>((resolve) => {
+          const on = (f: string) => {
+            if (normalizePath(f) !== normalizePath(join(dir, 'graphic.ts'))) {
+              return;
+            }
+            server!.watcher.off('unlink', on);
+            resolve();
+          };
+          server!.watcher.on('unlink', on);
+        });
+        rmSync(join(dir, 'graphic.ts'));
+        await gone;
+        // The pass the event queued.
+        await pageTime(url);
+        // Walks of src/: one per load to see whether the folders changed
+        // (unseen()), and one more for each discovery pass.
+        const src = normalizePath(join(root, 'src'));
+        const fs = createRequire(import.meta.url)('node:fs') as {
+          readdirSync: (...args: unknown[]) => unknown;
+        };
+        const readdir = fs.readdirSync;
+        let walks = 0;
+        fs.readdirSync = (...args: unknown[]) => {
+          if (normalizePath(String(args[0])) === src) walks++;
+          return readdir(...args);
+        };
+        syncBuiltinESMExports();
+        try {
+          for (let i = 0; i < 3; i++) await pageTime(url);
+        } finally {
+          fs.readdirSync = readdir;
+          syncBuiltinESMExports();
+        }
+        expect(walks).toBe(3);
+
+        // graphic.ts back, with a manifest that works: listed.
+        writeFileSync(
+          join(dir, 'manifest.ts'),
+          `import { defineGraphic, gdd } from '@taktful/schema';
+export default defineGraphic({ id: 'hang', name: 'Hang', schema: gdd.object({}) });
+`
+        );
+        writeFileSync(
+          join(dir, 'graphic.ts'),
+          'export default class extends HTMLElement {}\n'
+        );
+        await expect
+          .poll(() => listed(url), { timeout: 20_000 })
+          .toContain('"hang"');
       }, 60_000);
     });
 
