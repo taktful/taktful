@@ -83,7 +83,8 @@ const loadFamily = async (budget?: LoadBudget) => {
  *   that is not loaded (docs/pages/shader.html, "Loading: load()").
  * - Hooks animate uniforms only: `reveal`, `glow`, `swap`, `photo` (a
  *   change of image fades `photo` out and in around the render), and `time`
- *   from `whileOnAir()`.
+ *   from `whileOnAir()`, which every update keeps (`whileOnAir: 'keep'`), so
+ *   the time runs on from the take through updates.
  * - The glow is a data field because the shader annotates it
  *   (`// @control 0..1 =0.6 Glow`, see controls.ts).
  */
@@ -172,7 +173,8 @@ export default tempoElement(descriptor, {
             300
           ),
 
-      // The shader's clock: 10 s of time, looped, while on air.
+      // The shader's clock: 10 s of time, looped, from the take to the end
+      // of the takeout. Every update keeps it, so it runs on unbroken.
       whileOnAir: () => loop(shaderTime(shader, { duration: 10_000 })),
 
       takeout: () =>
@@ -180,13 +182,14 @@ export default tempoElement(descriptor, {
           .to(shader, { reveal: 0, duration: 500, ease: 'inCubic' }, 0)
           .to(shader, { glow: 0, duration: 300, ease: 'inQuad' }, 0),
 
-      // Always in place: a text change dissolves out and in, a new image
-      // fades out and in, a new glow eases to its value, a new accent shows
-      // at the render.
+      // Always in place, the clock kept: a text change dissolves out and
+      // in, a new image fades out and in, a new glow eases to its value, a
+      // new accent shows at the render.
       update: (prev, next) => {
         const text = prev.name !== next.name || prev.title !== next.title;
         const image = prev.image !== next.image;
         return {
+          whileOnAir: 'keep',
           out:
             text || image
               ? () =>
