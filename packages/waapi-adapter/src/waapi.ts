@@ -270,7 +270,10 @@ export interface WaapiHooks<
  * - `skipAnimation` and a newer action finish an animation; an infinite one,
  *   which cannot be finished, is cancelled. A handle ends only what it
  *   took last: a late `finish()` or `cancel()` (the loop's, restarted in
- *   place) leaves alone what a newer action has taken since.
+ *   place) leaves alone what a newer action has taken since. Not an
+ *   update's `onAir()` (role `'onAir'`), cancelled only when the graphic
+ *   leaves the air: it ends everything it played, though a later action
+ *   took it since, unless a newer handle plays it now.
  */
 export function waapiAnimator<D extends GraphicDescriptor>(
   graphic: AnimatorHost<D, WaapiAnimation>
@@ -648,7 +651,7 @@ export function waapiAnimator<D extends GraphicDescriptor>(
   const replayed = replay(graphic, frames);
 
   return {
-    toHandle(animation) {
+    toHandle(animation, role) {
       // Here, not only in hold(): an action that plays nothing of its own
       // lets go of what render() threw away too.
       prune();
@@ -731,6 +734,18 @@ export function waapiAnimator<D extends GraphicDescriptor>(
        * nobody took over is still its to end.
        */
       const mine = () => own.filter((each) => takenBy.get(each) === token);
+      /**
+       * An update's onAir(), cancelled only when the graphic leaves the
+       * air: everything it played, though a later action took it since and
+       * let go of it (a hook may play it again without returning it, and
+       * the reset after misses one that finished outside its fill), less
+       * what a newer handle plays now, which that handle ends.
+       */
+      const left = () =>
+        own.filter((each) => {
+          const by = owner.get(each);
+          return by === undefined || by === token;
+        });
       return {
         finished,
         finish() {
@@ -762,7 +777,7 @@ export function waapiAnimator<D extends GraphicDescriptor>(
           }
         },
         cancel() {
-          const ends = mine();
+          const ends = role === 'onAir' ? left() : mine();
           release();
           // The CSS's are left to the CSS, not waited for any more.
           stopWaiting();

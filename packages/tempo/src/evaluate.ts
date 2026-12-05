@@ -1634,6 +1634,19 @@ export function effectiveQuiet(P: Placement, chan: Channel): number {
   }
 }
 
+/**
+ * @internal When `P` can show nothing more (§5.7, memory): the later of its
+ * effective end and each channel's effective quiet time. Infinity while it
+ * can still show something: a forward fill, a loop, a value a cancel froze.
+ */
+export function spentAt(P: Placement): number {
+  const c = P.control;
+  let E = P.at + P.duration;
+  if (c !== null && c.at < E) E = c.at;
+  for (const chan of P.chans) E = Math.max(E, effectiveQuiet(P, chan));
+  return E;
+}
+
 /** A channel's quiet index in its period, extended to the list's length. */
 function quietIndex(
   period: Period,

@@ -618,6 +618,100 @@ describe('timelineHandle', () => {
     expectNear(into!.startTime(), rendered);
   });
 
+  test("several updates' onAir() timelines at once, with the loop kept: each starts where its update renders however long it takes to build, none cut by a later update or finished by a skip, all killed at the takeout's end (issue 1, item 43)", async () => {
+    const descriptor = defineGraphic({
+      id: 'update-own',
+      name: 'Update own',
+      schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+    });
+    const clock = watch(() => 0);
+    const rendered: number[] = [];
+    let loops = 0;
+    let loop: gsap.core.Timeline | undefined;
+    const own: gsap.core.Timeline[] = [];
+    const into: gsap.core.Timeline[] = [];
+    const controller = createGsapGraphic(
+      document.createElement('div'),
+      descriptor,
+      {
+        url: 'https://x/update-own.mjs',
+        setup: () => ({
+          render(data) {
+            if (data.text !== 'A') rendered.push(clock.rootAt(clock.now()));
+          },
+          whileOnAir() {
+            loops++;
+            loop = gsap
+              .timeline({ repeat: -1 })
+              .to({ v: 0 }, { v: 1, duration: 0.5 });
+            return loop;
+          },
+          takeout: () => gsap.timeline().to({ v: 1 }, { v: 0, duration: 0.2 }),
+          update: () => ({
+            whileOnAir: 'keep',
+            onAir: () => {
+              // The first update's onAir() takes 100 ms to build: it still
+              // starts at the update's mark.
+              if (own.length === 0) {
+                const until = Date.now() + 100;
+                while (Date.now() < until);
+              }
+              const made = gsap
+                .timeline()
+                .to({ v: 0 }, { v: 1, duration: 5, ease: 'none' });
+              own.push(made);
+              return made;
+            },
+            in: () => {
+              const made = gsap
+                .timeline()
+                .to({ v: 0 }, { v: 1, duration: 0.1 });
+              into.push(made);
+              return made;
+            },
+          }),
+        }),
+      }
+    );
+    try {
+      await controller.load({
+        renderType: 'realtime',
+        renderCharacteristics: {},
+      });
+      await controller.playAction({ skipAnimation: true });
+      await controller.updateAction({ data: { text: 'B' } });
+      await controller.updateAction({ data: { text: 'C' } });
+      await controller.updateAction({
+        data: { text: 'D' },
+        skipAnimation: true,
+      });
+      await frames(2);
+      expect(loops).toBe(1);
+      expect(loop!.isActive()).toBe(true);
+      expect(own).toHaveLength(3);
+      own.forEach((made, i) => {
+        expect(made.isActive(), `onAir ${i}`).toBe(true);
+        expect(made.progress(), `onAir ${i}`).toBeLessThan(1);
+        expectNear(made.startTime(), rendered[i]!);
+      });
+      // The in()s of the updates not skipped start there too (a skipped
+      // one is finished, which moves it).
+      expectNear(into[0]!.startTime(), rendered[0]!);
+      expectNear(into[1]!.startTime(), rendered[1]!);
+      await controller.stopAction({ skipAnimation: true });
+      // Killed: off the root, and stopped where they were.
+      const children = gsap.globalTimeline.getChildren(false, false, true);
+      for (const made of [loop!, ...own]) {
+        expect(children).not.toContain(made);
+        expect(made.progress()).toBeLessThan(1);
+      }
+    } finally {
+      clock.stop();
+      loop?.kill();
+      for (const made of [...own, ...into]) made.kill();
+    }
+  });
+
   /**
    * As watch(), with no ticker listener, which would keep GSAP's ticker
    * from going to sleep: the root's time at GSAP's time now, read from
@@ -995,6 +1089,110 @@ describe('timelineHandle', () => {
     await frames(5);
     expect(timeline.parent).toBeFalsy();
     expect(model.v).toBe(0);
+  });
+});
+
+describe("an update's onAir() timeline is kept until the takeout's end (issue 1, item 43)", () => {
+  test('no handle has holds(), one returned killed or completed included: the controller keeps them all, and its cancel kills', () => {
+    const live = gsap.timeline().to({ v: 0 }, { v: 1, duration: 10 });
+    const killed = gsap.timeline().to({ v: 0 }, { v: 1, duration: 10 });
+    killed.kill();
+    const completed = gsap
+      .timeline()
+      .to({ v: 0 }, { v: 1, duration: 10 })
+      .totalProgress(1);
+    for (const timeline of [live, killed, completed]) {
+      const handle = timelineHandle(timeline);
+      expect(handle.holds).toBeUndefined();
+      const kills = vi.spyOn(timeline, 'kill');
+      handle.cancel!();
+      expect(kills).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  /**
+   * A graphic whose first update's onAir() returns a 30 ms timeline that
+   * `played` may play again later, and whose second update (if any) only
+   * plays it again. The rest state puts `model.x` at 0.
+   */
+  async function playedAgain(
+    played: (own: gsap.core.Timeline) => void,
+    second: boolean
+  ) {
+    const descriptor = defineGraphic({
+      id: 'own-again',
+      name: 'Own again',
+      schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+    });
+    const model = { x: 0 };
+    let own!: gsap.core.Timeline;
+    const controller = createGsapGraphic(
+      document.createElement('div'),
+      descriptor,
+      {
+        url: 'https://x/own-again.mjs',
+        setup: () => ({
+          rest: () => [[model, { x: 0 }]],
+          update: (_prev, next) => ({
+            whileOnAir: 'keep',
+            onAir: () => {
+              if (next.text !== 'first') {
+                own.duration(10).restart();
+                return undefined;
+              }
+              own = gsap
+                .timeline()
+                .to(model, { x: 100, duration: 0.03, ease: 'none' });
+              played(own);
+              return own;
+            },
+          }),
+        }),
+      }
+    );
+    try {
+      await controller.load({
+        renderType: 'realtime',
+        renderCharacteristics: {},
+      });
+      await controller.playAction({});
+      await controller.updateAction({ data: { text: 'first' } });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      if (second) await controller.updateAction({ data: { text: 'second' } });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const kills = vi.spyOn(own, 'kill');
+      await controller.stopAction({ skipAnimation: true });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return { kills: kills.mock.calls.length, x: model.x };
+    } finally {
+      own?.kill();
+      await controller.dispose();
+    }
+  }
+
+  test('one paused at its end and resumed later by its own code is killed at the takeout’s end, and moves nothing after', async () => {
+    const result = await playedAgain((own) => {
+      void own.then(() => {
+        own.pause(0.01);
+        setTimeout(() => own.duration(10).resume(), 20);
+      });
+    }, false);
+    expect(result).toEqual({ kills: 1, x: 0 });
+  });
+
+  test('one returned completed and restarted by a later update is killed at the takeout’s end, and moves nothing after', async () => {
+    const result = await playedAgain((own) => void own.totalProgress(1), true);
+    expect(result).toEqual({ kills: 1, x: 0 });
+  });
+
+  test('one returned killed and restarted by a later update is killed at the takeout’s end, and moves nothing after', async () => {
+    const result = await playedAgain((own) => void own.kill(), true);
+    expect(result).toEqual({ kills: 1, x: 0 });
+  });
+
+  test('one ended and restarted by a later update is killed at the takeout’s end, and moves nothing after', async () => {
+    const result = await playedAgain(() => {}, true);
+    expect(result).toEqual({ kills: 1, x: 0 });
   });
 });
 

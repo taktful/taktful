@@ -256,7 +256,10 @@
     <code>toHaveScreenshot()</code>, as the starter's
     <code>text-box.spec.ts</code> does (<a href="#/first-graphic/tests"
       >Its tests</a
-    >). Playwright keeps a picture per platform; write them with
+    >). skipAnimation doesn't end what plays on air: a screenshot right after
+    <code>updateAction({ skipAnimation: true })</code> can catch an update's own
+    animation (<a href="#/hooks/updates"><code>onAir()</code></a
+    >) part way. Playwright keeps a picture per platform; write them with
     <code>--update-snapshots</code>. A font that differs between machines, such
     as <code>system-ui</code>, differs in the picture too: load the graphic's
     fonts with <code>loadFont()</code>.

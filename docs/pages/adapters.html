@@ -18,19 +18,31 @@
       <code>toHandle(animation)</code>: an <code>AnimationHandle</code> for an
       animation a hook built, with <code>finished</code>,
       <code>finish()</code> and <code>cancel()</code>, which the action queue
-      waits for, finishes and cancels. For a <code>whileOnAir()</code> loop
-      built right after a take, the controller passes the take's handle as a
-      third argument (the second is <code>'loop'</code>), so an animator that
-      can start an animation at a given time starts the loop where the take
-      starts, however long building the loop took.
+      waits for, finishes and cancels; optionally <code>holds()</code>, read
+      once <code>finished</code> resolves, false when a later cancel would
+      change nothing, so the controller can drop an update's
+      <code>onAir()</code> that ended (without it, the handle is kept until the
+      graphic leaves the air). Only tempo's handles say, as the graphic can't
+      play a tempo placement again; GSAP and Web Animations keep every update's
+      <code>onAir()</code> handle until the takeout's end, since the graphic can
+      play a timeline or an animation it keeps again, one handle per update in
+      memory. The second argument is <code>'onAir'</code> for an update's
+      <code>onAir()</code>, cancelled only when the graphic leaves the air: its
+      cancel ends everything it played that no newer live handle plays now (Web
+      Animations does; the others treat it as <code>'loop'</code>). For a
+      <code>whileOnAir()</code> loop built right after a take, the controller
+      passes the take's handle as a third argument (the second is
+      <code>'loop'</code>), so an animator that can start an animation at a
+      given time starts the loop where the take starts, however long building
+      the loop took.
     </li>
     <li>
       <code>startMark()</code>, optional: a handle for now. An in-place update
-      takes one after its render, once the old loop is stopped, and passes it as
-      <code>toHandle()</code>'s third argument for its loop and its
-      <code>in</code>, so both start there, however long building the loop took.
-      Tempo and GSAP have one; Web Animations start everything played in one
-      task on the same frame.
+      takes one after its render, once the old loop is stopped (or keeping it),
+      and passes it as <code>toHandle()</code>'s third argument for its loop,
+      its <code>onAir</code> and its <code>in</code>, so all start there,
+      however long building them took. Tempo and GSAP have one; Web Animations
+      start everything played in one task on the same frame.
     </li>
     <li>
       <code>hookKeys</code>: hooks the adapter adds, such as GSAP's

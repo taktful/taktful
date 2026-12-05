@@ -289,13 +289,16 @@ const command = (player: Player, run: () => void) => {
  *   of (`release()`), finite or not, so the next loop captures what is
  *   below it, as export has it. An `'action'` playback is let go of when
  *   endless and otherwise stopped where it is (`cancel()`), because
- *   `player.after()` drops its callback on a released playback.
+ *   `player.after()` drops its callback on a released playback. An
+ *   update's `onAir()` is a `'loop'`;
+ * - `holds()`, once it has ended: whether it can still show anything (a
+ *   track that fills forwards, a loop, a frozen value).
  */
 export function tempoHandle(
   player: Player,
   playback: Playback,
   role: 'action' | 'loop' = 'action'
-): AnimationHandle & { cancel(): void } {
+): AnimationHandle & { cancel(): void; holds(): boolean } {
   return {
     finished: playback.finished.then(() => undefined),
     finish: () => command(player, () => playback.finish()),
@@ -305,6 +308,8 @@ export function tempoHandle(
           ? playback.release()
           : playback.cancel()
       ),
+    // Ended, it shows nothing more once every track has let go.
+    holds: () => playback.spentAt === Infinity,
   };
 }
 
@@ -452,7 +457,7 @@ export function tempoAnimator<D extends GraphicDescriptor>(
       const handle = tempoHandle(
         p,
         playback,
-        role === 'loop' ? 'loop' : 'action'
+        role === 'loop' || role === 'onAir' ? 'loop' : 'action'
       );
       playbacks.set(handle, playback);
       return handle;

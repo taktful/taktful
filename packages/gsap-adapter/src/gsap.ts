@@ -75,6 +75,11 @@ const applyRest = (rest: GsapRestState) => {
  * `then()`; GSAP chains each pending `then()` to the one before, so the
  * graphic may call `then()` on it too. After `cancel` (a kill) `finished`
  * never settles; nothing waits on it then. See gsap-then.test.ts.
+ * It has no `holds()`: any code holding the timeline may play it again
+ * (`play()`, `resume()`, `restart()`), so the controller keeps an update's
+ * `onAir()` timeline until the takeout's end and kills it then (one handle
+ * per update in memory until then). So is one returned completed or
+ * killed: a later hook may restart it.
  */
 export function timelineHandle(timeline: Timeline): AnimationHandle {
   return handleOf(timeline);
@@ -112,8 +117,16 @@ function handleOf(
   timeline: Timeline,
   start?: AnimationHandle
 ): AnimationHandle {
-  // A killed timeline has left its parent and would never complete.
-  if (!timeline.parent) return { finished: Promise.resolve(), finish() {} };
+  // Killed, or completed (GSAP takes a completed timeline off its parent):
+  // done, it would never complete again. Still killed with what plays on
+  // air, as a later hook may restart it.
+  if (!timeline.parent) {
+    return {
+      finished: Promise.resolve(),
+      finish() {},
+      cancel: () => void timeline.kill(),
+    };
+  }
   // A paused one would wait for whoever paused it.
   if (timeline.paused()) timeline.paused(false);
   let handover: Handover | undefined;

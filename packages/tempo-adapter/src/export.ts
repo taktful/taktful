@@ -22,6 +22,7 @@ import {
 } from '@taktful/core';
 import {
   trialWatches,
+  whileOnAirOf,
   type Planner,
   type FrameState,
   type Refused,
@@ -593,8 +594,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
     placed: number;
     /** `periodStart` then. */
     periodStart: number;
-    /** The adapter's state then: the running loop, the update's result. */
+    /**
+     * The adapter's state then: the running loop, updates' onAir()s (less
+     * those spent by then), the update's result.
+     */
     loop: Placed | undefined;
+    onAirs: Placed[];
     /** Whether the first half asked update(), and what it returned. */
     asked: boolean;
     update: InPlaceUpdate<Animation> | undefined;
@@ -675,6 +680,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
   /** The latest time a render ran at in this build. */
   let renderedAt = -Infinity;
   let loop: Placed | undefined;
+  /** In-place updates' onAir()s, in the order placed (as #onAirs live). */
+  let onAirs: Placed[] = [];
   const placed = new Map<Segment<T>, Placed>();
   /** The segments in `placed`, in program order, for a rewind. */
   let placedOrder: Segment<T>[] = [];
@@ -986,31 +993,90 @@ export function nonRealTime<D extends GraphicDescriptor>(
     if (phase === 'plan' && walking) planning.rendered(data);
   };
 
+  /** As the controller's #stopLoop: the loop, then updates' onAir()s. */
   const stopLoop = () => {
+    releaseLoop();
+    const all = onAirs;
+    onAirs = [];
+    for (const p of all) programOf().release(p, { at: now() });
+  };
+  /** The hook's loop let go of. */
+  const releaseLoop = () => {
     if (!loop) return;
     programOf().release(loop, { at: now() });
     loop = undefined;
   };
   /**
-   * As the controller's #startLoop: the running loop let go, a new one
-   * placed. In the step a rewind entered (`rewound`), a bind that throws or
-   * is refused is a miss.
+   * As the controller's #startLoop: the running loop let go (updates'
+   * onAir()s run on), a new one placed. In the step a rewind entered
+   * (`rewound`), a bind that throws or is refused is a miss.
    */
   const startLoop = (data: T, rewound = false) => {
-    stopLoop();
+    releaseLoop();
     if (!hooks().whileOnAir) return;
     fresh();
-    const anim = user(() => hooks().whileOnAir?.(data));
+    const anim = refusedAs('whileOnAir()', () =>
+      user(() => hooks().whileOnAir?.(data))
+    );
     assertNotPromise(anim, `whileOnAir() of "${graphic.descriptor.id}"`);
     if (anim === undefined || anim === null) return;
-    const p = bindIn(anim, rewound);
-    if (p === null) {
-      if (rewound) throw new RewindMiss('refused');
-      throw new Error(
-        `whileOnAir() of "${graphic.descriptor.id}" did not bind`
-      );
+    loop = placeOnAir('whileOnAir()', anim, rewound);
+  };
+  /**
+   * `build()`, a refusal from it failing as the controller fails a loop or
+   * an onAir() that refuses (`<name> refused: <message>`, 500), not as a
+   * refusal (400).
+   */
+  const refusedAs = <R>(name: string, build: () => R): R => {
+    try {
+      return build();
+    } catch (error) {
+      if (!(error instanceof UnsupportedError)) throw error;
+      throw new Error(`${name} refused: ${error.message}`, { cause: error });
     }
-    loop = p;
+  };
+  /**
+   * A loop or an onAir() placed. A bind tempo refuses fails as live, where
+   * the animator's refusal is wrapped (refusedAs); in the step a rewind
+   * entered, any throw is a miss (bindIn).
+   */
+  const placeOnAir = (name: string, anim: Animation, rewound: boolean) => {
+    if (rewound) {
+      const p = bindIn(anim, rewound);
+      if (p === null) throw new RewindMiss('refused');
+      return p;
+    }
+    return refusedAs(name, () => {
+      try {
+        const p = user(() => programOf().place(anim, { at: now() }));
+        placedSinceReset = true;
+        return p;
+      } catch (error) {
+        throw refusal(error);
+      }
+    });
+  };
+  /**
+   * As the controller's #onAirAfterRender, in an update's second half after
+   * its render: the loop built again over the new data unless the update
+   * keeps it, then the update's onAir(), both at the step's time. Called
+   * again on the update's own result when a rewind enters the step, as
+   * in() is; a kept loop is the one the mark holds, built with its own data.
+   */
+  const onAirAfterRender = (segment: Segment<T>, rewound: boolean) => {
+    const update = updateOf(segment.update!);
+    const where = `update() of "${graphic.descriptor.id}"`;
+    if (!update || whileOnAirOf(update, where) === 'restart') {
+      startLoop(segment.data, rewound);
+    }
+    if (!update?.onAir) return;
+    fresh();
+    const anim = refusedAs('update().onAir()', () =>
+      user(() => update.onAir!())
+    );
+    assertNotPromise(anim, `update().onAir() of "${graphic.descriptor.id}"`);
+    if (anim === undefined || anim === null) return;
+    onAirs = [...onAirs, placeOnAir('update().onAir()', anim, rewound)];
   };
   /** place(), with a throw in the step a rewind entered a miss. */
   const bindIn = (anim: Animation, rewound: boolean) => {
@@ -1024,10 +1090,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
 
   const updateOf = (update: { prev: T; next: T }) => {
     if (!updates.has(update)) {
-      updates.set(
-        update,
-        user(() => hooks().update?.(update.prev, update.next))
-      );
+      const result = user(() => hooks().update?.(update.prev, update.next));
+      // A bad whileOnAir fails before out(), as live.
+      if (result) {
+        whileOnAirOf(result, `update() of "${graphic.descriptor.id}"`);
+      }
+      updates.set(update, result);
     }
     return updates.get(update);
   };
@@ -1152,8 +1220,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
       entered && segment.kind === 'updateIn' && current?.rewound === true;
     let anim: Animation | undefined | null;
     try {
-      // In place: the loop over the old data placed again over the new.
-      if (segment.kind === 'updateIn') startLoop(segment.data, rewound);
+      // In place: the loop over the old data placed again over the new
+      // (or kept), and the update's onAir().
+      if (segment.kind === 'updateIn') onAirAfterRender(segment, rewound);
       anim = hookOf(segment);
     } catch (error) {
       // The stage watch's error fails the seek (§7): never a miss.
@@ -1450,6 +1519,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
       placed: placedOrder.length,
       periodStart,
       loop,
+      // One spent by the mark's time shows nothing, released or not.
+      onAirs: onAirs.filter((p) => programOf().spentAt(p) >= segment.start),
       asked: updates.has(segment.update),
       update: updates.get(segment.update),
       out,
@@ -1585,6 +1656,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     for (const seg of placedOrder.splice(rec.placed)) placed.delete(seg);
     loop = rec.loop;
+    onAirs = rec.onAirs;
     updates = new Map(
       rec.asked && rec.segment.update ? [[rec.segment.update, rec.update]] : []
     );
@@ -1624,6 +1696,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     placedOrder = [];
     placed.clear();
     loop = undefined;
+    onAirs = [];
     shown = undefined;
     updates = new Map();
     renderedAt = -Infinity;
@@ -3291,6 +3364,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       noteHooks();
       if (time === undefined) return;
       loop = undefined;
+      onAirs = [];
       // The marks stay across the reset while the program holds their
       // period (§5.6, "Across a reset"), unless
       // the graphic has a rest() or reset() key here (a rest animation or a
@@ -3548,7 +3622,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         !(v instanceof Promise);
       const halves = (result: object) =>
         forward(result, (key, value, recv) =>
-          key === 'out' || key === 'in'
+          key === 'out' || key === 'in' || key === 'onAir'
             ? watched(`update().${key}()`, value, recv)
             : undefined
         );

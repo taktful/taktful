@@ -2301,3 +2301,188 @@ describe('waapiElement, the cut after a refused retake', () => {
     }
   );
 });
+
+describe("waapiElement, an update's onAir() and a kept loop (item 43)", () => {
+  test('several onAir() animations at once: none waited for, cut by a later update or finished by a skip; let go of with the kept loop at the takeout’s end', async () => {
+    const loop = new FakeAnimation('loop', { iterations: Infinity });
+    let loops = 0;
+    const own: FakeAnimation[] = [];
+    const { element, made } = makeGraphic((made) => ({
+      take: animation(made, 'take'),
+      whileOnAir: () => {
+        loops++;
+        return fake(loop);
+      },
+      update: (_prev, next: { text: string }) => ({
+        in: animation(made, `in ${next.text}`),
+        whileOnAir: 'keep',
+        onAir: () => {
+          const a = new FakeAnimation(`own ${next.text}`, { duration: 1000 });
+          own.push(a);
+          return fake(a);
+        },
+      }),
+    }));
+    await load(element);
+    await element.playAction(skip);
+    for (const text of ['One', 'Two']) {
+      const updating = element.updateAction({ data: { text } });
+      await frame();
+      // Answered once its in() ends, not its onAir().
+      made.find((a) => a.name === `in ${text}`)!.finish();
+      expect(await updating).toMatchObject({ statusCode: 200 });
+    }
+    expect(
+      await element.updateAction({ data: { text: 'Three' }, ...skip })
+    ).toMatchObject({ statusCode: 200 });
+    expect(loops).toBe(1);
+    expect([loop, ...own].map((a) => [a.name, a.playState, a.cancels])).toEqual(
+      [
+        ['loop', 'running', 0],
+        ['own One', 'running', 0],
+        ['own Two', 'running', 0],
+        ['own Three', 'running', 0],
+      ]
+    );
+    // One ends: the others run on.
+    own[0]!.finish();
+    await frame();
+    expect(own.map((a) => a.playState)).toEqual([
+      'finished',
+      'running',
+      'running',
+    ]);
+    expect(await element.stopAction(skip)).toMatchObject({ statusCode: 200 });
+    expect([loop, ...own].map((a) => a.playState)).toEqual([
+      'idle',
+      'idle',
+      'idle',
+      'idle',
+    ]);
+  });
+
+  test('an onAir() that ended outside its fill is kept, and cancelled at the takeout’s end though a later update played it again without returning it', async () => {
+    let pulse!: FakeAnimation;
+    const { element } = makeGraphic(() => ({
+      update: (_prev, next: { text: string }) => ({
+        whileOnAir: 'keep',
+        onAir: () => {
+          if (next.text !== 'pulse') {
+            // Played again, not returned.
+            pulse.play();
+            return undefined;
+          }
+          pulse = new FakeAnimation('pulse', { fill: 'none' });
+          return fake(pulse);
+        },
+      }),
+    }));
+    await load(element);
+    await element.playAction(skip);
+    await element.updateAction({ data: { text: 'pulse' } });
+    pulse.finish();
+    await frame();
+    await element.updateAction({ data: { text: 'again' } });
+    expect(pulse.playState).toBe('running');
+    await element.stopAction(skip);
+    expect([pulse.playState, pulse.cancels]).toEqual(['idle', 1]);
+  });
+  test.each(['in', 'out'] as const)(
+    'an onAir() a later update’s %s() took and let go of, then played again without being returned, is cancelled at the takeout’s end',
+    async (part) => {
+      let pulse!: FakeAnimation;
+      const { element } = makeGraphic(() => ({
+        update: (_prev, next: { text: string }) => ({
+          whileOnAir: 'keep',
+          ...(next.text === 'second' ? { [part]: () => fake(pulse) } : {}),
+          onAir: () => {
+            if (next.text === 'first') {
+              pulse = new FakeAnimation('pulse', { fill: 'none' });
+              return fake(pulse);
+            }
+            if (next.text === 'third') pulse.play();
+            return undefined;
+          },
+        }),
+      }));
+      await load(element);
+      await element.playAction(skip);
+      await element.updateAction({ data: { text: 'first' } });
+      pulse.finish();
+      await frame();
+      await element.updateAction({ data: { text: 'second' }, ...skip });
+      await frame();
+      await element.updateAction({ data: { text: 'third' } });
+      expect(pulse.playState).toBe('running');
+      expect(await element.stopAction(skip)).toMatchObject({ statusCode: 200 });
+      expect([pulse.playState, pulse.cancels]).toEqual(['idle', 1]);
+    }
+  );
+
+  test('an onAir() handle’s cancel leaves alone what a newer handle plays now, and ends it once that one has let go', async () => {
+    const animator = waapiAnimator({
+      hooks: {},
+      descriptor: { id: 'stub' },
+      stage: document.createElement('div'),
+    } as never);
+    const pulse = new FakeAnimation('pulse', { fill: 'none' });
+    const own = animator.toHandle(fake(pulse), 'onAir');
+    pulse.finish();
+    await own.finished;
+    // A newer action takes it, and plays it now.
+    const newer = animator.toHandle(fake(pulse));
+    expect(pulse.playState).toBe('running');
+    own.cancel!();
+    expect([pulse.playState, pulse.cancels]).toEqual(['running', 0]);
+    // Done with it: the onAir() handle's cancel ends it, as the newer
+    // action's own late cancel would not (it took it last, though).
+    pulse.finish();
+    await newer.finished;
+    pulse.play();
+    own.cancel!();
+    expect([pulse.playState, pulse.cancels]).toEqual(['idle', 1]);
+  });
+
+  test('a loop’s late cancel still leaves alone what a newer action took since', async () => {
+    const animator = waapiAnimator({
+      hooks: {},
+      descriptor: { id: 'stub' },
+      stage: document.createElement('div'),
+    } as never);
+    const pulse = new FakeAnimation('pulse', { fill: 'none' });
+    const loop = animator.toHandle(fake(pulse), 'loop');
+    pulse.finish();
+    await loop.finished;
+    const newer = animator.toHandle(fake(pulse));
+    pulse.finish();
+    await newer.finished;
+    pulse.play();
+    loop.cancel!();
+    expect([pulse.playState, pulse.cancels]).toEqual(['running', 0]);
+  });
+  test('a retake lets go of the onAir()s before its take is built, so the take may return the same animation and keeps it', async () => {
+    let pulse: FakeAnimation | undefined;
+    const { element } = makeGraphic(() => ({
+      take: () => (pulse ? (pulse.play(), fake(pulse)) : undefined),
+      update: (_prev, next: { text: string }) =>
+        next.text === 'retake'
+          ? undefined
+          : {
+              whileOnAir: 'keep',
+              onAir: () => {
+                pulse = new FakeAnimation('pulse', { fill: 'none' });
+                return fake(pulse);
+              },
+            },
+    }));
+    await load(element);
+    await element.playAction(skip);
+    await element.updateAction({ data: { text: 'first' } });
+    const retake = element.updateAction({ data: { text: 'retake' } });
+    await frame();
+    // Cancelled at the takeout's end, then played by the take: running.
+    expect([pulse!.playState, pulse!.cancels]).toEqual(['running', 1]);
+    pulse!.finish();
+    expect(await retake).toMatchObject({ statusCode: 200 });
+  });
+});

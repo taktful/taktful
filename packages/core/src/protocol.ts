@@ -129,4 +129,38 @@ export const failure = (error: unknown): ReturnPayload => {
 export interface InPlaceUpdate<R> {
   out?: () => R | undefined;
   in?: () => R | undefined;
+  /**
+   * What the `whileOnAir()` hook built: `'restart'` (the default) lets it
+   * go at the render and builds `whileOnAir(next)`, starting with `in`;
+   * `'keep'` leaves it running as it is (where and when it was placed,
+   * what it captured, what it fills) and doesn't call the hook. Any other
+   * value fails the update.
+   */
+  whileOnAir?: 'restart' | 'keep';
+  /**
+   * The update's own animation, built at the render, after the loop and
+   * before `in`, all starting at one time. Not waited for: the update
+   * answers when `in` ends. No later update cuts it, keeping the loop or
+   * restarting it; it runs through the takeout and is let go of at the
+   * takeout's end, with the rest of what plays on air (and at a retake,
+   * going off air, a failure, and dispose). skipAnimation leaves it running.
+   */
+  onAir?: () => R | undefined;
 }
+
+/**
+ * The `whileOnAir` of an in-place update's result, `'restart'` when left
+ * out. Any other value throws a TypeError: read where the result is
+ * (live, in the plan and in export), before `out` runs.
+ */
+export const whileOnAirOf = (
+  update: InPlaceUpdate<unknown>,
+  where: string
+): 'restart' | 'keep' => {
+  const mode: unknown = update.whileOnAir;
+  if (mode === undefined || mode === 'restart') return 'restart';
+  if (mode === 'keep') return 'keep';
+  throw new TypeError(
+    `${where} returned whileOnAir: ${typeof mode === 'string' ? `'${mode}'` : String(mode)}; it is 'restart', 'keep' or left out`
+  );
+};
