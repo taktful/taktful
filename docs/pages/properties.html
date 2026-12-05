@@ -193,6 +193,25 @@ to be none or inline, but a stylesheet sets matrix(…)</code></pre>
     <a href="#/properties/discrete">discrete</a> value kept as written, as on an
     attribute.
   </p>
+  <h3>A value that follows a custom property</h3>
+  <p>
+    tempo resolves a <code>var()</code> in a value once, when it places the
+    value, never per frame. A set of
+    <code>borderBottomColor: 'var(--line)'</code> writes the colour
+    <code>--line</code> has at that moment, and a tween of
+    <code>--line</code> placed later does not move it. A custom property with no
+    value at that moment, and no fallback, is a bind error:
+  </p>
+  <pre><code>&lt;div&gt;: --line has no value; tempo resolves var() once, as it places the value, so a value that follows a tweened custom property goes in a stylesheet rule that reads it</code></pre>
+  <p>
+    A value that must follow a tweened custom property goes in a stylesheet rule
+    that reads it, and the timeline switches the rule on with an attribute. The
+    page then reads the custom property on every frame:
+  </p>
+  <pre><code>.row[data-line='on'] { border-bottom-color: var(--line); }</code></pre>
+  <pre><code>timeline()
+  .set(row, { 'attr:data-line': 'on' })
+  .fromTo(row, { '--line': 'rgb(255 255 255 / 0)' }, { '--line': 'rgb(255 255 255)', duration: 400 });</code></pre>
 </section>
 
 <section id="colours">
