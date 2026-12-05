@@ -37,9 +37,49 @@ export type EaseName =
 
 export type Ease = EaseName | EaseFn;
 
-function tag(fn: (p: number) => number, facts: object): EaseFn {
+/**
+ * What a library ease is known to give at every progress in [0, 1]:
+ * `'bounded'`, a number within ±1e148, so a morph under it never passes
+ * ±1e150 (§5.12); `'finite'`, a finite number; `'any'`, nothing known.
+ * Bounded: the named eases, steps(), a cubicBezier() whose y values are
+ * within ±1e100, customEase(), whose path numbers are within the path
+ * grammar's ±1e38, and back() and elastic() with an overshoot or amplitude
+ * up to 1e147 (|back| ≤ overshoot + 1, |elastic| ≤ amplitude + 2). Finite:
+ * back() and elastic() with larger ones. A track with an ease that is not
+ * finite may be left out where it gives none (§5.3.5), and a morph with
+ * one that is not bounded where it passes ±1e150, so bind does not count
+ * on their values there (issue 1, item 133).
+ */
+const finiteEases = new WeakSet<object>();
+const boundedEases = new WeakSet<object>();
+
+export type EaseRange = 'any' | 'finite' | 'bounded';
+
+/** Whether `ease` gives a finite number at every progress in [0, 1]. */
+export function isFiniteEase(ease: EaseFn): boolean {
+  return finiteEases.has(ease);
+}
+
+/** Whether `ease` gives a number within ±1e148 at every progress in [0, 1]. */
+export function isBoundedEase(ease: EaseFn): boolean {
+  return boundedEases.has(ease);
+}
+
+/**
+ * Tags a library ease with its facts and what it is known to give at every
+ * progress in [0, 1] (EaseRange).
+ */
+export function libraryEase(
+  fn: (p: number) => number,
+  facts: object,
+  range: EaseRange = 'any'
+): EaseFn {
+  if (range !== 'any') finiteEases.add(fn);
+  if (range === 'bounded') boundedEases.add(fn);
   return Object.freeze(Object.assign(fn, facts));
 }
+
+const tag = libraryEase;
 
 /** Pins the ends exactly, since several formulas miss them by an ulp. */
 function exactEnds(fn: (p: number) => number): (p: number) => number {
@@ -143,7 +183,7 @@ export const eases: Readonly<Record<EaseName, EaseFn>> = Object.freeze(
   Object.fromEntries(
     Object.entries(RAW).map(([name, [fn, warpable]]) => [
       name,
-      tag(exactEnds(fn), { warpable }),
+      tag(exactEnds(fn), { warpable }, 'bounded'),
     ])
   ) as Record<EaseName, EaseFn>
 );
@@ -277,7 +317,13 @@ export function back(overshoot = 1.70158, kind: EaseKind = 'out'): EaseFn {
         ? (p: number) => 1 - easeIn(1 - p)
         : (p: number) =>
             p < 0.5 ? easeIn(2 * p) / 2 : 1 - easeIn(2 - 2 * p) / 2;
-  return tag(exactEnds(fn), { warpable: false });
+  // Finite for every accepted overshoot: p²((s + 1)p − s) with p in [0, 1]
+  // is within ±(s + 1).
+  return tag(
+    exactEnds(fn),
+    { warpable: false },
+    s <= 1e147 ? 'bounded' : 'finite'
+  );
 }
 
 /**
@@ -336,7 +382,12 @@ export function elastic(
         ? (p: number) => 1 - out(1 - p)
         : (p: number) =>
             p < 0.5 ? (1 - out(1 - 2 * p)) / 2 : 0.5 + out(2 * p - 1) / 2;
-  return tag(exactEnds(fn), { warpable: false });
+  // Within ±(a′ + 2): a′·2^(−10p)·sin(…) is within ±a′.
+  return tag(
+    exactEnds(fn),
+    { warpable: false },
+    a <= 1e147 ? 'bounded' : 'finite'
+  );
 }
 
 /**
@@ -387,7 +438,8 @@ export function cubicBezier(
   const warpable = 0 <= y1 && y1 <= y2 && y2 <= 1;
   return tag(
     exactEnds((p) => bez(y1, y2, solve(p))),
-    { warpable }
+    { warpable },
+    Math.abs(y1) <= 1e100 && Math.abs(y2) <= 1e100 ? 'bounded' : 'any'
   );
 }
 
@@ -413,7 +465,8 @@ export function steps(n: number, position: StepPosition = 'end'): EaseFn {
       if (step > jumps) step = jumps;
       return step / jumps;
     },
-    { warpable: false }
+    { warpable: false },
+    'bounded'
   );
 }
 

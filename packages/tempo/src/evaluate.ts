@@ -1,4 +1,4 @@
-import { warpForward } from './ease.ts';
+import { isBoundedEase, isFiniteEase, warpForward } from './ease.ts';
 import { componentDefault, type Channel } from './channels.ts';
 import { nextUp } from './clock.ts';
 import {
@@ -74,6 +74,13 @@ export interface Item {
    * present counts the item present.
    */
   readonly out?: () => boolean;
+  /**
+   * In a stack listed at bind (`EvalContext.listing`): the item is inside
+   * its interval with a value map, an ease that may give no finite number,
+   * or, for a morph, an ease that may pass ±1e148, so it may be left out at
+   * a time near this one (§5.3.5, §4.3, §5.12).
+   */
+  readonly mayOut?: true;
   readonly value: () => Sampled;
   /** For a folded stack: the kind its composite adds with, which a part would give. */
   readonly kind?: Value | null;
@@ -87,6 +94,11 @@ const SENTINEL: Item = {
   bwd: true,
   needs: false,
   value: () => BASELINE,
+};
+
+/** The value of an item in a stack listed at bind, which reads none. */
+const NO_VALUE = (): Sampled => {
+  throw new Error('tempo: a value was read from a listed stack');
 };
 
 /** A folded stack as one item, keeping the kind of its composite. */
@@ -198,6 +210,14 @@ export interface EvalContext {
   readonly warn?: Warn;
   /** Exact local times of the nodes on the way down to a capture (§5.4.3). */
   readonly along?: PathTimes;
+  /** A stack listed at bind: items that may be left out say so (`mayOut`). */
+  readonly listing?: true;
+  /**
+   * Counts the work of listing stacks at bind: one for each node visited
+   * and one for each item a node's stack holds, so the items a seq or par
+   * copies up from its children count at every level.
+   */
+  readonly work?: { n: number };
 }
 
 function once(fn: () => boolean): () => boolean {
@@ -540,6 +560,52 @@ export function order(kids: Kid[], t: number): Item[] {
   return out;
 }
 
+/**
+ * Per seq or par and channel, the positions of the children that write the
+ * channel (in `childrenFor` order) sorted by start, then declaration: the
+ * order `order()` sorts them in, made once, since neither changes.
+ */
+const sortedIndex = new WeakMap<BNode, Map<Channel, readonly number[]>>();
+
+function sortedKids(
+  node: BSeq | BPar,
+  chan: Channel,
+  kids: readonly Kid[]
+): readonly number[] {
+  let m = sortedIndex.get(node);
+  if (!m) sortedIndex.set(node, (m = new Map()));
+  let sorted = m.get(chan);
+  if (!sorted) {
+    sorted = kids
+      .map((_, j) => j)
+      .sort(
+        (a, b) =>
+          kids[a]!.start - kids[b]!.start || kids[a]!.decl! - kids[b]!.decl!
+      );
+    m.set(chan, sorted);
+  }
+  return sorted;
+}
+
+/**
+ * `order()` with the children already sorted by start, then declaration:
+ * those started by t in that order, above those waiting in the reverse.
+ */
+function orderSorted(
+  kids: readonly Kid[],
+  sorted: readonly number[],
+  t: number
+): Item[] {
+  let k = 0;
+  while (k < sorted.length && kids[sorted[k]!]!.start <= t) k++;
+  const out: Item[] = [];
+  for (let j = sorted.length - 1; j >= k; j--)
+    for (const it of kids[sorted[j]!]!.items) out.push(it);
+  for (let j = 0; j < k; j++)
+    for (const it of kids[sorted[j]!]!.items) out.push(it);
+  return out;
+}
+
 /** Repeat copy index and local time (§5.2). */
 export function copyAt(
   t: number,
@@ -592,6 +658,20 @@ export function stack(
   noResolved = false,
   fz?: number
 ): Item[] {
+  const items = stackOf(node, t, chan, ctx, noResolved, fz);
+  if (ctx.work) ctx.work.n += 1 + items.length;
+  return items;
+}
+
+/** stack()'s work, uncounted. */
+function stackOf(
+  node: BNode,
+  t: number,
+  chan: Channel,
+  ctx: EvalContext,
+  noResolved: boolean,
+  fz: number | undefined
+): Item[] {
   if (ctx.sentinel === node) return [SENTINEL];
   if (ctx.prune && !node.chans.has(chan)) return [];
   // On the way down to a capture, the exact times decide what has started.
@@ -619,11 +699,18 @@ export function stack(
       // Inside its interval the track shows its eased progress; where the
       // ease gives no finite number the track is left out (§5.3.5).
       let eased: number | undefined;
+      // In a stack listed at bind a track that is left out here is kept,
+      // marked `mayOut`, so an add left out at a listed time is still
+      // checked at the times near it where it is not (issue 1, item 133).
+      let left = false;
       if (t > node.s && t < node.e && part.start.k !== 'none') {
         eased = part.ease((t - node.s) / (node.e - node.s));
         if (!Number.isFinite(eased)) {
-          ctx.warn?.(part, 'ease');
-          return [];
+          if (!ctx.listing) {
+            ctx.warn?.(part, 'ease');
+            return [];
+          }
+          left = true;
         }
       }
       // So does a morph beyond ±1e150, where a number written could
@@ -642,46 +729,59 @@ export function stack(
       // (Opus).
       let out: (() => boolean) | undefined;
       if (
+        !left &&
         part.morph &&
         eased !== undefined &&
         !(Math.abs(eased) <= MORPH_PROGRESS_MAX)
       ) {
-        if (!part.needsCapture) {
+        if (ctx.listing) left = true;
+        else if (!part.needsCapture) {
           ctx.warn?.(part, 'overflow');
           return [];
+        } else {
+          out = once(() => {
+            const passed = ctx.capture(part).morph?.ok === true;
+            if (passed) ctx.warn?.(part, 'overflow');
+            return passed;
+          });
         }
-        out = once(() => {
-          const passed = ctx.capture(part).morph?.ok === true;
-          if (passed) ctx.warn?.(part, 'overflow');
-          return passed;
-        });
       }
       // A value map that fails there leaves the track out too (§4.3).
       let mapped: Value | undefined;
-      if (part.map && eased !== undefined) {
+      if (!left && part.map && eased !== undefined) {
         const v = mapAt(part, eased);
         if (v === null) {
-          ctx.warn?.(part, 'map');
-          return [];
-        }
-        mapped = v;
+          if (!ctx.listing) {
+            ctx.warn?.(part, 'map');
+            return [];
+          }
+          left = true;
+        } else mapped = v;
       }
       const needs = part.needsCapture && showsCapture(part, t);
       if (noResolved && t >= node.s && t <= node.e && needs) return [];
-      return [
-        {
-          part,
-          sentinel: false,
-          compose: part.compose,
-          fwd,
-          bwd,
-          needs,
-          ...(out && { out }),
-          value: lazy(() =>
-            evalPart(part, t, ctx.capture, ctx.warn, eased, mapped)
-          ),
-        },
-      ];
+      const item: { -readonly [K in keyof Item]: Item[K] } = {
+        part,
+        sentinel: false,
+        compose: part.compose,
+        fwd,
+        bwd,
+        needs,
+        // A listed stack reads no value.
+        value: ctx.listing
+          ? NO_VALUE
+          : lazy(() => evalPart(part, t, ctx.capture, ctx.warn, eased, mapped)),
+      };
+      if (out) item.out = out;
+      if (
+        ctx.listing &&
+        eased !== undefined &&
+        (left ||
+          part.map !== undefined ||
+          !(part.morph ? isBoundedEase(part.ease) : isFiniteEase(part.ease)))
+      )
+        item.mayOut = true;
+      return [item];
     }
     case 'marker':
     case 'hold':
@@ -724,7 +824,8 @@ export function stack(
           ),
         });
       }
-      return order(kids, t);
+      if (!ctx.prune) return order(kids, t);
+      return orderSorted(kids, sortedKids(node, chan, kids), t);
     }
     case 'at': {
       const u = timeOf(node.child, t - node.offset);
@@ -815,6 +916,18 @@ export function stack(
  * out; containers and `speed` pass the finish on.
  */
 export function finishStack(
+  node: BNode,
+  c: number,
+  chan: Channel,
+  ctx: EvalContext
+): Item[] {
+  const items = finishStackOf(node, c, chan, ctx);
+  if (ctx.work) ctx.work.n += 1 + items.length;
+  return items;
+}
+
+/** finishStack()'s work, uncounted. */
+function finishStackOf(
   node: BNode,
   c: number,
   chan: Channel,

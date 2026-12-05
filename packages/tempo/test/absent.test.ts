@@ -1,16 +1,29 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import {
   absent,
+  at as cut,
+  back,
   createPlayer,
   createProgram,
+  elastic,
   fromTo,
   from,
+  loop,
+  par,
   repeat,
+  reverse,
   set,
+  speed,
   timeline,
   to,
+  warp,
   type Animation,
 } from '../src/index.ts';
+import { stackTimes } from '../src/bind.ts';
+import { morph } from '../src/path.ts';
+import { nextUp } from '../src/clock.ts';
+import { finishStack, stack, type EvalContext } from '../src/evaluate.ts';
+import type { Placement } from '../src/model.ts';
 import { FakeClock } from './support/fake-clock.ts';
 import { exportFrames, live } from './support/live.ts';
 
@@ -165,20 +178,9 @@ describe('where absent goes', () => {
         )
       )
     ).toBe(`${over} (compose: 'add' from the timeline defaults)`);
-    // In one placement, either order.
+    // In one placement: an add that starts after the absent set, or with
+    // it and declared after it, ranks above it.
     const b = el('<div style="opacity: 0.5"></div>');
-    const same =
-      "<div> opacity: absent and a compose: 'add' track on opacity in one placement; the add would have nothing to add to";
-    expect(
-      message(() =>
-        createProgram().place(
-          timeline()
-            .to(b, { opacity: 0.2, compose: 'add', duration: 100 })
-            .set(b, { opacity: absent }),
-          { at: 0 }
-        )
-      )
-    ).toBe(same);
     expect(
       message(() =>
         createProgram().place(
@@ -188,9 +190,17 @@ describe('where absent goes', () => {
           { at: 0 }
         )
       )
-    ).toBe(
-      '<div> opacity: there is no value to add to: an absent set ranks below this track'
-    );
+    ).toBe(over);
+    expect(
+      message(() =>
+        createProgram().place(
+          timeline()
+            .set(b, { opacity: absent }, 0)
+            .to(b, { opacity: 0.2, compose: 'add', duration: 100 }, 0),
+          { at: 0 }
+        )
+      )
+    ).toBe(over);
     // An add placed before it, which it ranks above, is fine.
     const c = el('<div style="opacity: 0.5"></div>');
     const q = createProgram();
@@ -198,6 +208,1033 @@ describe('where absent goes', () => {
     expect(
       message(() => q.place(set(c, { opacity: absent }), { at: 50 }))
     ).toBe('ok');
+  });
+
+  describe("compose: 'add' over it is decided by rank and time (issue 1, item 133)", () => {
+    const over =
+      '<div> opacity: there is no value to add to: an absent set ranks below this track';
+    const add = (a: Element, o: object = {}) =>
+      to(a, { opacity: 0.2, compose: 'add', duration: 100, ...lin, ...o });
+    const at = (p: ReturnType<typeof createProgram>, a: Element, T: number) => {
+      p.write(T);
+      expect(p.check()).toEqual([]);
+      return (a as HTMLElement).style.opacity || '-';
+    };
+
+    test('an absent set released before the add is placed', () => {
+      const a = el('<div style="opacity: 0.5"></div>');
+      const p = createProgram();
+      const gone = p.place(set(a, { opacity: absent }), { at: 0 });
+      p.release(gone, { at: 50 });
+      expect(message(() => p.place(add(a), { at: 100 }))).toBe('ok');
+      expect(at(p, a, 20)).toBe('-');
+      expect(at(p, a, 60)).toBe('0.5');
+      expect(at(p, a, 150)).toBe('0.6');
+    });
+
+    test('an earlier placement whose absent set is over by then, or frozen before it', () => {
+      // Set to a value again before the add is placed.
+      let a = el('<div style="opacity: 0.5"></div>');
+      const p = createProgram();
+      p.place(
+        timeline().set(a, { opacity: absent }).set(a, { opacity: 0.3 }, 10),
+        { at: 0 }
+      );
+      expect(message(() => p.place(add(a), { at: 50 }))).toBe('ok');
+      expect(at(p, a, 5)).toBe('-');
+      expect(at(p, a, 100)).toBe('0.4');
+      // Not yet: refused.
+      a = el('<div style="opacity: 0.5"></div>');
+      const q = createProgram();
+      q.place(
+        timeline().set(a, { opacity: absent }).set(a, { opacity: 0.3 }, 100),
+        { at: 0 }
+      );
+      expect(message(() => q.place(add(a), { at: 50 }))).toBe(over);
+      // A cancel before the absent set freezes the placement without it; a
+      // finish shows its end, the absent set.
+      const later = () =>
+        timeline().set(a, { opacity: 0.3 }).set(a, { opacity: absent }, 100);
+      a = el('<div style="opacity: 0.5"></div>');
+      const c = createProgram();
+      c.place(later(), { at: 0 });
+      expect(message(() => c.place(add(a), { at: 50 }))).toBe(over);
+      a = el('<div style="opacity: 0.5"></div>');
+      const r = createProgram();
+      r.cancel(r.place(later(), { at: 0 }), { at: 40 });
+      expect(message(() => r.place(add(a), { at: 50 }))).toBe('ok');
+      expect(at(r, a, 20)).toBe('0.3');
+      expect(at(r, a, 100)).toBe('0.4');
+      expect(at(r, a, 200)).toBe('0.5');
+      a = el('<div style="opacity: 0.5"></div>');
+      const f = createProgram();
+      f.finish(f.place(later(), { at: 0 }), { at: 40 });
+      expect(message(() => f.place(add(a), { at: 50 }))).toBe(over);
+    });
+
+    test('an add and an absent set in one placement, the add never over it', () => {
+      // The set starts after the add, or inside it: it ranks above.
+      let a = el('<div style="opacity: 0.5"></div>');
+      const p = createProgram();
+      expect(
+        message(() =>
+          p.place(timeline().add(add(a)).set(a, { opacity: absent }), {
+            at: 0,
+          })
+        )
+      ).toBe('ok');
+      expect(at(p, a, 50)).toBe('0.6');
+      expect(at(p, a, 150)).toBe('-');
+      a = el('<div style="opacity: 0.5"></div>');
+      const q = createProgram();
+      q.place(timeline().add(add(a), 0).set(a, { opacity: absent }, 50), {
+        at: 0,
+      });
+      expect(at(q, a, 25)).toBe('0.55');
+      expect(at(q, a, 60)).toBe('-');
+      // With it, declared before it.
+      a = el('<div style="opacity: 0.5"></div>');
+      const r = createProgram();
+      r.place(timeline().add(add(a), 0).set(a, { opacity: absent }, 0), {
+        at: 0,
+      });
+      expect(at(r, a, 50)).toBe('-');
+    });
+
+    test("a value the add's own placement sets below it covers an earlier absent set", () => {
+      const a = el('<div style="opacity: 0.5"></div>');
+      const p = createProgram();
+      p.place(set(a, { opacity: absent }), { at: 0 });
+      expect(
+        message(() =>
+          p.place(timeline().set(a, { opacity: 0.4 }).add(add(a), 0), {
+            at: 10,
+          })
+        )
+      ).toBe('ok');
+      expect(at(p, a, 5)).toBe('-');
+      expect(at(p, a, 60)).toBe('0.5');
+      // A placement between can be released, so it does not cover it.
+      const b = el('<div style="opacity: 0.5"></div>');
+      const q = createProgram();
+      q.place(set(b, { opacity: absent }), { at: 0 });
+      q.place(set(b, { opacity: 0.4 }), { at: 5 });
+      expect(message(() => q.place(add(b), { at: 10 }))).toBe(
+        `${over}; a release of the animation that covers it would uncover it`
+      );
+    });
+
+    test('inside a loop it is not decided, and refused', () => {
+      const a = el('<div style="opacity: 0.5"></div>');
+      expect(
+        message(() =>
+          createProgram().place(
+            loop(timeline().add(add(a)).set(a, { opacity: absent })),
+            { at: 0 }
+          )
+        )
+      ).toBe(
+        '<div> opacity: an absent set may rank below this track; tempo decides that at bind from the times the tracks start and end, and a loop has no last one'
+      );
+    });
+
+    // An ease that gives no finite number in a narrow window leaves its track
+    // out there (§5.3.5), between any times bind lists: such a track, or one
+    // with a value map, does not count as covering inside its interval.
+    const hole = (q: number) => (q > 0.36 && q < 0.38 ? NaN : q);
+    test('a cover that an ease or a value map can leave out does not count', () => {
+      const cover = (a: Element) =>
+        fromTo(
+          a,
+          { opacity: 0.3 },
+          { opacity: 0.4, duration: 100, ease: hole }
+        );
+      // In the add's own placement.
+      let a = el('<div style="opacity: 0.5"></div>');
+      const p = createProgram();
+      p.place(set(a, { opacity: absent }), { at: 0 });
+      expect(
+        message(() =>
+          p.place(timeline().add(cover(a), 0).add(add(a), 0), { at: 10 })
+        )
+      ).toBe(over);
+      // In the earlier placement, with the absent set.
+      a = el('<div style="opacity: 0.5"></div>');
+      const q = createProgram();
+      q.place(timeline().set(a, { opacity: absent }, 0).add(cover(a), 0), {
+        at: 0,
+      });
+      expect(message(() => q.place(add(a), { at: 10 }))).toBe(over);
+      // Placed with it: a cancel of the earlier placement inside the window
+      // would hold the cover out for good, so it is refused whatever comes
+      // later.
+      a = el('<div style="opacity: 0.5"></div>');
+      const c = createProgram();
+      c.place(timeline().set(a, { opacity: absent }, 0).add(cover(a), 0), {
+        at: 0,
+      });
+      expect(message(() => c.place(add(a), { at: 0 }))).toBe(over);
+      // A value map that fails in a narrow window.
+      a = el('<div style="opacity: 0.5"></div>');
+      const m = createProgram();
+      m.place(set(a, { opacity: absent }), { at: 0 });
+      const mapped = to(a, {
+        opacity: {
+          from: 0,
+          to: 1,
+          map: (v: number) => (v > 0.36 && v < 0.38 ? NaN : 0.3 + v / 10),
+        },
+        duration: 100,
+        ...lin,
+      });
+      expect(
+        message(() =>
+          m.place(timeline().add(mapped, 0).add(add(a), 0), { at: 10 })
+        )
+      ).toBe(over);
+      // The same cover with the library's ease counts.
+      a = el('<div style="opacity: 0.5"></div>');
+      const k = createProgram();
+      k.place(set(a, { opacity: absent }), { at: 0 });
+      expect(
+        message(() =>
+          k.place(
+            timeline()
+              .add(
+                fromTo(
+                  a,
+                  { opacity: 0.3 },
+                  { opacity: 0.4, duration: 100, ...lin }
+                ),
+                0
+              )
+              .add(add(a), 0),
+            { at: 10 }
+          )
+        )
+      ).toBe('ok');
+      expect(at(k, a, 57)).toBe('0.441');
+    });
+
+    test('an add below a value its own placement sets is not composed, so it is fine there', () => {
+      // Before 20 the add fills backwards below the started set.
+      let a = el('<div style="opacity: 0.5"></div>');
+      const p = createProgram();
+      p.place(set(a, { opacity: absent }), { at: 0 });
+      expect(
+        message(() =>
+          p.place(
+            timeline()
+              .set(a, { opacity: 0.4 }, 0)
+              .add(
+                to(a, { opacity: 0.05, compose: 'add', duration: 40, ...lin }),
+                20
+              ),
+            { at: 10 }
+          )
+        )
+      ).toBe('ok');
+      expect(at(p, a, 5)).toBe('-');
+      expect(at(p, a, 20)).toBe('0.4');
+      expect(at(p, a, 50)).toBe('0.425');
+      // A train of pulses from 20.
+      a = el('<div style="opacity: 0.5"></div>');
+      const q = createProgram();
+      q.place(set(a, { opacity: absent }), { at: 0 });
+      let train = timeline().set(a, { opacity: 0.4 }, 0);
+      for (let i = 1; i <= 5; i++) {
+        train = train.add(
+          to(a, { opacity: 0.05, compose: 'add', duration: 10, ...lin }),
+          20 * i
+        );
+      }
+      expect(message(() => q.place(train, { at: 10 }))).toBe('ok');
+      // A set that may be left out does not hide it: here a tween whose ease
+      // has a window.
+      a = el('<div style="opacity: 0.5"></div>');
+      const r = createProgram();
+      r.place(set(a, { opacity: absent }), { at: 0 });
+      expect(
+        message(() =>
+          r.place(
+            timeline()
+              .add(
+                fromTo(
+                  a,
+                  { opacity: 0.3 },
+                  { opacity: 0.4, duration: 100, ease: hole }
+                ),
+                0
+              )
+              .add(
+                to(a, { opacity: 0.05, compose: 'add', duration: 40, ...lin }),
+                20
+              ),
+            { at: 10 }
+          )
+        )
+      ).toBe(over);
+    });
+
+    // A time where the stack changes, mapped out to the root's time, can
+    // land an ulp or more from the root double where stack()'s own
+    // arithmetic, mapping it back in, reaches it: there a state can hold
+    // at one double alone.
+    test("a state that holds at one double only, found through stack()'s own arithmetic", () => {
+      // An earlier placement: an absent set with fill: 'none' inside
+      // speed(), present only where (T − 10)·3 === 16, at
+      // T = 15.333333333333334; 16 / 3 + 10 gives 15.333333333333332. A
+      // cancel there would hold it for good.
+      let a = el('<div style="opacity: 0.5"></div>');
+      const p = createProgram();
+      const A = p.place(
+        timeline()
+          .set(a, { opacity: 0.3 }, 0)
+          .add(
+            speed(
+              timeline().add(set(a, { opacity: absent, fill: 'none' }), 16),
+              3
+            ),
+            10
+          ),
+        { at: 0 }
+      );
+      expect(message(() => p.place(add(a), { at: 5 }))).toBe(over);
+      expect(message(() => p.cancel(A, { at: 15.333333333333334 }))).toBe('ok');
+      expect(message(() => p.place(add(a), { at: 16 }))).toBe(over);
+      // The add's own placement: a zero-length add with fill: 'none',
+      // present only at that double.
+      a = el('<div style="opacity: 0.5"></div>');
+      const q = createProgram();
+      q.place(set(a, { opacity: absent }), { at: 0 });
+      const once = () =>
+        timeline().add(
+          speed(
+            timeline().add(
+              to(a, {
+                opacity: 0.05,
+                compose: 'add',
+                duration: 0,
+                fill: 'none',
+              }),
+              16
+            ),
+            3
+          ),
+          10
+        );
+      expect(message(() => q.place(once(), { at: 0 }))).toBe(over);
+      // reverse() and a start cut: a zero-length cover with fill: 'none'
+      // and an absent set below the add, where the boundary maps out to
+      // 0.49999999999999994 and the stack without the cover is at 0.5.
+      const reversed = (e: Element) =>
+        reverse(
+          timeline()
+            .add(
+              fromTo(
+                e,
+                { opacity: 0.3 },
+                { opacity: 0.4, duration: 0, fill: 'none', ...lin }
+              ),
+              0.3
+            )
+            .add(cut(-3, set(e, { opacity: absent })), 0.3)
+            .add(
+              to(e, { opacity: 0.1, compose: 'add', duration: 0.7, ...lin }),
+              0.1
+            )
+        );
+      a = el('<div style="opacity: 0.5"></div>');
+      expect(message(() => createProgram().place(reversed(a), { at: 0 }))).toBe(
+        over
+      );
+    });
+
+    test('inside a warp it is not decided, and refused', () => {
+      const a = el('<div style="opacity: 0.5"></div>');
+      expect(
+        message(() =>
+          createProgram().place(
+            warp(
+              timeline().add(add(a)).set(a, { opacity: absent }),
+              200,
+              'inOutQuad'
+            ),
+            { at: 0 }
+          )
+        )
+      ).toBe(
+        '<div> opacity: an absent set may rank below this track; tempo decides that at bind from the times the tracks start and end, and inside a warp() they are not exact'
+      );
+    });
+
+    // A morph is left out where its eased progress passes ±1e150 (§5.12):
+    // back() and elastic() stay finite with any overshoot or amplitude, but
+    // pass that past 1e147, so a morph under them doesn't count as staying.
+    test('a morph whose ease can pass ±1e150 does not count as covering', () => {
+      for (const ease of [back(1e200, 'in'), elastic(1e200, 0.3, 'out')]) {
+        const cover = (a: Element) =>
+          fromTo(
+            a,
+            { 'attr:d': 'M0 0L10 0' },
+            { 'attr:d': { to: 'M0 0L20 0', morph: morph() }, duration: 1, ease }
+          );
+        const addD = (a: Element, duration = 1) =>
+          to(a, { 'attr:d': 0.1, compose: 'add', duration, ...lin });
+        const overD =
+          '<div> attr:d: there is no value to add to: an absent set ranks below this track';
+        // In the add's own placement.
+        let a = el('<div d="0"></div>');
+        expect(
+          message(() =>
+            createProgram().place(
+              timeline()
+                .set(a, { 'attr:d': absent }, 0)
+                .add(cover(a), 0)
+                .add(addD(a), 0),
+              { at: 0 }
+            )
+          )
+        ).toBe(overD);
+        // In an earlier placement; a cancel at 0.5 would hold it out.
+        a = el('<div d="0"></div>');
+        const p = createProgram();
+        p.place(timeline().set(a, { 'attr:d': absent }, 0).add(cover(a), 0), {
+          at: 0,
+        });
+        expect(message(() => p.place(addD(a), { at: 0 }))).toBe(overD);
+        expect(message(() => p.place(addD(a, 10), { at: 0 }))).toBe(overD);
+      }
+      // The same morph under back() or elastic() with ordinary values covers.
+      for (const ease of [back(), elastic()]) {
+        const a = el('<div d="0"></div>');
+        expect(
+          message(() =>
+            createProgram().place(
+              timeline()
+                .set(a, { 'attr:d': absent }, 0)
+                .add(
+                  fromTo(
+                    a,
+                    { 'attr:d': 'M0 0L10 0' },
+                    {
+                      'attr:d': { to: 'M0 0L20 0', morph: morph() },
+                      duration: 1,
+                      ease,
+                    }
+                  ),
+                  0
+                )
+                .add(
+                  to(a, { 'attr:d': 0.1, compose: 'add', duration: 1, ...lin }),
+                  0
+                ),
+              { at: 0 }
+            )
+          )
+        ).toBe('ok');
+      }
+    });
+
+    test('an earlier placement that cannot be listed says why', () => {
+      const a = el('<div style="opacity: 0.5"></div>');
+      const p = createProgram();
+      p.place(
+        timeline()
+          .set(a, { opacity: absent }, 0)
+          .set(a, { opacity: 0.3 }, 10)
+          .add(
+            warp(
+              fromTo(
+                a,
+                { opacity: 0.3 },
+                { opacity: 0.6, duration: 50, ...lin }
+              ),
+              100,
+              'inOutCubic'
+            ),
+            20
+          ),
+        { at: 0 }
+      );
+      expect(message(() => p.place(add(a), { at: 5000 }))).toBe(
+        '<div> opacity: an absent set in an earlier animation may rank below this track; tempo decides that at bind from the times its tracks start and end, and inside a warp() they are not exact'
+      );
+    });
+
+    // One count of the work for the whole placement: every channel and every
+    // earlier placement it lists share it, and wrappers and the items a seq
+    // or par copies up count (WORK_MAX).
+    test('the work of one placement is bounded, and a refusal names the limit', () => {
+      const tooMuch =
+        'looking at them would take more than the 5000000 steps tempo spends on one placement';
+      const own = `<div> opacity: an absent set may rank below this track; tempo decides that at bind from the times the tracks start and end, and ${tooMuch}`;
+      const earlier = `<div> opacity: an absent set in an earlier animation may rank below this track; tempo decides that at bind from the times its tracks start and end, and ${tooMuch}`;
+      const timed = (f: () => unknown) => {
+        const from = performance.now();
+        const m = message(f);
+        expect(performance.now() - from).toBeLessThan(2000);
+        return m;
+      };
+      // 3000 sets at distinct times in the add's own placement.
+      let a = el('<div style="opacity: 0.5"></div>');
+      let t = timeline()
+        .set(a, { opacity: absent }, 0)
+        .set(a, { opacity: 0.4 }, 1);
+      for (let i = 0; i < 3000; i++)
+        t = t.set(a, { opacity: 0.4 }, 10 + i * 1.5);
+      t = t.add(to(a, { opacity: 0.05, compose: 'add', duration: 25 }), 2);
+      expect(timed(() => createProgram().place(t, { at: 0 }))).toBe(own);
+      // A million copies of a ticker in an earlier placement.
+      a = el('<div style="opacity: 0.5"></div>');
+      let p = createProgram();
+      p.place(
+        timeline()
+          .set(a, { opacity: absent }, 0)
+          .add(
+            repeat(
+              timeline()
+                .set(a, { opacity: 0.3 }, 0)
+                .set(a, { opacity: 0.6 }, 5),
+              { iterations: 1e6 }
+            ),
+            10
+          ),
+        { at: 0 }
+      );
+      expect(timed(() => p.place(add(a), { at: 9e6 }))).toBe(earlier);
+      // 20 earlier placements of 450 sets each, each under its own limit
+      // before, together over it.
+      a = el('<div style="opacity: 0.5"></div>');
+      p = createProgram();
+      for (let m = 0; m < 20; m++) {
+        let e = timeline()
+          .set(a, { opacity: absent }, 0)
+          .set(a, { opacity: 0.4 }, 1);
+        for (let i = 0; i < 450; i++)
+          e = e.set(a, { opacity: 0.4 }, 10 + i * 1.5);
+        p.place(e, { at: 0 });
+      }
+      expect(timed(() => p.place(add(a), { at: 5 }))).toBe(earlier);
+      // 400 adds in a par nested 400 deep, each par copying its child's
+      // stack up.
+      a = el('<div style="opacity: 0.5"></div>');
+      p = createProgram();
+      p.place(set(a, { opacity: absent }), { at: 0 });
+      let nested: Animation = set(a, { opacity: 0.4 });
+      for (let i = 0; i < 400; i++)
+        nested = par(
+          nested,
+          cut(
+            i * 10,
+            to(a, { opacity: 0.05, compose: 'add', duration: 25, ...lin })
+          )
+        );
+      nested = par(nested, cut(4100, set(a, { opacity: absent })));
+      expect(timed(() => p.place(nested, { at: 10 }))).toBe(own);
+      // 100 adds each under 40 speed() wrappers still bind.
+      a = el('<div style="opacity: 0.5"></div>');
+      p = createProgram();
+      p.place(set(a, { opacity: absent }), { at: 0 });
+      let deep = timeline().set(a, { opacity: 0.4 }, 0);
+      for (let i = 0; i < 100; i++) {
+        let x: Animation = to(a, {
+          opacity: 0.05,
+          compose: 'add',
+          duration: 25,
+          ...lin,
+        });
+        for (let j = 0; j < 40; j++) x = speed(x, j % 2 ? 2 : 0.5);
+        deep = deep.add(x, 10 * i);
+      }
+      expect(timed(() => p.place(deep, { at: 10 }))).toBe('ok');
+    });
+
+    // An add left out at a listed time (its ease gives no finite number, or
+    // its value map fails) is there at the times near it: listing keeps it.
+    test('an add left out at a listed time is still checked near it', () => {
+      const holeyEase = (q: number) => (q > 0.39 && q < 0.41 ? NaN : q);
+      const holeyMap = (v: number) => (v > 0.039 && v < 0.041 ? NaN : v);
+      for (const vars of [
+        { opacity: 0.1, ease: holeyEase },
+        { opacity: { from: 0, to: 0.1, map: holeyMap }, ...lin },
+        { opacity: 0.1, ...lin },
+      ]) {
+        const a = el('<div style="opacity: 0.5"></div>');
+        // Covered over 0-50 and from 70: the add is over absent at 50-70,
+        // and at 50 (progress 0.4) its ease or map gives no number.
+        const t = timeline()
+          .set(a, { opacity: absent }, 0)
+          .add(
+            fromTo(
+              a,
+              { opacity: 0.2 },
+              { opacity: 0.3, duration: 50, fill: 'none', ...lin }
+            ),
+            0
+          )
+          .add(
+            fromTo(
+              a,
+              { opacity: 0.2 },
+              { opacity: 0.3, duration: 200, fill: 'none', ...lin }
+            ),
+            70
+          )
+          .add(
+            to(a, {
+              ...vars,
+              compose: 'add',
+              duration: 100,
+              fill: 'none',
+            } as never),
+            10
+          );
+        expect(message(() => createProgram().place(t, { at: 0 }))).toBe(over);
+      }
+    });
+
+    test('cancelled and finished earlier placements count towards the work', () => {
+      const tooMuch =
+        'looking at them would take more than the 5000000 steps tempo spends on one placement';
+      for (const kind of ['cancel', 'finish'] as const) {
+        const a = el('<div style="opacity: 0.5"></div>');
+        const p = createProgram();
+        // Each covers its absent set at 1 with 800 sets, in pars nested
+        // 800 deep, and is held at 5: none shows the absent set.
+        let t: Animation = set(a, { opacity: absent });
+        for (let i = 0; i < 800; i++)
+          t = par(t, cut(1, set(a, { opacity: 0.4 })));
+        const placed = [];
+        for (let i = 0; i < 20; i++) placed.push(p.place(t, { at: 0 }));
+        for (const P of placed) p[kind](P, { at: 5 });
+        const from = performance.now();
+        expect(message(() => p.place(add(a), { at: 10 }))).toBe(
+          `<div> opacity: an absent set in an earlier animation may rank below this track; tempo decides that at bind from the times its tracks start and end, and ${tooMuch}`
+        );
+        expect(performance.now() - from).toBeLessThan(2000);
+      }
+    });
+
+    test('the work counts what a finished endless seq or par copies up', () => {
+      const a = el('<div style="opacity: 0.5"></div>');
+      let tree: Animation = par(
+        set(a, { opacity: absent }),
+        loop(
+          fromTo(a, { opacity: 0.4 }, { opacity: 0.4, duration: 10, ...lin })
+        )
+      );
+      for (let i = 0; i < 1200; i++)
+        tree = par(tree, cut(1, set(a, { opacity: 0.4 })));
+      const p = createProgram();
+      p.place(tree, { at: 0 });
+      const P = p.core.entries.at(-1) as Placement;
+      const work = { n: 0 };
+      const items = finishStack(P.root, 5, [...P.chans][0]!, {
+        sentinel: null,
+        capture: () => {
+          throw new Error('no capture is read');
+        },
+        prune: true,
+        listing: true,
+        work,
+      });
+      expect(items.length).toBe(1202);
+      // Each of the 1200 endless pars holds the items of those inside it.
+      expect(work.n).toBeGreaterThanOrEqual(1200 * 3 + (1200 * 1199) / 2);
+    });
+
+    // What the properties page says to do about each reason.
+    test('the remedies the properties page gives work', () => {
+      const ticking = (a: Element) =>
+        loop(
+          timeline().set(a, { opacity: 0.3 }, 0).set(a, { opacity: 0.6 }, 5)
+        );
+      // A loop() writing the channel, in the add's animation: refused.
+      let a = el('<div style="opacity: 0.5"></div>');
+      let p = createProgram();
+      p.place(set(a, { opacity: absent }), { at: 0 });
+      expect(
+        message(() =>
+          p.place(timeline().add(ticking(a), 0).add(add(a), 0), { at: 10 })
+        )
+      ).toMatch(/a loop has no last one$/);
+      // The loop() moved to an animation of its own, and the add in one
+      // over a set that covers the absent set: fine. Without the set the
+      // loop covers it, but can be released.
+      a = el('<div style="opacity: 0.5"></div>');
+      p = createProgram();
+      p.place(set(a, { opacity: absent }), { at: 0 });
+      p.place(ticking(a), { at: 5 });
+      expect(message(() => p.place(add(a), { at: 10 }))).toBe(
+        `${over}; a release of the animation that covers it would uncover it`
+      );
+      expect(
+        message(() =>
+          p.place(timeline().set(a, { opacity: 0.4 }, 0).add(add(a), 0), {
+            at: 10,
+          })
+        )
+      ).toBe('ok');
+      // A count of copies with repeat() instead: fine.
+      a = el('<div style="opacity: 0.5"></div>');
+      p = createProgram();
+      p.place(set(a, { opacity: absent }), { at: 0 });
+      expect(
+        message(() =>
+          p.place(
+            timeline()
+              .add(
+                repeat(
+                  timeline()
+                    .set(a, { opacity: 0.3 }, 0)
+                    .set(a, { opacity: 0.6 }, 5),
+                  { iterations: 20 }
+                ),
+                0
+              )
+              .add(add(a), 0),
+            { at: 10 }
+          )
+        )
+      ).toBe('ok');
+      // An earlier animation with the absent set and a loop(): the add in an
+      // animation of its own over a set that covers the absent set is fine,
+      // and without that set refused.
+      a = el('<div style="opacity: 0.5"></div>');
+      p = createProgram();
+      p.place(timeline().set(a, { opacity: absent }, 0).add(ticking(a), 10), {
+        at: 0,
+      });
+      expect(message(() => p.place(add(a), { at: 20 }))).toMatch(
+        /a loop has no last one$/
+      );
+      expect(
+        message(() =>
+          p.place(timeline().set(a, { opacity: 0.4 }, 0).add(add(a), 0), {
+            at: 20,
+          })
+        )
+      ).toBe('ok');
+      // A warp() writing the channel: the same tweens with eases of their
+      // own instead are fine.
+      a = el('<div style="opacity: 0.5"></div>');
+      p = createProgram();
+      p.place(set(a, { opacity: absent }), { at: 0 });
+      expect(
+        message(() =>
+          p.place(
+            timeline()
+              .add(
+                warp(
+                  fromTo(
+                    a,
+                    { opacity: 0.3 },
+                    { opacity: 0.6, duration: 50, ...lin }
+                  ),
+                  100,
+                  'inOutCubic'
+                ),
+                0
+              )
+              .add(add(a), 0),
+            { at: 10 }
+          )
+        )
+      ).toMatch(/inside a warp\(\) they are not exact$/);
+      expect(
+        message(() =>
+          p.place(
+            timeline()
+              .add(
+                fromTo(
+                  a,
+                  { opacity: 0.3 },
+                  { opacity: 0.6, duration: 100, ease: 'inOutCubic' }
+                ),
+                0
+              )
+              .add(add(a), 0),
+            { at: 10 }
+          )
+        )
+      ).toBe('ok');
+      // An earlier animation with the absent set and a warp(): the add over
+      // a set in an animation of its own is fine.
+      a = el('<div style="opacity: 0.5"></div>');
+      p = createProgram();
+      p.place(
+        timeline()
+          .set(a, { opacity: absent }, 0)
+          .add(
+            warp(
+              fromTo(
+                a,
+                { opacity: 0.3 },
+                { opacity: 0.6, duration: 50, ...lin }
+              ),
+              100,
+              'inOutCubic'
+            ),
+            10
+          ),
+        { at: 0 }
+      );
+      expect(message(() => p.place(add(a), { at: 20 }))).toMatch(
+        /inside a warp\(\) they are not exact$/
+      );
+      expect(
+        message(() =>
+          p.place(timeline().set(a, { opacity: 0.4 }, 0).add(add(a), 0), {
+            at: 20,
+          })
+        )
+      ).toBe('ok');
+      // An earlier animation past 10,000 times: released when done, fine.
+      const many = (a: Element, from: number, n: number) => {
+        let t = timeline()
+          .set(a, { opacity: absent }, 0)
+          .set(a, { opacity: 0.4 }, 1);
+        for (let i = 0; i < n; i++)
+          t = t.set(a, { opacity: 0.4 }, from + i * 1.5);
+        return t;
+      };
+      a = el('<div style="opacity: 0.5"></div>');
+      p = createProgram();
+      const big = p.place(many(a, 10, 6000), { at: 0 });
+      expect(message(() => p.place(add(a), { at: 5 }))).toMatch(
+        /there are more than 10000 of them$/
+      );
+      p.release(big, { at: 6 });
+      expect(message(() => p.place(add(a), { at: 6 }))).toBe('ok');
+      // Past the work limit through earlier animations: released when done,
+      // fine.
+      a = el('<div style="opacity: 0.5"></div>');
+      p = createProgram();
+      const earlier = [];
+      for (let m = 0; m < 20; m++)
+        earlier.push(p.place(many(a, 10, 450), { at: 0 }));
+      expect(message(() => p.place(add(a), { at: 5 }))).toMatch(
+        /more than the 5000000 steps tempo spends on one placement$/
+      );
+      for (const P of earlier) p.release(P, { at: 6 });
+      expect(message(() => p.place(add(a), { at: 6 }))).toBe('ok');
+      // Past it in the add's own animation: 600 adds over a set refused, the
+      // same adds split into two placements fine.
+      const adds = (a: Element, n: number) => {
+        let t = timeline().set(a, { opacity: 0.4 }, 0);
+        for (let i = 0; i < n; i++)
+          t = t.add(
+            to(a, { opacity: 0.05, compose: 'add', duration: 25, ...lin }),
+            10 * i
+          );
+        return t;
+      };
+      a = el('<div style="opacity: 0.5"></div>');
+      p = createProgram();
+      p.place(set(a, { opacity: absent }), { at: 0 });
+      expect(message(() => p.place(adds(a, 600), { at: 10 }))).toMatch(
+        /more than the 5000000 steps tempo spends on one placement$/
+      );
+      expect(message(() => p.place(adds(a, 300), { at: 10 }))).toBe('ok');
+      expect(message(() => p.place(adds(a, 300), { at: 3010 }))).toBe('ok');
+    }, 30_000);
+
+    test('an earlier placement that shows an absent set wins over one that only may', () => {
+      const a = el('<div style="opacity: 0.5"></div>');
+      const p = createProgram();
+      // First, one tempo can't list (a warp on the channel); then one whose
+      // absent set shows from the add's time on.
+      p.place(
+        timeline()
+          .set(a, { opacity: absent }, 0)
+          .add(
+            warp(
+              fromTo(
+                a,
+                { opacity: 0.3 },
+                { opacity: 0.6, duration: 50, ...lin }
+              ),
+              100,
+              'inOutCubic'
+            ),
+            20
+          ),
+        { at: 0 }
+      );
+      p.place(set(a, { opacity: absent }), { at: 1 });
+      expect(message(() => p.place(add(a), { at: 5000 }))).toBe(over);
+    });
+
+    test('back() and elastic() count as covers', () => {
+      for (const ease of [
+        back(),
+        back(2, 'inOut'),
+        elastic(),
+        elastic(1.5, 0.2, 'inOut'),
+      ]) {
+        const a = el('<div style="opacity: 0.5"></div>');
+        const p = createProgram();
+        p.place(set(a, { opacity: absent }), { at: 0 });
+        expect(
+          message(() =>
+            p.place(
+              timeline()
+                .add(
+                  fromTo(
+                    a,
+                    { opacity: 0.3 },
+                    { opacity: 0.4, duration: 100, ease }
+                  ),
+                  0
+                )
+                .add(add(a), 0),
+              { at: 10 }
+            )
+          )
+        ).toBe('ok');
+      }
+    });
+
+    // The listed times are exact against stack()'s own arithmetic: on
+    // random trees of seq, par, at(), speed(), reverse() and repeat(), the
+    // stack at a root double is the stack at the last time listed at or
+    // before it, near every listed time (four doubles each side) and at
+    // random times.
+    test('the stack at any time is the stack at the last time listed before it', () => {
+      const listing: EvalContext = {
+        sentinel: null,
+        capture: () => {
+          throw new Error('no capture is read');
+        },
+        prune: true,
+        listing: true,
+      };
+      const below = (x: number) => -nextUp(-x);
+      let compared = 0;
+      for (let seed = 1; seed <= 150; seed++) {
+        let state = seed;
+        const r = () =>
+          (state = (state * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+        const pick = <T>(xs: readonly T[]) => xs[Math.floor(r() * xs.length)]!;
+        const time = () =>
+          pick([
+            0,
+            0.1,
+            0.3,
+            1 / 3,
+            0.7,
+            1,
+            2.5,
+            10,
+            16,
+            0.49999999999999994,
+            7 / 3,
+          ]);
+        const a = el('<div style="opacity: 0.5"></div>');
+        const leaf = (): Animation => {
+          const fill = pick([
+            'none',
+            'auto',
+            'forwards',
+            'backwards',
+            'both',
+          ] as const);
+          const k = r();
+          if (k < 0.3) return set(a, { opacity: 0.2, fill });
+          if (k < 0.6)
+            return fromTo(
+              a,
+              { opacity: 0.1 },
+              { opacity: 0.4, duration: time(), fill, ...lin }
+            );
+          return to(a, {
+            opacity: 0.05,
+            compose: 'add',
+            duration: time(),
+            fill,
+            ...lin,
+          });
+        };
+        const tree = (depth: number): Animation => {
+          if (depth === 0 || r() < 0.3) return leaf();
+          const k = r();
+          if (k < 0.3) {
+            let t = timeline();
+            const n = 1 + Math.floor(r() * 3);
+            for (let i = 0; i < n; i++) t = t.add(tree(depth - 1), time());
+            return t;
+          }
+          if (k < 0.45) return cut(-time(), tree(depth - 1));
+          if (k < 0.6) return speed(tree(depth - 1), pick([3, 0.7, 10, 1 / 3]));
+          if (k < 0.75) return reverse(tree(depth - 1));
+          return repeat(tree(depth - 1), {
+            iterations: pick([2, 2.5, 3]),
+            yoyo: r() < 0.5,
+            gap: pick([0, 0.1, 1 / 3]),
+          });
+        };
+        const p = createProgram();
+        try {
+          p.place(tree(4), { at: 0 });
+        } catch {
+          continue;
+        }
+        const P = p.core.entries.at(-1) as Placement;
+        for (const chan of P.chans) {
+          const times = stackTimes(P.root, chan, 0);
+          if (typeof times === 'string') continue;
+          const listed = times.filter((t) => Number.isFinite(t));
+          const shown = (u: number) =>
+            stack(P.root, u, chan, listing)
+              .map((it) => `${it.part?.id}${it.mayOut ? '?' : ''}`)
+              .join(',');
+          const probes: number[] = [];
+          for (const t of listed) {
+            let up = t;
+            let down = t;
+            probes.push(t);
+            for (let i = 0; i < 4; i++)
+              probes.push((up = nextUp(up)), (down = below(down)));
+          }
+          for (let i = 0; i < 100; i++) probes.push(r() * 60);
+          for (const u of probes) {
+            if (u < 0) continue;
+            let last = listed[0]!;
+            for (const t of listed) if (t <= u) last = t;
+            compared++;
+            expect(shown(u), `seed ${seed}, at ${u}, listed ${last}`).toBe(
+              shown(last)
+            );
+          }
+        }
+      }
+      expect(compared).toBeGreaterThan(10000);
+    });
+
+    test('one placement with 100 adds is decided quickly', () => {
+      const run = () => {
+        const a = el('<div style="opacity: 0.5"></div>');
+        const p = createProgram();
+        p.place(set(a, { opacity: absent }), { at: 0 });
+        let t = timeline().set(a, { opacity: 0.4 }, 0);
+        for (let i = 0; i < 100; i++) {
+          t = t.add(
+            to(a, { opacity: 0.05, compose: 'add', duration: 25, ...lin }),
+            10 * i
+          );
+        }
+        t = t.set(a, { opacity: absent }, 1100);
+        const from = performance.now();
+        p.place(t, { at: 10 });
+        return performance.now() - from;
+      };
+      run();
+      // About 35 ms on an idle machine; the n³ check this replaced took
+      // 19 s. A loose bound, so a busy machine doesn't fail it.
+      const times = [run(), run(), run()];
+      expect(Math.min(...times)).toBeLessThan(2000);
+    });
   });
 
   test('attr:style is a bind error, whatever its value', () => {
@@ -861,6 +1898,41 @@ describe('capture', () => {
 });
 
 describe('live equals export with absent (§6.4)', () => {
+  test("compose: 'add' after a released absent set, and above one in its own placement (issue 1, item 133)", () => {
+    const a = el('<div style="opacity: 0.5"></div>');
+    const b = el('<div style="opacity: 0.5"></div>');
+    const load = () => {
+      a.setAttribute('style', 'opacity: 0.5');
+      b.setAttribute('style', 'opacity: 0.5');
+    };
+    const run = live(() => [a, b]);
+    const { clock, player } = run;
+    clock.advance(16);
+    clock.tick();
+    const gone = player.play(set(a, { opacity: absent }));
+    player.play(
+      timeline()
+        .add(to(b, { opacity: 0.2, compose: 'add', duration: 150, ...lin }))
+        .set(b, { opacity: absent })
+    );
+    clock.advance(40);
+    clock.tick();
+    gone.release();
+    clock.advance(20);
+    clock.tick();
+    player.play(to(a, { opacity: 0.2, compose: 'add', duration: 200, ...lin }));
+    for (let t = 57; t < 400; t += 13 + (t % 5)) {
+      clock.advance(t);
+      clock.tick();
+    }
+    const states = new Set(run.frames.map((f) => f.state));
+    expect(states.size).toBeGreaterThan(5);
+    for (const order of ['forward', 'shuffled', 'backward'] as const) {
+      const { expected, actual } = exportFrames(run, load, () => [a, b], order);
+      expect(actual).toEqual(expected);
+    }
+  });
+
   test('sets of absent over markup values, tweens above them, a release', () => {
     const a = el(
       '<div hidden data-n="2" style="opacity: 0.5 !important"></div>'

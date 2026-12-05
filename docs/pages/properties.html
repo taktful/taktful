@@ -351,13 +351,90 @@ set(card, { 'attr:hidden': absent, backgroundColor: absent });</code></pre>
     shorthand is absent in each of its longhands. Anywhere else it is a bind
     error: in a tween's from, to or keyframes, on <code>text</code> or a plain
     object's property, and with <code>map</code>, <code>switch</code> or
-    <code>compose: 'add'</code>. A <code>compose: 'add'</code> track over it
-    would have nothing to add to, so one placed later on the same channel is a
-    bind error, and so is one on the channel in the same placement.
-    <code>attr:style</code> is a bind error whatever its value, since the style
-    attribute holds the inline declarations tempo writes and puts back one by
-    one.
+    <code>compose: 'add'</code>. <code>attr:style</code> is a bind error
+    whatever its value, since the style attribute holds the inline declarations
+    tempo writes and puts back one by one.
   </p>
+  <p>
+    A <code>compose: 'add'</code> track over an absent value would have nothing
+    to add to. Where, at some moment the track is added, the value below it is
+    an absent set, the track is a bind error:
+    <code
+      >&lt;div&gt; opacity: there is no value to add to: an absent set ranks
+      below this track</code
+    >. That holds whatever comes later, so an earlier animation counts unless it
+    can no longer show the absent set when the track is placed: it was released,
+    it was cancelled before the set, it was finished and its end is not absent,
+    or a later set in it has replaced the absent value for good. A value that
+    the track's own animation sets below it covers an absent set of an earlier
+    one, and one it sets above it hides the add, which is then not added at all.
+    Another animation between them does not cover it, since it can be released,
+    and the error then ends
+    <code>a release of the animation that covers it would uncover it</code>. Nor
+    does a tween inside its run whose ease is a function of your own, or that
+    has a value map: where the ease or the map gives no finite number the tween
+    is left out, which can happen between any times tempo looks at. The
+    library's named eases, <code>back()</code>, <code>elastic()</code>,
+    <code>steps()</code>, <code>cubicBezier()</code> with y values within ±1e100
+    and <code>customEase()</code> always give one; <code>spring()</code> and
+    <code>easeFromCss('linear(…)')</code> are treated as your own. A
+    <code>morph()</code> is also left out where its eased progress passes
+    ±1e150, so one covers only under an ease that stays within that: the same
+    eases, but <code>back()</code> and <code>elastic()</code> only with an
+    overshoot or amplitude up to 1e147. In one animation, an add that starts
+    after the absent set, or with it and declared after it, ranks above it and
+    is refused; one that starts before it, or with it and declared before it, is
+    fine.
+  </p>
+  <p>
+    tempo decides this at bind from every time an animation's tracks start and
+    end, worked out with the same arithmetic it uses to play them, and looks at
+    the stack at each. Where it cannot, an add and an absent set on one channel
+    are refused:
+    <code
+      >an absent set may rank below this track; tempo decides that at bind from
+      the times the tracks start and end, and a loop has no last one</code
+    >. Any <code>loop()</code> or <code>warp()</code> that writes the channel
+    counts, anywhere in the animation, even where the add and the absent set are
+    outside it; one that writes another channel doesn't. For an earlier
+    animation the message begins
+    <code>an absent set in an earlier animation may rank below this track</code
+    >. The reasons, and what to do:
+  </p>
+  <ul>
+    <li>
+      <code>a loop has no last one</code>: a <code>loop()</code> writes the
+      channel, in the add's animation or in an earlier one with the absent set.
+      Give it a number of copies with <code>repeat()</code>. Or keep the
+      <code>loop()</code> out of the add's animation and set a value in that
+      animation below the add, which covers the absent set wherever the add is
+      added. Moving the <code>loop()</code> to an animation of its own between
+      them is not enough: it covers the absent set, but can be released.
+    </li>
+    <li>
+      <code>inside a warp() they are not exact</code>: a
+      <code>warp()</code> writes the channel. Give the tweens inside it eases of
+      their own instead of the warp, or keep the <code>warp()</code> out of the
+      add's animation and set a value below the add there, as for a loop.
+    </li>
+    <li>
+      <code>there are more than 10000 of them</code>, or
+      <code
+        >looking at them would take more than the 5000000 steps tempo spends on
+        one placement</code
+      >: an animation has too many tracks to look at, on the channel or on all
+      the channels the placement adds to together. Where it is the add's
+      animation, split it into several placements, each with its share of the
+      adds (300 adds over a set are within the limit, 600 are not). Where it is
+      an earlier animation with the absent set, release it once it is done: a
+      released animation is not looked at. Splitting that earlier animation
+      helps only if the absent set goes into a small animation of its own: an
+      earlier animation with no absent set on the channel is not looked at. The
+      steps took about 0.2 to 0.9 s on the machine this was measured on; 300
+      adds in one animation, or 100 adds each under 40 wrappers, are within the
+      limit.
+    </li>
+  </ul>
   <p>
     Over an absent value a captured start has nothing to capture, a bind error,
     <code

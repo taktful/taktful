@@ -1,6 +1,8 @@
 import {
   cubicBezier,
   eases,
+  libraryEase,
+  type EaseRange,
   steps,
   type EaseFn,
   type StepPosition,
@@ -15,8 +17,12 @@ import { parsePathData } from './shader-path.ts';
  * end at 1 (§5.3.5).
  */
 
-function tag(fn: (p: number) => number, warpable: boolean): EaseFn {
-  return Object.freeze(Object.assign(fn, { warpable }));
+function tag(
+  fn: (p: number) => number,
+  warpable: boolean,
+  range: EaseRange = 'any'
+): EaseFn {
+  return libraryEase(fn, { warpable }, range);
 }
 
 // --- easeFromCss -------------------------------------------------------------
@@ -455,5 +461,5 @@ export function customEase(path: string): EaseFn {
   };
   const ys = cubics.flatMap((c, k) => (k === 0 ? [...c.y] : c.y.slice(1)));
   const rising = ys.every((y, k) => k === 0 || y >= ys[k - 1]!);
-  return tag(fn, rising && fn(0) === 0);
+  return tag(fn, rising && fn(0) === 0, 'bounded');
 }
