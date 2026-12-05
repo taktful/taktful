@@ -121,9 +121,12 @@
     a manifest whose import hasn't finished after 10 seconds (a top-level
     <code>await</code> that never settles): that folder is left out, the
     terminal says so, and the page loads; one usually imports in well under a
-    second. A check of a listed graphic gives up the same way and reports it as
-    a problem, and the build and the dev server's start stop on it. With the
-    plugin's <code>graphics</code> option the list stays as given.
+    second. That folder isn't imported again until a file under it changes, and
+    a look imports the folders it hasn't listed all at once, so several such
+    manifests keep the page waiting 10 seconds, not 10 each. A check of a listed
+    graphic gives up the same way and reports it as a problem, and the build and
+    the dev server's start stop on it. With the plugin's
+    <code>graphics</code> option the list stays as given.
   </p>
   <p>
     The packages the graphics import, such as GSAP, are bundled for the browser
