@@ -3404,6 +3404,36 @@ describe('the checkpoints flag: where the read after a failed render falls', () 
       get: () => (log.push('read'), 0),
     });
 
+  // Item 151: earlier data's renders clear the flag, so a seek before the
+  // render that throws answers 200, as live does, and notes the failure.
+  // The seek past it answers the render's error from that note, rendering
+  // nothing, and drops the plan, as a walk that throws does: the next seek
+  // plans again from the load, so T's render runs (and throws) again.
+  test('non-realtime: a seek before the render that throws answers 200; the seek past it drops the plan, and the next one plans again', async () => {
+    const g = flagged('non-realtime', (text, h) => {
+      if (text !== 'T') return void delete h.checkpoints;
+      recording(h, g.log);
+      throw new Error('render broke');
+    });
+    expect(await g.loaded).toEqual({ statusCode: 200 });
+    await g.graphic.setActionsSchedule({
+      schedule: [at(500, 'updateAction', { data: { text: 'T' } })],
+    });
+    expect(await g.seeks(300, 600, 700)).toEqual([
+      200,
+      '500 render broke',
+      '500 render broke',
+    ]);
+    const during = (t: number) => {
+      const from = g.log.indexOf(`seek ${t}`);
+      const next = g.log.findIndex((e, i) => i > from && e.startsWith('seek '));
+      return g.log.slice(from + 1, next < 0 ? undefined : next);
+    };
+    expect(during(300)).toContain('r:T');
+    expect(during(600)).toEqual([]);
+    expect(during(700)).toContain('r:T');
+  });
+
   for (const renderType of ['realtime', 'non-realtime'] as const) {
     test(`${renderType}: the render that throws is read ${renderType === 'realtime' ? 'not at all' : 'at once, its error dropped'}`, async () => {
       // T installs a getter and throws; any other render removes it.
