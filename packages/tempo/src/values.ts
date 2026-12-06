@@ -94,6 +94,11 @@ export interface ColorValue extends Precise {
    * numbers, the alpha with the precision (§4.3).
    */
   readonly wholeChannels?: true;
+  /**
+   * With `wholeChannels`, the alpha is written as a whole number of 255ths
+   * instead (§4.3).
+   */
+  readonly byteAlpha?: true;
 }
 
 export type Token =
@@ -657,6 +662,13 @@ export const DEFAULT_PRECISION = 4;
 
 /** The most decimals a `precision` takes (§4.3). */
 export const MAX_PRECISION = 10;
+
+/**
+ * The decimals an alpha written in 255ths takes (`channels: '8-bit'`,
+ * §4.3): with 4, Chromium 158 draws some 255ths in a gradient a step apart
+ * from Chrome 115; with 6, none.
+ */
+const BYTE_ALPHA_DECIMALS = 6;
 
 const SCALES = Array.from({ length: MAX_PRECISION + 1 }, (_, i) => 10 ** i);
 
@@ -1935,13 +1947,15 @@ function colorFromMix(
   p: number,
   srgb: boolean,
   straight: boolean,
-  wholeChannels: boolean
+  wholeChannels: boolean,
+  byteAlpha: boolean
 ): ColorValue {
   if (srgb) {
     const c = mixSrgb(a, b, p, straight);
-    return wholeChannels
-      ? { type: 'color', c, srgb: true, wholeChannels: true }
-      : { type: 'color', c, srgb: true };
+    if (!wholeChannels) return { type: 'color', c, srgb: true };
+    return byteAlpha
+      ? { type: 'color', c, srgb: true, wholeChannels: true, byteAlpha: true }
+      : { type: 'color', c, srgb: true, wholeChannels: true };
   }
   // Keep sRGB for further mixing, and the OKLab coordinates for writing.
   const oklab = mixOklab(a, b, p, straight);
@@ -1960,6 +1974,8 @@ export interface InterpolateOptions {
    * with the precision.
    */
   wholeChannels?: boolean;
+  /** With `wholeChannels`, write the alpha as a whole number of 255ths. */
+  byteAlpha?: boolean;
   /** Format of a `text` counter, carried to the result. */
   format?: (n: number) => unknown;
   /**
@@ -2016,7 +2032,8 @@ function mix(
       p,
       options.srgb ?? !!(a.srgb || b.srgb),
       !!options.straight,
-      !!options.wholeChannels
+      !!options.wholeChannels,
+      !!options.byteAlpha
     );
   }
   const s0 = asStruct(a);
@@ -2053,7 +2070,8 @@ function mix(
           clamp01(ep),
           !!options.srgb,
           !!options.straight,
-          !!options.wholeChannels
+          !!options.wholeChannels,
+          !!options.byteAlpha
         );
         return { k: 'color', c: c.c, text: formatColor(c, precision) };
       }
@@ -2188,6 +2206,7 @@ function formatColor(
     text?: string;
     srgb?: boolean;
     wholeChannels?: true;
+    byteAlpha?: true;
     oklab?: Oklab;
   },
   p: number
@@ -2202,9 +2221,14 @@ function formatColor(
     const ch = v.wholeChannels
       ? (x: number) => fmt(Number(f(Math.min(255, Math.max(0, x * 255)))), 0)
       : (x: number) => f(Math.min(255, Math.max(0, x * 255)));
-    return alpha === 1
-      ? `rgb(${ch(r)} ${ch(g)} ${ch(b)})`
-      : `rgb(${ch(r)} ${ch(g)} ${ch(b)} / ${f(alpha)})`;
+    // In 255ths: the alpha as written with the precision, then rounded to
+    // a 255th, as Chrome 115 rounds it when it parses it, and written with
+    // the BYTE_ALPHA_DECIMALS that make newer Chromium draw that 255th
+    // too (issue 1, item 153).
+    const a = v.byteAlpha ? Math.round(Number(f(alpha)) * 255) / 255 : alpha;
+    if (a === 1) return `rgb(${ch(r)} ${ch(g)} ${ch(b)})`;
+    const at = v.byteAlpha ? fmt(a, BYTE_ALPHA_DECIMALS) : f(alpha);
+    return `rgb(${ch(r)} ${ch(g)} ${ch(b)} / ${at})`;
   }
   const ok = v.oklab ?? rgbToOklab(v.c);
   return ok.alpha === 1

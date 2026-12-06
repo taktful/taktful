@@ -280,10 +280,26 @@ to be none or inline, but a stylesheet sets matrix(…)</code></pre>
     up, as Chrome 115 rounds them (<code>rgb(232 232 232 / 0.5)</code>). Newer
     Chromium then draws the red, green and blue as Chrome 115 does. The alpha
     keeps the property's precision; <code>precision: 0</code> would round it
-    too. Chrome 115 also rounds the alpha to steps of 1/255, and newer Chromium
-    keeps its fraction, so at most alphas a colour can still draw one step
-    apart: <code>rgb(232 232 232 / 0.9)</code> in a gradient over black draws
-    209 in Chrome 115 and 208 in newer Chromium. It needs
+    too.
+  </p>
+  <p>
+    Chrome 115 also rounds the alpha to a whole number of 255ths when it reads
+    it, half up, and newer Chromium keeps its fraction, so at most alphas a
+    colour in a gradient still draws a step apart:
+    <code>rgb(232 232 232 / 0.9)</code> in a gradient over black draws 209 in
+    Chrome 115 and 208 in places in newer Chromium. With
+    <code>channels: '8-bit'</code>, tempo writes the red, green and blue as
+    <code>'whole'</code> does and the alpha as that number of 255ths: the alpha
+    as written with the precision, rounded as Chrome 115 rounds it, with 6
+    decimals (0.9 is written <code>0.901961</code>, 230 255ths). Newer Chromium
+    then draws a gradient as Chrome 115 does. It does not help a solid fill:
+    newer Chromium rounds a solid colour's alpha to a 255th itself, and the two
+    still blend it a step apart at some alphas. At 0.2, which is 51 255ths
+    already, a solid <code>rgb(232 232 232 / 0.2)</code> over black draws 47 in
+    Chrome 115 and 46 in newer Chromium.
+  </p>
+  <p>
+    <code>'whole'</code> and <code>'8-bit'</code> need
     <code>space: 'srgb'</code>; the default is
     <code>channels: 'fractional'</code>.
   </p>
@@ -645,7 +661,8 @@ set(card, { 'attr:hidden': absent, backgroundColor: absent });</code></pre>
         <td>
           OKLab, or sRGB with <code>space: 'srgb'</code>; premultiplied alpha,
           or straight with <code>alpha: 'straight'</code>; sRGB channels written
-          whole with <code>channels: 'whole'</code>
+          whole with <code>channels: 'whole'</code>, and the alpha in 255ths too
+          with <code>channels: '8-bit'</code>
         </td>
       </tr>
       <tr>

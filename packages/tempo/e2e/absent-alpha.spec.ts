@@ -14,7 +14,8 @@ import {
 // (item 132), and alpha: 'straight' draws a gradient's colour as GSAP mixes
 // it (item 106), in Chromium and in Chrome 115, which rounds a colour's
 // channels as it parses them; with channels: 'whole' (item 128) Chromium
-// draws it as Chrome 115 does.
+// draws it as Chrome 115 does, and with channels: '8-bit' (item 153) the
+// alpha too, which Chrome 115 rounds to a 255th.
 
 type Tempo = typeof import('../src/index.ts');
 
@@ -299,6 +300,98 @@ test("channels: 'whole' half way writes a gradient's 232, which Chromium draws a
   expect(drawn!.equals(half!)).toBe(false);
 });
 
+/**
+ * A box over black whose gradient tempo writes half way from
+ * rgba(232, 232, 232, 0.8) to rgb(232, 232, 232), straight sRGB, with
+ * `channels`: alpha 0.9. What tempo wrote, as for gradientRun().
+ */
+async function alphaRun(page: Page, channels: 'whole' | '8-bit') {
+  return page.evaluate((channels) => {
+    const { createProgram, formatValue, fromTo } = (
+      window as unknown as { tempo: Tempo }
+    ).tempo;
+    const g = (c: string) => `linear-gradient(${c}, ${c})`;
+    document.body.style.background = 'black';
+    document.getElementById('grad')?.remove();
+    const box = document.createElement('div');
+    box.id = 'grad';
+    box.style.cssText =
+      'position: fixed; top: 0; left: 0; width: 40px; height: 40px;';
+    document.getElementById('stage')!.append(box);
+    const p = createProgram();
+    p.place(
+      fromTo(
+        box,
+        { backgroundImage: g('rgba(232, 232, 232, 0.8)') },
+        {
+          backgroundImage: {
+            to: g('rgb(232, 232, 232)'),
+            space: 'srgb',
+            alpha: 'straight',
+            channels,
+          },
+          duration: 100,
+          ease: 'linear',
+        }
+      ),
+      { at: 0 }
+    );
+    const v = p.sample(50).get(box)?.get('background-image');
+    p.write(50);
+    return v && v !== 'baseline' ? formatValue(v) : String(v);
+  }, channels);
+}
+
+/** The red of each pixel of `png`, decoded in `page`. */
+async function reds(page: Page, png: Buffer): Promise<number[]> {
+  return page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, img.width, img.height).data;
+    return Array.from({ length: data.length / 4 }, (_, i) => data[i * 4]!);
+  }, png.toString('base64'));
+}
+
+/** The box filled with `background` over black, as reds(). */
+async function solid(page: Page, background: string): Promise<number[]> {
+  await page.evaluate((background) => {
+    const box = document.getElementById('grad')!;
+    box.style.backgroundImage = '';
+    box.style.background = background;
+  }, background);
+  return reds(
+    page,
+    await page.screenshot({ clip: { x: 10, y: 10, width: 20, height: 20 } })
+  );
+}
+
+test("channels: '8-bit' half way writes a gradient's alpha 0.9 as 230 255ths, which Chromium draws otherwise than 0.9", async ({
+  page,
+}) => {
+  await open(page);
+  const written = await alphaRun(page, '8-bit');
+  expect(written.match(/rgb\(232 232 232 \/ 0\.901961\)/g)).toHaveLength(2);
+  const [drawn, steps, today] = await shots(page, [
+    'rgb(232 232 232 / 0.901961)',
+    'rgb(232 232 232 / 0.9)',
+  ]);
+  expect(drawn!.equals(steps!)).toBe(true);
+  // Chromium keeps 0.9's fraction (Chrome 115 draws it as 230 255ths: see
+  // below).
+  expect(await reds(page, drawn!)).not.toEqual(await reds(page, today!));
+  // A solid fill draws alike either way: Chromium rounds a solid colour's
+  // alpha to a 255th itself.
+  expect(await solid(page, 'rgb(232 232 232 / 0.901961)')).toEqual(
+    await solid(page, 'rgb(232 232 232 / 0.9)')
+  );
+});
+
 test.describe('in Chrome 115', () => {
   let browser: Browser | undefined;
   test.beforeAll(async () => {
@@ -336,6 +429,104 @@ test.describe('in Chrome 115', () => {
     const page = await browser!.newPage({ baseURL });
     await open(page);
     await checkGradient(page, true);
+    await page.close();
+  });
+
+  test("channels: '8-bit' draws a gradient in Chromium as Chrome 115 draws it with today's alpha 0.9; a solid fill differs either way", async ({
+    page,
+    baseURL,
+  }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    const clip = { x: 10, y: 10, width: 20, height: 20 };
+    const old = await browser!.newPage({ baseURL });
+    await open(old);
+    expect(await alphaRun(old, 'whole')).toContain('rgb(232 232 232 / 0.9)');
+    const there = await reds(old, await old.screenshot({ clip }));
+    await open(page);
+    await alphaRun(page, '8-bit');
+    const here = await reds(page, await page.screenshot({ clip }));
+    // 232 at 230 255ths over black is 209.25: 209, and 210 where the
+    // gradient dithers, in both.
+    expect(new Set(there)).toEqual(new Set([209, 210]));
+    expect(here).toEqual(there);
+    // Without it, Chromium draws 0.9 a step darker in places.
+    await alphaRun(page, 'whole');
+    expect(await reds(page, await page.screenshot({ clip }))).toContain(208);
+    // A solid fill at 0.2, 51 255ths exactly: written the same with
+    // channels: '8-bit', yet Chrome 115 draws 47 and Chromium 46. They
+    // blend otherwise; no way of writing the alpha changes that.
+    expect(new Set(await solid(old, 'rgb(232 232 232 / 0.2)'))).toEqual(
+      new Set([47])
+    );
+    expect(new Set(await solid(page, 'rgb(232 232 232 / 0.2)'))).toEqual(
+      new Set([46])
+    );
+    await old.close();
+  });
+
+  test("channels: '8-bit' rounds every alpha to the 255th Chrome 115 reads from today's", async ({
+    baseURL,
+  }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    const page = await browser!.newPage({
+      baseURL,
+      viewport: { width: 1000, height: 600 },
+    });
+    await open(page);
+    // Per alpha i / 1000: the alpha tempo writes today (4 decimals) and
+    // with channels: '8-bit', and a 4 px box of white at today's alpha
+    // over black, whose red is the 255th Chrome 115 read.
+    const written = await page.evaluate(() => {
+      const { createProgram, formatValue, fromTo } = (
+        window as unknown as { tempo: Tempo }
+      ).tempo;
+      document.body.style.background = 'black';
+      const stage = document.getElementById('stage')!;
+      const alphaAt = (i: number, channels: 'whole' | '8-bit') => {
+        const p = createProgram();
+        const box = document.createElement('div');
+        p.place(
+          fromTo(
+            box,
+            { color: 'rgba(255, 255, 255, 0)' },
+            {
+              color: {
+                to: 'rgb(255, 255, 255)',
+                space: 'srgb',
+                alpha: 'straight',
+                channels,
+              },
+              duration: 1000,
+              ease: 'linear',
+            }
+          ),
+          { at: 0 }
+        );
+        const v = p.sample(i).get(box)?.get('color');
+        const text = v && v !== 'baseline' ? formatValue(v) : String(v);
+        return Number(/\/ ([\d.]+)\)/.exec(text)?.[1] ?? 1);
+      };
+      return Array.from({ length: 1001 }, (_, i) => {
+        const today = alphaAt(i, 'whole');
+        const box = document.createElement('div');
+        box.style.cssText = `position: fixed; left: ${(i % 200) * 5}px; top: ${Math.floor(i / 200) * 5}px; width: 4px; height: 4px; background: rgb(255 255 255 / ${today})`;
+        stage.append(box);
+        return { today, steps: alphaAt(i, '8-bit') };
+      });
+    });
+    const shot = await reds(
+      page,
+      await page.screenshot({ clip: { x: 0, y: 0, width: 1000, height: 30 } })
+    );
+    const read = written.map(
+      (_, i) => shot[(Math.floor(i / 200) * 5 + 2) * 1000 + (i % 200) * 5 + 2]
+    );
+    expect(written.map(({ steps }) => Math.round(steps * 255))).toEqual(read);
+    // The ties among them: 0.1, 0.3, ... 0.9 are 25.5, 76.5, ... 229.5
+    // 255ths, rounded up.
+    expect([100, 300, 500, 700, 900].map((i) => read[i])).toEqual([
+      26, 77, 128, 179, 230,
+    ]);
     await page.close();
   });
 });

@@ -101,6 +101,8 @@ export interface TrackSpec {
    * numbers (§4.3), its alpha with the track's precision.
    */
   readonly wholeChannels?: true;
+  /** With `wholeChannels`: the alpha is written in 255ths (§4.3). */
+  readonly byteAlpha?: true;
   readonly format?: (n: number) => unknown;
   /** A value map (§4.3): the track's value is `map(parameter, index, count)`. */
   readonly map?: MapFn;

@@ -205,6 +205,8 @@ export interface BPart {
   readonly straight?: true;
   /** A mixed sRGB colour's channels are written whole (§4.3). */
   readonly wholeChannels?: true;
+  /** With `wholeChannels`, the alpha is written in 255ths (§4.3). */
+  readonly byteAlpha?: true;
   readonly format?: (n: number) => unknown;
   /** A value map (§4.3); its ends are `start` and `end`, mapped at bind. */
   readonly map?: BMap;

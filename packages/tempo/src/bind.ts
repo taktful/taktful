@@ -2044,6 +2044,7 @@ function bindTrack(
               spec.srgb === true,
               spec.straight === true,
               spec.wholeChannels === true,
+              spec.byteAlpha === true,
               spec.precision ?? null,
               [spec.start.kind, startRaw ?? null],
               [spec.end.kind, endRaw ?? null],
@@ -2080,6 +2081,7 @@ function bindTrack(
       ...(spec.srgb && { srgb: true }),
       ...(spec.straight && { straight: true }),
       ...(spec.wholeChannels && { wholeChannels: true }),
+      ...(spec.byteAlpha && { byteAlpha: true }),
       ...(chan.kind === 'text' && { format: spec.format ?? Math.round }),
       ...(round && { round }),
       ...(keywords && { keywords }),
@@ -2873,6 +2875,7 @@ export function checkEnds(
     ...(spec.srgb && { srgb: true }),
     ...(spec.straight && { straight: true }),
     ...(spec.wholeChannels && { wholeChannels: true }),
+    ...(spec.byteAlpha && { byteAlpha: true }),
     ...(spec.precision !== undefined && { precision: spec.precision }),
   };
   // A value between the ends is written by the writer's rule: as is, or, if

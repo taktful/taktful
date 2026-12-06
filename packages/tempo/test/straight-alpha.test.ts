@@ -382,7 +382,7 @@ describe("channels: 'whole' (issue 1, item 128)", () => {
         color: { to: 'red', space: 'srgb', channels: 'round' as never },
       })
     ).toThrow(
-      /^to color: unknown channels "round"; give 'fractional' or 'whole'$/
+      /^to color: unknown channels "round"; give 'fractional', 'whole' or '8-bit'$/
     );
     expect(() =>
       to(el(), {
@@ -419,6 +419,136 @@ describe("channels: 'whole' (issue 1, item 128)", () => {
       );
       expect(asked).toContain('color: rgb(232 232 232 / 0.5)');
       expect(asked.join('\n')).not.toContain('231.5');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("channels: '8-bit' (issue 1, item 153)", () => {
+  const eight = { ...srgb, channels: '8-bit' } as const;
+  /** The alpha a written colour gives, or 1 without one. */
+  const alphaOf = (text: string) =>
+    Number(/\/ ([\d.]+)\)/.exec(text)?.[1] ?? 1);
+
+  test('writes the red, green and blue whole, as whole does, and the alpha as a whole number of 255ths, rounded as written with the precision, with 6 decimals', () => {
+    // 0.9 is 229.5 255ths: 230, as Chrome 115 rounds it.
+    expect(mid('rgba(232, 232, 232, 0.8)', 'rgb(232, 232, 232)', eight)).toBe(
+      'rgb(232 232 232 / 0.901961)'
+    );
+    expect(mid('rgb(208, 208, 208)', 'rgba(255, 255, 255, 0)', eight)).toBe(
+      'rgb(232 232 232 / 0.501961)'
+    );
+    // 0.2 is 51 255ths exactly.
+    expect(
+      mid('rgba(232, 232, 232, 0)', 'rgba(232, 232, 232, 0.4)', eight)
+    ).toBe('rgb(232 232 232 / 0.2)');
+    // 0.3 is 76.5 255ths: 77, half up, as Chrome 115 rounds it (not to even).
+    expect(
+      mid('rgba(232, 232, 232, 0.2)', 'rgba(232, 232, 232, 0.4)', eight)
+    ).toBe('rgb(232 232 232 / 0.301961)');
+    // A 255th of 1 is opaque, of 0 transparent.
+    expect(mid('rgba(232, 232, 232, 0.998)', 'rgb(232, 232, 232)', eight)).toBe(
+      'rgb(232 232 232)'
+    );
+    expect(
+      mid('rgba(232, 232, 232, 0)', 'rgba(232, 232, 232, 0.002)', eight)
+    ).toBe('rgb(232 232 232 / 0)');
+    // Premultiplied, as space: 'srgb' alone mixes.
+    expect(
+      mid(
+        'rgba(255, 0, 0, 0.2)',
+        'rgba(0, 0, 255, 0.8)',
+        {
+          space: 'srgb',
+          channels: '8-bit',
+        },
+        25
+      )
+    ).toBe('rgb(109 0 146 / 0.34902)');
+    // With precision 1, rounded from the alpha as written with one
+    // decimal (0.35 as 0.4, 102 255ths; 0.86 as 0.9, 230 255ths), still
+    // with 6 decimals.
+    expect(
+      mid(
+        'rgba(255, 0, 0, 0.2)',
+        'rgba(0, 0, 255, 0.8)',
+        { ...eight, precision: 1 },
+        25
+      )
+    ).toBe('rgb(191 0 64 / 0.4)');
+    expect(
+      mid(
+        'rgba(232, 232, 232, 0.8)',
+        'rgb(232, 232, 232)',
+        { ...eight, precision: 1 },
+        30
+      )
+    ).toBe('rgb(232 232 232 / 0.901961)');
+    // Inside a structured value.
+    const g = (c: string) => `linear-gradient(${c}, ${c})`;
+    expect(
+      mid(
+        g('rgba(232, 232, 232, 0.8)'),
+        g('rgb(232, 232, 232)'),
+        eight,
+        50,
+        'background-image'
+      )
+    ).toBe(
+      'linear-gradient(rgb(232 232 232 / 0.901961),rgb(232 232 232 / 0.901961))'
+    );
+    // The ends are written as authored.
+    expect(
+      mid('rgba(232, 232, 232, 0.8)', 'rgb(232, 232, 232)', eight, 0)
+    ).toBe('rgba(232, 232, 232, 0.8)');
+  });
+
+  test('every alpha is written as the 255th Chrome 115 reads from the alpha written with the precision, and reads back as that 255th', () => {
+    for (let i = 0; i <= 1000; i++) {
+      const at = i / 10;
+      const written = alphaOf(
+        mid('rgba(232, 232, 232, 0)', 'rgb(232, 232, 232)', eight, at)
+      );
+      // As today's string has it, with 4 decimals.
+      const today = alphaOf(
+        mid('rgba(232, 232, 232, 0)', 'rgb(232, 232, 232)', srgb, at)
+      );
+      const step = Math.round(today * 255);
+      expect(written, `at ${at}`).toBe(Number((step / 255).toFixed(6)));
+      expect(Math.round(written * 255), `at ${at}`).toBe(step);
+      expect(Math.abs(written * 255 - step), `at ${at}`).toBeLessThan(0.001);
+    }
+  });
+
+  test("needs space: 'srgb', and the page is asked about the values as written", () => {
+    expect(() => to(el(), { color: { to: 'red', channels: '8-bit' } })).toThrow(
+      /^to color: channels: '8-bit' needs space: 'srgb'; a colour mixed in OKLab is written as oklab\(\), which has no sRGB channels$/
+    );
+    const css = globalThis.CSS as unknown as {
+      supports: (p: string, v: string) => boolean;
+    };
+    const asked: string[] = [];
+    vi.stubGlobal('CSS', {
+      supports: (prop: string, value: string) => {
+        asked.push(`${prop}: ${value}`);
+        return css.supports(prop, value);
+      },
+    });
+    try {
+      createProgram().place(
+        fromTo(
+          el(),
+          { color: 'rgb(208, 208, 208)' },
+          {
+            color: { to: 'rgba(255, 255, 255, 0)', ...eight },
+            duration: 100,
+            ...lin,
+          }
+        ),
+        { at: 0 }
+      );
+      expect(asked).toContain('color: rgb(232 232 232 / 0.501961)');
     } finally {
       vi.unstubAllGlobals();
     }

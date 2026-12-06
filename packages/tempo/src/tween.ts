@@ -178,10 +178,11 @@ export interface PropertyOptions {
   /**
    * With `space: 'srgb'`, `'whole'` writes a mixed colour's red, green and
    * blue as whole numbers, rounded as Chrome 115 rounds them when it parses
-   * them, and its alpha with the precision; the default `'fractional'`
-   * writes all four with the precision.
+   * them, and its alpha with the precision; `'8-bit'` writes them so too,
+   * and its alpha as a whole number of 255ths, rounded as Chrome 115 rounds
+   * it; the default `'fractional'` writes all four with the precision.
    */
-  channels?: 'fractional' | 'whole';
+  channels?: 'fractional' | 'whole' | '8-bit';
   /** How a `text` counter writes its number; default `Math.round`. */
   format?: (n: number) => unknown;
   /**
@@ -1497,7 +1498,10 @@ export function lowerTween(
         }),
         ...(po?.space === 'srgb' && { srgb: true }),
         ...(po?.alpha === 'straight' && { straight: true as const }),
-        ...(po?.channels === 'whole' && { wholeChannels: true as const }),
+        ...((po?.channels === 'whole' || po?.channels === '8-bit') && {
+          wholeChannels: true as const,
+        }),
+        ...(po?.channels === '8-bit' && { byteAlpha: true as const }),
         ...(po?.format !== undefined && { format: po.format }),
         ...(po?.map !== undefined && { map: po.map }),
         ...(plan?.unit !== undefined && { unit: plan.unit }),
@@ -1662,15 +1666,19 @@ function planProperty(
   if (
     po?.channels !== undefined &&
     po.channels !== 'fractional' &&
-    po.channels !== 'whole'
+    po.channels !== 'whole' &&
+    po.channels !== '8-bit'
   ) {
     throw buildError(
-      `${where}: unknown channels ${shown(po.channels)}; give 'fractional' or 'whole'`
+      `${where}: unknown channels ${shown(po.channels)}; give 'fractional', 'whole' or '8-bit'`
     );
   }
-  if (po?.channels === 'whole' && po.space !== 'srgb') {
+  if (
+    (po?.channels === 'whole' || po?.channels === '8-bit') &&
+    po.space !== 'srgb'
+  ) {
     throw buildError(
-      `${where}: channels: 'whole' needs space: 'srgb'; a colour mixed in OKLab is written as oklab(), which has no sRGB channels`
+      `${where}: channels: '${po.channels}' needs space: 'srgb'; a colour mixed in OKLab is written as oklab(), which has no sRGB channels`
     );
   }
   const switchAt =

@@ -477,6 +477,7 @@ export function evalPart(
     ...(part.srgb && { srgb: true }),
     ...(part.straight && { straight: true }),
     ...(part.wholeChannels && { wholeChannels: true }),
+    ...(part.byteAlpha && { byteAlpha: true }),
     ...(part.format && { format: part.format }),
     ...(prec !== undefined && { precision: prec }),
   });
