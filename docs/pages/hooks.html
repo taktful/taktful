@@ -610,7 +610,17 @@
       call the hook: a one-off five seconds after the take doesn't run again, a
       loop runs straight through. Any other value fails the update before
       <code>out</code> runs. Each update decides: a ticker keeps its crawl for a
-      new label and restarts it for new items.
+      new label and restarts it for new items. A kept loop goes on animating the
+      elements it was built on, so a render that replaces them leaves it drawing
+      nothing. With tempo, a non-real-time <code>mount()</code> and
+      <code>ografLiveEqualsExport()</code> fail every seek at or after such an
+      update when every element the loop animates is out of the stage and, just
+      after the update, the loop changes a value, and a seek before it draws. A
+      loop that doesn't change one then, for whatever reason, isn't reported,
+      even if it would later (<a href="#/tempo-graphics/stage-watch"
+        >Finding a break</a
+      >). Nothing checks it live, or with GSAP or Web Animations, whose loops
+      run live only.
     </li>
     <li>
       <code>onAir()</code>: the update's own animation, built after the render

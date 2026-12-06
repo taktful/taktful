@@ -114,6 +114,16 @@ class AdapterBugError extends StageWatchError {
 }
 
 /**
+ * What the test mode throws at an update that keeps a loop whose elements
+ * its render took out of the stage (item 150). Not the stage watch's: in
+ * planning it is a step's failure, so only the seeks at or after the
+ * update fail (item 151). Never a drop or a miss.
+ */
+class KeptLoopError extends Error {
+  override name = 'KeptLoopError';
+}
+
+/**
  * What 'check' throws when a watched hook other than setup() or render()
  * adds a rest() or reset() key, or checkpoints: false: an Error, as the
  * stage watch's, and the walk's own (Animator.ownsError), so the plan's
@@ -1005,6 +1015,52 @@ export function nonRealTime<D extends GraphicDescriptor>(
     onAirs = [];
     for (const p of all) programOf().release(p, { at: now() });
   };
+  /**
+   * The test mode (item 150): loops placed with every target a node under
+   * the stage. A loop that writes anything else (an ancestor's custom
+   * property, a node beside the graphic, an object that draws) may still
+   * draw when a render takes its stage nodes away, so it is not checked.
+   */
+  const stagedLoops = new WeakSet<Placed>();
+  /** A node under the stage, through shadow roots to their hosts. */
+  const underStage = (target: object) => {
+    if (!(target instanceof Node)) return false;
+    const stage = graphic.stage;
+    for (let n: Node | null = target; n;) {
+      if (n === stage) return true;
+      const p: Node | null = n.parentNode;
+      n = p && p.nodeType === 11 ? ((p as ShadowRoot).host ?? null) : p;
+    }
+    return false;
+  };
+  /**
+   * The test mode, after the render of an update that keeps the loop: a
+   * loop placed on nodes under the stage, none of which is under it now,
+   * goes on writing elements the render took away and draws nothing.
+   * A report fails a seek, so the rule is: a kept loop is reported only
+   * when, just after the update, it changes a value (Program.showsAfter(),
+   * values compared as values). A loop that doesn't, for whatever reason
+   * (it ended, a delay, a gap, a hold, a value equal to what is there, a
+   * baseline it can't be compared with), isn't reported, even if it would
+   * change one later. It fails the step, so a seek at or after the update fails (500), and one
+   * before it draws. Live has no test mode.
+   */
+  const checkKeptLoop = () => {
+    if (!mode() || !loop || !stagedLoops.has(loop)) return;
+    if (!programOf().showsAfter(loop, now())) return;
+    const targets = programOf().targetsOf(loop);
+    if (targets.some(underStage)) return;
+    const names = targets.map((t) => nodeName(t as Node));
+    const list =
+      names.length > 4
+        ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more`
+        : names.join(', ');
+    throw new KeptLoopError(
+      `tempo: the update in place at ${now()} ms of "${graphic.descriptor.id}" keeps the whileOnAir() loop (whileOnAir: 'keep'), but its render() took every element the loop animates out of the stage (${list}), so the loop draws nothing. ` +
+        "Leave whileOnAir out (or 'restart') to build the loop again over the new elements, or have render() keep those elements. " +
+        'See https://taktful.github.io/taktful/#/hooks/updates.'
+    );
+  };
   /** The hook's loop let go of. */
   const releaseLoop = () => {
     if (!loop) return;
@@ -1026,6 +1082,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
     assertNotPromise(anim, `whileOnAir() of "${graphic.descriptor.id}"`);
     if (anim === undefined || anim === null) return;
     loop = placeOnAir('whileOnAir()', anim, rewound);
+    if (mode()) {
+      const targets = programOf().targetsOf(loop);
+      if (targets.length > 0 && targets.every(underStage)) {
+        stagedLoops.add(loop);
+      }
+    }
   };
   /**
    * `build()`, a refusal from it failing as the controller fails a loop or
@@ -1073,6 +1135,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const where = `update() of "${graphic.descriptor.id}"`;
     if (!update || whileOnAirOf(update, where) === 'restart') {
       startLoop(segment.data, rewound);
+    } else {
+      checkKeptLoop();
     }
     if (!update?.onAir) return;
     fresh();
@@ -1230,8 +1294,13 @@ export function nonRealTime<D extends GraphicDescriptor>(
       if (segment.kind === 'updateIn') onAirAfterRender(segment, rewound);
       anim = hookOf(segment);
     } catch (error) {
-      // The stage watch's error fails the seek (§7): never a miss.
-      if (error instanceof RewindMiss || error instanceof StageWatchError) {
+      // The stage watch's error fails the seek (§7): never a miss; nor is
+      // the test mode's kept-loop error.
+      if (
+        error instanceof RewindMiss ||
+        error instanceof StageWatchError ||
+        error instanceof KeptLoopError
+      ) {
         throw error;
       }
       if (rewound && movedSoFar(segment)) throw new RewindMiss('refused');
@@ -3368,8 +3437,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
             throw error;
           }
           // A build from the load throws as before, and the watch's error
-          // fails the seek: neither is a drop.
-          if (plan.start < 0 || error instanceof StageWatchError) {
+          // and the kept-loop error fail the seek: none is a drop.
+          if (
+            plan.start < 0 ||
+            error instanceof StageWatchError ||
+            error instanceof KeptLoopError
+          ) {
             throw error;
           }
           // A drop: the same seek builds from the load, and the plan's

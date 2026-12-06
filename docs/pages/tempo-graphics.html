@@ -363,6 +363,22 @@
       keeps the contract. A test that needs a hook's write mounts with
       <code>tempo: { stageWatch: false }</code>.
     </li>
+    <li>
+      <strong>Kept loops.</strong> In the same tests, an in-place update that
+      keeps the <code>whileOnAir()</code> loop fails when its render took every
+      element the loop animates out of the stage: the loop would go on animating
+      elements no one sees. Every seek at or after the update answers 500 with a
+      message naming the update and the elements; a seek before it draws. A loop
+      that also animates something outside the stage, or an object, isn't
+      checked, since that may still draw. The rule: a kept loop is reported only
+      when, just after the update, it changes a value (compared as values, so
+      <code>red</code> and <code>#f00</code> are the same). A loop that doesn't,
+      for whatever reason (it ended, a delay, a gap, a hold, a value equal to
+      what is there, a baseline it can't be compared with), isn't reported, even
+      if it would change one later. A render that takes the elements away and
+      puts the same ones back later fails too: keep them in the page, hidden, or
+      restart the loop.
+    </li>
   </ul>
 </section>
 

@@ -1124,15 +1124,25 @@ export class Evaluator {
 
   /**
    * The composite value of a channel at T over the placements of T's period
-   * with `at <= T`, below `before` when given. Stops at the highest
-   * `replace` contribution.
+   * with `at <= T`, below `before` when given, and leaving `without` out
+   * when given. Stops at the highest `replace` contribution.
    */
-  composite(chan: Channel, T: number, before?: Placement): Sampled {
-    return this.compositeKind(chan, T, before).v;
+  composite(
+    chan: Channel,
+    T: number,
+    before?: Placement,
+    without?: Placement
+  ): Sampled {
+    return this.compositeKind(chan, T, before, without).v;
   }
 
   /** `composite`, with the kind the value adds with. */
-  compositeKind(chan: Channel, T: number, before?: Placement): Composite {
+  compositeKind(
+    chan: Channel,
+    T: number,
+    before?: Placement,
+    without?: Placement
+  ): Composite {
     const period = before ? before.period : this.#periodAt(T);
     if (!period) return { v: BASELINE, kind: chan.base };
     // Only the placements that bind the channel, from the top.
@@ -1149,6 +1159,7 @@ export class Evaluator {
     for (let i = list.length - 1; i >= 0; i--) {
       const P = list[i]!;
       if (before && P.index >= before.index) continue;
+      if (P === without) continue;
       if (max !== undefined && (i & 31) === 31 && max[i >> 5]! < T) {
         i -= 31;
         continue;

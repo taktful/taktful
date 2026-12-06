@@ -10,6 +10,7 @@ import {
   type BindContext,
 } from './bind.ts';
 import { chanOnElement, type Channel, type Decl } from './channels.ts';
+import { nextUp } from './clock.ts';
 import {
   TempoError,
   bindError,
@@ -64,6 +65,7 @@ import {
   compatible,
   finiteValue,
   formatValue,
+  sameShown,
   isAbsent,
   mismatchHint,
   type Value,
@@ -366,6 +368,13 @@ function warningText(reason: WarnReason, detail: string | undefined): string {
   }
 }
 
+/** The targets of a placement's channels: what appending or controlling it can change. */
+function targetsOf(P: Placement): Set<object> {
+  const out = new Set<object>();
+  for (const chan of P.chans) out.add(chan.target);
+  return out;
+}
+
 /**
  * The model shared by both modes: an ordered list of entries, the store of
  * baselines, the evaluator and the writer. `createProgram()` wraps it for
@@ -450,13 +459,6 @@ export class Core {
    * same T right after it samples only those targets.
    */
   #touched: Set<object> | null = null;
-
-  /** The targets of a placement's channels: what appending or controlling it can change. */
-  static #targetsOf(P: Placement): Set<object> {
-    const out = new Set<object>();
-    for (const chan of P.chans) out.add(chan.target);
-    return out;
-  }
 
   /**
    * The one place the program's version changes: an entry appended or
@@ -763,7 +765,7 @@ export class Core {
     // stored capture, so none is dropped. Dropping them made the bind check
     // take every earlier capture of a chain again, `n(n+1)/2` captures for
     // `n` overlapping delayed captures on one channel.
-    this.#changed(this.#lastWrite?.T === at ? Core.#targetsOf(P) : null);
+    this.#changed(this.#lastWrite?.T === at ? targetsOf(P) : null);
     this.entries.push(P);
     period.placements.push(P);
     index(P);
@@ -1097,7 +1099,7 @@ export class Core {
     }
     if (P.control) return null;
     const c: Control = { kind, at, placement: P, index: this.entries.length };
-    this.invalidateFrom(at, Core.#targetsOf(P));
+    this.invalidateFrom(at, targetsOf(P));
     this.entries.push(c);
     P.control = c;
     quietControlled(P);
@@ -1733,6 +1735,41 @@ export class Program {
    */
   spentAt(p: Placed): number {
     return spentAt(this.#placement(p, 'spentAt'));
+  }
+
+  /**
+   * @internal Whether `p` certainly changes what is shown just after `t`:
+   * at the next time after `t`, some channel it writes has another value
+   * with it than without it (the channel's composite over the period's
+   * placements, the baseline read as the channel's base), compared as values
+   * (sameShown()). A placement quiet then (before its start, in a gap, a
+   * delay or a hold, cancelled or released, ended), one that writes the
+   * value already there, or one whose value can't be compared with what is
+   * there (a baseline kept as written, or read as a keyword, under a
+   * number, a length or a colour) answers false, whatever it would show
+   * later.
+   */
+  showsAfter(p: Placed, t: number): boolean {
+    const P = this.#placement(p, 'showsAfter');
+    const ev = this.#core.evaluator;
+    const T = nextUp(t);
+    if (P.at > T) return false;
+    for (const chan of P.chans) {
+      if (ev.placementItems(P, chan, T).length === 0) continue;
+      const value = (v: Sampled) => (v === BASELINE ? chan.base : v);
+      const withIt = value(ev.composite(chan, T));
+      const without = value(ev.composite(chan, T, undefined, P));
+      if (sameShown(withIt, without) === false) return true;
+    }
+    return false;
+  }
+
+  /**
+   * @internal The targets `p` writes (its channels'), in the order first
+   * bound.
+   */
+  targetsOf(p: Placed): object[] {
+    return [...targetsOf(this.#placement(p, 'targetsOf'))];
   }
 
   /** Appends a reset and writes sample(r), so the host renders onto the rest state. */

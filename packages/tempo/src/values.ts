@@ -2387,6 +2387,70 @@ export function formatValue(v: Value): string {
 }
 
 /**
+ * A value as it shows, for comparing two values of one channel: its own
+ * spelling dropped, each number rounded with the value's precision as
+ * formatValue() writes it, a colour as its OKLab coordinates and alpha
+ * (as a mixed colour is written) whatever space it is written in, a length
+ * without its zero terms.
+ */
+function shownForm(v: Value): string {
+  const p = precisionOf(v);
+  const f = (n: number) => fmt(n, p);
+  const color = (c: { c: Rgba; oklab?: Oklab }) => {
+    const ok = c.oklab ?? rgbToOklab(c.c);
+    return `${f(ok.L)} ${f(ok.a)} ${f(ok.b)} ${f(ok.alpha)}`;
+  };
+  switch (v.type) {
+    case 'number':
+      return v.format ? String(v.format(v.n)) : f(v.n);
+    case 'length':
+      return Object.entries(v.terms)
+        .filter(([, n]) => f(n) !== '0' && f(n) !== '-0')
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([u, n]) => `${f(n)}${u}`)
+        .join(' ');
+    case 'angle':
+      return f(v.deg);
+    case 'color':
+      return color(v);
+    case 'struct':
+      return v.tokens
+        .map((t) =>
+          t.k === 'str'
+            ? t.s
+            : t.k === 'num'
+              ? `${f(t.n)}${t.unit}`
+              : `color(${color(t)})`
+        )
+        .join('\u0000');
+    case 'discrete':
+      return String(v.v);
+    case 'path':
+      return formatPath(withoutText(v) as PathValue, p);
+  }
+}
+
+/**
+ * Whether two values of one channel show the same (§4.3, a check's
+ * comparison, not the writer's): compared as values, not as spelled, so
+ * `red`, `#f00` and a constant red tween's `rgb(255 0 0)` or `oklab()` are
+ * the same. `absent` and null (nothing there: a missing attribute, a
+ * baseline not read) are the same as each other and differ from any value,
+ * the empty string included. Undefined when they can't be compared: values
+ * of different kinds (a baseline read as a keyword or kept as written, as
+ * an unparseable one is, under a number, a length or a colour).
+ */
+export function sameShown(
+  a: Value | null,
+  b: Value | null
+): boolean | undefined {
+  const none = (v: Value | null) => v === null || isAbsent(v);
+  if (none(a) || none(b)) return none(a) && none(b);
+  if (a!.type !== b!.type) return undefined;
+  return shownForm(withoutFallback(a!)) === shownForm(withoutFallback(b!));
+}
+
+/**
  * A number, length, angle or structured value written with each number
  * inside `calc()`, which a CSS property accepts out of its range and clamps
  * (§5.3.4); null for a value that has no such form or already is one. In a
