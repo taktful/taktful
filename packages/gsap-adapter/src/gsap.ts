@@ -236,6 +236,12 @@ export function gsapAnimator<D extends GraphicDescriptor>(
   const rest = () => (graphic.hooks as GsapHooks<D>).rest?.() ?? [];
   return {
     toHandle: (timeline, _role, start) => handleOf(timeline, start),
+    // As startMark() does, before a hook builds an animation: woken by
+    // building it, a sleeping ticker's second wake can draw it part way
+    // before its handle is made, so it is not moved and its first frames
+    // are cut, and a loop after a take, placed at that frame's time, starts
+    // out of phase with the take (issue 1, item 137).
+    beforeBuild: () => void gsap.ticker.add(() => {}, true),
     startMark: () => {
       const mark: AnimationHandle = {
         finished: Promise.resolve(),

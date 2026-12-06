@@ -186,6 +186,19 @@ export interface Animator<R> {
    * needs none: everything played in one task starts on the same frame).
    */
   startMark?(): AnimationHandle;
+  /**
+   * Real time, unchained (an animator without `after()`): right before a
+   * hook builds an animation the action plays, in the same task as its
+   * `toHandle()`: a take (a play's or a retake's, and its loop after it;
+   * the loop, when there is no take hook),
+   * a step, a takeout (a stop's or a retake's), an in-place update's
+   * `out`, a custom action's. Not before `in`, the update's loop or its
+   * `onAir()`, which `startMark()` comes before. GSAP wakes a sleeping
+   * ticker here, as in `startMark()`, so building the animation runs no
+   * frame that draws it part way before its handle is made. An animator
+   * that chains builds inside its own pinned commands and is not called.
+   */
+  beforeBuild?(): void;
   /** Hooks this animator adds, such as GSAP's `rest`. */
   hookKeys?: readonly string[];
   /**
@@ -787,6 +800,14 @@ export class GraphicController<
   }
 
   // -------------------------------------------------------------- helpers
+
+  /**
+   * Unchained, right before a hook builds an animation: the animator told,
+   * when there is such a hook (Animator.beforeBuild()).
+   */
+  #beforeBuild(hook: unknown): void {
+    if (typeof hook === 'function') this.#animator.beforeBuild?.();
+  }
 
   /** An animation a hook returned, as a handle; undefined for none. */
   #handle(
@@ -1583,6 +1604,7 @@ export class GraphicController<
       return;
     }
     if (from !== undefined) {
+      this.#beforeBuild(this.#hooks.step);
       const handle = this.#handle(this.#hooks.step?.(step, from, this.#data));
       passed(handle);
       await this.#playHandle(ctx, handle);
@@ -1593,6 +1615,8 @@ export class GraphicController<
     const hold =
       this.descriptor.stepCount === 0 ? this.#hold(this.#data) : undefined;
     // Built first: a take that refuses (throws) starts nothing.
+    // The take, or with none the loop, is the first the play builds.
+    this.#beforeBuild(this.#hooks.take ?? this.#hooks.whileOnAir);
     const take = this.#handle(this.#hooks.take?.(step, this.#data));
     this.#startLoopAfter(take);
     passed(take);
@@ -1609,7 +1633,9 @@ export class GraphicController<
       if (exit) await this.#finishExit(ctx, exit);
       return;
     }
-    await this.#play(ctx, this.#hooks.takeout?.(this.#data));
+    this.#beforeBuild(this.#hooks.takeout);
+    const takeout = this.#hooks.takeout?.(this.#data);
+    await this.#play(ctx, takeout);
     this.#stopLoop();
     this.#reset();
   }
@@ -1651,6 +1677,7 @@ export class GraphicController<
     try {
       const inPlace = this.#update(prev, next);
       if (inPlace) {
+        this.#beforeBuild(inPlace.out);
         const out = inPlace.out?.();
         changed = out !== undefined && out !== null;
         const [, prepared] = await Promise.all([
@@ -1670,6 +1697,7 @@ export class GraphicController<
         await this.#playHandle(ctx, into);
         return;
       }
+      this.#beforeBuild(hooks.takeout);
       const takeout = hooks.takeout?.(prev);
       changed = takeout !== undefined && takeout !== null;
       const [, prepared] = await Promise.all([
@@ -1681,6 +1709,7 @@ export class GraphicController<
       this.#reset();
       this.#render(next, prepared);
       // Built before the loop starts: a take that refuses starts nothing.
+      this.#beforeBuild(hooks.take ?? hooks.whileOnAir);
       const take = this.#handle(hooks.take?.(this.#step ?? 0, next));
       this.#startLoopAfter(take);
       this.#passed(take);
@@ -1836,6 +1865,7 @@ export class GraphicController<
       await this.#playHandle(ctx, handle);
       return;
     }
+    this.#beforeBuild(handler);
     const handle = this.#handle(handler(payload, this.#data));
     this.#passed(handle);
     await this.#playHandle(ctx, handle);

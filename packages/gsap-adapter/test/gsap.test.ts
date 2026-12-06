@@ -886,6 +886,307 @@ describe('timelineHandle', () => {
     expectNear(into.startTime(), marked);
   });
 
+  /**
+   * Issue 1, item 137: GSAP's ticker asleep (`autoSleep: 1`, the setup of
+   * item 126's "a mark holds" test) for 120 ms, so a wake runs a frame at
+   * once. A take hook builds a repeating timeline, which wakes it, then
+   * adds the first tween 20 ms later, which wakes it again; that frame
+   * drew the take 20 ms in before its handle was made, so it was not
+   * moved, and the loop, placed at that frame's time, started 20 ms after
+   * the take. A plain timeline was never drawn part way: the control.
+   * The animator is woken before the take is built (beforeBuild()), so no
+   * frame runs while it is built.
+   */
+  const asleep = () => {
+    gsap.config({ autoSleep: 1 });
+    for (let i = 0; i < 300; i++) gsap.ticker.tick();
+    gsap.ticker.fps(240);
+    gsap.ticker.sleep();
+    busy137(120);
+  };
+  const busy137 = (ms: number) => {
+    const until = Date.now() + ms;
+    while (Date.now() < until);
+  };
+  for (const repeating of [true, false]) {
+    test(`a ${repeating ? 'repeating' : 'plain'} take built while the ticker sleeps is handed over at its start, and the loop starts with it (issue 1, item 137)`, async () => {
+      asleep();
+      const animator = gsapAnimator({} as never);
+      animator.beforeBuild?.();
+      const frame = gsap.ticker.frame;
+      const take = gsap.timeline(repeating ? { repeat: -1 } : {});
+      busy137(20);
+      take.to({ v: 0 }, { v: 1, duration: 1, ease: 'none' });
+      const frames = gsap.ticker.frame - frame;
+      const handedAt = take.totalTime();
+      const handle = animator.toHandle(take);
+      busy137(100);
+      const loop = gsap
+        .timeline({ repeat: -1 })
+        .to({ v: 0 }, { v: 1, duration: 1, ease: 'none' });
+      animator.toHandle(loop, 'loop', handle);
+      try {
+        await gsapFrames();
+      } finally {
+        take.kill();
+        loop.kill();
+        gsap.config({ autoSleep: 120 });
+        gsap.ticker.fps(240);
+      }
+      // The control: a plain take wakes the ticker twice too, but neither
+      // frame draws it, on 3e1f6b1 as well.
+      if (repeating) {
+        expect(frames, 'frames while the take was built').toBe(0);
+      }
+      expect(handedAt).toBe(0);
+      expect(Math.abs(loop.startTime() - take.startTime())).toBeLessThan(0.005);
+    });
+  }
+
+  test('a repeating take built while the ticker sleeps, through the controller: handed over at its start, the loop with it (issue 1, item 137)', async () => {
+    const descriptor = defineGraphic({
+      id: 'take-asleep',
+      name: 'Take asleep',
+      schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+    });
+    let take: gsap.core.Timeline | undefined;
+    let loop: gsap.core.Timeline | undefined;
+    let handedAt = NaN;
+    let frames = NaN;
+    let starts = [NaN, NaN];
+    const controller = createGsapGraphic(
+      document.createElement('div'),
+      descriptor,
+      {
+        url: 'https://x/take-asleep.mjs',
+        setup: () => ({
+          render() {},
+          take: () => {
+            const frame = gsap.ticker.frame;
+            take = gsap.timeline({ repeat: -1 });
+            busy137(20);
+            take.to({ v: 0 }, { v: 1, duration: 1, ease: 'none' });
+            frames = gsap.ticker.frame - frame;
+            handedAt = take.totalTime();
+            return take;
+          },
+          whileOnAir: () => {
+            busy137(100);
+            loop = gsap
+              .timeline({ repeat: -1 })
+              .to({ v: 0 }, { v: 1, duration: 1, ease: 'none' });
+            return loop;
+          },
+        }),
+      }
+    );
+    try {
+      await controller.load({
+        renderType: 'realtime',
+        renderCharacteristics: {},
+      });
+      asleep();
+      void controller.playAction({});
+      await gsapFrames();
+      // Read before dispose() kills them.
+      starts = [take!.startTime(), loop!.startTime()];
+    } finally {
+      await controller.dispose();
+      take?.kill();
+      loop?.kill();
+      gsap.config({ autoSleep: 120 });
+      gsap.ticker.fps(240);
+    }
+    expect(frames, 'frames while the take was built').toBe(0);
+    expect(handedAt).toBe(0);
+    expect(Math.abs(starts[1]! - starts[0]!)).toBeLessThan(0.005);
+  });
+
+  /**
+   * Issue 1, item 137, round 2 (Opus): the same cut for every other hook
+   * that builds an animation the action plays, with the ticker asleep
+   * after a play: a step, a stop's takeout, a custom action, an in-place
+   * update's out(), and a retake's take (an update with no update hook).
+   * Each builds a repeating timeline over 20 ms, as the take above.
+   */
+  type Built137 = { frames: number; handedAt: number; tl: gsap.core.Timeline };
+  const repeating137 = (into: Built137[]) => {
+    const frame = gsap.ticker.frame;
+    const tl = gsap.timeline({ repeat: -1 });
+    busy137(20);
+    tl.to({ v: 0 }, { v: 1, duration: 1, ease: 'none' });
+    into.push({
+      frames: gsap.ticker.frame - frame,
+      handedAt: tl.totalTime(),
+      tl,
+    });
+    return tl;
+  };
+  const short137 = () => gsap.timeline().to({ v: 0 }, { v: 1, duration: 0.05 });
+  for (const which of [
+    'a step',
+    'a takeout',
+    'a custom action',
+    "an update's out()",
+    "a retake's take",
+    "a retake's takeout",
+  ] as const) {
+    test(`${which} built while the ticker sleeps is handed over at its start (issue 1, item 137)`, async () => {
+      const built: Built137[] = [];
+      const descriptor = defineGraphic({
+        id: 'build-asleep',
+        name: 'Build asleep',
+        stepCount: which === 'a step' ? 2 : 1,
+        schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+        ...(which === 'a custom action'
+          ? { customActions: [{ id: 'go', name: 'Go', schema: null }] }
+          : {}),
+      });
+      // The take built at the play is a short one, except for the retake,
+      // whose second take is the one checked.
+      let takes = 0;
+      const controller = createGsapGraphic(
+        document.createElement('div'),
+        descriptor,
+        {
+          url: 'https://x/build-asleep.mjs',
+          setup: () => ({
+            render() {},
+            take: () =>
+              which === "a retake's take" && takes++ > 0
+                ? repeating137(built)
+                : short137(),
+            ...(which === 'a step' ? { step: () => repeating137(built) } : {}),
+            ...(which === 'a takeout' || which === "a retake's takeout"
+              ? { takeout: () => repeating137(built) }
+              : {}),
+            ...(which === 'a custom action'
+              ? { actions: { go: () => repeating137(built) } }
+              : {}),
+            ...(which === "an update's out()"
+              ? {
+                  update: () => ({
+                    out: () => repeating137(built),
+                    in: () => short137(),
+                  }),
+                }
+              : {}),
+          }),
+        }
+      );
+      try {
+        await controller.load({
+          renderType: 'realtime',
+          renderCharacteristics: {},
+        });
+        await controller.playAction({ skipAnimation: true });
+        asleep();
+        if (which === 'a step') void controller.playAction({});
+        else if (which === 'a takeout') void controller.stopAction({});
+        else if (which === 'a custom action') {
+          void controller.customAction({ id: 'go', payload: null } as never);
+        } else void controller.updateAction({ data: { text: 'B' } });
+        await gsapFrames();
+      } finally {
+        await controller.dispose();
+        for (const b of built) b.tl.kill();
+        gsap.config({ autoSleep: 120 });
+        gsap.ticker.fps(240);
+      }
+      expect(built.length).toBe(1);
+      expect(built[0]!.frames, 'frames while it was built').toBe(0);
+      expect(built[0]!.handedAt).toBe(0);
+    });
+  }
+
+  /**
+   * Issue 1, item 137, round 3 (Sol): a play, or a retake after the old
+   * loop ended, with no take hook (or one that builds nothing) and a
+   * whileOnAir() loop: the loop is the first thing the action builds, and
+   * is woken for. A graphic with neither adds no wake.
+   */
+  for (const retake of [false, true]) {
+    for (const emptyTake of [false, true]) {
+      test(`a loop built while the ticker sleeps, on a ${retake ? 'retake' : 'play'} with ${emptyTake ? 'a take hook that builds nothing' : 'no take hook'}, is handed over at its start (issue 1, item 137)`, async () => {
+        const built: Built137[] = [];
+        let loops = 0;
+        const descriptor = defineGraphic({
+          id: 'loop-asleep',
+          name: 'Loop asleep',
+          schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+        });
+        const controller = createGsapGraphic(
+          document.createElement('div'),
+          descriptor,
+          {
+            url: 'https://x/loop-asleep.mjs',
+            setup: () => ({
+              render() {},
+              ...(emptyTake ? { take: () => undefined } : {}),
+              whileOnAir: () =>
+                retake && loops++ === 0
+                  ? gsap.timeline().to({ v: 0 }, { v: 1, duration: 0.01 })
+                  : repeating137(built),
+            }),
+          }
+        );
+        try {
+          await controller.load({
+            renderType: 'realtime',
+            renderCharacteristics: {},
+          });
+          if (retake) {
+            await controller.playAction({});
+            // The old loop of 10 ms ends.
+            await new Promise((resolve) => setTimeout(resolve, 80));
+          }
+          asleep();
+          const action = retake
+            ? controller.updateAction({ data: { text: 'B' } })
+            : controller.playAction({});
+          expect(await action).toMatchObject({ statusCode: 200 });
+        } finally {
+          await controller.dispose();
+          for (const b of built) b.tl.kill();
+          gsap.config({ autoSleep: 120 });
+          gsap.ticker.fps(240);
+        }
+        expect(built.length).toBe(1);
+        expect(built[0]!.frames, 'frames while it was built').toBe(0);
+        expect(built[0]!.handedAt).toBe(0);
+      });
+    }
+  }
+
+  test('a play with no take and no loop adds no wake (issue 1, item 137)', async () => {
+    const descriptor = defineGraphic({
+      id: 'nothing-asleep',
+      name: 'Nothing asleep',
+      schema: gdd.object({}),
+    });
+    const controller = createGsapGraphic(
+      document.createElement('div'),
+      descriptor,
+      { url: 'https://x/nothing-asleep.mjs', setup: () => ({ render() {} }) }
+    );
+    let frames = NaN;
+    try {
+      await controller.load({
+        renderType: 'realtime',
+        renderCharacteristics: {},
+      });
+      asleep();
+      const frame = gsap.ticker.frame;
+      await controller.playAction({});
+      frames = gsap.ticker.frame - frame;
+    } finally {
+      await controller.dispose();
+      gsap.config({ autoSleep: 120 });
+      gsap.ticker.fps(240);
+    }
+    expect(frames).toBe(0);
+  });
+
   test('a loop made after a take handed over part way starts where the take went on from (issue 1, item 109)', async () => {
     const animator = gsapAnimator({} as never);
     // Kept paused part way, as a hook may hand back a timeline it made
