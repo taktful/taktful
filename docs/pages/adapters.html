@@ -45,6 +45,15 @@
       start everything played in one task on the same frame.
     </li>
     <li>
+      <code>beforeBuild()</code>, optional: called in real time right before a
+      hook builds an animation the action plays (a take, or the loop of a play
+      with no take, a step, a takeout, an update's <code>out</code>, a custom
+      action's). GSAP wakes its ticker there, so a ticker gone to sleep doesn't
+      draw the animation part way while the hook builds it. An adapter that
+      chains actions with <code>after()</code> (tempo) builds each one inside a
+      command of its own and isn't called.
+    </li>
+    <li>
       <code>hookKeys</code>: hooks the adapter adds, such as GSAP's
       <code>rest</code>. A key outside them and core's fails the load.
     </li>
