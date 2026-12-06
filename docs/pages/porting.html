@@ -156,7 +156,9 @@
         <td>colours, which GSAP mixes in sRGB</td>
         <td>
           <code>{ to: '#ffffff', space: 'srgb' }</code> per property; tempo
-          mixes in OKLab by default. <a href="#/properties/colours">Colours</a>
+          mixes in OKLab by default. GSAP writes the red, green and blue as
+          whole numbers; <code>channels: 'whole'</code> writes them whole too.
+          <a href="#/properties/colours">Colours</a>
         </td>
       </tr>
       <tr>

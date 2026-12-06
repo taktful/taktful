@@ -89,6 +89,11 @@ export interface ColorValue extends Precise {
   readonly text?: string;
   /** Interpolate in sRGB instead of OKLab, and write `rgb()`. */
   readonly srgb?: boolean;
+  /**
+   * With `srgb`, a mixed colour: red, green and blue are written as whole
+   * numbers, the alpha with the precision (§4.3).
+   */
+  readonly wholeChannels?: true;
 }
 
 export type Token =
@@ -1929,9 +1934,15 @@ function colorFromMix(
   b: Rgba,
   p: number,
   srgb: boolean,
-  straight: boolean
+  straight: boolean,
+  wholeChannels: boolean
 ): ColorValue {
-  if (srgb) return { type: 'color', c: mixSrgb(a, b, p, straight), srgb: true };
+  if (srgb) {
+    const c = mixSrgb(a, b, p, straight);
+    return wholeChannels
+      ? { type: 'color', c, srgb: true, wholeChannels: true }
+      : { type: 'color', c, srgb: true };
+  }
   // Keep sRGB for further mixing, and the OKLab coordinates for writing.
   const oklab = mixOklab(a, b, p, straight);
   return { type: 'color', c: oklabToRgb(oklab), oklab };
@@ -1944,6 +1955,11 @@ export interface InterpolateOptions {
   srgb?: boolean;
   /** Interpolate colours with straight alpha, not premultiplied. */
   straight?: boolean;
+  /**
+   * Write an sRGB mix's red, green and blue as whole numbers, the alpha
+   * with the precision.
+   */
+  wholeChannels?: boolean;
   /** Format of a `text` counter, carried to the result. */
   format?: (n: number) => unknown;
   /**
@@ -1999,7 +2015,8 @@ function mix(
       b.c,
       p,
       options.srgb ?? !!(a.srgb || b.srgb),
-      !!options.straight
+      !!options.straight,
+      !!options.wholeChannels
     );
   }
   const s0 = asStruct(a);
@@ -2035,7 +2052,8 @@ function mix(
           y.c,
           clamp01(ep),
           !!options.srgb,
-          !!options.straight
+          !!options.straight,
+          !!options.wholeChannels
         );
         return { k: 'color', c: c.c, text: formatColor(c, precision) };
       }
@@ -2169,6 +2187,7 @@ function formatColor(
     c: Rgba;
     text?: string;
     srgb?: boolean;
+    wholeChannels?: true;
     oklab?: Oklab;
   },
   p: number
@@ -2177,7 +2196,12 @@ function formatColor(
   const f = (n: number) => fmt(n, p);
   if (v.srgb) {
     const { r, g, b, alpha } = v.c;
-    const ch = (x: number) => f(Math.min(255, Math.max(0, x * 255)));
+    // Whole: the channel as written with the precision, then rounded, as
+    // Chrome 115 rounds it when it parses it, so it draws as there (issue
+    // 1, item 128).
+    const ch = v.wholeChannels
+      ? (x: number) => fmt(Number(f(Math.min(255, Math.max(0, x * 255)))), 0)
+      : (x: number) => f(Math.min(255, Math.max(0, x * 255)));
     return alpha === 1
       ? `rgb(${ch(r)} ${ch(g)} ${ch(b)})`
       : `rgb(${ch(r)} ${ch(g)} ${ch(b)} / ${f(alpha)})`;

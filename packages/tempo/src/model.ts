@@ -203,6 +203,8 @@ export interface BPart {
   readonly srgb?: boolean;
   /** Colours interpolate with straight alpha (§4.3). */
   readonly straight?: true;
+  /** A mixed sRGB colour's channels are written whole (§4.3). */
+  readonly wholeChannels?: true;
   readonly format?: (n: number) => unknown;
   /** A value map (§4.3); its ends are `start` and `end`, mapped at bind. */
   readonly map?: BMap;

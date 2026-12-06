@@ -175,6 +175,13 @@ export interface PropertyOptions {
    * colour by its alpha, as CSS does.
    */
   alpha?: 'premultiplied' | 'straight';
+  /**
+   * With `space: 'srgb'`, `'whole'` writes a mixed colour's red, green and
+   * blue as whole numbers, rounded as Chrome 115 rounds them when it parses
+   * them, and its alpha with the precision; the default `'fractional'`
+   * writes all four with the precision.
+   */
+  channels?: 'fractional' | 'whole';
   /** How a `text` counter writes its number; default `Math.round`. */
   format?: (n: number) => unknown;
   /**
@@ -219,6 +226,7 @@ const PROPERTY_OPTION_KEYS = [
   'switch',
   'space',
   'alpha',
+  'channels',
   'format',
   'map',
   'unit',
@@ -1489,6 +1497,7 @@ export function lowerTween(
         }),
         ...(po?.space === 'srgb' && { srgb: true }),
         ...(po?.alpha === 'straight' && { straight: true as const }),
+        ...(po?.channels === 'whole' && { wholeChannels: true as const }),
         ...(po?.format !== undefined && { format: po.format }),
         ...(po?.map !== undefined && { map: po.map }),
         ...(plan?.unit !== undefined && { unit: plan.unit }),
@@ -1648,6 +1657,20 @@ function planProperty(
   ) {
     throw buildError(
       `${where}: unknown alpha ${shown(po.alpha)}; give 'premultiplied' or 'straight'`
+    );
+  }
+  if (
+    po?.channels !== undefined &&
+    po.channels !== 'fractional' &&
+    po.channels !== 'whole'
+  ) {
+    throw buildError(
+      `${where}: unknown channels ${shown(po.channels)}; give 'fractional' or 'whole'`
+    );
+  }
+  if (po?.channels === 'whole' && po.space !== 'srgb') {
+    throw buildError(
+      `${where}: channels: 'whole' needs space: 'srgb'; a colour mixed in OKLab is written as oklab(), which has no sRGB channels`
     );
   }
   const switchAt =
@@ -1919,6 +1942,11 @@ function checkMorph(
   if (po.alpha !== undefined) {
     throw buildError(
       `${where}: morph with alpha; alpha mixes colours, a morph has none`
+    );
+  }
+  if (po.channels !== undefined) {
+    throw buildError(
+      `${where}: morph with channels; channels writes mixed colours, a morph has none`
     );
   }
   const shape =
