@@ -14,6 +14,8 @@ import {
   fileTimes,
   folderStamp,
   graphicDirOf,
+  importGraphic,
+  ImportError,
   loadGraphics,
   sameTimes,
 } from '../src/graphics.ts';
@@ -83,6 +85,31 @@ describe('loadGraphics()', () => {
       loadGraphics(root, ['./src/sport/football/crawl', 'src/news/ticker'])
     ).rejects.toThrow(
       'taktful: two graphics with id "ticker": src/sport/football/crawl and src/news/ticker'
+    );
+  });
+});
+
+// Issue 1, item 145: an import that fails gives the files it read, and the
+// stack of what failed.
+describe('importGraphic()', () => {
+  it('an import that fails in a file outside the folder: the files it read, and the stack naming that file', async () => {
+    graphic('src/x', 'x');
+    mkdirSync(join(root, 'src/lib'));
+    writeFileSync(
+      join(root, 'src/lib/data.ts'),
+      "throw new Error('data is broken');\nexport {};\n"
+    );
+    writeFileSync(
+      join(root, 'src/x/manifest.ts'),
+      "import '../lib/data.ts';\nexport default {};\n"
+    );
+    const error = await importGraphic(root, 'src/x').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ImportError);
+    const { message, stack, loaded } = error as ImportError;
+    expect(message).toBe('data is broken');
+    expect(stack).toContain('data.ts');
+    expect([...loaded.keys()]).toContain(
+      `${root.replaceAll('\\', '/')}/src/lib/data.ts`
     );
   });
 });

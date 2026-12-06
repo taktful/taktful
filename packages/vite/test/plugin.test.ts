@@ -943,6 +943,160 @@ export default defineGraphic({ id: '${folder}', name: 'X', schema: gdd.object({}
         }, 60_000);
       });
 
+      describe('imports that fail in a file outside the folder (issue 1, item 145)', () => {
+        const fails = "throw new Error('data is broken');\nexport {};\n";
+        /** src/x with a manifest that imports src/lib/data.ts. */
+        const importsData = () => {
+          const dir = join(root, 'src/x');
+          mkdirSync(dir);
+          writeFileSync(
+            join(dir, 'graphic.ts'),
+            'export default class extends HTMLElement {}\n'
+          );
+          writeFileSync(
+            join(dir, 'manifest.ts'),
+            `import { defineGraphic, gdd } from '@taktful/schema';
+import '../lib/data.ts';
+export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
+`
+          );
+        };
+        /** The "not listed" warnings logged from now on. */
+        const notListed = () => {
+          const warnings: string[] = [];
+          const warn = server!.config.logger.warn;
+          server!.config.logger.warn = (message, options) => {
+            const text = stripVTControlCharacters(message);
+            if (text.includes('not listed')) warnings.push(text);
+            warn(message, options);
+          };
+          return warnings;
+        };
+
+        it('a new graphic folder whose manifest fails in a file outside the folder is listed once that file is mended', async () => {
+          await start();
+          const url = server!.resolvedUrls!.local[0]!;
+          const warnings = notListed();
+          await new Promise((r) => setTimeout(r, 1000));
+          mkdirSync(join(root, 'src/lib'));
+          const data = join(root, 'src/lib/data.ts');
+          writeFileSync(data, fails);
+          const last = added(join(root, 'src/x/manifest.ts'));
+          importsData();
+          await last;
+          // Every pass the new files queued has run, the file still broken:
+          // only mending it can list the graphic now.
+          await pageTime(url);
+          await pageTime(url);
+          expect(warnings.length).toBeGreaterThan(0);
+          expect(await listed(url)).not.toContain('"x"');
+          writeFileSync(data, 'export {};\n');
+          await expect
+            .poll(
+              async () => {
+                await pageTime(url);
+                return listed(url);
+              },
+              { timeout: 20_000 }
+            )
+            .toContain('"x"');
+        }, 60_000);
+
+        it('a listed graphic whose manifest starts importing a file outside the folder that fails is checked again once that file is mended', async () => {
+          const problems = await start();
+          await new Promise((r) => setTimeout(r, 1000));
+          mkdirSync(join(root, 'src/lib'));
+          const data = join(root, 'src/lib/data.ts');
+          writeFileSync(data, fails);
+          write(
+            'manifest.ts',
+            `import '../lib/data.ts';\n${manifest('Hello')}`
+          );
+          await expect
+            .poll(problems, { timeout: 10_000 })
+            .toEqual(['data is broken']);
+          writeFileSync(data, 'export {};\n');
+          await expect.poll(problems, { timeout: 20_000 }).toEqual([]);
+        }, 60_000);
+
+        it('a new graphic folder that hung in a file outside it, which is removed and then put back mended, is listed', async () => {
+          await start();
+          const url = server!.resolvedUrls!.local[0]!;
+          const warnings = notListed();
+          await new Promise((r) => setTimeout(r, 1000));
+          mkdirSync(join(root, 'src/lib'));
+          const data = join(root, 'src/lib/data.ts');
+          writeFileSync(data, hang);
+          importsData();
+          await expect
+            .poll(() => warnings.length, { timeout: 20_000 })
+            .toBeGreaterThan(0);
+          expect(warnings[0]).toContain('did not finish within 10 s');
+          expect(await listed(url)).not.toContain('"x"');
+          // Removed: the import it brings fails on the missing file.
+          rmSync(data);
+          await expect.poll(() => warnings.length, { timeout: 10_000 }).toBe(2);
+          expect(warnings[1]).not.toContain('did not finish');
+          await pageTime(url);
+          writeFileSync(data, 'export {};\n');
+          await expect
+            .poll(
+              async () => {
+                await pageTime(url);
+                return listed(url);
+              },
+              { timeout: 20_000 }
+            )
+            .toContain('"x"');
+        }, 60_000);
+      });
+
+      it('a hung folder whose import had read a file outside it that is gone since: page loads do not import it again (issue 1, item 145)', async () => {
+        await start();
+        const url = server!.resolvedUrls!.local[0]!;
+        const warnings: string[] = [];
+        const warn = server!.config.logger.warn;
+        server!.config.logger.warn = (message, options) => {
+          const text = stripVTControlCharacters(message);
+          if (text.includes('not listed')) warnings.push(text);
+          warn(message, options);
+        };
+        await new Promise((r) => setTimeout(r, 1000));
+        mkdirSync(join(root, 'src/lib'));
+        const a = join(root, 'src/lib/a.ts');
+        writeFileSync(a, 'export {};\n');
+        const dir = join(root, 'src/x');
+        const manifestOf = (imports: string) =>
+          `${imports}await new Promise(() => {});\nexport default {};\n`;
+        mkdirSync(dir);
+        writeFileSync(
+          join(dir, 'graphic.ts'),
+          'export default class extends HTMLElement {}\n'
+        );
+        writeFileSync(
+          join(dir, 'manifest.ts'),
+          manifestOf("import '../lib/a.ts';\n")
+        );
+        await expect.poll(() => warnings.length, { timeout: 20_000 }).toBe(1);
+        // a.ts removed: the import it brings fails on it, and keeps it as
+        // gone.
+        rmSync(a);
+        await expect.poll(() => warnings.length, { timeout: 10_000 }).toBe(2);
+        expect(warnings[1]).not.toContain('did not finish');
+        // No longer importing it, the manifest hangs again: a.ts is among
+        // the files it keeps, still gone.
+        writeFileSync(join(dir, 'manifest.ts'), manifestOf(''));
+        await expect.poll(() => warnings.length, { timeout: 20_000 }).toBe(3);
+        expect(warnings[2]).toContain('did not finish within 10 s');
+        await pageTime(url);
+        // Nothing changed since, a.ts still gone: a page load doesn't
+        // import it again, which would wait the timeout once more.
+        for (let i = 0; i < 2; i++) {
+          expect(await pageTime(url)).toBeLessThan(5_000);
+        }
+        expect(await listed(url)).not.toContain('"x"');
+      }, 90_000);
+
       it('a hung folder whose graphic.ts is removed: page loads start no discovery pass (issue 1, item 136)', async () => {
         await start();
         const url = server!.resolvedUrls!.local[0]!;
