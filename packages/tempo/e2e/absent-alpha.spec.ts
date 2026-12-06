@@ -13,7 +13,8 @@ import {
 // puts them back (issue 1, item 75), removes the style attribute it empties
 // (item 132), and alpha: 'straight' draws a gradient's colour as GSAP mixes
 // it (item 106), in Chromium and in Chrome 115, which rounds a colour's
-// channels as it parses them.
+// channels as it parses them; with channels: 'whole' (item 128) Chromium
+// draws it as Chrome 115 does.
 
 type Tempo = typeof import('../src/index.ts');
 
@@ -173,10 +174,13 @@ function checkStyle(r: Awaited<ReturnType<typeof styleRun>>): void {
  * A gradient whose two stops are one colour, from rgb(208, 208, 208) to
  * rgba(255, 255, 255, 0) with straight sRGB, written half way: what tempo
  * wrote, what the page reads back, and that read for
- * `rgb(232 232 232 / 0.5)`.
+ * `rgb(232 232 232 / 0.5)`. `channels` is the property's option.
  */
-async function gradientRun(page: Page) {
-  return page.evaluate(() => {
+async function gradientRun(
+  page: Page,
+  channels: 'fractional' | 'whole' = 'fractional'
+) {
+  return page.evaluate((channels) => {
     const { createProgram, formatValue, fromTo } = (
       window as unknown as { tempo: Tempo }
     ).tempo;
@@ -199,6 +203,7 @@ async function gradientRun(page: Page) {
             to: g('rgba(255, 255, 255, 0)'),
             space: 'srgb',
             alpha: 'straight',
+            channels,
           },
           duration: 100,
           ease: 'linear',
@@ -214,7 +219,7 @@ async function gradientRun(page: Page) {
       inline: box.style.backgroundImage,
       ref: shown.backgroundImage,
     };
-  });
+  }, channels);
 }
 
 /**
@@ -275,6 +280,23 @@ test("alpha: 'straight' half way writes a gradient's 231.5, which Chromium draws
 }) => {
   await open(page);
   await checkGradient(page, false);
+});
+
+test("channels: 'whole' half way writes a gradient's 232, which Chromium draws as Chrome 115 draws 231.5", async ({
+  page,
+}) => {
+  await open(page);
+  const r = await gradientRun(page, 'whole');
+  expect(r.written.match(/rgb\(232 232 232 \/ 0\.5\)/g)).toHaveLength(2);
+  expect(r.inline).toBe(r.ref);
+  // Chrome 115 draws 231.5 as 232 (checkGradient(page, true)); Chromium
+  // draws the fraction otherwise.
+  const [drawn, whole, half] = await shots(page, [
+    'rgb(232 232 232 / 0.5)',
+    'rgb(231.5 231.5 231.5 / 0.5)',
+  ]);
+  expect(drawn!.equals(whole!)).toBe(true);
+  expect(drawn!.equals(half!)).toBe(false);
 });
 
 test.describe('in Chrome 115', () => {

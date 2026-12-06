@@ -314,6 +314,117 @@ describe("alpha: 'straight' on a track (issue 1, item 106)", () => {
   });
 });
 
+describe("channels: 'whole' (issue 1, item 128)", () => {
+  const whole = { ...srgb, channels: 'whole' } as const;
+
+  test('writes the red, green and blue of a mixed sRGB colour whole, rounded as written with the precision, and the alpha as before', () => {
+    // 231.5 rounds up, as Chrome 115 rounds it when it parses it.
+    expect(mid('rgb(208, 208, 208)', 'rgba(255, 255, 255, 0)', whole)).toBe(
+      'rgb(232 232 232 / 0.5)'
+    );
+    // The alpha keeps its decimals.
+    expect(mid('rgb(208, 208, 208)', 'rgba(255, 255, 255, 0)', whole, 30)).toBe(
+      'rgb(222 222 222 / 0.7)'
+    );
+    expect(mid('rgba(255, 0, 0, 0.2)', 'rgba(0, 0, 255, 0.8)', whole, 25)).toBe(
+      'rgb(191 0 64 / 0.35)'
+    );
+    // Premultiplied, as `space: 'srgb'` alone mixes.
+    const pre = { space: 'srgb', channels: 'whole' } as const;
+    expect(mid('rgba(255, 0, 0, 0.2)', 'rgba(0, 0, 255, 0.8)', pre, 25)).toBe(
+      'rgb(109 0 146 / 0.35)'
+    );
+    expect(
+      mid('rgba(255, 0, 0, 0.2)', 'rgba(0, 0, 255, 0.8)', { space: 'srgb' }, 25)
+    ).toBe('rgb(109.2857 0 145.7143 / 0.35)');
+    // Opaque: no alpha.
+    expect(mid('rgb(0, 0, 0)', 'rgb(255, 255, 255)', pre, 50)).toBe(
+      'rgb(128 128 128)'
+    );
+    // Inside a structured value; and with precision 1 the alpha keeps one
+    // decimal, the channels rounded from one (191.3 and 63.8).
+    const g = (c: string) => `linear-gradient(${c}, ${c})`;
+    expect(
+      mid(
+        g('rgb(208, 208, 208)'),
+        g('rgba(255, 255, 255, 0)'),
+        whole,
+        50,
+        'background-image'
+      )
+    ).toBe('linear-gradient(rgb(232 232 232 / 0.5),rgb(232 232 232 / 0.5))');
+    expect(
+      mid(
+        'rgba(255, 0, 0, 0.2)',
+        'rgba(0, 0, 255, 0.8)',
+        { ...whole, precision: 1 },
+        25
+      )
+    ).toBe('rgb(191 0 64 / 0.4)');
+    // The ends are written as authored.
+    expect(mid('rgb(208, 208, 208)', 'rgba(255, 255, 255, 0)', whole, 0)).toBe(
+      'rgb(208, 208, 208)'
+    );
+  });
+
+  test("by default the channels keep their decimals; channels: 'whole' needs space: 'srgb', and an unknown value or a morph is a build error", () => {
+    expect(
+      mid('rgb(208, 208, 208)', 'rgba(255, 255, 255, 0)', {
+        ...srgb,
+        channels: 'fractional',
+      })
+    ).toBe('rgb(231.5 231.5 231.5 / 0.5)');
+    expect(() => to(el(), { color: { to: 'red', channels: 'whole' } })).toThrow(
+      /^to color: channels: 'whole' needs space: 'srgb'; a colour mixed in OKLab is written as oklab\(\), which has no sRGB channels$/
+    );
+    expect(() =>
+      to(el(), {
+        color: { to: 'red', space: 'srgb', channels: 'round' as never },
+      })
+    ).toThrow(
+      /^to color: unknown channels "round"; give 'fractional' or 'whole'$/
+    );
+    expect(() =>
+      to(el(), {
+        d: { to: 'M0 0 L10 0', morph: morph(), channels: 'fractional' },
+      })
+    ).toThrow(
+      /^to d: morph with channels; channels writes mixed colours, a morph has none$/
+    );
+  });
+
+  test('the page is asked about the values as written whole', () => {
+    const css = globalThis.CSS as unknown as {
+      supports: (p: string, v: string) => boolean;
+    };
+    const asked: string[] = [];
+    vi.stubGlobal('CSS', {
+      supports: (prop: string, value: string) => {
+        asked.push(`${prop}: ${value}`);
+        return css.supports(prop, value);
+      },
+    });
+    try {
+      createProgram().place(
+        fromTo(
+          el(),
+          { color: 'rgb(208, 208, 208)' },
+          {
+            color: { to: 'rgba(255, 255, 255, 0)', ...whole },
+            duration: 100,
+            ...lin,
+          }
+        ),
+        { at: 0 }
+      );
+      expect(asked).toContain('color: rgb(232 232 232 / 0.5)');
+      expect(asked.join('\n')).not.toContain('231.5');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("live equals export with alpha: 'straight' (§6.4)", () => {
   test('a straight fade, a captured one above it, and a release', () => {
     const a = el(

@@ -96,6 +96,11 @@ export interface TrackSpec {
   readonly srgb?: boolean;
   /** Colours interpolate with straight alpha (§4.3), not premultiplied. */
   readonly straight?: true;
+  /**
+   * With `srgb`: a mixed colour's red, green and blue are written as whole
+   * numbers (§4.3), its alpha with the track's precision.
+   */
+  readonly wholeChannels?: true;
   readonly format?: (n: number) => unknown;
   /** A value map (§4.3): the track's value is `map(parameter, index, count)`. */
   readonly map?: MapFn;

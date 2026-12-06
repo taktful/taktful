@@ -271,9 +271,27 @@ to be none or inline, but a stylesheet sets matrix(…)</code></pre>
   </p>
   <pre><code>to(el, { backgroundColor: { to: 'rgba(255, 255, 255, 0)', space: 'srgb', alpha: 'straight' } });</code></pre>
   <p>
+    In sRGB a colour between the ends is written with fractions, as
+    <code>rgb(231.5 231.5 231.5 / 0.5)</code>, to the property's precision.
+    Chrome 115 rounds the red, green and blue to whole numbers when it reads
+    them, so it draws 232; newer Chromium keeps and draws the fraction. With the
+    property option <code>channels: 'whole'</code>, tempo writes the red, green
+    and blue whole itself: each as written with the precision, then rounded half
+    up, as Chrome 115 rounds them (<code>rgb(232 232 232 / 0.5)</code>). Newer
+    Chromium then draws the red, green and blue as Chrome 115 does. The alpha
+    keeps the property's precision; <code>precision: 0</code> would round it
+    too. Chrome 115 also rounds the alpha to steps of 1/255, and newer Chromium
+    keeps its fraction, so at most alphas a colour can still draw one step
+    apart: <code>rgb(232 232 232 / 0.9)</code> in a gradient over black draws
+    209 in Chrome 115 and 208 in newer Chromium. It needs
+    <code>space: 'srgb'</code>; the default is
+    <code>channels: 'fractional'</code>.
+  </p>
+  <pre><code>to(el, { backgroundColor: { to: 'rgba(255, 255, 255, 0)', space: 'srgb', alpha: 'straight', channels: 'whole' } });</code></pre>
+  <p>
     Colours inside structured values, such as a <code>box-shadow</code> or a
-    gradient, interpolate the same way, with the property's
-    <code>space</code> and <code>alpha</code>.
+    gradient, interpolate the same way, with the property's <code>space</code>,
+    <code>alpha</code> and <code>channels</code>.
   </p>
 </section>
 
@@ -626,7 +644,8 @@ set(card, { 'attr:hidden': absent, backgroundColor: absent });</code></pre>
         <td>colour</td>
         <td>
           OKLab, or sRGB with <code>space: 'srgb'</code>; premultiplied alpha,
-          or straight with <code>alpha: 'straight'</code>
+          or straight with <code>alpha: 'straight'</code>; sRGB channels written
+          whole with <code>channels: 'whole'</code>
         </td>
       </tr>
       <tr>

@@ -2043,6 +2043,7 @@ function bindTrack(
               spec.switchAt ?? null,
               spec.srgb === true,
               spec.straight === true,
+              spec.wholeChannels === true,
               spec.precision ?? null,
               [spec.start.kind, startRaw ?? null],
               [spec.end.kind, endRaw ?? null],
@@ -2078,6 +2079,7 @@ function bindTrack(
       ...(spec.switchAt !== undefined && { switchAt: spec.switchAt }),
       ...(spec.srgb && { srgb: true }),
       ...(spec.straight && { straight: true }),
+      ...(spec.wholeChannels && { wholeChannels: true }),
       ...(chan.kind === 'text' && { format: spec.format ?? Math.round }),
       ...(round && { round }),
       ...(keywords && { keywords }),
@@ -2870,6 +2872,7 @@ export function checkEnds(
   const opts = {
     ...(spec.srgb && { srgb: true }),
     ...(spec.straight && { straight: true }),
+    ...(spec.wholeChannels && { wholeChannels: true }),
     ...(spec.precision !== undefined && { precision: spec.precision }),
   };
   // A value between the ends is written by the writer's rule: as is, or, if
