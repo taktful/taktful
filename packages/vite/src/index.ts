@@ -32,6 +32,7 @@ import {
   ImportTimeoutError,
   loadGraphics,
   sameTimes,
+  stampsHold,
   type GraphicEntry,
 } from './graphics.ts';
 import { findThumbnails } from './thumbnails.ts';
@@ -925,8 +926,9 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       // Graphics added or removed while the server runs, where the plugin
       // finds them itself (no `graphics` option): found again as at start
       // after a manifest.ts or graphic.ts under src/ is added or removed, a
-      // folder there is removed, or a file changes anywhere under a folder
-      // that has a manifest.ts but couldn't be listed. A new graphic is
+      // folder there is removed, a file changes anywhere under a folder
+      // that has a manifest.ts but couldn't be listed, or one outside such a
+      // folder that its timed-out import had read. A new graphic is
       // checked as at start; one that can't be listed is logged and left
       // out, and one without its graphic.ts yet waits for it. The harness's
       // list is built again and the page reloaded.
@@ -939,18 +941,27 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       /**
        * Per folder left out because its manifest's import did not finish in
        * time, the stamp of the files under it as that import started
-       * (folderStamp()). It isn't imported again until a file under it
-       * changes: the import would most likely hang again, keeping the page
-       * waiting as long once more and one more Vite environment for good
-       * (importGraphic()). It stays left out with its message meanwhile.
+       * (folderStamp()), and each file outside it the import had read, with
+       * its stamp from just before the read: the file it hung in may be one
+       * (issue 1, item 142). It isn't imported again until one of these
+       * files changes: the import would most likely hang again, keeping the
+       * page waiting as long once more and one more Vite environment for
+       * good (importGraphic()). It stays left out with its message
+       * meanwhile.
        */
-      const hung = new Map<string, string>();
-      /** Whether `dir` is in `hung` and no file under it has changed. */
+      const hung = new Map<
+        string,
+        { stamp: string; outside: ReadonlyMap<string, string> }
+      >();
+      /**
+       * Whether `dir` is in `hung` and no file under it, nor one outside it
+       * its import had read, has changed.
+       */
       const stillHung = (dir: string) => {
-        const stamp = hung.get(dir);
-        if (stamp === undefined) return false;
+        const entry = hung.get(dir);
+        if (entry === undefined) return false;
         try {
-          return folderStamp(dir) === stamp;
+          return folderStamp(dir) === entry.stamp && stampsHold(entry.outside);
         } catch {
           return false;
         }
@@ -1037,7 +1048,19 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
               checkBeside(root, graphics, g);
             } catch (error) {
               if (error instanceof ImportTimeoutError && stamp !== undefined) {
-                hung.set(dir, stamp);
+                // Those under the folder are in its stamp; an edit to one
+                // outside it, which it may have hung in, tries it again
+                // (issue 1, item 142). Watched until the server closes, as
+                // Vite keeps watching the files the page loads: the watcher
+                // keeps one watch per path, so letting go could close one a
+                // plugin or the page still needs.
+                const outside = new Map<string, string>();
+                for (const [file, read] of error.loaded) {
+                  if (file.startsWith(dir + '/')) continue;
+                  outside.set(file, read);
+                  server.watcher.add(file);
+                }
+                hung.set(dir, { stamp, outside });
               }
               const why = (error as Error).message.replace(/^taktful: /, '');
               if (unlisted.get(dir) !== why) {
@@ -1075,11 +1098,17 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           );
         });
       };
-      /** Whether a file event under src/ can change which graphics there are. */
+      /**
+       * Whether a file event can change which graphics there are: one under
+       * src/, or one outside a hung folder that its import had read, under
+       * src/ or not.
+       */
       const mayFind = (path: string, event: string) => {
-        if (options.graphics !== undefined || !path.startsWith(srcDir)) {
-          return false;
+        if (options.graphics !== undefined) return false;
+        for (const { outside } of hung.values()) {
+          if (outside.has(path)) return true;
         }
+        if (!path.startsWith(srcDir)) return false;
         const name = path.slice(path.lastIndexOf('/') + 1);
         if (event === 'unlinkDir') return true;
         if (event !== 'change' && /^(manifest|graphic)\.ts$/.test(name)) {
@@ -1106,9 +1135,10 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
        * Whether the folders under src/ differ from what discovery last saw:
        * a graphic folder neither listed nor left out, one left out while
        * it waited for a graphic.ts that is there now, one left out for an
-       * import that did not finish in time with a file under it changed
-       * since (one changed while that import ran gets no event that finds
-       * it again when it was new), or a listed one gone.
+       * import that did not finish in time with a file under it, or one
+       * outside it that import had read, changed since (one changed while
+       * that import ran gets no event that finds it again when it was new),
+       * or a listed one gone.
        * Vite's watcher reports nothing written into src/ in the first
        * milliseconds after the server listens, before it watches src/, so
        * a folder copied in then gets no event at all; each watcher.add()

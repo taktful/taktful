@@ -121,16 +121,17 @@
     a manifest whose import hasn't finished after 10 seconds (a top-level
     <code>await</code> that never settles): that folder is left out, the
     terminal says so, and the page loads; one usually imports in well under a
-    second. That folder isn't imported again until a file under it changes, and
-    a look imports the folders it hasn't listed all at once, so several such
-    manifests keep the page waiting 10 seconds, not 10 each. A check of a listed
-    graphic gives up the same way and reports it as a problem, and the build and
-    the dev server's start stop on it. After a check that gave up, the dev
-    server checks that graphic again only once one of its files changes: one in
-    its folder, one its manifest imported at the last check that finished, or
-    one the check that gave up had read, the file it hung in among them. Edits
-    made while a check runs make one check after it, not one each. With the
-    plugin's <code>graphics</code> option the list stays as given.
+    second. That folder isn't imported again until a file under it changes, or a
+    file outside it that the import had read, such as the one it hung in. A look
+    imports the folders it hasn't listed all at once, so several such manifests
+    keep the page waiting 10 seconds, not 10 each. A check of a listed graphic
+    gives up the same way and reports it as a problem, and the build and the dev
+    server's start stop on it. After a check that gave up, the dev server checks
+    that graphic again only once one of its files changes: one in its folder,
+    one its manifest imported at the last check that finished, or one the check
+    that gave up had read, the file it hung in among them. Edits made while a
+    check runs make one check after it, not one each. With the plugin's
+    <code>graphics</code> option the list stays as given.
   </p>
   <p>
     The packages the graphics import, such as GSAP, are bundled for the browser
