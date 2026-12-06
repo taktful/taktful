@@ -145,6 +145,17 @@ to be none or inline, but a stylesheet sets matrix(…)</code></pre>
       >&lt;div&gt; padding: relative values are not allowed on a shorthand</code
     >; animate the longhands instead.
   </p>
+  <p>
+    A tweened shorthand is written as its longhands, so the style attribute
+    reads as if each longhand had been set on its own, which can differ from
+    setting the shorthand. In Chrome 115, a keyword set on
+    <code>background-position-x</code> or <code>-y</code> on its own reads back
+    as a percentage: a tween of
+    <code>no-repeat left center/1px 52px linear-gradient(red, red)</code> on
+    <code>background</code> leaves <code>0% 50% / 1px 52px</code> in the
+    attribute, where <code>el.style.background = …</code> keeps
+    <code>left center</code>. It draws the same.
+  </p>
 </section>
 
 <section id="attributes">
