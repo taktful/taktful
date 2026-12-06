@@ -95,14 +95,26 @@ export function sameTimes(
   return true;
 }
 
+/** The stamp of a file that is not there (stampsNow(), stampsHold()). */
+export const ABSENT = '-';
+
+/** Per file in `files`, its stamp (fileStamp()), or ABSENT when it is gone. */
+export function stampsNow(files: Iterable<string>): Map<string, string> {
+  const stats = new Map<string, string | null>();
+  const stamps = new Map<string, string>();
+  for (const file of files) stamps.set(file, stampOf(file, stats) ?? ABSENT);
+  return stamps;
+}
+
 /**
  * Whether each file in `stamps` has the stamp given there still
- * (fileStamp()): false once one is changed or gone.
+ * (fileStamp()): false once one is changed, gone, or there where its stamp
+ * is ABSENT.
  */
 export function stampsHold(stamps: ReadonlyMap<string, string>): boolean {
   const stats = new Map<string, string | null>();
   for (const [file, stamp] of stamps) {
-    if (stampOf(file, stats) !== stamp) return false;
+    if ((stampOf(file, stats) ?? ABSENT) !== stamp) return false;
   }
   return true;
 }
@@ -132,17 +144,33 @@ function stampOf(file: string, stats: Map<string, string | null>) {
 export const IMPORT_TIMEOUT = 10_000;
 
 /**
- * The error importGraphic() throws for an import past IMPORT_TIMEOUT.
- * `loaded`: each file the import had read by then, normalized, with its
- * stamp from just before it was read: where it hung is among them.
+ * The error importGraphic() throws for a manifest whose import failed, or
+ * whose default export it refuses. `loaded`: each file the import had read
+ * by then, normalized, with its stamp from just before it was read: the
+ * one that failed may be among them (issue 1, item 145).
  */
-export class ImportTimeoutError extends Error {
+export class ImportError extends Error {
   readonly loaded: ReadonlyMap<string, string>;
-  constructor(message: string, loaded: ReadonlyMap<string, string>) {
-    super(message);
+  constructor(
+    message: string,
+    loaded: ReadonlyMap<string, string>,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
     this.loaded = loaded;
+    // The import's own stack, which names the file that failed, where one
+    // who logs `error.stack` looks; this one would name only this file.
+    const { cause } = options ?? {};
+    if (cause instanceof Error && cause.stack) this.stack = cause.stack;
   }
 }
+
+/**
+ * The error importGraphic() throws for an import past IMPORT_TIMEOUT.
+ * `loaded`: each file the import had read by then, as for ImportError:
+ * where it hung is among them.
+ */
+export class ImportTimeoutError extends ImportError {}
 
 /**
  * One stamp for every file under `dir`, at any depth: each file's path and
@@ -220,7 +248,13 @@ export async function importGraphic(
   importing.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
   const { module, dependencies } = await Promise.race([
-    importing,
+    importing.catch((error: unknown) => {
+      throw new ImportError(
+        error instanceof Error ? error.message : String(error),
+        new Map(loaded),
+        { cause: error }
+      );
+    }),
     new Promise<never>((_, reject) => {
       timer = setTimeout(
         () =>
@@ -240,14 +274,16 @@ export async function importGraphic(
     !descriptor.id ||
     !descriptor.schema
   ) {
-    throw new Error(
-      `taktful: the default export of ${manifest} is not from defineGraphic()`
+    throw new ImportError(
+      `taktful: the default export of ${manifest} is not from defineGraphic()`,
+      loaded
     );
   }
   // defineGraphic() refuses such an id; a descriptor written by hand gets
   // here with it.
   const problem = idProblem(descriptor.id);
-  if (problem) throw new Error(`taktful: ${manifest}: ${problem}`);
+  if (problem)
+    throw new ImportError(`taktful: ${manifest}: ${problem}`, loaded);
   const imported = new Set(
     [manifest, ...dependencies].map((file) => normalizePath(resolve(file)))
   );

@@ -29,10 +29,12 @@ import {
   fileTimes,
   folderStamp,
   importGraphic,
+  ImportError,
   ImportTimeoutError,
   loadGraphics,
   sameTimes,
   stampsHold,
+  stampsNow,
   type GraphicEntry,
 } from './graphics.ts';
 import { findThumbnails } from './thumbnails.ts';
@@ -897,12 +899,12 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
               );
             }
           } catch (error) {
-            if (error instanceof ImportTimeoutError && queued) {
-              // The files the import had read, the one it hung in among
-              // them, perhaps imported for the first time: an edit to one
-              // checks it again, as to any file it imports (issue 1, item
-              // 141). Stamped as read, so a page load imports it again only
-              // once one changes.
+            if (error instanceof ImportError && queued) {
+              // The files the import had read, the one it hung in or failed
+              // in perhaps among them, imported for the first time: an edit
+              // to one checks it again, as to any file it imports (issue 1,
+              // items 141 and 145). Stamped as read, so a page load imports
+              // it again only once one changes.
               for (const [file, stamp] of error.loaded) {
                 if (!g.dependencies.has(file)) {
                   g.dependencies.add(file);
@@ -910,7 +912,8 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
                 }
                 if (!queued.has(file)) queued.set(file, stamp);
               }
-              hungChecks.set(g, queued);
+              if (error instanceof ImportTimeoutError)
+                hungChecks.set(g, queued);
             }
             found = [(error as Error).message.replace(/^taktful: /, '')];
           }
@@ -928,7 +931,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       // after a manifest.ts or graphic.ts under src/ is added or removed, a
       // folder there is removed, a file changes anywhere under a folder
       // that has a manifest.ts but couldn't be listed, or one outside such a
-      // folder that its timed-out import had read. A new graphic is
+      // folder that its failed or timed-out import had read. A new graphic is
       // checked as at start; one that can't be listed is logged and left
       // out, and one without its graphic.ts yet waits for it. The harness's
       // list is built again and the page reloaded.
@@ -953,6 +956,17 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         string,
         { stamp: string; outside: ReadonlyMap<string, string> }
       >();
+      /**
+       * Per folder left out because its manifest's import failed, each file
+       * outside it the import had read, with its stamp from just before the
+       * read: the one it failed in may be one (issue 1, item 145). An edit
+       * to one imports it again, as one under it does. Also, stamped as the
+       * import started, the files outside it that the folder's earlier
+       * failed or timed-out imports had read and this one did not: a file
+       * removed, which the import then fails on without reading it, is
+       * found again once it is back (ABSENT).
+       */
+      const failed = new Map<string, ReadonlyMap<string, string>>();
       /**
        * Whether `dir` is in `hung` and no file under it, nor one outside it
        * its import had read, has changed.
@@ -1003,10 +1017,14 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           for (const dir of hung.keys()) {
             if (!dirs.includes(dir)) hung.delete(dir);
           }
+          for (const dir of failed.keys()) {
+            if (!dirs.includes(dir)) failed.delete(dir);
+          }
           const imports: {
             dir: string;
             rel: string;
             stamp: string | undefined;
+            earlier: Map<string, string>;
           }[] = [];
           for (const [i, dir] of dirs.entries()) {
             if (graphics.some((g) => g.dir === dir)) continue;
@@ -1015,17 +1033,25 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             if (!existsSync(resolve(dir, 'graphic.ts'))) {
               unlisted.set(dir, '');
               hung.delete(dir);
+              failed.delete(dir);
               continue;
             }
             if (stillHung(dir)) continue;
+            // The files outside it that its earlier imports had read, as
+            // this import starts (`failed`).
+            const earlier = stampsNow([
+              ...(hung.get(dir)?.outside.keys() ?? []),
+              ...(failed.get(dir)?.keys() ?? []),
+            ]);
             hung.delete(dir);
+            failed.delete(dir);
             let stamp: string | undefined;
             try {
               stamp = folderStamp(dir);
             } catch {
               // Gone: the import says so.
             }
-            imports.push({ dir, rel: found[i]!, stamp });
+            imports.push({ dir, rel: found[i]!, stamp, earlier });
           }
           // All at once, so n hung imports keep the pass waiting for one
           // timeout, not n: each runs in a Vite environment of its own
@@ -1039,7 +1065,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             )
           );
           if (closed) return;
-          for (const [i, { dir, stamp }] of imports.entries()) {
+          for (const [i, { dir, stamp, earlier }] of imports.entries()) {
             const result = results[i]!;
             let g: GraphicEntry;
             try {
@@ -1047,20 +1073,25 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
               g = result.g;
               checkBeside(root, graphics, g);
             } catch (error) {
-              if (error instanceof ImportTimeoutError && stamp !== undefined) {
-                // Those under the folder are in its stamp; an edit to one
-                // outside it, which it may have hung in, tries it again
-                // (issue 1, item 142). Watched until the server closes, as
-                // Vite keeps watching the files the page loads: the watcher
-                // keeps one watch per path, so letting go could close one a
-                // plugin or the page still needs.
+              if (error instanceof ImportError) {
+                // Those under the folder are in its stamp, or bring an
+                // event that finds it again; an edit to one outside it,
+                // which it may have hung or failed in, tries it again
+                // (issue 1, items 142 and 145). Watched until the server
+                // closes, as Vite keeps watching the files the page loads:
+                // the watcher keeps one watch per path, so letting go could
+                // close one a plugin or the page still needs.
                 const outside = new Map<string, string>();
-                for (const [file, read] of error.loaded) {
+                for (const [file, read] of [...earlier, ...error.loaded]) {
                   if (file.startsWith(dir + '/')) continue;
                   outside.set(file, read);
                   server.watcher.add(file);
                 }
-                hung.set(dir, { stamp, outside });
+                if (!(error instanceof ImportTimeoutError)) {
+                  failed.set(dir, outside);
+                } else if (stamp !== undefined) {
+                  hung.set(dir, { stamp, outside });
+                }
               }
               const why = (error as Error).message.replace(/^taktful: /, '');
               if (unlisted.get(dir) !== why) {
@@ -1100,12 +1131,15 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       };
       /**
        * Whether a file event can change which graphics there are: one under
-       * src/, or one outside a hung folder that its import had read, under
-       * src/ or not.
+       * src/, or one outside a hung or failed folder that its import had
+       * read, under src/ or not.
        */
       const mayFind = (path: string, event: string) => {
         if (options.graphics !== undefined) return false;
         for (const { outside } of hung.values()) {
+          if (outside.has(path)) return true;
+        }
+        for (const outside of failed.values()) {
           if (outside.has(path)) return true;
         }
         if (!path.startsWith(srcDir)) return false;
@@ -1138,7 +1172,8 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
        * import that did not finish in time with a file under it, or one
        * outside it that import had read, changed since (one changed while
        * that import ran gets no event that finds it again when it was new),
-       * or a listed one gone.
+       * one left out for an import that failed with a file outside it that
+       * the import had read changed since (`failed`), or a listed one gone.
        * Vite's watcher reports nothing written into src/ in the first
        * milliseconds after the server listens, before it watches src/, so
        * a folder copied in then gets no event at all; each watcher.add()
@@ -1159,6 +1194,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         return (
           graphics.some((g) => !dirs.includes(g.dir)) ||
           [...hung.keys()].some((dir) => !stillHung(dir)) ||
+          [...failed.values()].some((outside) => !stampsHold(outside)) ||
           dirs.some((dir) => {
             if (graphics.some((g) => g.dir === dir)) return false;
             const why = unlisted.get(dir);
