@@ -95,6 +95,18 @@ export function sameTimes(
   return true;
 }
 
+/**
+ * Whether each file in `stamps` has the stamp given there still
+ * (fileStamp()): false once one is changed or gone.
+ */
+export function stampsHold(stamps: ReadonlyMap<string, string>): boolean {
+  const stats = new Map<string, string | null>();
+  for (const [file, stamp] of stamps) {
+    if (stampOf(file, stats) !== stamp) return false;
+  }
+  return true;
+}
+
 /** The stamp of `file`, from `stats` or read into it; null when gone. */
 function stampOf(file: string, stats: Map<string, string | null>) {
   let stamp = stats.get(file);

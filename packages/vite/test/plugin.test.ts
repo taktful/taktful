@@ -768,6 +768,181 @@ ${hang}`
         await expect.poll(problems, { timeout: 20_000 }).toEqual([]);
       }, 90_000);
 
+      it('a new graphic folder whose manifest hangs in a file outside the folder is imported again once that file changes (issue 1, item 142)', async () => {
+        await start();
+        const url = server!.resolvedUrls!.local[0]!;
+        await new Promise((r) => setTimeout(r, 1000));
+        mkdirSync(join(root, 'src/lib'));
+        const data = join(root, 'src/lib/data.ts');
+        writeFileSync(data, hang);
+        const last = added(join(root, 'src/x/manifest.ts'));
+        const dir = join(root, 'src/x');
+        mkdirSync(dir);
+        writeFileSync(
+          join(dir, 'graphic.ts'),
+          'export default class extends HTMLElement {}\n'
+        );
+        writeFileSync(
+          join(dir, 'manifest.ts'),
+          `import { defineGraphic, gdd } from '@taktful/schema';
+import '../lib/data.ts';
+export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
+`
+        );
+        await last;
+        await pageTime(url);
+        expect(await listed(url)).not.toContain('"x"');
+        // Nothing changed since: a page load doesn't import it again.
+        expect(await pageTime(url)).toBeLessThan(5_000);
+        // Mended where it hung: imported again, from the watcher's event or
+        // the page's load, and listed.
+        writeFileSync(data, 'export {};\n');
+        await expect
+          .poll(
+            async () => {
+              await pageTime(url);
+              return listed(url);
+            },
+            { timeout: 20_000 }
+          )
+          .toContain('"x"');
+      }, 60_000);
+
+      describe('files outside the project a hung folder had read (issue 1, item 142)', () => {
+        let outside: string;
+        beforeEach(() => {
+          // Outside the project, in the workspace, where Vite's fs.allow
+          // lets the page load it.
+          outside = mkdtempSync(join(packageDir, '.test-project-outside-'));
+        });
+        afterEach(() => {
+          rmSync(outside, { recursive: true, force: true });
+        });
+        /** The files watched in `outside`. */
+        const watched = () => server!.watcher.getWatched()[outside] ?? [];
+        /**
+         * src/`folder` with a manifest that imports each of `files`, and
+         * hangs itself when `hangs`.
+         */
+        const folder = (folder: string, files: string[], hangs: boolean) => {
+          const dir = join(root, 'src', folder);
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(
+            join(dir, 'graphic.ts'),
+            'export default class extends HTMLElement {}\n'
+          );
+          writeFileSync(
+            join(dir, 'manifest.ts'),
+            `import { defineGraphic, gdd } from '@taktful/schema';
+${files.map((f) => `import ${JSON.stringify(f)};`).join('\n')}
+${hangs ? 'await new Promise(() => {});' : ''}
+export default defineGraphic({ id: '${folder}', name: 'X', schema: gdd.object({}) });
+`
+          );
+          return dir;
+        };
+        /** Whether writing `text` to `file` brings a change event within 3 s. */
+        const changeSeen = (file: string, text: string) =>
+          new Promise<boolean>((resolve) => {
+            const timer = setTimeout(() => done(false), 3000);
+            const on = (f: string) => {
+              if (normalizePath(f) === normalizePath(file)) done(true);
+            };
+            const done = (seen: boolean) => {
+              clearTimeout(timer);
+              server!.watcher.off('change', on);
+              resolve(seen);
+            };
+            server!.watcher.on('change', on);
+            writeFileSync(file, text);
+          });
+        const sorted = () => [...watched()].sort();
+        const fs = (file: string) => `/@fs${normalizePath(file)}`;
+
+        it('stay watched where the page loaded them, before the folder hung or after', async () => {
+          const before = join(outside, 'before.ts');
+          const after = join(outside, 'after.ts');
+          writeFileSync(before, 'export const v = 1;\n');
+          writeFileSync(after, 'export const v = 1;\n');
+          await start();
+          const url = server!.resolvedUrls!.local[0]!;
+          await new Promise((r) => setTimeout(r, 1000));
+          // Vite watches each file outside the project the page loads.
+          await server!.transformRequest(fs(before));
+          expect(watched()).toEqual(['before.ts']);
+          const dir = folder('x', [before, after], true);
+          await pageTime(url);
+          expect(await listed(url)).not.toContain('"x"');
+          expect(sorted()).toEqual(['after.ts', 'before.ts']);
+          await server!.transformRequest(fs(after));
+          rmSync(dir, { recursive: true });
+          await pageTime(url);
+          expect(sorted()).toEqual(['after.ts', 'before.ts']);
+          // Edits still reach the page: Vite drops the cached code after the
+          // change event.
+          for (const file of [before, after]) {
+            expect(await changeSeen(file, 'export const v = 2;\n')).toBe(true);
+            await expect
+              .poll(
+                async () => (await server!.transformRequest(fs(file)))?.code
+              )
+              .toContain('v = 2');
+          }
+        }, 60_000);
+
+        it('stay watched where a listed graphic imports them, the hung folder once listed among them', async () => {
+          const shared = join(outside, 'shared.ts');
+          const mine = join(outside, 'mine.ts');
+          writeFileSync(shared, 'export {};\n');
+          writeFileSync(mine, 'export {};\n');
+          write(
+            'manifest.ts',
+            `import ${JSON.stringify(shared)};\n${manifest('Hello')}`
+          );
+          const problems = await start();
+          expect(await problems()).toEqual([]);
+          const url = server!.resolvedUrls!.local[0]!;
+          await new Promise((r) => setTimeout(r, 1000));
+          folder('x', [shared, mine], true);
+          await pageTime(url);
+          expect(await listed(url)).not.toContain('"x"');
+          expect(sorted()).toEqual(['mine.ts', 'shared.ts']);
+          // Mended, importing mine.ts alone: listed.
+          folder('x', [mine], false);
+          await expect
+            .poll(
+              async () => {
+                await pageTime(url);
+                return listed(url);
+              },
+              { timeout: 20_000 }
+            )
+            .toContain('"x"');
+          expect(sorted()).toEqual(['mine.ts', 'shared.ts']);
+          expect(await changeSeen(shared, 'export const s = 2;\n')).toBe(true);
+          expect(await changeSeen(mine, 'export const m = 2;\n')).toBe(true);
+        }, 60_000);
+
+        it('bring the folder back on a watcher event alone, once mended', async () => {
+          // No page load after the edit: the watcher event for a file
+          // outside src/ that the hung import read is what finds it again
+          // (mayFind()).
+          const data = join(outside, 'data.ts');
+          writeFileSync(data, hang);
+          await start();
+          const url = server!.resolvedUrls!.local[0]!;
+          await new Promise((r) => setTimeout(r, 1000));
+          folder('x', [data], false);
+          await pageTime(url);
+          expect(await listed(url)).not.toContain('"x"');
+          expect(watched()).toEqual(['data.ts']);
+          writeFileSync(data, 'export {};\n');
+          await expect
+            .poll(() => listed(url), { timeout: 20_000 })
+            .toContain('"x"');
+        }, 60_000);
+      });
+
       it('a hung folder whose graphic.ts is removed: page loads start no discovery pass (issue 1, item 136)', async () => {
         await start();
         const url = server!.resolvedUrls!.local[0]!;
