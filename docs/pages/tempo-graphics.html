@@ -71,6 +71,14 @@
     <code>seek()</code> of its own. The ticker's crawl is one. Give an element
     that moves for long <code>will-change: translate</code>.
   </p>
+  <p>
+    A loop, or an update's <code>onAir()</code>, that fails its action live (it
+    throws, refuses, or tempo refuses its animation) fails every seek at or
+    after the step that builds it, with live's answer (500). A seek before that
+    step draws the frame as live does. The same holds for any step that fails: a
+    take, <code>in</code> or <code>out</code> that throws, an
+    <code>update()</code> hook that throws, a render that throws.
+  </p>
 </section>
 
 <section id="contract">

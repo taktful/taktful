@@ -545,6 +545,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
     unprepared: FrameState<T>[];
     /** Not run yet: the round starts with the load. */
     fresh: boolean;
+    /**
+     * A step failed at `at` as live fails its action (item 151): the walk
+     * stopped there, and a seek at or after it fails with `error`.
+     */
+    failed: { at: number; error: unknown } | undefined;
     /** This stretch plans on from a candidate: what it finds is tentative. */
     resumed: boolean;
     /** Where this stretch began. */
@@ -2055,6 +2060,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       pending: undefined,
       unprepared: [],
       fresh: true,
+      failed: undefined,
       resumed: false,
       from: { iteration: 0, segments: 0, changes: 0, steps: 0 },
       refusals: [],
@@ -2118,6 +2124,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
         j < segments.length - 1 ||
         planner.done ||
         segment.superseded ||
+        // After a step that failed (item 151) this holds too: the planner
+        // had not moved past the failing entry, so `next` is its time, and
+        // a segment that ran past it was cut there (supersede).
         segment.start + segment.duration <= planner.next
       );
     };
@@ -2219,6 +2228,21 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
   };
 
+  /** In iterate, inside the planner's step or the walk's own events. */
+  let stepping = false;
+  /**
+   * What the walk throws that is not a step failing as live fails its
+   * action: its own restarts, the stage watch's error (an adapter bug's
+   * too), and the checks of the export contract.
+   */
+  const walkOwns = (error: unknown) =>
+    error === restart ||
+    error === unprepared ||
+    error instanceof StageWatchError ||
+    error instanceof KeyedHookError ||
+    error instanceof FlagError ||
+    error instanceof RewindMiss;
+
   /**
    * The walk's iterations, until the plan has a candidate later than
    * `until` (never, for Infinity), or to the end of the schedule, a pending
@@ -2241,10 +2265,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
       }
       while (!w.planner.done) {
         if (bound !== undefined && w.planner.iterations >= bound) return;
+        stepping = true;
         w.planner.step();
+        stepping = false;
         finalize(w);
         // The data changes the step made, at their own times (passData).
+        stepping = true;
         passData(w, Infinity);
+        stepping = false;
         if (
           bound === undefined &&
           w.unprepared.length === 0 &&
@@ -2254,7 +2282,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
           return;
         }
       }
+      stepping = true;
       if (w.unprepared.length === 0) flush(w, Number.MAX_VALUE);
+      stepping = false;
     } catch (error) {
       if (
         w.trace &&
@@ -2269,8 +2299,28 @@ export function nonRealTime<D extends GraphicDescriptor>(
           events: eventsOf(w.planner),
         };
       }
+      // A step after the time sought that fails as live fails its action (a
+      // hook that throws, a loop or an onAir() that refuses): the walk stops
+      // there, and the plan covers the time before it (item 151). At or
+      // before the time sought it fails the seek, as before. Not in a walk
+      // that planned on from a candidate, whose throw the fallback compares
+      // with a walk from the load, which then stops here.
+      if (
+        stepping &&
+        time !== undefined &&
+        time > walkSeek &&
+        !w.resumed &&
+        !walkOwns(error)
+      ) {
+        w.failed = { at: time, error };
+        // The steps the failing iteration made before the step: the planner
+        // makes them in time order, so all before the failure.
+        finalize(w);
+        return;
+      }
       throw error;
     } finally {
+      stepping = false;
       walking = false;
       time = undefined;
     }
@@ -2289,13 +2339,17 @@ export function nonRealTime<D extends GraphicDescriptor>(
     phase = 'plan';
     active = w;
     checkRendered = false;
+    // Not the states at or after a step that failed (item 151): no seek
+    // builds them, and the failing render would run again.
+    const before = w.failed?.at ?? Infinity;
     const states = all
-      ? statesFrom(w.planner, 0, 0, true)
+      ? statesFrom(w.planner, 0, 0, true, before)
       : statesFrom(
           w.planner,
           w.from.segments,
           w.from.changes,
-          w.from.iteration === 0
+          w.from.iteration === 0,
+          before
         );
     let held = false;
     let refused: Refused[];
@@ -2318,7 +2372,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
       checkRendered = false;
       // A guard: no test reaches a failing settle with the flag set (Fable,
       // review round 2), but it reports as the render and planning checks do.
-      noteAfter(failed, noteHooks);
+      // After a step that failed (item 151), a bad flag its render left is
+      // dropped, as at the render: the failure reports its own error.
+      noteAfter(failed || w.failed !== undefined, noteHooks);
     }
     if (held && mode() === 'check') {
       throw new AdapterBugError(
@@ -2439,7 +2495,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
       }
       // 4. A key the check found left no candidate after `until`, or a
       // render there read the plan: from the load to the end.
-      if (!w.planner.done && (plan.whole || !candidateAfter(plan, w, until))) {
+      if (
+        !w.planner.done &&
+        !w.failed &&
+        (plan.whole || !candidateAfter(plan, w, until))
+      ) {
         plan.whole = true;
         w = undefined;
         continue;
@@ -2486,6 +2546,13 @@ export function nonRealTime<D extends GraphicDescriptor>(
       firstThrew = true;
       firstError = e;
     }
+    // A step that failed as live (item 151): the walk stopped there, as a
+    // throw.
+    const firstFailed = first.failed !== undefined;
+    if (first.failed) {
+      firstThrew = true;
+      firstError = first.failed.error;
+    }
     if (!firstThrew && (!threw || threw.kind === 'check')) {
       try {
         firstChecked = await settle(first, true);
@@ -2527,7 +2594,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
           firstChecked.map((r) => `${r.by}:${r.key}`),
           checked.map((r) => `${r.by}:${r.key}`)
         );
-    const failed = firstThrew && firstError !== restart;
+    // A step that failed is planned again from the load, where the walk
+    // stops at it.
+    const failed = firstThrew && firstError !== restart && !firstFailed;
     if (!same) {
       plan.dropped = true;
       // A throw is reported as thrown, whatever its value (a string, or
@@ -2542,7 +2611,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           : new Error(
               `tempo: in a walk that planned on from a candidate, ${refusedWhat}, which planning "${graphic.descriptor.id}" from the load did not repeat`
             ),
-        failed
+        failed || firstFailed
       );
     }
     if (failed) {
@@ -2560,7 +2629,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
   const plannedFor = (plan: Current, ms: number) => {
     const w = plan.walk;
     if (!w) return false;
-    if (w.planner.done) return true;
+    if (w.planner.done || w.failed) return true;
     if (plan.whole) return false;
     return w.planner.covers(ms) || (w.steps.at(-1)?.at ?? -Infinity) > ms;
   };
@@ -3457,6 +3526,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
           // before this seek builds or draws.
           const plan = current!;
           if (!plannedFor(plan, ms)) continue;
+          // At or after a step that failed: its action's failure, as live,
+          // and the plan dropped, as when the walk throws, so the next seek
+          // plans again from the load.
+          const failed = plan.walk!.failed;
+          if (failed && ms >= failed.at) {
+            dropPlan();
+            throw failed.error;
+          }
           if (build(plan, ms) === 'again') continue;
           // 3. Draw. A throw here is a host bug, not part of a build.
           phase = 'draw';

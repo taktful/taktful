@@ -1262,12 +1262,14 @@ describe('planning in stretches: throws', () => {
     expect((await x.seek(120)).status).toBe(200);
     expect((await x.seek(900)).status).toBe(200);
     expect((await x.seek(10_200)).status).toBe(500);
-    // The reference planned the whole schedule and threw at every seek.
+    // The reference plans the whole schedule, up to the throw (item 151):
+    // seeks before E succeed there too.
     const ref = await exportOf(schedule, {
       ...takeThrowing('Boom'),
       planning: 'whole',
     });
-    expect((await ref.seek(120)).status).toBe(500);
+    expect((await ref.seek(120)).status).toBe(200);
+    expect((await ref.seek(10_200)).status).toBe(500);
   });
 
   test("the stage watch's error in a walk that planned on from a candidate: the seek throws, and the next seek plans from the load", async () => {
@@ -1406,7 +1408,7 @@ describe('planning in stretches: throws', () => {
 describe('planning in stretches: a read of the plan', () => {
   const H20 = 20 * 3600_000;
 
-  test('a read in the await between planning and the build: the same seek plans on to the end, and throws where the reference does', async () => {
+  test('a read in the await between planning and the build: the same seek plans on to the end, up to the throw, and seeks answer as the reference does', async () => {
     const options: Options = {
       hooks: (box) => ({
         take: (_step: number, data: Data) => {
@@ -1435,12 +1437,15 @@ describe('planning in stretches: a read of the plan', () => {
         }
       },
     });
-    const got = await x.seek(150);
+    // Planned whole, the walk stops at the take that throws (item 151).
+    expect((await x.seek(150)).status).toBe(200);
+    expect(x.planned!.whole).toBe(true);
+    const got = await x.seek(2100);
     expect(got.status).toBe(500);
     expect(got.message).toContain('take of Boom');
-    expect(x.planned!.whole).toBe(true);
     const ref = await exportOf(schedule, { ...options, planning: 'whole' });
-    expect((await ref.seek(150)).status).toBe(500);
+    expect((await ref.seek(150)).status).toBe(200);
+    expect((await ref.seek(2100)).status).toBe(500);
     expect(x.drops).toEqual([]);
   });
 
@@ -1933,7 +1938,7 @@ describe('planning in stretches: a read of the plan', () => {
     expect(plans[0]!.whole).toBe(true);
   });
 
-  test('a deterministic throw at E with a read: a seek before E throws as the reference does, and so does a repeated one, with no drop', async () => {
+  test('a deterministic throw at E with a read: a seek before E answers 200, a repeated one too, and a seek past E throws, with no drop (item 151)', async () => {
     for (const checkpoints of [undefined, 'check'] as const) {
       const options: Options = {
         checkpoints,
@@ -1958,9 +1963,12 @@ describe('planning in stretches: a read of the plan', () => {
       );
       for (let i = 0; i < 2; i++) {
         const r = await x.seek(120);
-        expect(r.status, `${checkpoints ?? 'normal'} ${i}`).toBe(500);
-        expect(r.message).toContain('render of Boom');
+        expect(r.status, `${checkpoints ?? 'normal'} ${i}`).toBe(200);
       }
+      const r = await x.seek(10_200);
+      expect(r.status, `${checkpoints ?? 'normal'} past E`).toBe(500);
+      expect(r.message).toContain('render of Boom');
+      expect((await x.seek(120)).status).toBe(200);
       expect(x.drops).toEqual([]);
     }
   });

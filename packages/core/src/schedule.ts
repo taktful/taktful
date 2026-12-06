@@ -122,13 +122,15 @@ const statesOf = <T>(plan: Plan<T>): FrameState<T>[] =>
  * The data a plan shows, each with the state it shows it in, in the plan's
  * order, of the segments from `segments` on and the data changes from
  * `changes` on: the states a stretch of planning added (planning in
- * stretches, §7), with the load data's first when `load`.
+ * stretches, §7), with the load data's first when `load`; only those
+ * before `before` (a step that failed there, issue 1, item 151).
  */
 export const statesFrom = <T>(
   plan: Plan<T>,
   segments: number,
   changes: number,
-  load: boolean
+  load: boolean,
+  before = Infinity
 ): FrameState<T>[] => {
   const timed = [
     ...plan.segments.slice(segments).map((s) => ({
@@ -143,7 +145,9 @@ export const statesFrom = <T>(
     })),
   ];
   timed.sort((a, b) => a.at - b.at || a.seq - b.seq);
-  const states = timed.map(({ state }) => state);
+  const states = timed
+    .filter(({ at }) => at < before)
+    .map(({ state }) => state);
   if (load) {
     states.unshift({
       data: plan.dataAt(-Infinity),
