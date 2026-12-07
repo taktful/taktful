@@ -33,13 +33,20 @@ export interface ReplayParts<R, P> {
   around?<T>(run: () => T): T;
 }
 
-/** Run a hook that may refuse; null when it did. */
-const unlessRefused = <T>(build: () => T): T | null => {
+/**
+ * Run a hook that may refuse; null when it did, with the refusal set as
+ * the segment's (the plan's `refusals`).
+ */
+const unlessRefused = <T>(
+  segment: Segment<unknown>,
+  build: () => T
+): T | null => {
   try {
     return build();
   } catch (error) {
-    if (error instanceof UnsupportedError) return null;
-    throw error;
+    if (!(error instanceof UnsupportedError)) throw error;
+    segment.refusal = error;
+    return null;
   }
 };
 
@@ -57,12 +64,17 @@ const unlessRefused = <T>(build: () => T): T | null => {
  * - A frame later than the last one builds only what started since; an
  *   earlier one replays from the start.
  * - A part that refuses (throws an UnsupportedError) stays out of the
- *   schedule, as it would in real time.
+ *   schedule, as it would in real time; a seek at or after it answers the
+ *   refusal (`drawnPlan`).
  */
 export function replay<D extends GraphicDescriptor, R, P>(
   graphic: AnimatorHost<D, R>,
   parts: ReplayParts<R, P>
-): { seek(ms: number): Promise<void>; teardown(): void } {
+): {
+  seek(ms: number): Promise<void>;
+  drawnPlan(): Plan<DataOf<D>> | undefined;
+  teardown(): void;
+} {
   type Planned = PlannedSegment<DataOf<D>>;
   // Read when needed: the hooks exist once setup() has run, in load().
   const hooks = () => graphic.hooks as GraphicHooks<D, R>;
@@ -79,7 +91,7 @@ export function replay<D extends GraphicDescriptor, R, P>(
       segment.update &&
       (segment.kind === 'updateOut' || segment.kind === 'takeout');
     const hook = () =>
-      unlessRefused((): R | undefined => {
+      unlessRefused(segment, (): R | undefined => {
         switch (segment.kind) {
           case 'take':
             return hooks().take?.(segment.step ?? 0, data);
@@ -254,8 +266,9 @@ export function replay<D extends GraphicDescriptor, R, P>(
               enter(segment);
             } catch (error) {
               // render() refusing the segment's data refuses the segment.
-              if (error instanceof UnsupportedError) return null;
-              throw error;
+              if (!(error instanceof UnsupportedError)) throw error;
+              segment.refusal = error;
+              return null;
             }
             const part = build(segment);
             if (part === null) return null;
@@ -383,6 +396,7 @@ export function replay<D extends GraphicDescriptor, R, P>(
       }
       lastMs = ms;
     },
+    drawnPlan: () => current,
     teardown() {
       revertAll();
       current = undefined;

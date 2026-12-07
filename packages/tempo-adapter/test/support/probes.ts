@@ -13,6 +13,7 @@ import {
 import { type TempoProbe } from '../../src/tempo.ts';
 import { flush, hosts, makeGraphic } from './harness.ts';
 import { getCounts, resetCounts } from './onair.ts';
+import { seekAnswers } from './answers.ts';
 
 export type Action = [
   at: number,
@@ -35,9 +36,13 @@ export type Action = [
 export async function liveEqualsExport(
   actions: Action[],
   end: number,
-  options: Parameters<typeof makeGraphic>[0] & { statuses?: number[] } = {}
+  options: Parameters<typeof makeGraphic>[0] & {
+    statuses?: number[];
+    /** What export answers past the first refusal, where it isn't live's. */
+    refusal?: { statusCode: number; statusMessage: string };
+  } = {}
 ) {
-  const { statuses, ...graphicOptions } = options;
+  const { statuses, refusal, ...graphicOptions } = options;
   const live = makeGraphic(graphicOptions);
   hosts.push(live.host);
   await live.loaded;
@@ -79,6 +84,7 @@ export async function liveEqualsExport(
   expect(
     results.map((result) => (result as { statusCode: number }).statusCode)
   ).toEqual(statuses ?? schedule.map(() => 200));
+  const answers = seekAnswers(results, schedule, refusal);
 
   // Every export graphic hands its drops here; none is expected.
   const drops: unknown[] = [];
@@ -101,10 +107,8 @@ export async function liveEqualsExport(
     await nrt.loaded;
     await nrt.graphic.setActionsSchedule({ schedule });
     return async (t: number) => {
-      expect(
-        await nrt.graphic.goToTime({ timestamp: t }),
-        `goToTime(${t})`
-      ).toEqual({ statusCode: 200 });
+      const answer = await nrt.graphic.goToTime({ timestamp: t });
+      expect(answer, `goToTime(${t})`).toEqual(answers(t, answer));
       return nrt.styles();
     };
   };
@@ -197,9 +201,7 @@ export const counted = async (
   await nrt.graphic.setActionsSchedule({ schedule });
   return {
     seek: async (t: number) => {
-      expect(await nrt.graphic.goToTime({ timestamp: t })).toEqual({
-        statusCode: 200,
-      });
+      expectDrawn(await nrt.graphic.goToTime({ timestamp: t }), t);
       return nrt.styles();
     },
     held: () => held,
@@ -238,6 +240,7 @@ export async function liveFrames(hooks: O['hooks'], list: Step[], end: number) {
   const results = await Promise.all(calls);
   return {
     statuses: results.map((r: any) => r?.statusCode),
+    results,
     want: (t: number) => frames.find(([x]) => x === t)?.[1],
   };
 }
@@ -250,7 +253,8 @@ export async function mismatches(
   forward?: number
 ) {
   const schedule = list.map(([t, type, params]) => at(t, type, params));
-  const { want } = await liveFrames(hooks, list, end);
+  const { want, results } = await liveFrames(hooks, list, end);
+  const answers = seekAnswers(results, schedule);
   const bad: string[] = [];
   const run = async (
     mode: 'load' | 'on' | 'whole' | 'check',
@@ -280,7 +284,8 @@ export async function mismatches(
     for (const t of seeks) {
       const r: any = await nrt.graphic.goToTime({ timestamp: t });
       const where = `${mode}, seeks ${seeks.length > 3 ? 'forward' : seeks.join(',')}: ${t}`;
-      if (r.statusCode !== 200) {
+      // Past a refused action, its refusal (item 82), with the frame drawn.
+      if (JSON.stringify(r) !== JSON.stringify(answers(t, r))) {
         bad.push(`${where} answered ${r.statusCode}: ${r.statusMessage}`);
       } else if (nrt.styles() !== want(t)) {
         bad.push(`${where} ${nrt.styles()} where live ${want(t)}`);
@@ -302,6 +307,21 @@ export async function mismatches(
 
 // ------------------------------------------------------------------------
 // Helpers more than one on-air test file uses.
+
+/**
+ * A seek that drew: 200, or past a refused action a 4xx with its message
+ * (issue 1, item 82; refused-seek.test.ts compares the answer itself).
+ */
+function expectDrawn(answer: unknown, t: number): void {
+  const r = answer as { statusCode?: number; statusMessage?: string };
+  if (r?.statusCode === 200) return;
+  expect(
+    (r?.statusCode ?? 0) >= 400 &&
+      (r?.statusCode ?? 0) < 500 &&
+      r.statusMessage,
+    `goToTime(${t}) ${JSON.stringify(answer)}`
+  ).toBeTruthy();
+}
 
 /** A graphic for export: `mode` the test mode, or `'load'`, no candidate. */
 export async function exportOf(
@@ -341,8 +361,7 @@ export async function exportOf(
   expect(await nrt.loaded).toEqual({ statusCode: 200 });
   await nrt.graphic.setActionsSchedule({ schedule });
   const seek = async (t: number) => {
-    const r = await nrt.graphic.goToTime({ timestamp: t });
-    expect(r, `goToTime(${t})`).toEqual({ statusCode: 200 });
+    expectDrawn(await nrt.graphic.goToTime({ timestamp: t }), t);
     return nrt.styles();
   };
   /** The candidates that count in the plan so far, and how far it covers. */
@@ -777,8 +796,7 @@ export async function exportOfWithOwn(
   expect(await nrt.loaded).toEqual({ statusCode: 200 });
   await nrt.graphic.setActionsSchedule({ schedule });
   const seek = async (t: number) => {
-    const r = await nrt.graphic.goToTime({ timestamp: t });
-    expect(r, `goToTime(${t})`).toEqual({ statusCode: 200 });
+    expectDrawn(await nrt.graphic.goToTime({ timestamp: t }), t);
     return nrt.styles();
   };
   return Object.assign(seek, { nrt });
@@ -866,6 +884,8 @@ export async function liveOf(options: O, list: Step[], end: number) {
   const results = await Promise.all(calls);
   return {
     statuses: results.map((r: any) => r?.statusCode),
+    messages: results.map((r: any) => r?.statusMessage),
+    results,
     want: (t: number) => frames.find(([x]) => x === t)?.[1],
     frames,
   };

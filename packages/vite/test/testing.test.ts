@@ -44,6 +44,8 @@ import {
   mediaGuardMessage,
   mount,
   ografThumbnail,
+  answerForm,
+  answerKey,
   playingMediaOf,
   recheckCanvases,
   renderThumbnail,
@@ -60,12 +62,151 @@ const packageDir = fileURLToPath(new URL('..', import.meta.url));
 const mounted = (
   status: number,
   frame: string,
-  drops: TempoProbeRecord['drops'] = []
+  drops: TempoProbeRecord['drops'] = [],
+  statusMessage?: string
 ) => ({
   id: 'counter',
-  goToTime: async () => ({ statusCode: status }),
+  goToTime: async () =>
+    statusMessage === undefined
+      ? { statusCode: status }
+      : { statusCode: status, statusMessage },
   frame: async () => frame,
   tempoProbe: async (): Promise<TempoProbeRecord> => ({ candidates: 2, drops }),
+});
+
+// Sol and Opus, round 2: an answer compared whole, its result's keys in any
+// order, arrays in order; as the page runs it too, from its source.
+describe('answerKey', () => {
+  const refused = (result: unknown) => ({
+    statusCode: 400,
+    statusMessage: 'not now',
+    result,
+  });
+  const a = refused({ allowed: ['B'], later: true, at: { ms: 1 } });
+  const b = {
+    result: { at: { ms: 1 }, later: true, allowed: ['B'] },
+    statusMessage: 'not now',
+    statusCode: 400,
+  };
+  const other = [
+    refused({ allowed: ['B'], later: false, at: { ms: 1 } }),
+    refused({ allowed: ['B', 'C'], later: true, at: { ms: 1 } }),
+    // Arrays in order.
+    refused({ allowed: ['B', 'C'].reverse(), later: true, at: { ms: 1 } }),
+    refused(undefined),
+    // A Date as its JSON form (Sol, Opus, round 3).
+    refused({ allowed: ['B'], later: true, at: new Date('2026-01-01') }),
+  ];
+  const fromSource = new Function(
+    'a',
+    `return (${answerKey.toString()})(a)`
+  ) as (a: unknown) => string;
+
+  for (const [how, key] of [
+    ['here', answerKey],
+    ['from its source', fromSource],
+  ] as const) {
+    it(`takes the same result in another key order as equal, and another result as not (${how})`, () => {
+      expect(key(b)).toBe(key(a));
+      for (const o of other) expect(key(o)).not.toBe(key(a));
+    });
+    it(`tells two dates apart, and takes the same date as equal (${how})`, () => {
+      const at = (date: string) => refused({ at: new Date(date) });
+      expect(key(at('2026-01-01'))).not.toBe(key(at('2026-02-01')));
+      expect(key(at('2026-01-01'))).toBe(key(at('2026-01-01')));
+    });
+  }
+});
+
+// Round 4: an answer's form, the same wherever it is taken: its JSON form,
+// an Error as its name and message, toJSON() called. Here and from its
+// source, as the page runs it.
+describe('answerForm', () => {
+  class Stamp {
+    readonly hidden = 'not in the JSON form';
+    toJSON() {
+      return { stamp: 1 };
+    }
+  }
+  class Other {
+    toJSON() {
+      return { stamp: 2 };
+    }
+  }
+  const fromSource = new Function(
+    'a',
+    `return (${answerForm.toString()})(a)`
+  ) as (a: unknown) => unknown;
+  for (const [how, form] of [
+    ['here', answerForm],
+    ['from its source', fromSource],
+  ] as const) {
+    const key = (result: unknown) =>
+      answerKey(form({ statusCode: 400, statusMessage: 'no', result }));
+    it(`gives the JSON form, an Error as its name and message (${how})`, () => {
+      expect(
+        form({
+          statusCode: 400,
+          result: {
+            e: new Error('same'),
+            list: [new TypeError('t'), new Stamp()],
+            at: new Date('2026-01-01T00:00:00Z'),
+            gone: undefined,
+          },
+        })
+      ).toEqual({
+        statusCode: 400,
+        result: {
+          e: { name: 'Error', message: 'same' },
+          list: [{ name: 'TypeError', message: 't' }, { stamp: 1 }],
+          at: '2026-01-01T00:00:00.000Z',
+        },
+      });
+      expect(form(undefined)).toBeUndefined();
+    });
+    it(`compares an Error by its message, a toJSON() value by what it gives, a Date, a plain value (${how})`, () => {
+      expect(key({ e: new Error('same') })).toBe(key({ e: new Error('same') }));
+      expect(key({ e: new Error('same') })).not.toBe(
+        key({ e: new Error('other') })
+      );
+      expect(key({ e: new Error('same') })).not.toBe(key({ e: {} }));
+      expect(key({ v: new Stamp() })).toBe(key({ v: new Stamp() }));
+      expect(key({ v: new Stamp() })).not.toBe(key({ v: new Other() }));
+      expect(key(new Date('2026-01-01'))).toBe(key(new Date('2026-01-01')));
+      expect(key(new Date('2026-01-01'))).not.toBe(key(new Date('2026-02-01')));
+      expect(key({ a: [1, { b: 2 }] })).toBe(key({ a: [1, { b: 2 }] }));
+      expect(key({ a: [1, { b: 2 }] })).not.toBe(key({ a: [1, { b: 3 }] }));
+    });
+    it(`keeps JSON.stringify()'s rules: boxed values unboxed, toJSON() called once (${how})`, () => {
+      expect(key(new Number(1))).not.toBe(key(new Number(2)));
+      expect(key(new Number(1))).toBe(key(1));
+      expect(form({ b: new Boolean(false), s: new String('x') })).toEqual({
+        b: false,
+        s: 'x',
+      });
+      const self = {
+        value: 3,
+        toJSON() {
+          return this;
+        },
+      };
+      expect(form(self)).toEqual({ value: 3 });
+      let calls = 0;
+      const counted = {
+        toJSON() {
+          calls++;
+          return { value: 3, toJSON: () => ({ value: 4 }) };
+        },
+      };
+      expect(form(counted)).toEqual({ value: 3 });
+      expect(calls).toBe(1);
+    });
+    it(`throws for a cyclic answer, as JSON.stringify() does (${how})`, () => {
+      const cyclic: Record<string, unknown> = {};
+      cyclic.self = cyclic;
+      expect(() => form({ result: cyclic })).toThrow(TypeError);
+    });
+  }
 });
 
 describe('exportFrameAt', () => {
@@ -93,6 +234,84 @@ describe('exportFrameAt', () => {
     await expect(
       exportFrameAt(mounted(500, ''), 500, 'at 500 ms')
     ).rejects.toThrow('at 500 ms: goToTime answered {"statusCode":500}');
+  });
+
+  // Issue 1, item 82: a seek past an action live refused answers the
+  // refusal, with the frame drawn.
+  it("takes live's refusal at or after its time, and no other answer", async () => {
+    const refusal = { at: 1000, statusCode: 400, statusMessage: 'not now' };
+    await expect(
+      exportFrameAt(
+        mounted(400, 'f', [], 'not now'),
+        1000,
+        'at 1000 ms',
+        refusal
+      )
+    ).resolves.toEqual({ frame: 'f', candidates: 2 });
+    await expect(
+      exportFrameAt(mounted(400, 'f', [], 'not now'), 980, 'at 980 ms', refusal)
+    ).rejects.toThrow('at 980 ms: goToTime answered');
+    await expect(
+      exportFrameAt(
+        mounted(400, 'f', [], 'another'),
+        1200,
+        'at 1200 ms',
+        refusal
+      )
+    ).rejects.toThrow('at 1200 ms: goToTime answered');
+    await expect(
+      exportFrameAt(
+        mounted(500, 'f', [], 'not now'),
+        1200,
+        'at 1200 ms',
+        refusal
+      )
+    ).rejects.toThrow('at 1200 ms: goToTime answered');
+    // Whole: the result too (Sol, round 1).
+    const withResult = { ...refusal, result: { later: true } };
+    const answering = (result: unknown) => ({
+      ...mounted(400, 'f'),
+      goToTime: async () => ({
+        statusCode: 400,
+        statusMessage: 'not now',
+        result,
+      }),
+    });
+    await expect(
+      exportFrameAt(answering({ later: true }), 1200, 'at 1200 ms', withResult)
+    ).resolves.toEqual({ frame: 'f', candidates: 2 });
+    await expect(
+      exportFrameAt(answering({ later: false }), 1200, 'at 1200 ms', withResult)
+    ).rejects.toThrow('at 1200 ms: goToTime answered');
+    // An Error in the result, on both sides: compared by its message
+    // (round 4).
+    const failing = { ...refusal, result: { e: new Error('same') } };
+    await expect(
+      exportFrameAt(
+        answering({ e: new Error('same') }),
+        1200,
+        'at 1200 ms',
+        failing
+      )
+    ).resolves.toEqual({ frame: 'f', candidates: 2 });
+    await expect(
+      exportFrameAt(
+        answering({ e: new Error('other') }),
+        1200,
+        'at 1200 ms',
+        failing
+      )
+    ).rejects.toThrow('at 1200 ms: goToTime answered');
+    // Its keys in another order: the same result (round 2).
+    const two = { ...refusal, result: { allowed: ['B'], later: true } };
+    await expect(
+      exportFrameAt(
+        answering({ later: true, allowed: ['B'] }),
+        1200,
+        'at 1200 ms',
+        two
+      )
+    ).resolves.toEqual({ frame: 'f', candidates: 2 });
   });
 
   it('gives the frame and the candidates; a drop at another seek is not this one', async () => {
@@ -689,7 +908,7 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
       ).toEqual([unreadSeekMessage(id, 250, { statusCode: 500 })]);
       expect(unreadSeekMessage(id, 250, { statusCode: 500 })).toBe(
         'taktful/testing: "thumb": goToTime(250) answered {"statusCode":500}, and the test never read the answer. ' +
-          "What a graphic shows after a failed seek can't be relied on (it may still show the frame before the seek), so what the test read or screenshotted after it may not be the frame for that time. " +
+          "A seek answers other than 200 when it failed, and then what the graphic shows can't be relied on (it may still show the frame before the seek), or, with the frame drawn, when the time is at or after a scheduled action the graphic refused; either way what the test read or screenshotted after it may not be what it expected. " +
           'Check what goToTime() answers: expect(await g.goToTime(t)).toMatchObject({ statusCode: 200 }).'
       );
     });

@@ -68,6 +68,7 @@ export type {
   Plan,
   PlannedSegment,
   PlanOptions,
+  Refusal,
   ScheduleState,
   Segment,
   SegmentLengths,

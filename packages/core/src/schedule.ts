@@ -66,7 +66,10 @@ export interface ScheduleHost<T> {
     data: T,
     state: { onAir: boolean; step: number | undefined }
   ): number;
-  /** How an update on air shows, in the state the plan has then. */
+  /**
+   * How an update on air shows, in the state the plan has then; throws an
+   * UnsupportedError to refuse the update.
+   */
   updateMode(
     prev: T,
     next: T,
@@ -104,7 +107,11 @@ export interface ScheduleHost<T> {
  */
 interface Known {
   prepared?: unknown;
-  refusal?: { by: 'prepare' | 'render'; message: string };
+  refusal?: {
+    by: 'prepare' | 'render';
+    message: string;
+    error: UnsupportedError;
+  };
   checked: boolean;
 }
 
@@ -422,29 +429,34 @@ export class Schedule<T> {
     reach?: Reach<T>
   ): PlanOptions<T> {
     const host = this.#host;
+    /** The error behind the last refusal answered (PlanOptions.refusal). */
+    let refusal: unknown;
+    /** `ask()`, or null when it refuses (an UnsupportedError, noted). */
+    const unlessRefused = <A>(ask: () => A): A | null => {
+      try {
+        return ask();
+      } catch (error) {
+        if (!(error instanceof UnsupportedError)) throw error;
+        refusal = error;
+        return null;
+      }
+    };
     return {
       entries: this.#entries,
       initial: host.initial(),
       stepCount: host.stepCount,
       merge: (data, patch) => host.merge(data, patch).data,
-      hold: (data) => {
-        try {
-          return host.hold(data);
-        } catch (error) {
-          if (error instanceof UnsupportedError) return null;
-          throw error;
-        }
+      hold: (data) => unlessRefused(() => host.hold(data)),
+      stepCountFor: (data, state) =>
+        unlessRefused(() => host.stepCountFor(data, state)),
+      update: (prev, next, state) =>
+        unlessRefused(() => host.updateMode(prev, next, state)),
+      refused: (data) => {
+        const known = this.#known.get(JSON.stringify(data))?.refusal;
+        if (known) refusal = known.error;
+        return known?.by;
       },
-      stepCountFor: (data, state) => {
-        try {
-          return host.stepCountFor(data, state);
-        } catch (error) {
-          if (error instanceof UnsupportedError) return null;
-          throw error;
-        }
-      },
-      update: (prev, next, state) => host.updateMode(prev, next, state),
-      refused: (data) => this.#known.get(JSON.stringify(data))?.refusal?.by,
+      refusal: () => refusal,
       duration,
       supersede: host.supersedes(),
       asksUpdateFirst: host.asksUpdateFirst(),
@@ -981,7 +993,7 @@ export class Schedule<T> {
       // What prepare() made stays known, for a journal rolled back except
       // for what prepare() found (§7).
       ...(known && 'prepared' in known && { prepared: known.prepared }),
-      refusal: { by, message: error.message },
+      refusal: { by, message: error.message, error },
       checked: true,
     });
     // A refusal changes the plan: planned() plans again.

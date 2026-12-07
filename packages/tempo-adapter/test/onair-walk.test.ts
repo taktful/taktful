@@ -11,6 +11,7 @@ import {
   UnsupportedError,
 } from '@taktful/core';
 import type { PlannedSoFar, TempoHooks, TempoProbe } from '../src/tempo.ts';
+import { seekAnswers } from './support/answers.ts';
 import { descriptorOf, flush, hosts, makeGraphic } from './support/harness.ts';
 import {
   buildSteps,
@@ -415,6 +416,7 @@ async function liveEqualsExportAnyStatus(
     expect(
       results.map((result) => (result as { statusCode: number }).statusCode)
     ).toEqual(statuses);
+  const answers = seekAnswers(results, schedule);
 
   // Every export graphic hands its drops here; none is expected.
   const drops: unknown[] = [];
@@ -437,10 +439,8 @@ async function liveEqualsExportAnyStatus(
     await nrt.loaded;
     await nrt.graphic.setActionsSchedule({ schedule });
     return async (t: number) => {
-      expect(
-        await nrt.graphic.goToTime({ timestamp: t }),
-        `goToTime(${t})`
-      ).toEqual({ statusCode: 200 });
+      const answer = await nrt.graphic.goToTime({ timestamp: t });
+      expect(answer, `goToTime(${t})`).toEqual(answers(t, answer));
       return nrt.styles();
     };
   };
@@ -1874,8 +1874,9 @@ describe('a refused second half, then an off-air change: the frame at 2500 in fi
           await g.goToTime({ timestamp: t });
         }
       }
-      expect(await g.goToTime({ timestamp: 2500 })).toEqual({
-        statusCode: 200,
+      // Drawn, past the refused second half: its refusal (item 82).
+      expect(await g.goToTime({ timestamp: 2500 })).toMatchObject({
+        statusCode: 400,
       });
       expect(drops).toEqual([]);
       // Live, main and checkpoints off draw 20px; round 6 drew 120px.
@@ -2467,7 +2468,10 @@ test('unprepared merged value after marks, before the round restarts', async () 
       at(1001, 'updateAction', { data: { text: 'Z' } }),
     ] as any,
   });
-  expect(await g.goToTime({ timestamp: 1300 })).toEqual({ statusCode: 200 });
+  // Drawn, past the refused update to BAD: its refusal (item 82).
+  expect(await g.goToTime({ timestamp: 1300 })).toMatchObject({
+    statusCode: 400,
+  });
   // A checking render ran while marks were held (Astra's evidence: two
   // marks, one usable), in rounds() for data never prepared; the round
   // from the load after it forgets them, and the test mode's guard at a

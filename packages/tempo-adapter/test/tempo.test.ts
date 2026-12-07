@@ -26,6 +26,7 @@ import {
   type TempoOptions,
   type TempoProbe,
 } from '../src/tempo.ts';
+import { seekAnswers } from './support/answers.ts';
 
 /** Every graphic a test made, disposed after it. */
 const graphics: GraphicController<any, any>[] = [];
@@ -378,6 +379,7 @@ async function liveEqualsExport(
   expect(
     results.map((result) => (result as { statusCode: number }).statusCode)
   ).toEqual(statuses ?? actions.map(() => 200));
+  const answers = seekAnswers(results, schedule);
 
   // Every export graphic hands its drops here; none is expected.
   const drops: unknown[] = [];
@@ -400,10 +402,8 @@ async function liveEqualsExport(
     await nrt.loaded;
     await nrt.graphic.setActionsSchedule({ schedule });
     return async (t: number) => {
-      expect(
-        await nrt.graphic.goToTime({ timestamp: t }),
-        `goToTime(${t})`
-      ).toEqual({ statusCode: 200 });
+      const answer = await nrt.graphic.goToTime({ timestamp: t });
+      expect(answer, `goToTime(${t})`).toEqual(answers(t, answer));
       return nrt.styles();
     };
   };
@@ -2104,14 +2104,21 @@ const scheduled = async (
 const framesAt = async (
   schedule: ScheduledAction[],
   seeks: number[],
-  options: Parameters<typeof makeGraphic>[0] = {}
+  options: Parameters<typeof makeGraphic>[0] = {},
+  /** A refused action: the seeks at or after `at` answer it (item 82). */
+  refused?: { at: number; statusCode: number; statusMessage: string }
 ) => {
   const nrt = await scheduled(schedule, options);
   const out: string[] = [];
   for (const t of seeks) {
-    expect(await nrt.graphic.goToTime({ timestamp: t }), `${t}`).toEqual({
-      statusCode: 200,
-    });
+    expect(await nrt.graphic.goToTime({ timestamp: t }), `${t}`).toEqual(
+      refused && t >= refused.at
+        ? {
+            statusCode: refused.statusCode,
+            statusMessage: refused.statusMessage,
+          }
+        : { statusCode: 200 }
+    );
     out.push(nrt.styles());
   }
   return out;
@@ -2340,13 +2347,19 @@ describe('tempo, non-real time: fuzzed schedules with checkpoints', () => {
         hosts.push(nrt.host);
         expect(await nrt.loaded, `${mode}: load`).toEqual({ statusCode: 200 });
         await nrt.graphic.setActionsSchedule({ schedule });
-        // Each seek succeeds: a failure in both modes would compare equal.
+        // Each seek draws: a failure in both modes would compare equal. Past
+        // a refused action it answers the refusal (issue 1, item 82), which
+        // is compared with the frame.
         return async (t: number) => {
+          const answer = (await nrt.graphic.goToTime({ timestamp: t })) as {
+            statusCode: number;
+          };
           expect(
-            await nrt.graphic.goToTime({ timestamp: t }),
-            `${mode}: goToTime(${t})`
-          ).toEqual({ statusCode: 200 });
-          return nrt.styles();
+            answer.statusCode === 200 ||
+              (answer.statusCode >= 400 && answer.statusCode < 500),
+            `${mode}: goToTime(${t}) ${JSON.stringify(answer)}`
+          ).toBe(true);
+          return `${JSON.stringify(answer)} ${nrt.styles()}`;
         };
       };
       for (let seed = 1; seed <= 8; seed++) {
@@ -3204,9 +3217,15 @@ describe('the checkpoints flag after a render that throws or refuses', () => {
     ['T', 'keep', 'non-realtime', ['500 render broke', `500 ${flagError}`]],
     ['T', 'clear', 'non-realtime', ['500 render broke', '500 render broke']],
     // After a refusal the planning walk starts again from the load, in the
-    // same seek: the load data's render decides.
+    // same seek: the load data's render decides. Drawn, each seek past the
+    // refused update answers its refusal (item 82).
     ['R', 'keep', 'non-realtime', [`500 ${flagError}`, `500 ${flagError}`]],
-    ['R', 'clear', 'non-realtime', [200, 200]],
+    [
+      'R',
+      'clear',
+      'non-realtime',
+      ['400 render refused', '400 render refused'],
+    ],
   ];
   for (const [kind, prev, renderType, expected] of cases) {
     test(`${renderType}: a render that sets checkpoints: 0 and ${kind === 'T' ? 'throws' : 'refuses'}, other data's render ${prev === 'keep' ? 'keeping' : 'removing'} the flag`, async () => {
@@ -3553,7 +3572,10 @@ describe('the checkpoints flag: where the read after a failed render falls', () 
           at(1000, 'updateAction', { data: { text: 'R' } }),
         ],
       });
-      expect(await g.seeks(1300)).toEqual([prev === 'keep' ? '500 flag' : 200]);
+      // Drawn, past the refused update: its refusal (item 82).
+      expect(await g.seeks(1300)).toEqual([
+        prev === 'keep' ? '500 flag' : '400 render refused',
+      ]);
       const r = g.log.indexOf('r:R');
       expect(g.log.slice(r, r + 3)).toEqual(['r:R', 'read', 'r:B']);
     }
@@ -4497,8 +4519,17 @@ describe('tempo, non-real time with checkpoints: directed cases that document th
     ];
     const [live] = await liveAt(actionsOf(schedule), [660], options);
     expect(live).toMatch(/\}B$/);
+    // The update to B off air at 110 is refused, live and in export: the
+    // seeks past it answer that refusal (item 82).
+    const refused = {
+      at: 110,
+      statusCode: 400,
+      statusMessage: 'B on air only',
+    };
     for (const seeks of [[660], [100, 300, 500, 660], [660, 160, 660]]) {
-      expect((await framesAt(schedule, seeks, options)).at(-1)).toMatch(/\}C$/);
+      expect(
+        (await framesAt(schedule, seeks, options, refused)).at(-1)
+      ).toMatch(/\}C$/);
     }
   });
 
@@ -4527,10 +4558,12 @@ describe('tempo, non-real time with checkpoints: directed cases that document th
     // is refused on air too (on-air review, round 6). Until round 5 the walk
     // skipped X off air (checked on air), the build met the refusal, and
     // every seek from 4000 answered 400 after a drop.
+    // Refused at 1010 too, by its data, where live took it on air: a seek
+    // past it answers that refusal (item 82).
     const on = await probedExport(schedule, { hooks });
     for (const t of [4500, 4100, 1500]) {
       const r = await on.seek(t);
-      expect(r.status, `${t}`).toBe(200);
+      expect(r.status, `${t}`).toBe(400);
       expect(r.frame, `${t}`).toMatch(/\}Hello$/);
     }
     expect(on.drops).toEqual([]);
@@ -4542,7 +4575,7 @@ describe('tempo, non-real time with checkpoints: directed cases that document th
     });
     for (const t of [4500, 1500]) {
       const r = await off.seek(t);
-      expect(r.status, `${t}`).toBe(200);
+      expect(r.status, `${t}`).toBe(400);
       expect(r.frame, `${t}`).toMatch(/\}Hello$/);
     }
     expect(off.drops).toEqual([]);
@@ -7180,11 +7213,15 @@ describe('on-air checkpoints: round 8 of the review (§7)', () => {
     hosts.push(nrt.host);
     await nrt.loaded;
     await nrt.graphic.setActionsSchedule({ schedule });
+    // Drawn: 200, or past a refused action its refusal (item 82), which is
+    // part of what the seek gives.
     const seek = async (t: number) => {
-      expect(await nrt.graphic.goToTime({ timestamp: t }), `${t}`).toEqual({
-        statusCode: 200,
-      });
-      return nrt.styles();
+      const answer = (await nrt.graphic.goToTime({ timestamp: t })) as {
+        statusCode: number;
+      };
+      if (answer.statusCode === 200) return nrt.styles();
+      expect(answer.statusCode, `${t} ${JSON.stringify(answer)}`).toBe(400);
+      return `${JSON.stringify(answer)} ${nrt.styles()}`;
     };
     return { seek, entered, drops };
   };

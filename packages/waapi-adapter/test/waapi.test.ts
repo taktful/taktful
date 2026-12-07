@@ -2027,6 +2027,77 @@ describe('waapiElement, non-real time', () => {
       statusMessage: expect.stringMatching(/not a Web Animation/),
     });
   });
+
+  // Issue 1, item 82: a seek at or after a scheduled action the graphic
+  // refused answers the refusal, as live answers the action; one before it
+  // answers 200.
+  test.each([
+    {
+      what: 'a take that refuses',
+      hooks: (made: FakeAnimation[]) => ({
+        take: () => {
+          throw new UnsupportedError('not now');
+        },
+        takeout: animation(made, 'takeout', { duration: 300 }),
+      }),
+      schedule: [play(1000)],
+      refusedAt: 1000,
+      answer: { statusCode: 400, statusMessage: 'not now' },
+    },
+    {
+      what: 'an update update() refuses',
+      hooks: (made: FakeAnimation[]) => ({
+        take: animation(made, 'take', { duration: 400 }),
+        update: () => {
+          throw new UnsupportedError('no update', 422);
+        },
+      }),
+      schedule: [
+        play(0),
+        {
+          timestamp: 600,
+          action: { type: 'updateAction', params: { data: { text: 'B' } } },
+        },
+      ],
+      refusedAt: 600,
+      answer: { statusCode: 422, statusMessage: 'no update' },
+    },
+    {
+      what: 'a custom action that refuses',
+      hooks: (made: FakeAnimation[]) => ({
+        take: animation(made, 'take', { duration: 400 }),
+        actions: {
+          pulse: () => {
+            throw new UnsupportedError('no pulse', 501);
+          },
+        },
+      }),
+      schedule: [play(0), pulse(700)],
+      refusedAt: 700,
+      answer: { statusCode: 501, statusMessage: 'no pulse' },
+    },
+  ])(
+    'a seek past $what answers the refusal (item 82)',
+    async ({ hooks, schedule, refusedAt, answer }) => {
+      const graphic = makeGraphic(hooks, { nonRealTime: true });
+      await graphic.element.load({
+        renderType: 'non-realtime',
+        renderCharacteristics: {},
+      });
+      await graphic.element.setActionsSchedule!({ schedule } as never);
+      for (const timestamp of [
+        refusedAt - 100,
+        refusedAt,
+        refusedAt + 1600,
+        refusedAt - 100,
+      ]) {
+        expect(
+          await graphic.element.goToTime!({ timestamp }),
+          `goToTime(${timestamp})`
+        ).toEqual(timestamp < refusedAt ? { statusCode: 200 } : answer);
+      }
+    }
+  );
 });
 
 describe('stagger() and chain()', () => {
@@ -2276,8 +2347,10 @@ describe('waapiElement, the cut after a refused retake', () => {
           entry(1000, 'updateAction', { data: { text: 'B' } }),
         ],
       } as never);
-      expect(await element.goToTime!({ timestamp: 3000 })).toMatchObject({
-        statusCode: 200,
+      // Past the refused update, which the seek answers (item 82).
+      expect(await element.goToTime!({ timestamp: 3000 })).toEqual({
+        statusCode: 400,
+        statusMessage: 'No B',
       });
     } else {
       await element.playAction(skip);

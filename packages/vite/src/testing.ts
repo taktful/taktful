@@ -124,6 +124,14 @@ export interface MountedGraphic {
   readonly loadResult: unknown;
   /** Calls to `customElements.define` while the module was imported. */
   readonly selfDefined: string[];
+  /**
+   * The actions, and every call below that gives what the graphic
+   * answered (`goToTime()`, `call()`, `begin()` and `settled()`, `keys()`,
+   * `timed()`, `together()`), give the answer in its JSON form, taken in
+   * the page (answerForm(): `toJSON()` called, so a Date is its date
+   * string; an Error, unless its `toJSON()` gives something else, as its
+   * name and message).
+   */
   play(params?: object): Promise<unknown>;
   stop(params?: object): Promise<unknown>;
   update(data: unknown, params?: object): Promise<unknown>;
@@ -135,7 +143,8 @@ export interface MountedGraphic {
    * what the graphic shows after it can't be relied on (it may still show
    * the frame before, or a frame drawn before the check failed), so what
    * the test reads or screenshots next may not be the frame for that time.
-   * Check the status:
+   * A seek at or after a scheduled action the graphic refused answers that
+   * refusal (a 4xx), with the frame drawn. Check the status:
    *
    *   expect(await g.goToTime(250)).toMatchObject({ statusCode: 200 });
    *
@@ -535,7 +544,7 @@ export function unreadSeekMessage(
 ): string {
   return (
     `taktful/testing: "${id}": goToTime(${timestamp}) answered ${JSON.stringify(result)}, and the test never read the answer. ` +
-    "What a graphic shows after a failed seek can't be relied on (it may still show the frame before the seek), so what the test read or screenshotted after it may not be the frame for that time. " +
+    "A seek answers other than 200 when it failed, and then what the graphic shows can't be relied on (it may still show the frame before the seek), or, with the frame drawn, when the time is at or after a scheduled action the graphic refused; either way what the test read or screenshotted after it may not be what it expected. " +
     'Check what goToTime() answers: expect(await g.goToTime(t)).toMatchObject({ statusCode: 200 }).'
   );
 }
@@ -778,13 +787,18 @@ export async function mount(
     { main, ...options, tempo, guard }
   );
 
+  /** answerForm()'s source, for the page: each answer taken there. */
+  const formBody = answerForm.toString();
   const call = (method: string, params: unknown = {}) =>
     page.evaluate(
-      ([i, m, p]) => {
+      ([i, m, p, body]) => {
         const graphic = (window as TestWindow).__graphics![i]!;
-        return graphic[m]!.call(graphic, p);
+        const form = new Function('a', `return (${body})(a)`) as (
+          a: unknown
+        ) => unknown;
+        return Promise.resolve(graphic[m]!.call(graphic, p)).then(form);
       },
-      [index, method, params] as const
+      [index, method, params, formBody] as const
     );
 
   const evalIn = <T, Arg>(
@@ -824,19 +838,25 @@ export async function mount(
     call,
     keys: (method, params = {}) =>
       page.evaluate(
-        async ([i, m, p]) => {
+        async ([i, m, p, body]) => {
           const graphic = (window as TestWindow).__graphics![i]!;
+          const form = new Function('a', `return (${body})(a)`) as (
+            a: unknown
+          ) => unknown;
           const result = await graphic[m]!.call(graphic, p);
           const keys =
             result && typeof result === 'object' ? Object.keys(result) : [];
-          return { result, keys };
+          return { result: form(result), keys };
         },
-        [index, method, params] as const
+        [index, method, params, formBody] as const
       ),
     timed: (method, params = {}) =>
       page.evaluate(
-        async ([i, m, p]) => {
+        async ([i, m, p, body]) => {
           const graphic = (window as TestWindow).__graphics![i]!;
+          const form = new Function('a', `return (${body})(a)`) as (
+            a: unknown
+          ) => unknown;
           // From a fresh frame, the second: the first after a mount is often
           // slow. Then its callbacks, GSAP's tick among them, have run.
           await new Promise((resolve) => requestAnimationFrame(resolve));
@@ -860,19 +880,24 @@ export async function mount(
           const ms = performance.now() - start;
           watching = false;
           frameGap = Math.max(frameGap, performance.now() - last);
-          return { ms, result, frameGap };
+          return { ms, result: form(result), frameGap };
         },
-        [index, method, params] as const
+        [index, method, params, formBody] as const
       ),
     together: (calls) =>
       page.evaluate(
-        ([i, list]) => {
+        ([i, list, body]) => {
           const graphic = (window as TestWindow).__graphics![i]!;
+          const form = new Function('a', `return (${body})(a)`) as (
+            a: unknown
+          ) => unknown;
           return Promise.all(
-            list.map(([m, p]) => graphic[m]!.call(graphic, p ?? {}))
+            list.map(([m, p]) =>
+              Promise.resolve(graphic[m]!.call(graphic, p ?? {})).then(form)
+            )
           );
         },
-        [index, calls] as const
+        [index, calls, formBody] as const
       ),
     frame: () =>
       page.evaluate(
@@ -885,13 +910,18 @@ export async function mount(
       ),
     begin: (method, params = {}) =>
       page.evaluate(
-        ([i, m, p]) => {
+        ([i, m, p, body]) => {
           const win = window as TestWindow;
           const graphic = win.__graphics![i]!;
+          const form = new Function('a', `return (${body})(a)`) as (
+            a: unknown
+          ) => unknown;
           win.__begun ??= {};
-          (win.__begun[i] ??= []).push(graphic[m]!.call(graphic, p));
+          (win.__begun[i] ??= []).push(
+            Promise.resolve(graphic[m]!.call(graphic, p)).then(form)
+          );
         },
-        [index, method, params] as const
+        [index, method, params, formBody] as const
       ),
     pending: (waitMs = 500) =>
       page.evaluate(
@@ -1529,17 +1559,133 @@ function seekFailure(
   time: number,
   what: string,
   result: unknown,
-  record: TempoProbeRecord | undefined
+  record: TempoProbeRecord | undefined,
+  refusal?: LiveRefusal
 ): Error | undefined {
   // Read first: a failed answer counts as read once its status is looked
   // at, so the page doesn't also warn of it unread when a drop is reported.
   const status = (result as { statusCode?: number } | undefined)?.statusCode;
   const drop = record?.drops.find((d) => d.at === time);
   if (drop) return new Error(dropMessage(id, drop));
-  if (status !== 200) {
+  // 200 at or after live's refusal covers the time between the call and
+  // the action's start (an update refused once its first half has played);
+  // the refused-seek tests pin the answer itself.
+  if (status !== 200 && !isRefusal(result, time, refusal)) {
     return new Error(`${what}: goToTime answered ${JSON.stringify(result)}`);
   }
   return undefined;
+}
+
+/**
+ * The first action live refused (a status other than 200 and 500), when
+ * it was called, and what it answered: a seek at or after that time may
+ * answer the same, with the frame drawn (issue 1, item 82).
+ */
+export interface LiveRefusal {
+  at: number;
+  statusCode: number;
+  statusMessage: string | undefined;
+  result?: unknown;
+}
+
+/**
+ * An answer as these helpers keep and compare it: its JSON form,
+ * `JSON.parse(JSON.stringify(answer))`, except that an Error in it is
+ * `{ name, message }` (`JSON.stringify()` writes one as `{}`). A value's
+ * `toJSON()` is called first, as `JSON.stringify()` calls it, so a Date is
+ * its date string and an Error with a `toJSON()` of its own is what that
+ * gives. Taken in the page as each answer is got, live's and
+ * export's alike, before it is compared or sent anywhere: Playwright
+ * carries a value across without its class (so without `toJSON()`), and
+ * an Error with an own `name`, so a form taken after that would differ.
+ * A cyclic answer has no JSON form and throws, as `JSON.stringify()`
+ * does. Self-contained, so the page can run its source. Exported for its
+ * tests.
+ */
+export const answerForm = (answer: unknown): unknown => {
+  // JSON.stringify()'s own traversal (toJSON() called once, boxed values
+  // unboxed, a cycle thrown), with an Error, which it writes as {}, as its
+  // name and message. The replacer sees a value after its toJSON().
+  const json = JSON.stringify(answer, (_key, value: unknown) =>
+    value instanceof Error ||
+    Object.prototype.toString.call(value) === '[object Error]'
+      ? {
+          name: String((value as Error).name),
+          message: String((value as Error).message),
+        }
+      : value
+  );
+  return json === undefined ? undefined : JSON.parse(json);
+};
+
+/**
+ * An answer's status, message and result as one string, to compare an
+ * answer whole: their JSON form, as `JSON.stringify()` writes it (a value
+ * with `toJSON()`, a Date, as what that gives), with the keys of every
+ * object in any order and arrays in order. For an answer in its
+ * answerForm(), which both sides of a comparison are. Self-contained, so
+ * the page can run its source. Exported for its tests.
+ */
+export const answerKey = (answer: unknown): string => {
+  const { statusCode, statusMessage, result } = (answer ?? {}) as {
+    statusCode?: unknown;
+    statusMessage?: unknown;
+    result?: unknown;
+  };
+  const sorted = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(sorted)
+      : value !== null && typeof value === 'object'
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [
+                key,
+                sorted((value as Record<string, unknown>)[key]),
+              ])
+          )
+        : value;
+  // The JSON form first, then its keys sorted.
+  const json = JSON.stringify({ statusCode, statusMessage, result });
+  return JSON.stringify(sorted(JSON.parse(json)));
+};
+
+/** The first action of `actions` whose live result is a refusal. */
+function liveRefusal(
+  actions: readonly (readonly [number, ...unknown[]])[],
+  results: readonly unknown[]
+): LiveRefusal | undefined {
+  for (const [i, result] of results.entries()) {
+    const answer = (answerForm(result) ?? {}) as {
+      statusCode?: number;
+      statusMessage?: string;
+      result?: unknown;
+    };
+    const { statusCode, statusMessage } = answer;
+    if (statusCode === undefined || statusCode === 200 || statusCode === 500) {
+      continue;
+    }
+    const at = actions[i]?.[0];
+    if (at === undefined) return undefined;
+    return { at, statusCode, statusMessage, result: answer.result };
+  }
+  return undefined;
+}
+
+/**
+ * `result` is `refusal`'s answer, whole (status, message and result), at
+ * or after its time.
+ */
+function isRefusal(
+  result: unknown,
+  time: number,
+  refusal: LiveRefusal | undefined
+): boolean {
+  return (
+    refusal !== undefined &&
+    time >= refusal.at &&
+    answerKey(answerForm(result)) === answerKey(answerForm(refusal))
+  );
 }
 
 /**
@@ -1550,11 +1696,14 @@ function seekFailure(
 export async function exportFrameAt(
   nrt: Pick<MountedGraphic, 'id' | 'goToTime' | 'frame' | 'tempoProbe'>,
   time: number,
-  what: string
+  what: string,
+  refusal?: LiveRefusal
 ): Promise<{ frame: string; candidates?: number }> {
-  const result = await nrt.goToTime(time);
+  // The handle's answer is in its answerForm() already; taken again for a
+  // value made here (its tests).
+  const result = answerForm(await nrt.goToTime(time));
   const record = await nrt.tempoProbe();
-  const failure = seekFailure(nrt.id, time, what, result, record);
+  const failure = seekFailure(nrt.id, time, what, result, record, refusal);
   if (failure) throw failure;
   return { frame: await nrt.frame(), candidates: record?.candidates };
 }
@@ -1572,7 +1721,10 @@ const SEEKS_PER_CALL = 100;
  * alone, so a frame cannot depend on the seeks before it. Each frame must
  * be the live one, as `frame()` gives it (an empty `style` attribute
  * counts as none, see frameOf()), and each action must answer as
- * `statuses` says. For graphics whose animations run on a clock the
+ * `statuses` says. A seek answers 200, or, at or after the first action
+ * live refused, that refusal's status and message, as export answers a
+ * seek past a refused action (its frame compared all the same). For
+ * graphics whose animations run on a clock the
  * renderer gives (tempo's): the times compared are the times live frames
  * were painted, on a clock the test moves, so they are exact.
  *
@@ -1644,6 +1796,9 @@ export function ografLiveEqualsExport(
     ).toEqual(statuses);
     // Something moved: frames that never change would compare nothing.
     expect(new Set(frames.map(([, frame]) => frame)).size).toBeGreaterThan(10);
+    // A seek at or after the first action live refused may answer that
+    // refusal, with the frame drawn (issue 1, item 82).
+    const refusal = liveRefusal(actions, results);
 
     const schedule = actions.map(([timestamp, type, params = {}]) => ({
       timestamp,
@@ -1677,7 +1832,7 @@ export function ografLiveEqualsExport(
       return nrt;
     };
     const draw = async (nrt: MountedGraphic, time: number, what: string) => {
-      const drawn = await exportFrameAt(nrt, time, what);
+      const drawn = await exportFrameAt(nrt, time, what, refusal);
       if (drawn.candidates !== undefined) candidates = drawn.candidates;
       return drawn.frame;
     };
@@ -1704,12 +1859,18 @@ export function ografLiveEqualsExport(
       for (let from = 0; from < list.length; from += SEEKS_PER_CALL) {
         const part = list.slice(from, from + SEEKS_PER_CALL);
         const got = await page.evaluate(
-          async ([i, entries, body]) => {
+          async ([i, entries, body, refused, keyBody, formBody]) => {
             const win = window as TestWindow;
             const graphic = win.__graphics![i]!;
             const frameOf = new Function('g', `return (${body})(g)`) as (
               g: unknown
             ) => string | Promise<string>;
+            const keyOf = new Function('a', `return (${keyBody})(a)`) as (
+              a: unknown
+            ) => string;
+            const form = new Function('a', `return (${formBody})(a)`) as (
+              a: unknown
+            ) => unknown;
             const channel = new MessageChannel();
             const settle = () =>
               new Promise<void>((resolve) => {
@@ -1720,14 +1881,23 @@ export function ografLiveEqualsExport(
               for (let n = 0; n < entries.length; n++) {
                 const [time, live] = entries[n]!;
                 await settle();
-                const result = (await graphic.goToTime!.call(graphic, {
-                  timestamp: time,
-                })) as { statusCode?: number } | undefined;
+                // In its answerForm() as soon as it is got, as live's
+                // refusal was in the page it came from.
+                const result = form(
+                  await graphic.goToTime!.call(graphic, { timestamp: time })
+                ) as
+                  { statusCode?: number; statusMessage?: string } | undefined;
                 const record = win.__tempoProbes?.[i];
-                if (
-                  result?.statusCode !== 200 ||
-                  record?.drops.some((d) => d.at === time)
-                ) {
+                // Past the first action live refused: that refusal, whole,
+                // too. 200 there covers the time between the call and the
+                // action's start (an update refused once its first half has
+                // played); the refused-seek tests pin the answer itself.
+                const answered =
+                  result?.statusCode === 200 ||
+                  (refused !== null &&
+                    time >= refused.at &&
+                    keyOf(result) === keyOf(form(refused)));
+                if (!answered || record?.drops.some((d) => d.at === time)) {
                   return { stop: n, result, record };
                 }
                 const frame = await frameOf(graphic);
@@ -1738,7 +1908,14 @@ export function ografLiveEqualsExport(
               channel.port1.close();
             }
           },
-          [nrt.index, part, frameOf.toString()] as const
+          [
+            nrt.index,
+            part,
+            frameOf.toString(),
+            refusal ?? null,
+            answerKey.toString(),
+            answerForm.toString(),
+          ] as const
         );
         if (got.record?.candidates !== undefined) {
           candidates = got.record.candidates;
@@ -1750,7 +1927,8 @@ export function ografLiveEqualsExport(
           time,
           what(time),
           got.result,
-          got.record
+          got.record,
+          refusal
         );
         if (failure) throw failure;
         expect(got.frame, what(time)).toBe(live);

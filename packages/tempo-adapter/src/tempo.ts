@@ -524,6 +524,7 @@ export function tempoAnimator<D extends GraphicDescriptor>(
       if (rest) live().play(rest);
     },
     seek: (ms) => exp().seek(ms),
+    drawnPlan: () => nrt?.drawnPlan(),
     teardown() {
       // A load that failed before its render (build() threw) left the
       // rest animation placed: put back first.

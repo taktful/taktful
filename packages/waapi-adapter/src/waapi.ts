@@ -790,6 +790,7 @@ export function waapiAnimator<D extends GraphicDescriptor>(
     clear,
     reset: () => applyRest(hooks().rest?.() ?? [], warnOnce),
     seek: replayed.seek,
+    drawnPlan: replayed.drawnPlan,
     teardown() {
       replayed.teardown();
       clear();

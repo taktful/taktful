@@ -78,6 +78,11 @@ export interface Segment<T> {
    */
   onAirBefore: boolean;
   stepBefore: number | undefined;
+  /**
+   * Set by `duration` when it answers `null`: what the segment's hook (or
+   * its render) threw, an UnsupportedError, for the plan's `refusals`.
+   */
+  refusal?: unknown;
 }
 
 /**
@@ -181,9 +186,27 @@ export interface ScheduleState<T> {
   update: { prev: T; next: T } | undefined;
 }
 
+/**
+ * A scheduled action the graphic refused: it changes nothing in the plan,
+ * and live answers it with the refusal's status (issue 1, item 82).
+ */
+export interface Refusal {
+  /** When the graphic refused it, in ms: when the action started. */
+  at: number;
+  /** When the action was scheduled. */
+  requested: number;
+  /**
+   * What the graphic threw (an UnsupportedError); undefined when the
+   * refusal came without one (a SegmentLengths function's `null`).
+   */
+  error: unknown;
+}
+
 export interface Plan<T> {
   segments: PlannedSegment<T>[];
   dataChanges: DataChange<T>[];
+  /** The actions the graphic refused, in the order planned. */
+  refusals?: readonly Refusal[];
   dataAt(ms: number): T;
   stateAt(ms: number): ScheduleState<T>;
 }
@@ -227,9 +250,17 @@ export interface PlanOptions<T> {
    */
   refused?(data: T): 'prepare' | 'render' | boolean | undefined;
   /**
+   * What the graphic threw (an UnsupportedError) when `hold`,
+   * `stepCountFor` or `update` last answered `null`, or `refused` last
+   * answered a refusal; asked right after that answer, for the plan's
+   * `refusals`.
+   */
+  refusal?(): unknown;
+  /**
    * How long the segment's animation takes, in ms; `undefined` when its
    * hook returned no animation; `null` when the graphic refuses it (its
-   * hook threw an UnsupportedError), which leaves the graphic as it was;
+   * hook threw an UnsupportedError, which it sets as the segment's
+   * `refusal`), which leaves the graphic as it was;
    * for a takeout, `'cut'` when its animation fails (a tempo bind error,
    * the author's bug): a takeout with no animation, the graphic off air at
    * once with the data shown, and a `cut` in its place (the stop, play or
@@ -302,6 +333,7 @@ export interface PlanOptions<T> {
  * entry's time).
  */
 export interface Planner<T> extends Plan<T> {
+  refusals: Refusal[];
   /** Runs the next iteration; false when none is left. */
   step(): boolean;
   /** Every iteration has run. */
@@ -344,6 +376,18 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
     .sort((a, b) => a.timestamp - b.timestamp);
   const segments: PlannedSegment<T>[] = [];
   const dataChanges: DataChange<T>[] = [];
+  const refusals: Refusal[] = [];
+  /**
+   * When the entry being planned was scheduled, until the graphic refuses
+   * it; undefined for the auto-out (no action answers its refusal).
+   */
+  let requestedAt: number | undefined;
+  /** The entry being planned is refused at `at`, with `error`. */
+  const refuse = (at: number, error: unknown) => {
+    if (requestedAt === undefined) return;
+    refusals.push({ at, requested: requestedAt, error });
+    requestedAt = undefined;
+  };
   let data = options.initial;
   let onAir = false;
   let step: number | undefined;
@@ -426,7 +470,10 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
       offAir(start, full.update);
       return 'cut';
     }
-    if (length === null || length === 'cut') return undefined;
+    if (length === null || length === 'cut') {
+      refuse(start, full.refusal);
+      return undefined;
+    }
     const duration =
       full.skip || length === undefined ? 0 : Math.max(0, length);
     // The same object `duration` was asked with, so `superseded` names it.
@@ -459,18 +506,18 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
   const into = (target: number, at: number, skip: boolean) => {
     // As in real time: asked first, so a refusal refuses the play. Asked at
     // the take's start, after the takeout before it is cut short there.
-    let hold: number | null | undefined;
+    let hold: number | undefined;
     if (stepCount === 0) {
       if (supersede) cutAt(at);
-      options.reach?.(
-        supersede ? at : Math.max(at, busyUntil),
-        data,
-        { onAir, step },
-        planner
-      );
-      hold = options.hold(data);
+      const start = supersede ? at : Math.max(at, busyUntil);
+      options.reach?.(start, data, { onAir, step }, planner);
+      const answer = options.hold(data);
+      if (answer === null) {
+        refuse(start, options.refusal?.());
+        return;
+      }
+      hold = answer;
     }
-    if (hold === null) return;
     const end = place({ kind: 'take', step: target, skip }, at);
     if (end === undefined || end === 'cut') return;
     onAir = true;
@@ -579,6 +626,7 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
   const updateTo = (next: T, requested: number, skip: boolean) => {
     const refusal = options.refused?.(next);
     const refused = Boolean(refusal);
+    const refusalError = refused ? options.refusal?.() : undefined;
     // Never inside an animation: when the one running ends.
     const at = Math.max(requested, busyUntil);
     // Off air, data the graphic refuses changes nothing. Its render
@@ -588,6 +636,7 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
         switchData(at, requested, data, false, 'refused');
         unprepared = Boolean(options.prepares);
       }
+      refuse(at, refusalError);
       return;
     }
     if (onAir && options.update) {
@@ -598,11 +647,15 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
         ? options.update(data, next, { onAir, step })
         : undefined;
     if (mode === undefined) {
-      if (!refused) switchData(at, requested, next);
+      if (refused) refuse(at, refusalError);
+      else switchData(at, requested, next);
       return;
     }
     // Refused by update(): nothing changes.
-    if (mode === null) return;
+    if (mode === null) {
+      refuse(at, options.refusal?.());
+      return;
+    }
     const update = { prev: data, next };
     const first =
       mode === 'in-place'
@@ -620,9 +673,12 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
       // A retake resets before its render, which refuses: so the cut.
       if (placed.animated || refusal === 'render') {
         cut(update, false, mode === 'retake' && refusal === 'render');
+        // Refused where the cut takes the graphic off air.
+        refuse(segments.at(-1)!.start, refusalError);
       } else {
         segments.pop();
         if (ended.length > segments.length) ended.length = segments.length;
+        refuse(placed.start, refusalError);
       }
       return;
     }
@@ -672,7 +728,9 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
     if (JSON.stringify(next) === JSON.stringify(data)) return false;
     options.reach?.(at, data, { onAir, step }, planner);
     try {
-      return options.update(data, next, { onAir, step }) === null;
+      if (options.update(data, next, { onAir, step }) !== null) return false;
+      refuse(at, options.refusal?.());
+      return true;
     } catch (error) {
       if (options.ownsError?.(error)) throw error;
       return false;
@@ -686,6 +744,7 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
   /** One entry, with the auto-out due before it (merged updates with it). */
   const iterate = () => {
     const { timestamp: at, action } = entries[i]!;
+    requestedAt = undefined;
     // The take-out after the hold goes first when its deadline is at or
     // before the entry's own time. An entry asked for earlier, but waiting
     // for an animation, runs first, as it is queued first in real time.
@@ -705,6 +764,7 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
         out(when, false);
       }
     }
+    requestedAt = at;
     if (supersede) {
       until = entries[i + 1]?.timestamp ?? Infinity;
       if (action.type === 'updateAction' && refusedFirst(at, action.params)) {
@@ -767,8 +827,14 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
             planner
           );
           count = options.stepCountFor(data, { onAir, step });
+          if (count === null) {
+            refuse(
+              supersede ? at : Math.max(at, busyUntil),
+              options.refusal?.()
+            );
+            break;
+          }
         }
-        if (count === null) break;
         const target = resolveTargetStep(step, count, action.params);
         // Going or staying on air: the data shown prepared again first.
         if (target !== undefined) reprepare(at);
@@ -807,6 +873,7 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
   };
   /** After the last entry: the auto-out still due. */
   const finalAutoOut = () => {
+    requestedAt = undefined;
     if (autoOut !== undefined) {
       const deadline = autoOut;
       autoOut = undefined;
@@ -927,6 +994,7 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
   const planner: Planner<T> = {
     segments,
     dataChanges,
+    refusals,
     dataAt,
     stateAt,
     step: next,

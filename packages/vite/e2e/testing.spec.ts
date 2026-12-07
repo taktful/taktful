@@ -1,7 +1,12 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { mount, ografLiveEqualsExport } from '@taktful/vite/testing';
+import {
+  answerForm,
+  answerKey,
+  mount,
+  ografLiveEqualsExport,
+} from '@taktful/vite/testing';
 import { chromium, expect, test, type Page } from '@playwright/test';
 
 const outDir = 'e2e/fixture/dist';
@@ -1590,6 +1595,190 @@ test.describe("an action on the manual clock's frame grid in live-equals-export 
       [1200, 'stopAction'],
     ],
     until: 1800,
+  });
+});
+
+test.describe('a refused action in live-equals-export (issue 1, item 82)', () => {
+  // The ticket refuses to take the text Refused: live answers that play
+  // 400, and export draws every frame past it as live does and answers the
+  // seek with the same refusal, which the comparison takes.
+  ografLiveEqualsExport(test, expect, 'ticket', {
+    title: 'a refused take',
+    outDir,
+    actions: [
+      [1010, 'updateAction', { data: { text: 'Refused' } }],
+      [1210, 'playAction'],
+      [1610, 'updateAction', { data: { text: 'Ticket' } }],
+      [1810, 'playAction'],
+      [2610, 'stopAction'],
+    ],
+    until: 3400,
+    statuses: [200, 400, 200, 200, 200],
+  });
+
+  // Round 4: a refusal whose result holds an Error, a class with toJSON()
+  // or a Date: live's answer crosses into Node and back before export's is
+  // compared with it, in the page's batches and in Node's first seeks.
+  // Each answer is taken in its answerForm() in the page as it is got, so
+  // the two compare equal.
+  for (const text of ['Refused error', 'Refused stamp', 'Refused date']) {
+    ografLiveEqualsExport(test, expect, 'ticket', {
+      title: `a refused take whose result holds ${text.slice(8)}`,
+      outDir,
+      actions: [
+        [1010, 'updateAction', { data: { text } }],
+        [1210, 'playAction'],
+        [1610, 'updateAction', { data: { text: 'Ticket' } }],
+        [1810, 'playAction'],
+        [2610, 'stopAction'],
+      ],
+      until: 3400,
+      statuses: [200, 400, 200, 200, 200],
+    });
+  }
+
+  test('the handle answers in its JSON form: an Error as its name and message, toJSON() called, a Date as its string', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'ticket', {
+      outDir,
+      renderType: 'non-realtime',
+    });
+    const refused = (text: string) => [
+      {
+        timestamp: 1010,
+        action: { type: 'updateAction', params: { data: { text } } },
+      },
+      { timestamp: 1210, action: { type: 'playAction', params: {} } },
+    ];
+    const want = {
+      'Refused error': { e: { name: 'Error', message: 'same' } },
+      'Refused stamp': { v: { stamp: 1 } },
+      'Refused date': { at: '2026-01-01T00:00:00.000Z' },
+    };
+    for (const [text, result] of Object.entries(want)) {
+      await g.schedule(refused(text));
+      expect(await g.goToTime(1500), text).toEqual({
+        statusCode: 400,
+        statusMessage: `No take for ${text}`,
+        result,
+      });
+    }
+  });
+
+  test("the page takes an answer's form and key: an Error by its message, a toJSON() value by what it gives, a Date, a plain value", async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const got = await page.evaluate(
+      ([formBody, keyBody]) => {
+        const form = new Function('a', `return (${formBody})(a)`) as (
+          a: unknown
+        ) => unknown;
+        const keyOf = new Function('a', `return (${keyBody})(a)`) as (
+          a: unknown
+        ) => string;
+        const key = (result: unknown) =>
+          keyOf(form({ statusCode: 400, statusMessage: 'no', result }));
+        class Stamp {
+          toJSON() {
+            return { stamp: 1 };
+          }
+        }
+        class Other {
+          toJSON() {
+            return { stamp: 2 };
+          }
+        }
+        const same = (a: unknown, b: unknown) => key(a) === key(b);
+        return {
+          errorSame: same({ e: new Error('same') }, { e: new Error('same') }),
+          errorOther: same({ e: new Error('same') }, { e: new Error('other') }),
+          errorEmpty: same({ e: new Error('same') }, { e: {} }),
+          stampSame: same({ v: new Stamp() }, { v: new Stamp() }),
+          stampOther: same({ v: new Stamp() }, { v: new Other() }),
+          dateSame: same(new Date('2026-01-01'), new Date('2026-01-01')),
+          dateOther: same(new Date('2026-01-01'), new Date('2026-02-01')),
+          plainSame: same({ a: [1, { b: 2 }] }, { a: [1, { b: 2 }] }),
+          plainOther: same({ a: [1, { b: 2 }] }, { a: [1, { b: 3 }] }),
+        };
+      },
+      [answerForm.toString(), answerKey.toString()] as const
+    );
+    expect(got).toEqual({
+      errorSame: true,
+      errorOther: false,
+      errorEmpty: false,
+      stampSame: true,
+      stampOther: false,
+      dateSame: true,
+      dateOther: false,
+      plainSame: true,
+      plainOther: false,
+    });
+  });
+
+  // Round 2: live-equals-export compares a refusal whole in the page, from
+  // answerKey()'s source: a result's keys in any order, arrays in order.
+  test("the page compares a refusal's result with its keys in any order", async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const got = await page.evaluate((body) => {
+      const key = new Function('a', `return (${body})(a)`) as (
+        a: unknown
+      ) => string;
+      const refused = (result: unknown) => ({
+        statusCode: 400,
+        statusMessage: 'not now',
+        result,
+      });
+      const a = refused({ allowed: ['B'], later: true });
+      const at = (date: string) => refused({ at: new Date(date) });
+      return [
+        key(at('2026-01-01')) === key(at('2026-02-01')),
+        key(at('2026-01-01')) === key(at('2026-01-01')),
+        key(refused({ later: true, allowed: ['B'] })) === key(a),
+        key(refused({ allowed: ['B'], later: false })) === key(a),
+        key(refused({ allowed: ['C', 'B'], later: true })) ===
+          key(refused({ allowed: ['B', 'C'], later: true })),
+      ];
+    }, answerKey.toString());
+    expect(got).toEqual([false, true, true, false, false]);
+  });
+
+  test('a seek before the refused take answers 200, one at or after it the refusal, with the frame drawn', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'ticket', {
+      outDir,
+      renderType: 'non-realtime',
+    });
+    await g.schedule([
+      {
+        timestamp: 1010,
+        action: { type: 'updateAction', params: { data: { text: 'Refused' } } },
+      },
+      { timestamp: 1210, action: { type: 'playAction', params: {} } },
+      {
+        timestamp: 1610,
+        action: { type: 'updateAction', params: { data: { text: 'Ticket' } } },
+      },
+      { timestamp: 1810, action: { type: 'playAction', params: {} } },
+    ]);
+    const refused = { statusCode: 400, statusMessage: 'No take for Refused' };
+    expect(await g.goToTime(1200)).toEqual({ statusCode: 200 });
+    expect(await g.goToTime(1210)).toEqual(refused);
+    expect(await g.goToTime(1500)).toEqual(refused);
+    // Drawn: off air, the box not taken.
+    expect(await g.eval('.box', (el) => getComputedStyle(el).opacity)).toBe(
+      '0'
+    );
+    // On air from the take at 1810, still answering the refusal.
+    expect(await g.goToTime(2400)).toEqual(refused);
+    expect(await g.eval('.box', (el) => getComputedStyle(el).opacity)).toBe(
+      '1'
+    );
   });
 });
 

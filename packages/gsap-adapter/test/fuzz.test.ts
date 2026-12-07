@@ -245,23 +245,27 @@ describe('fuzz', () => {
       const history: string[] = [];
       for (const timestamp of times) {
         const result = await seen.controller.goToTime({ timestamp });
-        if (statusOf(result) !== 200) {
+        // A seek past a refused action answers its refusal, a 4xx, with the
+        // frame drawn (issue 1, item 82): the answer is part of the frame.
+        const status = statusOf(result);
+        if (status === undefined || status >= 500) {
           fails.push(
             `seed ${seed}: goToTime(${timestamp}) ${JSON.stringify(result)}`
           );
           break;
         }
-        history.push(seen.state());
+        history.push(`${JSON.stringify(result)} ${seen.state()}`);
       }
       if (history.length < times.length) continue;
       for (const [i, timestamp] of times.entries()) {
         const fresh = gsapGraphic(stepCount);
         await fresh.controller.load({ ...nonRealTime, data });
         await fresh.controller.setActionsSchedule({ schedule });
-        await fresh.controller.goToTime({ timestamp });
-        if (fresh.state() !== history[i]) {
+        const result = await fresh.controller.goToTime({ timestamp });
+        const got = `${JSON.stringify(result)} ${fresh.state()}`;
+        if (got !== history[i]) {
           fails.push(
-            `seed ${seed} stepCount ${stepCount} at ${timestamp} after ${times.slice(0, i)}:\n  sought ${history[i]}\n  fresh  ${fresh.state()}\n  ${JSON.stringify(schedule)}`
+            `seed ${seed} stepCount ${stepCount} at ${timestamp} after ${times.slice(0, i)}:\n  sought ${history[i]}\n  fresh  ${got}\n  ${JSON.stringify(schedule)}`
           );
           break;
         }
