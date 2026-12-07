@@ -205,6 +205,19 @@ function handleOf(
     // reversed one to its start, where it ends.
     finish: () => void timeline.totalProgress(timeline.reversed() ? 0 : 1),
     cancel: () => void timeline.kill(),
+    // Unless it, or a tween or timeline in it, repeats for ever (repeat:
+    // -1). Not its total duration: a repeating child sped up makes it
+    // shorter than GSAP's 1e10 s for one that never ends (issue 1, item
+    // 149).
+    // Nor if the timeline itself is held at timeScale(0), which never gets
+    // there (as Web Animations' rate 0). A child held so, or paused, stays
+    // where it is while the timeline reaches its end, which finish() draws
+    // too; the timeline itself was resumed above.
+    ends: () =>
+      timeline.timeScale() !== 0 &&
+      [timeline, ...timeline.getChildren(true, true, true)].every(
+        (each) => each.repeat() >= 0
+      ),
   };
   if (handover) handedOver.set(handle, handover);
   return handle;

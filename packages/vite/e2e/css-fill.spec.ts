@@ -134,3 +134,100 @@ test('in non-real time, CSS animations returned from a take run on the clock wit
   expectCssFills(ended, 'finished');
   expect(opacities(ended)).toEqual(afterEnd);
 });
+
+// Issue 1, item 149 (Sol, round 2): an onAir() held at a playback rate of 0
+// doesn't end by itself, so a skipped update leaves it held, as one that
+// doesn't skip: Chromium's finish() throws on it.
+test('a skipped update leaves an onAir() held at a playback rate of 0 as it is', async ({
+  page,
+}) => {
+  const samples: unknown[] = [];
+  for (const skipAnimation of [false, true]) {
+    const g = await mount(page, 'fills', { outDir });
+    await g.play({ skipAnimation: true });
+    expect(await g.update({ text: 'Held' }, { skipAnimation })).toEqual({
+      statusCode: 200,
+    });
+    samples.push(
+      await g.eval('.box.none', (el) => ({
+        opacity: getComputedStyle(el).opacity,
+        animations: el
+          .getAnimations()
+          .filter((a) => !(a instanceof CSSAnimation))
+          .map((a) => ({ rate: a.playbackRate, time: a.currentTime })),
+      }))
+    );
+    await g.dispose();
+  }
+  expect(samples[0]).toEqual({
+    opacity: '0.4',
+    animations: [{ rate: 0, time: 0 }],
+  });
+  expect(samples[1]).toEqual(samples[0]);
+});
+
+// Opus, round 3: slowed to 0 with updatePlaybackRate(), still pending when
+// the skipped update ends, so it reads its old rate and finish() throws on
+// it: left as it is, not cancelled, and held once the rate applies.
+test('a skipped update leaves an onAir() slowed to 0 with updatePlaybackRate() as it is', async ({
+  page,
+}) => {
+  const g = await mount(page, 'fills', { outDir });
+  await g.play({ skipAnimation: true });
+  expect(await g.update({ text: 'Slowed' }, { skipAnimation: true })).toEqual({
+    statusCode: 200,
+  });
+  await page.waitForTimeout(100);
+  const sample = await g.eval('.box.none', (el) => ({
+    opacity: Number(getComputedStyle(el).opacity),
+    animations: el
+      .getAnimations()
+      .filter((a) => !(a instanceof CSSAnimation))
+      .map((a) => a.playbackRate),
+  }));
+  expect(sample.animations).toEqual([0]);
+  expect(sample.opacity).toBeGreaterThanOrEqual(0.4);
+  expect(sample.opacity).toBeLessThan(0.5);
+});
+
+// Sol, round 4: left as it is under the skip, the slowed onAir() stays the
+// update's: a later skipped update whose in() returns the box's animations
+// doesn't take it, so it stays held, as without the first skip.
+test('an onAir() a skip left as it is stays its own: a later skipped update that returns it leaves it held', async ({
+  page,
+}) => {
+  const sample = (g: Awaited<ReturnType<typeof mount>>) =>
+    g.eval('.box.none', (el) => {
+      const held = el
+        .getAnimations()
+        .filter((a) => !(a instanceof CSSAnimation));
+      return {
+        animations: held.map((a) => ({
+          state: a.playState,
+          rate: a.playbackRate,
+        })),
+        opacity: Number(getComputedStyle(el).opacity),
+      };
+    });
+  for (const skipAnimation of [false, true]) {
+    const g = await mount(page, 'fills', { outDir });
+    await g.play({ skipAnimation: true });
+    expect(await g.update({ text: 'Slowed' }, { skipAnimation })).toEqual({
+      statusCode: 200,
+    });
+    await page.waitForTimeout(100);
+    const before = await sample(g);
+    expect(before.animations, `first skipped: ${skipAnimation}`).toEqual([
+      { state: 'running', rate: 0 },
+    ]);
+    expect(await g.update({ text: 'Taken' }, { skipAnimation: true })).toEqual({
+      statusCode: 200,
+    });
+    const after = await sample(g);
+    expect(after.animations, `first skipped: ${skipAnimation}`).toEqual(
+      before.animations
+    );
+    expect(after.opacity).toBeCloseTo(before.opacity, 3);
+    await g.dispose();
+  }
+});

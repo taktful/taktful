@@ -35,7 +35,12 @@ interface Logged extends AnimationHandle {
   end: () => void;
   fail: (error: unknown) => void;
 }
-const logged = (name: string, log: string[], holds?: () => boolean): Logged => {
+const logged = (
+  name: string,
+  log: string[],
+  holds?: () => boolean,
+  ends?: () => boolean
+): Logged => {
   let end!: () => void;
   let fail!: (error: unknown) => void;
   const finished = new Promise<void>((resolve, reject) => {
@@ -56,6 +61,7 @@ const logged = (name: string, log: string[], holds?: () => boolean): Logged => {
       end();
     },
     ...(holds && { holds }),
+    ...(ends && { ends }),
     end,
     fail,
   };
@@ -79,13 +85,19 @@ function graphicWith(
     text: string,
     log: string[]
   ) => Partial<InPlaceUpdate<AnimationHandle>> | undefined,
-  holds?: (name: string) => boolean
+  holds?: (name: string) => boolean,
+  ends?: (name: string) => boolean
 ) {
   const descriptor = defineGraphic({ id, name: id, schema });
   const log: string[] = [];
   const handles = new Map<string, Logged>();
   const make = (name: string) => {
-    const h = logged(name, log, holds && (() => holds(name)));
+    const h = logged(
+      name,
+      log,
+      holds && (() => holds(name)),
+      ends && (() => ends(name))
+    );
     handles.set(name, h);
     return h;
   };
@@ -226,6 +238,52 @@ describe('onAir()', () => {
       'in K1',
       'finish in K1',
     ]);
+  });
+
+  // Issue 1, item 149: a skip finishes an onAir() that ends by itself, as
+  // it does in(); one that repeats for ever plays on, as does one whose
+  // handle can't say (above).
+  test('skipAnimation finishes an onAir() whose handle ends(), before in(); not one that never ends', async () => {
+    const { element, log } = graphicWith(
+      'own-ends',
+      keepsOnK,
+      undefined,
+      (name) => !name.includes('endless')
+    );
+    await element.load(load);
+    await element.playAction({});
+    for (const text of ['K1', 'K endless']) {
+      expect(
+        await element.updateAction({ data: { text }, skipAnimation: true })
+      ).toEqual({ statusCode: 200 });
+    }
+    expect(log).toEqual([
+      'take',
+      'whileOnAir',
+      'onAir K1',
+      'in K1',
+      'finish own K1',
+      'finish in K1',
+      'onAir K endless',
+      'in K endless',
+      'finish in K endless',
+    ]);
+  });
+
+  test('without a skip, an onAir() that ends() is not finished', async () => {
+    const { element, log, handles } = graphicWith(
+      'own-ends-2',
+      keepsOnK,
+      undefined,
+      () => true
+    );
+    await element.load(load);
+    await element.playAction({});
+    const updating = element.updateAction({ data: { text: 'K1' } });
+    await settle();
+    handles.get('in K1')!.end();
+    expect(await updating).toEqual({ statusCode: 200 });
+    expect(log).not.toContain('finish own K1');
   });
 
   test('let go of at a retake, and by a failure’s recovery', async () => {

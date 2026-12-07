@@ -362,7 +362,7 @@ describe('onAir()', () => {
         [710, (g) => g.updateAction({ data: { text: 'R' } })],
         // During R's in().
         [1010, (g) => g.updateAction({ data: { text: 'DDD' } })],
-        // Skipped: out() and in() at their ends, its own runs on.
+        // Skipped: out(), in() and its own at their ends (item 149).
         [
           1610,
           (g) =>
@@ -383,11 +383,9 @@ describe('onAir()', () => {
     const y = (t: number) => translateOf(frameAt(frames, t)).y;
     expect(y(900)).toBeCloseTo(((900 - 710) / 1000) * 80, 3);
     expect(y(1000)).toBeCloseTo(16 + ((1000 - 910) / 1000) * (40 - 16), 3);
-    // EEEE's own (to 160 over 1 s from 1610), skipped: not at its end, it
-    // runs on until the retake's takeout ends (2410).
-    expect(y(1700)).toBeLessThan(y(1900));
-    expect(y(1900)).toBeLessThan(y(2300));
-    expect(y(2300)).toBeLessThan(160);
+    // EEEE's own (to 160 over 1 s from 1610), skipped: at its end at once
+    // (item 149), until the retake's takeout ends (2410).
+    for (const t of [1700, 1900, 2300]) expect(y(t), `y at ${t}`).toBe(160);
     // Let go of at the retake's takeout end: only the new take's loop on x.
     expect(y(2500)).toBe(0);
   });
