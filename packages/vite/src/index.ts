@@ -37,6 +37,7 @@ import {
   stampsNow,
   type GraphicEntry,
 } from './graphics.ts';
+import { GRAPHIC_LIST, type GraphicList } from './graphic-list.ts';
 import { findThumbnails } from './thumbnails.ts';
 import { placeholderSize, placeholderSvg } from './placeholder.ts';
 
@@ -550,6 +551,9 @@ const listed = (problems: string[]) =>
  *                     as <name>.<hash>.mjs, see chunkName()
  *   assets/           fonts and images, loaded relative to the modules, and
  *                     the thumbnails the manifests list
+ *   taktful-graphics.json
+ *                     each graphic's id and its folder in the project, for
+ *                     ografThumbnail(), see graphic-list.ts
  */
 export function taktful(options: TaktfulOptions = {}): Plugin {
   /** Per package in chunks.merge, its chunk. */
@@ -1399,6 +1403,21 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           source: JSON.stringify(manifest, null, 2) + '\n',
         });
       }
+      const root = this.environment.config.root;
+      const list: GraphicList = {
+        graphics: graphics
+          .map((g) => ({
+            id: g.id,
+            folder: normalizePath(relative(root, g.dir)),
+          }))
+          // By code unit, the same on every system.
+          .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+      };
+      this.emitFile({
+        type: 'asset',
+        fileName: GRAPHIC_LIST,
+        source: JSON.stringify(list, null, 2) + '\n',
+      });
     },
   };
 }
