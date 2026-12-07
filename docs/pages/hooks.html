@@ -12,8 +12,9 @@
     stop, update, custom) run one at a time, in a queue: a new action cuts short
     the animation of the one before it, unless it is refused before it is queued
     (see <a href="#/hooks/refusals">Refusing</a>). skipAnimation draws each
-    animation the action waits for at its end; what plays on air (the hook's
-    loop, an update's <code>onAir()</code>) is not waited for and plays on.
+    animation the action waits for at its end, and an update's
+    <code>onAir()</code> too when it ends by itself; the hook's loop, and an
+    <code>onAir()</code> that repeats for ever, are not waited for and play on.
   </p>
   <table>
     <thead>
@@ -615,11 +616,15 @@
     <li>
       <code>onAir()</code>: the update's own animation, built after the render
       and the loop and before <code>in</code>, all starting at one time. The
-      update doesn't wait for it: it answers when <code>in</code> ends. No later
-      update cuts it, keeping the loop or restarting it; it runs through the
-      takeout and goes with the loop at the takeout's end (and at a retake,
-      going off air, a failure, and dispose). One that fails to build, or whose
-      animation fails, fails as the loop does.
+      update doesn't wait for it: it answers when <code>in</code> ends. Under
+      skipAnimation, one that ends by itself is drawn at its end with
+      <code>in</code>, live and in tempo's export; one that repeats for ever
+      plays on. GSAP's and Web Animations' export doesn't draw
+      <code>onAir()</code> at all (see <a href="#/engines/compare">Engines</a>).
+      No later update cuts it, keeping the loop or restarting it; it runs
+      through the takeout and goes with the loop at the takeout's end (and at a
+      retake, going off air, a failure, and dispose). One that fails to build,
+      or whose animation fails, fails as the loop does.
     </li>
   </ul>
   <p>

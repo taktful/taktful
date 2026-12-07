@@ -1071,21 +1071,27 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * keeps it, then the update's onAir(), both at the step's time. Called
    * again on the update's own result when a rewind enters the step, as
    * in() is; a kept loop is the one the mark holds, built with its own data.
+   * Returns the onAir() placement.
    */
-  const onAirAfterRender = (segment: Segment<T>, rewound: boolean) => {
+  const onAirAfterRender = (
+    segment: Segment<T>,
+    rewound: boolean
+  ): Placed | undefined => {
     const update = updateOf(segment.update!);
     const where = `update() of "${graphic.descriptor.id}"`;
     if (!update || whileOnAirOf(update, where) === 'restart') {
       startLoop(segment.data, rewound);
     }
-    if (!update?.onAir) return;
+    if (!update?.onAir) return undefined;
     fresh();
     const anim = refusedAs('update().onAir()', () =>
       user(() => update.onAir!())
     );
     assertNotPromise(anim, `update().onAir() of "${graphic.descriptor.id}"`);
-    if (anim === undefined || anim === null) return;
-    onAirs = [...onAirs, placeOnAir('update().onAir()', anim, rewound)];
+    if (anim === undefined || anim === null) return undefined;
+    const p = placeOnAir('update().onAir()', anim, rewound);
+    onAirs = [...onAirs, p];
+    return p;
   };
   /** place(), with a throw in the step a rewind entered a miss. */
   const bindIn = (anim: Animation, rewound: boolean) => {
@@ -1231,10 +1237,13 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const rewound =
       entered && segment.kind === 'updateIn' && current?.rewound === true;
     let anim: Animation | undefined | null;
+    let onAir: Placed | undefined;
     try {
       // In place: the loop over the old data placed again over the new
       // (or kept), and the update's onAir().
-      if (segment.kind === 'updateIn') onAirAfterRender(segment, rewound);
+      if (segment.kind === 'updateIn') {
+        onAir = onAirAfterRender(segment, rewound);
+      }
       anim = hookOf(segment);
     } catch (error) {
       // The stage watch's error fails the seek (§7): never a miss.
@@ -1259,6 +1268,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
       }
       placed.set(segment, p);
       placedOrder.push(segment);
+    }
+    // Under the update's skipAnimation, a finite onAir() at its end, once
+    // in() is built and placed, as live finishes it; an endless one plays
+    // on (issue 1, item 149).
+    if (onAir && segment.skipAnimation && Number.isFinite(onAir.duration)) {
+      programOf().finish(onAir, { at: now() });
     }
     // The retake's take is accepted: the candidate the plan will list.
     if (emptyAt) emptyBackTo(emptyAt, segment);

@@ -298,7 +298,7 @@ export function tempoHandle(
   player: Player,
   playback: Playback,
   role: 'action' | 'loop' = 'action'
-): AnimationHandle & { cancel(): void; holds(): boolean } {
+): AnimationHandle & { cancel(): void; holds(): boolean; ends(): boolean } {
   return {
     finished: playback.finished.then(() => undefined),
     finish: () => command(player, () => playback.finish()),
@@ -310,6 +310,8 @@ export function tempoHandle(
       ),
     // Ended, it shows nothing more once every track has let go.
     holds: () => playback.spentAt === Infinity,
+    // An update's onAir() a skip finishes (issue 1, item 149).
+    ends: () => Number.isFinite(playback.duration),
   };
 }
 

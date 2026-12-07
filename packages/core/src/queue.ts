@@ -26,6 +26,13 @@ export interface AnimationHandle {
    * keeps, so those are kept until the takeout's end.
    */
   holds?(): boolean;
+  /**
+   * Whether the animation ends by itself: false for one that repeats for
+   * ever. An update's `onAir()` handle that says true is finished with the
+   * update under `skipAnimation`; without it, it plays on (issue 1, item
+   * 149).
+   */
+  ends?(): boolean;
 }
 
 /** What an action can see of the queue while it runs. */

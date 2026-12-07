@@ -55,6 +55,13 @@ export interface Segment<T> {
   /** The data in effect when it starts. */
   data: T;
   skip: boolean;
+  /**
+   * The action asked for `skipAnimation`; `skip` is also true for a segment
+   * a newer action cut short before it started (`supersede`). Set only
+   * then. An update's `onAir()` is drawn at its end under it (issue 1,
+   * item 149).
+   */
+  skipAnimation?: true;
   /** For a custom action. */
   id?: string;
   payload?: unknown;
@@ -465,6 +472,7 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
       onAirBefore: onAir,
       stepBefore: step,
     };
+    if (segment.skip) full.skipAnimation = true;
     const length = options.duration(full, planner);
     if (length === 'cut' && full.kind === 'takeout') {
       offAir(start, full.update);

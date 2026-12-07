@@ -2376,7 +2376,7 @@ describe('waapiElement, the cut after a refused retake', () => {
 });
 
 describe("waapiElement, an update's onAir() and a kept loop (item 43)", () => {
-  test('several onAir() animations at once: none waited for, cut by a later update or finished by a skip; let go of with the kept loop at the takeout’s end', async () => {
+  test('several onAir() animations at once: none waited for or cut by a later update, an endless one not finished by a skip; let go of with the kept loop at the takeout’s end', async () => {
     const loop = new FakeAnimation('loop', { iterations: Infinity });
     let loops = 0;
     const own: FakeAnimation[] = [];
@@ -2390,7 +2390,12 @@ describe("waapiElement, an update's onAir() and a kept loop (item 43)", () => {
         in: animation(made, `in ${next.text}`),
         whileOnAir: 'keep',
         onAir: () => {
-          const a = new FakeAnimation(`own ${next.text}`, { duration: 1000 });
+          // Three's, skipped, never ends: a skip leaves it running (item
+          // 149).
+          const a = new FakeAnimation(`own ${next.text}`, {
+            duration: 1000,
+            ...(next.text === 'Three' && { iterations: Infinity }),
+          });
           own.push(a);
           return fake(a);
         },
@@ -2433,6 +2438,115 @@ describe("waapiElement, an update's onAir() and a kept loop (item 43)", () => {
       'idle',
     ]);
   });
+
+  // Issue 1, item 149: a skip finishes an onAir() that ends, as it does
+  // in().
+  test('skipAnimation finishes an onAir() of 500 ms by the time the update answers', async () => {
+    let own!: FakeAnimation;
+    const { element } = makeGraphic((made) => ({
+      update: () => ({
+        in: animation(made, 'in'),
+        onAir: () => {
+          own = new FakeAnimation('own', { duration: 500 });
+          return fake(own);
+        },
+      }),
+    }));
+    await load(element);
+    await element.playAction(skip);
+    expect(
+      await element.updateAction({ data: { text: 'B' }, ...skip })
+    ).toMatchObject({ statusCode: 200 });
+    expect(own.playState).toBe('finished');
+    expect(own.currentTime).toBe(500);
+  });
+
+  // Sol, round 2: an onAir() held at a playback rate of 0 doesn't end by
+  // itself; a skip leaves it held, as an update that doesn't skip.
+  test('skipAnimation leaves an onAir() held at a playback rate of 0 as it is', async () => {
+    let own!: FakeAnimation;
+    const { element } = makeGraphic((made) => ({
+      update: () => ({
+        in: animation(made, 'in'),
+        onAir: () => {
+          own = new FakeAnimation('own', { duration: 500 });
+          own.playbackRate = 0;
+          return fake(own);
+        },
+      }),
+    }));
+    await load(element);
+    await element.playAction(skip);
+    expect(
+      await element.updateAction({ data: { text: 'B' }, ...skip })
+    ).toMatchObject({ statusCode: 200 });
+    expect(own.playState).not.toBe('finished');
+    expect(own.playState).not.toBe('idle');
+    expect(own.cancels).toBe(0);
+  });
+
+  // Opus, round 3: one whose finish() throws though ends() said it ends (a
+  // rate of 0 updatePlaybackRate() left pending, in Chromium) is left as it
+  // is under a skip, not cancelled.
+  test('skipAnimation leaves an onAir() whose finish() throws as it is', async () => {
+    let own!: FakeAnimation;
+    const { element } = makeGraphic((made) => ({
+      update: () => ({
+        in: animation(made, 'in'),
+        onAir: () => {
+          own = new FakeAnimation('own', { duration: 500, finishThrows: true });
+          return fake(own);
+        },
+      }),
+    }));
+    await load(element);
+    await element.playAction(skip);
+    expect(
+      await element.updateAction({ data: { text: 'B' }, ...skip })
+    ).toMatchObject({ statusCode: 200 });
+    expect(own.cancels).toBe(0);
+    expect(own.playState).toBe('running');
+  });
+
+  // Sol, round 4: left as it is, it stays the onAir() handle's: a later
+  // update that returns it doesn't take it, so that update's skip doesn't
+  // cancel it, with or without a skip at the first update.
+  test.each([false, true])(
+    'an onAir() whose finish() threw stays its own: a later skipped update that returns it leaves it as it is (first skipped: %s)',
+    async (firstSkip) => {
+      let own!: FakeAnimation;
+      const { element } = makeGraphic(() => ({
+        update: (_prev, next: { text: string }) =>
+          next.text === 'B'
+            ? {
+                onAir: () => {
+                  own = new FakeAnimation('own', {
+                    duration: 500,
+                    finishThrows: true,
+                  });
+                  return fake(own);
+                },
+                in: () => [],
+              }
+            : { in: () => [fake(own)] },
+      }));
+      await load(element);
+      await element.playAction(skip);
+      expect(
+        await element.updateAction({
+          data: { text: 'B' },
+          skipAnimation: firstSkip,
+        })
+      ).toMatchObject({ statusCode: 200 });
+      own.playbackRate = 0;
+      const before = own.playState;
+      expect(
+        await element.updateAction({ data: { text: 'C' }, ...skip })
+      ).toMatchObject({ statusCode: 200 });
+      expect(own.playState).toBe(before);
+      expect(own.cancels).toBe(0);
+    }
+  );
 
   test('an onAir() that ended outside its fill is kept, and cancelled at the takeout’s end though a later update played it again without returning it', async () => {
     let pulse!: FakeAnimation;

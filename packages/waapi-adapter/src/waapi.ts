@@ -771,11 +771,29 @@ export function waapiAnimator<D extends GraphicDescriptor>(
               each.finish();
               finishedRate.set(each, each.playbackRate);
             } catch {
-              // Infinite: it has no end to jump to.
-              each.cancel();
+              // An update's onAir() is finished only under its skip, once
+              // ends() said it ends: one finish() can't end after all (a
+              // rate of 0 that updatePlaybackRate() left pending) is left
+              // as it is, as one that doesn't end, and stays this handle's,
+              // so a later hook that returns it doesn't take it (and its
+              // skip cancel it) before the graphic leaves the air (issue
+              // 1, item 149). Any other: infinite, it has no end to jump to.
+              if (role === 'onAir') owner.set(each, token);
+              else each.cancel();
             }
           }
         },
+        // Every animation it would finish reaches an end by itself: not an
+        // endless one, nor one held at a playback rate of 0 (which finish()
+        // can't end). A skipped update leaves such an onAir() running (issue
+        // 1, item 149).
+        ends: () =>
+          mine().every(
+            (each) =>
+              each.playState === 'idle' ||
+              (each.playbackRate !== 0 &&
+                each.effect?.getComputedTiming().endTime !== Infinity)
+          ),
         cancel() {
           const ends = role === 'onAir' ? left() : mine();
           release();

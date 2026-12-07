@@ -618,7 +618,7 @@ describe('timelineHandle', () => {
     expectNear(into!.startTime(), rendered);
   });
 
-  test("several updates' onAir() timelines at once, with the loop kept: each starts where its update renders however long it takes to build, none cut by a later update or finished by a skip, all killed at the takeout's end (issue 1, item 43)", async () => {
+  test("several updates' onAir() timelines at once, with the loop kept: each starts where its update renders however long it takes to build, none cut by a later update, an endless one not finished by a skip, all killed at the takeout's end (issue 1, items 43 and 149)", async () => {
     const descriptor = defineGraphic({
       id: 'update-own',
       name: 'Update own',
@@ -656,8 +656,10 @@ describe('timelineHandle', () => {
                 const until = Date.now() + 100;
                 while (Date.now() < until);
               }
+              // The third, D's, skipped, repeats for ever: a skip leaves it
+              // running (item 149).
               const made = gsap
-                .timeline()
+                .timeline({ repeat: own.length === 2 ? -1 : 0 })
                 .to({ v: 0 }, { v: 1, duration: 5, ease: 'none' });
               own.push(made);
               return made;
@@ -711,6 +713,222 @@ describe('timelineHandle', () => {
       for (const made of [...own, ...into]) made.kill();
     }
   });
+
+  // Issue 1, item 149: a skip finishes an update's onAir() that ends, as
+  // it finishes in().
+  test("skipAnimation draws a finite onAir() at its end right after the update answers, and the takeout's end still kills it", async () => {
+    const descriptor = defineGraphic({
+      id: 'update-own-skip',
+      name: 'Update own, skipped',
+      schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+    });
+    const model = { glow: 0 };
+    let own: gsap.core.Timeline | undefined;
+    const controller = createGsapGraphic(
+      document.createElement('div'),
+      descriptor,
+      {
+        url: 'https://x/update-own-skip.mjs',
+        setup: () => ({
+          takeout: () => gsap.timeline().to({ v: 1 }, { v: 0, duration: 0.2 }),
+          update: () => ({
+            onAir: () =>
+              (own = gsap
+                .timeline()
+                .to(model, { glow: 1, duration: 0.5, ease: 'none' })),
+            in: () => gsap.timeline().to({ v: 0 }, { v: 1, duration: 0.1 }),
+          }),
+        }),
+      }
+    );
+    try {
+      await controller.load({
+        renderType: 'realtime',
+        renderCharacteristics: {},
+      });
+      await controller.playAction({ skipAnimation: true });
+      expect(
+        await controller.updateAction({
+          data: { text: 'B' },
+          skipAnimation: true,
+        })
+      ).toEqual({ statusCode: 200 });
+      expect(model.glow).toBe(1);
+      expect(own!.progress()).toBe(1);
+      await controller.stopAction({ skipAnimation: true });
+      expect(gsap.globalTimeline.getChildren(false, false, true)).not.toContain(
+        own
+      );
+    } finally {
+      own?.kill();
+    }
+  });
+
+  // Opus, round 1: a repeating child sped up is still endless.
+  test('skipAnimation leaves an onAir() running whose repeating child is sped up', async () => {
+    const descriptor = defineGraphic({
+      id: 'update-own-skip-fast',
+      name: 'Update own, skipped, sped up',
+      schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+    });
+    const model = { glow: 0 };
+    let own: gsap.core.Timeline | undefined;
+    const controller = createGsapGraphic(
+      document.createElement('div'),
+      descriptor,
+      {
+        url: 'https://x/update-own-skip-fast.mjs',
+        setup: () => ({
+          takeout: () => gsap.timeline().to({ v: 1 }, { v: 0, duration: 0.2 }),
+          update: () => ({
+            onAir: () =>
+              (own = gsap.timeline().add(
+                gsap
+                  .to(model, {
+                    glow: 1,
+                    duration: 0.5,
+                    repeat: -1,
+                    yoyo: true,
+                  })
+                  .timeScale(2)
+              )),
+            in: () => gsap.timeline().to({ v: 0 }, { v: 1, duration: 0.1 }),
+          }),
+        }),
+      }
+    );
+    try {
+      await controller.load({
+        renderType: 'realtime',
+        renderCharacteristics: {},
+      });
+      await controller.playAction({ skipAnimation: true });
+      expect(
+        await controller.updateAction({
+          data: { text: 'B' },
+          skipAnimation: true,
+        })
+      ).toEqual({ statusCode: 200 });
+      expect(own!.totalProgress()).toBeLessThan(1);
+      // Still moving.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(own!.isActive()).toBe(true);
+      expect(model.glow).toBeGreaterThan(0);
+      await controller.stopAction({ skipAnimation: true });
+    } finally {
+      own?.kill();
+    }
+  });
+
+  // Opus, rounds 4 and 5: a timeline paused itself is resumed by its
+  // handle and plays, so a skip draws its end, as it gets there without
+  // one; with a child paused, the timeline still reaches its end and the
+  // child stays where it is, so a skip draws that.
+  for (const paused of ['a child', 'the timeline'] as const) {
+    test(`skipAnimation and an onAir() with ${paused} paused`, async () => {
+      const descriptor = defineGraphic({
+        id: 'update-own-skip-paused',
+        name: 'Update own, skipped, paused',
+        schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+      });
+      const model = { glow: 0 };
+      let own: gsap.core.Timeline | undefined;
+      const controller = createGsapGraphic(
+        document.createElement('div'),
+        descriptor,
+        {
+          url: 'https://x/update-own-skip-paused.mjs',
+          setup: () => ({
+            takeout: () =>
+              gsap.timeline().to({ v: 1 }, { v: 0, duration: 0.2 }),
+            update: () => ({
+              onAir: () => {
+                const tween = gsap.to(model, { glow: 1, duration: 0.5 });
+                own = gsap.timeline().add(tween);
+                if (paused === 'a child') tween.pause();
+                else own.pause();
+                return own;
+              },
+              in: () => gsap.timeline().to({ v: 0 }, { v: 1, duration: 0.1 }),
+            }),
+          }),
+        }
+      );
+      try {
+        await controller.load({
+          renderType: 'realtime',
+          renderCharacteristics: {},
+        });
+        await controller.playAction({ skipAnimation: true });
+        expect(
+          await controller.updateAction({
+            data: { text: 'B' },
+            skipAnimation: true,
+          })
+        ).toEqual({ statusCode: 200 });
+        // At its end; a child paused stays where it was.
+        expect(own!.totalProgress()).toBe(1);
+        expect(model.glow).toBe(paused === 'a child' ? 0 : 1);
+        await controller.stopAction({ skipAnimation: true });
+      } finally {
+        own?.kill();
+      }
+    });
+  }
+
+  // Opus, rounds 3 and 5: a timeline held at timeScale(0) doesn't end by
+  // itself, so a skip leaves it held; one with a child held so still
+  // reaches its end, the child where it was, so a skip draws that.
+  for (const held of ['the timeline', 'a child'] as const) {
+    test(`skipAnimation and an onAir() held at timeScale(0) (${held})`, async () => {
+      const descriptor = defineGraphic({
+        id: 'update-own-skip-held',
+        name: 'Update own, skipped, held',
+        schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+      });
+      const model = { glow: 0 };
+      let own: gsap.core.Timeline | undefined;
+      const controller = createGsapGraphic(
+        document.createElement('div'),
+        descriptor,
+        {
+          url: 'https://x/update-own-skip-held.mjs',
+          setup: () => ({
+            takeout: () =>
+              gsap.timeline().to({ v: 1 }, { v: 0, duration: 0.2 }),
+            update: () => ({
+              onAir: () => {
+                const tween = gsap.to(model, { glow: 1, duration: 0.5 });
+                own = gsap.timeline().add(tween);
+                if (held === 'the timeline') own.timeScale(0);
+                else tween.timeScale(0);
+                return own;
+              },
+              in: () => gsap.timeline().to({ v: 0 }, { v: 1, duration: 0.1 }),
+            }),
+          }),
+        }
+      );
+      try {
+        await controller.load({
+          renderType: 'realtime',
+          renderCharacteristics: {},
+        });
+        await controller.playAction({ skipAnimation: true });
+        expect(
+          await controller.updateAction({
+            data: { text: 'B' },
+            skipAnimation: true,
+          })
+        ).toEqual({ statusCode: 200 });
+        expect(own!.totalProgress()).toBe(held === 'the timeline' ? 0 : 1);
+        expect(model.glow).toBe(0);
+        await controller.stopAction({ skipAnimation: true });
+      } finally {
+        own?.kill();
+      }
+    });
+  }
 
   /**
    * As watch(), with no ticker listener, which would keep GSAP's ticker

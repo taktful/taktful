@@ -26,15 +26,18 @@
       play a tempo placement again; GSAP and Web Animations keep every update's
       <code>onAir()</code> handle until the takeout's end, since the graphic can
       play a timeline or an animation it keeps again, one handle per update in
-      memory. The second argument is <code>'onAir'</code> for an update's
-      <code>onAir()</code>, cancelled only when the graphic leaves the air: its
-      cancel ends everything it played that no newer live handle plays now (Web
-      Animations does; the others treat it as <code>'loop'</code>). For a
-      <code>whileOnAir()</code> loop built right after a take, the controller
-      passes the take's handle as a third argument (the second is
-      <code>'loop'</code>), so an animator that can start an animation at a
-      given time starts the loop where the take starts, however long building
-      the loop took.
+      memory. Optionally <code>ends()</code>: true when the animation ends by
+      itself, false when it repeats for ever; under skipAnimation an update's
+      <code>onAir()</code> is finished with the update only when its handle says
+      true (all three animators' handles say). The second argument is
+      <code>'onAir'</code> for an update's <code>onAir()</code>, cancelled only
+      when the graphic leaves the air: its cancel ends everything it played that
+      no newer live handle plays now (Web Animations does; the others treat it
+      as <code>'loop'</code>). For a <code>whileOnAir()</code> loop built right
+      after a take, the controller passes the take's handle as a third argument
+      (the second is <code>'loop'</code>), so an animator that can start an
+      animation at a given time starts the loop where the take starts, however
+      long building the loop took.
     </li>
     <li>
       <code>startMark()</code>, optional: a handle for now. An in-place update

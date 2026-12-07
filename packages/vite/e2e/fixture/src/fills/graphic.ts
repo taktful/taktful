@@ -12,7 +12,12 @@ const fills = ['none', 'forwards', 'backwards', 'both'] as const;
  * forwards fill, else 1. Each box keeps what the take returned for it as
  * `returned`, for the test to read once a finished one without a forwards
  * fill has dropped out of `getAnimations()`. The takeout takes the class
- * off, which ends them.
+ * off, which ends them. An update to the text `Held` animates the first
+ * box's opacity from 0.4 in its `onAir()`, held at a playback rate of 0;
+ * `Slowed`, the same slowed to 0 with `updatePlaybackRate()`, which is
+ * still pending when the update ends; `Taken`, an update whose `in()`
+ * returns the first box's animations, that one among them (issue 1, item
+ * 149). Any other update retakes.
  */
 export default waapiElement(descriptor, {
   styles: `
@@ -41,6 +46,23 @@ export default waapiElement(descriptor, {
             Object.assign(box, { returned: box.getAnimations() }).returned
         );
       },
+      update: (_prev, next) =>
+        next.text === 'Taken'
+          ? { in: () => boxes[0]!.getAnimations() }
+          : next.text === 'Held' || next.text === 'Slowed'
+            ? {
+                onAir: () => {
+                  const held = boxes[0]!.animate(
+                    [{ opacity: 0.4 }, { opacity: 0.9 }],
+                    { duration: 500, fill: 'both' }
+                  );
+                  if (next.text === 'Held') held.playbackRate = 0;
+                  else held.updatePlaybackRate(0);
+                  return held;
+                },
+                in: () => [],
+              }
+            : undefined,
       takeout: () => {
         for (const box of boxes) box.classList.remove('on');
         return [];

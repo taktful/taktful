@@ -1464,16 +1464,20 @@ export class GraphicController<
    * `in()`: the loop built again over the new data, or kept as it runs
    * (`whileOnAir: 'keep'`), then the update's `onAir()`, all at one start
    * (Animator.startMark(), taken once a restarted loop is let go). Returns
-   * that start, for `in()`. Either one failing to build (a throw, a
-   * refusal, tempo's bind) fails the update, as after a take.
+   * that start, for `in()`, and the `onAir()` handle. Either one failing
+   * to build (a throw, a refusal, tempo's bind) fails the update, as after
+   * a take.
    */
-  #onAirAfterRender(inPlace: InPlaceUpdate<R>): AnimationHandle | undefined {
+  #onAirAfterRender(inPlace: InPlaceUpdate<R>): {
+    start: AnimationHandle | undefined;
+    onAir: AnimationHandle | undefined;
+  } {
     const where = `update() of "${this.descriptor.id}"`;
     const start =
       whileOnAirOf(inPlace, where) === 'keep'
         ? this.#animator.startMark?.()
         : this.#startLoopAfter(undefined, 'mark');
-    if (!inPlace.onAir) return start;
+    if (!inPlace.onAir) return { start, onAir: undefined };
     let handle: AnimationHandle | undefined;
     try {
       handle = this.#handle(
@@ -1491,7 +1495,21 @@ export class GraphicController<
       throw error;
     }
     if (handle) this.#ownOnAir(handle);
-    return start;
+    return { start, onAir: handle };
+  }
+
+  /**
+   * Under the update's `skipAnimation`, its `onAir()` at its end, as the
+   * update's own animations, when it ends by itself
+   * (AnimationHandle.ends()); an endless one, or one whose handle can't
+   * say, plays on (issue 1, item 149). Not for an update a newer action
+   * cuts short: its `onAir()` runs on, as the plan has it (Segment's
+   * `skipAnimation`). Before `in` is played, so a finish that throws fails
+   * the update as a skipped `in` would.
+   */
+  #finishOnAir(ctx: ActionContext, handle: AnimationHandle | undefined) {
+    if (!handle || !ctx.skipAnimation || handle.ends?.() !== true) return;
+    handle.finish();
   }
 
   /**
@@ -1738,9 +1756,10 @@ export class GraphicController<
         // update's onAir(); refused, a failure, as after a take. They and
         // `in` start at one time, taken once the old loop is let go, as
         // non-real time draws them (Animator.startMark()).
-        const start = this.#onAirAfterRender(inPlace);
+        const { start, onAir } = this.#onAirAfterRender(inPlace);
         const into = this.#handle(inPlace.in?.(), 'A hook', undefined, start);
         this.#passed(into);
+        this.#finishOnAir(ctx, onAir);
         await this.#playHandle(ctx, into);
         return;
       }
@@ -1781,6 +1800,8 @@ export class GraphicController<
       return;
     }
     let changed = false;
+    /** The update's onAir(), built with the second half. */
+    let onAir: AnimationHandle | undefined;
     try {
       const built = await this.#now(() => {
         const inPlace = this.#update(prev, next);
@@ -1816,8 +1837,14 @@ export class GraphicController<
             if ('refused' in outcome) throw outcome.refused;
             if (inPlace) {
               this.#render(next, outcome.prepared);
-              const start = this.#onAirAfterRender(inPlace);
-              second = this.#handle(inPlace.in?.(), 'A hook', undefined, start);
+              const after = this.#onAirAfterRender(inPlace);
+              onAir = after.onAir;
+              second = this.#handle(
+                inPlace.in?.(),
+                'A hook',
+                undefined,
+                after.start
+              );
             } else {
               this.#stopLoop();
               this.#reset();
@@ -1842,6 +1869,7 @@ export class GraphicController<
           return second;
         }
       );
+      this.#finishOnAir(ctx, onAir);
       await this.#playHandle(ctx, second);
     } catch (error) {
       if (

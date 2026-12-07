@@ -143,7 +143,9 @@ export interface InPlaceUpdate<R> {
    * answers when `in` ends. No later update cuts it, keeping the loop or
    * restarting it; it runs through the takeout and is let go of at the
    * takeout's end, with the rest of what plays on air (and at a retake,
-   * going off air, a failure, and dispose). skipAnimation leaves it running.
+   * going off air, a failure, and dispose). skipAnimation draws it at its
+   * end when it ends by itself (its handle's `ends()`), and leaves one that
+   * repeats for ever running.
    */
   onAir?: () => R | undefined;
 }
