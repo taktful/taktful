@@ -1708,6 +1708,64 @@ export async function exportFrameAt(
   return { frame: await nrt.frame(), candidates: record?.candidates };
 }
 
+/**
+ * The problems `setActionsSchedule()` resolved with (`scheduled`, its
+ * `v_problems`) that live didn't give, for `ografLiveEqualsExport()`
+ * (issue 1, item 56). Each line reads `At <ms> ms: <problem>`, and is
+ * matched against the actions live made at that time:
+ *
+ * - a line ending `; left out` or `; left out unless merged with a later
+ *   update` (an action export left out) needs live to have refused that
+ *   action (a status other than 200) with the problem as its message;
+ * - any other line is given when live answered an action at that time
+ *   with a `statusMessage` that has the problem as one of its
+ *   `; `-separated parts (a field `updateAction()` kept, which it answers
+ *   200 with), or when live did not take an update at that time: export
+ *   reports a problem with the update's data (a kept field) as the
+ *   schedule is set, whether or not a hook refuses the update later,
+ *   and a refusal's message carries only the refusal.
+ *
+ * Exported for its tests.
+ */
+export function problemsLiveDidNotGive(
+  scheduled: unknown,
+  actions: readonly (readonly [number, ...unknown[]])[],
+  results: readonly unknown[]
+): string[] {
+  if (scheduled === undefined) return [];
+  const lines = (scheduled as { v_problems?: unknown } | null)?.v_problems;
+  if (!Array.isArray(lines)) return [JSON.stringify(scheduled)];
+  const left = /; left out(?: unless merged with a later update)?$/;
+  return lines.filter((line: unknown) => {
+    const match =
+      typeof line === 'string' ? /^At (\S+) ms: ([\s\S]*)$/.exec(line) : null;
+    if (!match) return true;
+    const at = Number(match[1]);
+    const problem = match[2]!;
+    const leftOut = left.test(problem);
+    const refusal = problem.replace(left, '');
+    return !actions.some(([time, type], i) => {
+      if (time !== at) return false;
+      const { statusCode, statusMessage } = (results[i] ?? {}) as {
+        statusCode?: unknown;
+        statusMessage?: unknown;
+      };
+      const refused = statusCode !== 200;
+      if (leftOut) return refused && statusMessage === refusal;
+      if (
+        typeof statusMessage === 'string' &&
+        `; ${statusMessage}; `.includes(`; ${problem}; `)
+      ) {
+        return true;
+      }
+      // The report doesn't say which action at its time a line is for, so
+      // with two updates at one time, one refused and one taken, a kept
+      // field of the taken one passes too.
+      return refused && type === 'updateAction';
+    });
+  });
+}
+
 /** How many seeks `ografLiveEqualsExport()` hands the page at once. */
 const SEEKS_PER_CALL = 100;
 
@@ -1721,12 +1779,16 @@ const SEEKS_PER_CALL = 100;
  * alone, so a frame cannot depend on the seeks before it. Each frame must
  * be the live one, as `frame()` gives it (an empty `style` attribute
  * counts as none, see frameOf()), and each action must answer as
- * `statuses` says. A seek answers 200, or, at or after the first action
- * live refused, that refusal's status and message, as export answers a
- * seek past a refused action (its frame compared all the same). For
- * graphics whose animations run on a clock the
- * renderer gives (tempo's): the times compared are the times live frames
- * were painted, on a clock the test moves, so they are exact.
+ * `statuses` says. `setActionsSchedule()` may report a problem only where
+ * live answered the action with it (a field kept, an action refused), or a
+ * kept field on an update live refused, though live answers only the
+ * refusal (problemsLiveDidNotGive()). A seek answers 200, or, at or after
+ * the first action live refused, that refusal, compared whole: status,
+ * message and result, the result's keys in any order (answerKey()), as
+ * export answers a seek past a refused action; its frame is compared all
+ * the same. For graphics whose animations run on a clock the renderer
+ * gives (tempo's): the times compared are the times live frames were
+ * painted, on a clock the test moves, so they are exact.
  *
  * A tempo graphic is exported with the stage watch on
  * (`v_tempoCheckpoints: 'watch'`), so a hook that writes the stage fails
@@ -1825,10 +1887,12 @@ export function ografLiveEqualsExport(
         tempo: { checkpoints, probe: true },
       });
       const scheduled = await nrt.schedule(schedule);
-      // A refused action may be reported as a problem with the schedule.
-      if (statuses.every((status) => status === 200)) {
-        expect(scheduled).toBeUndefined();
-      }
+      // A problem with the schedule live answered too (a field it kept, an
+      // action it refused) is taken; any other fails (issue 1, item 56).
+      expect(
+        problemsLiveDidNotGive(scheduled, actions, results),
+        `problems setActionsSchedule() reported that live did not give: ${JSON.stringify(scheduled)}`
+      ).toEqual([]);
       return nrt;
     };
     const draw = async (nrt: MountedGraphic, time: number, what: string) => {

@@ -282,7 +282,12 @@
       may answer that refusal, as export answers a seek past a refused action:
       the whole answer is compared, status, message and result, each in its JSON
       form taken in the page as it is got (the result's keys in any order), and
-      the frame all the same.
+      the frame all the same. <code>setActionsSchedule()</code> may report a
+      problem only where live answered the action with it: a field
+      <code>updateAction()</code> kept, which it answers 200 with that field in
+      its message, or an action live refused that export left out. A kept field
+      on an update live refused is taken too, though live answers only the
+      refusal.
     </li>
     <li>
       For tempo graphics, the test is annotated with the export checkpoints the
