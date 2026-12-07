@@ -7,8 +7,10 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
 import { Window } from 'happy-dom';
+import { build } from 'vite';
 import {
   afterAll,
   afterEach,
@@ -32,6 +34,7 @@ import {
   tearDown,
   type Env,
 } from '../../tempo/test/support/wgsl-harness.ts';
+import { taktful } from '../src/index.ts';
 import { outputName } from '../src/output-name.ts';
 import {
   checkCanvases,
@@ -45,6 +48,10 @@ import {
   renderThumbnail,
   type TempoProbeRecord,
 } from '../src/testing.ts';
+
+// Projects made in the package, so `@taktful/schema` resolves from its
+// node_modules.
+const packageDir = fileURLToPath(new URL('..', import.meta.url));
 
 /** A graphic mounted for export, as exportFrameAt() reads it. */
 const mounted = (
@@ -1188,6 +1195,64 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
         expect(existsSync(written)).toBe(true);
       } finally {
         rmSync(join(project, 'custom-build'), { recursive: true, force: true });
+      }
+    });
+
+    // Issue 1, item 63: the build lists each graphic's folder, so a project
+    // with the plugin's graphics option needs no file.
+    it("finds the folder of a graphic outside src/, listed in the plugin's graphics option, in the build's list", async () => {
+      const listed = mkdtempSync(join(packageDir, '.test-project-'));
+      try {
+        mkdirSync(join(listed, 'graphics/thumb'), { recursive: true });
+        writeFileSync(
+          join(listed, 'graphics/thumb/manifest.ts'),
+          `import { defineGraphic, gdd } from '@taktful/schema';
+export default defineGraphic({ id: ${JSON.stringify(id)}, name: 'Thumb', schema: gdd.object({}) });
+`
+        );
+        writeFileSync(
+          join(listed, 'graphics/thumb/graphic.ts'),
+          'export default class extends HTMLElement {}\n'
+        );
+        await build({
+          root: listed,
+          configFile: false,
+          logLevel: 'silent',
+          plugins: [taktful({ graphics: ['graphics/thumb'] })],
+        });
+        await run(
+          {
+            config: {
+              configFile: join(listed, 'playwright.config.ts'),
+              metadata: { taktfulRoot: '.' },
+              updateSnapshots: 'missing',
+            },
+          },
+          {}
+        );
+        expect(existsSync(join(listed, 'graphics/thumb/thumbnail.png'))).toBe(
+          true
+        );
+      } finally {
+        rmSync(listed, { recursive: true, force: true });
+      }
+    });
+
+    it("fails for an id the build's list does not have, naming the ids it has", async () => {
+      const built = join(project, 'listed-build');
+      mkdirSync(built, { recursive: true });
+      writeFileSync(
+        join(built, 'taktful-graphics.json'),
+        JSON.stringify({ graphics: [{ id: 'other', folder: 'src/other' }] })
+      );
+      try {
+        await expect(
+          run({ config }, { outDir: 'listed-build' })
+        ).rejects.toThrow(
+          `ografThumbnail: the build has no graphic "${id}": ${relative(process.cwd(), join(built, 'taktful-graphics.json'))}, its list of graphics, has "other"`
+        );
+      } finally {
+        rmSync(built, { recursive: true, force: true });
       }
     });
 

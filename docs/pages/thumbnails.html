@@ -30,15 +30,19 @@
     <code>ografThumbnail(test, id, options)</code> from
     <code>taktful/testing</code> declares a test that renders the built graphic
     and writes <code>thumbnail.png</code>, 480 px wide, when it is missing, into
-    the graphic's folder: the folder under <code>src/</code>, at any depth,
-    whose <code>manifest.ts</code> gives the id, found as the build finds
-    graphics. The project is the <code>root</code> given to
-    <code>playwrightConfig()</code>, relative to the config file, or the config
-    file's folder without one: <code>playwrightConfig()</code> keeps it in the
-    config's <code>metadata</code>. A config without that metadata uses the
-    working directory. The test reads the build from <code>dist</code> in the
-    project. <code>playwright test -u</code> renders it again. Commit the file:
-    the build after the test lists it.
+    the graphic's folder, as the build lists it in
+    <code>taktful-graphics.json</code>: every graphic built, found under
+    <code>src/</code> or listed in the plugin's <code>graphics</code> option. An
+    id the list doesn't have fails the test. With a build from before the list,
+    it searches the folders under <code>src/</code>, at any depth, for the
+    <code>manifest.ts</code> that gives the id. The project is the
+    <code>root</code> given to <code>playwrightConfig()</code>, relative to the
+    config file, or the config file's folder without one:
+    <code>playwrightConfig()</code> keeps it in the config's
+    <code>metadata</code>. A config without that metadata uses the working
+    directory. The test reads the build from <code>dist</code> in the project.
+    <code>playwright test -u</code> renders it again. Commit the file: the build
+    after the test lists it.
   </p>
   <div data-file="examples/starter/tests/thumbnails.spec.ts"></div>
   <ul>
@@ -54,8 +58,7 @@
       time.
     </li>
     <li>
-      <code>file</code>: for a project that lists its graphics in the plugin's
-      <code>graphics</code> option, relative to the project.
+      <code>file</code>: another file to write, relative to the project.
       <code>outDir</code>: another build folder, relative to the project.
       <code>width</code>: another width.
     </li>

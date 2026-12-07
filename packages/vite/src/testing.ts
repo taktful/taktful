@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import type { Page, TestInfo, TestType } from '@playwright/test';
 import type { GraphicsManifest } from 'ograf';
+import { GRAPHIC_LIST, type GraphicList } from './graphic-list.ts';
 import { outputName } from './output-name.ts';
 import { configuredRoot, ROOT_METADATA } from './playwright-config.ts';
 import type { RenderType, Resolution, ShadowMode } from './renderer.ts';
@@ -924,15 +925,16 @@ export interface ThumbnailOptions {
   data?: unknown;
   /**
    * The file to write, which the build lists in the manifest. Default
-   * `thumbnail.png` in the folder of the graphic whose manifest has the
-   * id, found as the plugin finds graphics by default: every folder under
-   * `src/` with a `manifest.ts`, at any depth (`src/news/score/`), its
-   * manifest imported. `src/<id>/thumbnail.png` when no graphic there has
-   * the id. Set it for a project that lists its graphics in the plugin's
-   * `graphics` option. Relative to the Vite root, as the default is: the
-   * `root` given to `playwrightConfig()`, relative to the config file, or
-   * the config file's folder; the working directory for a config not made
-   * with it.
+   * `thumbnail.png` in the graphic's folder, as the build in `outDir`
+   * lists it in `taktful-graphics.json`: every graphic built, however the
+   * plugin found it (its `graphics` option included). An id the list does
+   * not have fails the test. A build from before the list leaves the
+   * search the plugin makes by default: every folder under `src/` with a
+   * `manifest.ts`, at any depth (`src/news/score/`), its manifest imported,
+   * and `src/<id>/thumbnail.png` when no graphic there has the id.
+   * Relative to the Vite root, as the default is: the `root` given to
+   * `playwrightConfig()`, relative to the config file, or the config file's
+   * folder; the working directory for a config not made with it.
    */
   file?: string;
   /** Width in pixels. The height keeps the renderer's aspect. Default 480. */
@@ -1221,6 +1223,27 @@ function viteRootOf(testInfo: TestInfo): string {
 }
 
 /**
+ * The folder of the graphic `id`, relative to the Vite root, for
+ * `ografThumbnail()`'s default file, from the list the build in `outDir`
+ * wrote (GRAPHIC_LIST), which has every graphic built, however the plugin
+ * found it. Throws for an id not in it: the build has no such graphic.
+ * Undefined for a build without the list (made before it was written),
+ * which leaves the search the plugin makes by default, graphicDirOf().
+ */
+function listedFolder(id: string, outDir: string): string | undefined {
+  const file = resolve(outDir, GRAPHIC_LIST);
+  if (!existsSync(file)) return undefined;
+  const { graphics } = JSON.parse(readFileSync(file, 'utf8')) as GraphicList;
+  const entry = graphics.find((g) => g.id === id);
+  if (!entry) {
+    throw new Error(
+      `ografThumbnail: the build has no graphic "${id}": ${relative(process.cwd(), file)}, its list of graphics, has ${graphics.map((g) => `"${g.id}"`).join(', ') || 'none'}`
+    );
+  }
+  return entry.folder;
+}
+
+/**
  * A Playwright test that renders a built graphic's thumbnail into its
  * source directory, where the next build picks it up. Like a snapshot, the
  * file is written when it is missing, and rewritten when it differs only
@@ -1236,10 +1259,14 @@ export function ografThumbnail(
   test(`thumbnail: ${id}`, async ({ page }, testInfo) => {
     // The file and the build both in the Vite root.
     const root = viteRootOf(testInfo);
+    const outDir = resolve(root, options.outDir ?? 'dist');
     let path: string;
-    if (given === undefined) {
+    const listed = given === undefined ? listedFolder(id, outDir) : undefined;
+    if (listed !== undefined) {
+      path = resolve(root, listed, 'thumbnail.png');
+    } else if (given === undefined) {
       try {
-        // Not imported at the top: the lookup loads Vite.
+        // Not imported at the top: the search loads Vite.
         const { graphicDirOf } = await import('./graphics.ts');
         path = resolve(root, await graphicDirOf(id, root), 'thumbnail.png');
       } catch (error) {
@@ -1256,10 +1283,7 @@ export function ografThumbnail(
         `ografThumbnail: no directory for ${file}; pass the file of "${id}"`
       );
     }
-    const png = await renderThumbnail(page, id, {
-      ...options,
-      outDir: resolve(root, options.outDir ?? 'dist'),
-    });
+    const png = await renderThumbnail(page, id, { ...options, outDir });
     const old = existsSync(path) ? readFileSync(path) : undefined;
     const update = testInfo.config.updateSnapshots;
     const write =

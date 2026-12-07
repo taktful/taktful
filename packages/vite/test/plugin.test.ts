@@ -1509,6 +1509,40 @@ export default { id: 'a/b', name: 'Card', schema: gdd.object({}), customActions:
     expect(names).toContain(manifest.thumbnails[0].file);
   });
 
+  // Issue 1, item 63: ografThumbnail() reads each graphic's folder here.
+  it("lists each graphic's id and folder in taktful-graphics.json, found or given in the graphics option", async () => {
+    nested();
+    const listOf = async (options?: { graphics: string[] }) => {
+      const { output } = (await build({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [taktful(options)],
+        build: { write: false },
+      })) as { output: { fileName: string; source?: unknown }[] };
+      return JSON.parse(
+        String(
+          output.find((f) => f.fileName === 'taktful-graphics.json')?.source
+        )
+      );
+    };
+    expect(await listOf()).toEqual({
+      graphics: [
+        { id: 'card', folder: 'src/card' },
+        { id: 'lower-third', folder: 'src/news/lower-third' },
+      ],
+    });
+    cpSync(join(root, 'src/news/lower-third'), join(root, 'elsewhere/lt'), {
+      recursive: true,
+    });
+    cpSync(join(root, 'src/news/shared'), join(root, 'elsewhere/shared'), {
+      recursive: true,
+    });
+    expect(await listOf({ graphics: ['elsewhere/lt'] })).toEqual({
+      graphics: [{ id: 'lower-third', folder: 'elsewhere/lt' }],
+    });
+  });
+
   describe('the build target', () => {
     /** The build.target Vite resolves, with `target` in the project's config. */
     const resolvedTarget = async (target?: string) => {
