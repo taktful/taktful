@@ -3,7 +3,9 @@ import { expect, test } from '@playwright/test';
 
 /** The page's list of mounted graphics, as mount() keeps it. */
 type Graphics = {
-  __graphics: (HTMLElement & { goToTime(params: object): Promise<unknown> })[];
+  __graphics: (HTMLElement & {
+    goToTime(params: object): Promise<{ statusCode?: number } | undefined>;
+  })[];
 };
 
 test('the name slides in without a jump, every ms', async ({ page }) => {
@@ -18,7 +20,12 @@ test('the name slides in without a jump, every ms', async ({ page }) => {
       const name = graphic.shadowRoot!.querySelector('.name')!;
       const read: number[] = [];
       for (const timestamp of times) {
-        await graphic.goToTime({ timestamp });
+        // A seek in the page isn't watched: check its status here, or a
+        // failed seek would leave a frame that can't be relied on.
+        const answer = await graphic.goToTime({ timestamp });
+        if (answer?.statusCode !== 200) {
+          throw new Error(`goToTime(${timestamp}): ${JSON.stringify(answer)}`);
+        }
         read.push(name.getBoundingClientRect().x);
       }
       return read;

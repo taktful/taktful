@@ -129,6 +129,25 @@ export interface MountedGraphic {
   update(data: unknown, params?: object): Promise<unknown>;
   custom(id: string, payload?: unknown, params?: object): Promise<unknown>;
   schedule(entries: unknown[]): Promise<unknown>;
+  /**
+   * What the graphic's `goToTime()` answers, a failed seek included: a seek
+   * the stage watch or the media guard fails answers other than 200, and
+   * what the graphic shows after it can't be relied on (it may still show
+   * the frame before, or a frame drawn before the check failed), so what
+   * the test reads or screenshots next may not be the frame for that time.
+   * Check the status:
+   *
+   *   expect(await g.goToTime(250)).toMatchObject({ statusCode: 200 });
+   *
+   * A failed seek whose answer the test never reads (no property's value
+   * looked at, by `expect()`, `JSON.stringify()`, `console.log()` or
+   * otherwise) is printed as a warning when the page closes, which is as
+   * the test ends for Playwright's `page`. Its truthiness and its keys
+   * alone don't count as reading it; `toBe()` on the whole answer counts
+   * only where the matcher reads its values (Playwright's does, Vitest's
+   * doesn't). A seek made on the element inside `page.evaluate()` is not
+   * watched.
+   */
   goToTime(timestamp: number): Promise<unknown>;
   dispose(): Promise<unknown>;
   /** Any method by name. */
@@ -497,6 +516,95 @@ export function readManifest(
 }
 
 /**
+ * The warning for a seek of `id` to `timestamp` that answered `result`,
+ * other than 200, and that the test never read (MountedGraphic's
+ * `goToTime()`). Exported for its tests.
+ */
+export function unreadSeekMessage(
+  id: string,
+  timestamp: number,
+  result: unknown
+): string {
+  return (
+    `taktful/testing: "${id}": goToTime(${timestamp}) answered ${JSON.stringify(result)}, and the test never read the answer. ` +
+    "What a graphic shows after a failed seek can't be relied on (it may still show the frame before the seek), so what the test read or screenshotted after it may not be the frame for that time. " +
+    'Check what goToTime() answers: expect(await g.goToTime(t)).toMatchObject({ statusCode: 200 }).'
+  );
+}
+
+/** Per page, the failed seeks the page warns of when it closes, unread. */
+const failedSeeks = new WeakMap<Page, { read: boolean; message: string }[]>();
+
+/**
+ * A seek's answer as the test gets it: the answer itself, or for a failed
+ * seek (a plain object whose `statusCode` is not 200) a plain object with
+ * the same properties, each a getter that marks it read; the page warns of
+ * each one unread when it closes. It clones, spreads, compares and turns
+ * into JSON as the answer does, and `console.log()` shows it as the answer
+ * (which counts as reading it). Awaiting it looks for a `then` it doesn't
+ * have, which is not counted, and neither is a look at its keys alone, its
+ * truthiness or its identity (a `toBe` that doesn't read the values).
+ */
+function watchedSeek(
+  page: Page,
+  id: string,
+  timestamp: number,
+  result: unknown
+): unknown {
+  if (
+    result === null ||
+    typeof result !== 'object' ||
+    Object.getPrototypeOf(result) !== Object.prototype ||
+    (result as { statusCode?: unknown }).statusCode === 200
+  ) {
+    return result;
+  }
+  const seek = {
+    read: false,
+    message: unreadSeekMessage(id, timestamp, result),
+  };
+  let list = failedSeeks.get(page);
+  if (!list) {
+    const seeks: (typeof seek)[] = [];
+    list = seeks;
+    failedSeeks.set(page, seeks);
+    page.once('close', () => {
+      for (const s of seeks) if (!s.read) console.warn(s.message);
+    });
+  }
+  list.push(seek);
+  const answer: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(result)) {
+    Object.defineProperty(answer, key, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        seek.read = true;
+        return value;
+      },
+      // A write by the test reads it too, and leaves a plain property.
+      set(written: unknown) {
+        seek.read = true;
+        Object.defineProperty(answer, key, {
+          value: written,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+      },
+    });
+  }
+  // Not enumerable, so no copy, clone or comparison sees it.
+  Object.defineProperty(answer, Symbol.for('nodejs.util.inspect.custom'), {
+    value: () => {
+      seek.read = true;
+      return { ...answer };
+    },
+  });
+  return answer;
+}
+
+/**
  * The tempo options mount() hands the page: `hooksOnly` when it set
  * `'watch'` itself (`v_tempoStageWatch: 'hooks'`, the hooks watched and
  * not the stage between calls).
@@ -702,7 +810,8 @@ export async function mount(
     custom: (actionId, payload = null, params = {}) =>
       call('customAction', { ...params, id: actionId, payload }),
     schedule: (entries) => call('setActionsSchedule', { schedule: entries }),
-    goToTime: (timestamp) => call('goToTime', { timestamp }),
+    goToTime: async (timestamp) =>
+      watchedSeek(page, id, timestamp, await call('goToTime', { timestamp })),
     dispose: () => call('dispose', {}),
     call,
     keys: (method, params = {}) =>
@@ -1410,9 +1519,12 @@ function seekFailure(
   result: unknown,
   record: TempoProbeRecord | undefined
 ): Error | undefined {
+  // Read first: a failed answer counts as read once its status is looked
+  // at, so the page doesn't also warn of it unread when a drop is reported.
+  const status = (result as { statusCode?: number } | undefined)?.statusCode;
   const drop = record?.drops.find((d) => d.at === time);
   if (drop) return new Error(dropMessage(id, drop));
-  if ((result as { statusCode?: number } | undefined)?.statusCode !== 200) {
+  if (status !== 200) {
     return new Error(`${what}: goToTime answered ${JSON.stringify(result)}`);
   }
   return undefined;
