@@ -5,7 +5,14 @@ import type {
 } from '@taktful/schema';
 import type { EmptyPayload, RenderCharacteristics } from 'ograf';
 import { GraphicData, PayloadChecker } from './data.ts';
-import { loadBudget, type LoadBudget, type LoadBudgetControl } from './dom.ts';
+import {
+  detachedCopy,
+  imagesDecoded,
+  loadBudget,
+  type ImageGivenUp,
+  type LoadBudget,
+  type LoadBudgetControl,
+} from './dom.ts';
 import type {
   Plan,
   ScheduleState,
@@ -677,6 +684,13 @@ export class GraphicController<
   #warnedPreparing = false;
   /** The animator's seek runs (reads of the plan are noted, §7). */
   #seeking = false;
+  /**
+   * Image sources a seek gave up waiting for, not waited for again until
+   * a load of their own has loaded or failed (#imagesTimedOut).
+   */
+  #timedOutImages = new Set<string>();
+  /** Image sources warned of as given up on: once each. */
+  #warnedImages = new Set<string>();
 
   constructor(
     host: HTMLElement,
@@ -2194,15 +2208,77 @@ export class GraphicController<
     if (!resetFollows) this.#restAfterOffAirRender();
   }
 
+  /**
+   * Draw the frame at `ms` (non-real time), then wait for the images in the
+   * stage to decode before the seek answers: every `<img>` with a source in
+   * the stage, in its open shadow roots too, until it is loaded and decoded
+   * or has failed, so the frame shows each image drawn. A `render()` makes
+   * new elements, and an image `prepare()` preloaded is decoded on another
+   * element. The wait follows the stage (dom.ts imagesDecoded()), and ends
+   * at `dispose()`. A broken image doesn't hold the seek (it draws as broken
+   * at any time); one still not decoded after 3 s doesn't either: it is
+   * warned of once, and later seeks don't wait for its source. With every
+   * image ready, the seek answers without another await.
+   */
   async #seek(ms: number) {
     // load() made sure there is one: #check() for the graphic, and no
     // non-real-time load of a graphic that does not support it.
-    if (this.#hooks.seek) return this.#hooks.seek(ms);
-    this.#seeking = true;
-    try {
-      return await this.#animator.seek?.(ms);
-    } finally {
-      this.#seeking = false;
+    if (this.#hooks.seek) {
+      await this.#hooks.seek(ms);
+    } else {
+      this.#seeking = true;
+      try {
+        await this.#animator.seek?.(ms);
+      } finally {
+        this.#seeking = false;
+      }
+    }
+    const waiting = imagesDecoded(this.stage, {
+      skip: this.#timedOutImages,
+      signal: this.#lifetime.signal,
+    });
+    if (waiting) this.#imagesTimedOut(await waiting, ms);
+  }
+
+  /**
+   * Note and warn of the images a seek to `ms` gave up on. Later seeks
+   * don't wait for such a source while a load of its own runs: a copy of
+   * the element out of the page (dom.ts detachedCopy()), so the browser
+   * picks the same candidate of a `srcset` or `<picture>`. Once that load
+   * has loaded or failed, they wait for the source again: Chrome 115 gives
+   * a new `<img>` an image that has loaded only after a moment, so a source
+   * skipped for good would be drawn 0 px high after it had arrived. A copy
+   * of a `loading="lazy"` image doesn't load out of the page, so a lazy
+   * image given up on stays skipped. `dispose()` stops the loads.
+   */
+  #imagesTimedOut(givenUp: ImageGivenUp[], ms: number): void {
+    const { signal } = this.#lifetime;
+    if (signal.aborted) return;
+    for (const { source, image } of givenUp) {
+      if (this.#timedOutImages.has(source)) continue;
+      this.#timedOutImages.add(source);
+      const load = detachedCopy(image);
+      const done = () => {
+        this.#timedOutImages.delete(source);
+        signal.removeEventListener('abort', stop);
+      };
+      const stop = () => {
+        // Without a source left: its <picture>'s too.
+        load.parentElement?.replaceChildren(load);
+        load.removeAttribute('srcset');
+        load.removeAttribute('src');
+      };
+      signal.addEventListener('abort', stop, { once: true });
+      load.decode().then(done, done);
+      if (this.#warnedImages.has(source)) continue;
+      this.#warnedImages.add(source);
+      const later =
+        image.loading === 'lazy'
+          ? 'later seeks don\'t wait for it (a loading="lazy" image doesn\'t load out of the page)'
+          : "later seeks don't wait for it until it has loaded or failed";
+      console.warn(
+        `"${this.descriptor.id}": the image ${source} was not decoded 3 s after the seek to ${ms} ms; the seek answered without it, and ${later}`
+      );
     }
   }
 

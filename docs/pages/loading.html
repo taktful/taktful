@@ -66,6 +66,31 @@
   </p>
   <ul>
     <li>
+      In non-real time, a seek answers only once every
+      <code>&lt;img&gt;</code> in the stage that has a source (its own
+      <code>src</code> or <code>srcset</code>, or a
+      <code>&lt;source&gt;</code> in its <code>&lt;picture&gt;</code>), in open
+      shadow roots inside it too, has loaded and decoded, or failed.
+      <code>preloadImage()</code> decodes an image of its own, not the element
+      <code>render()</code> makes, so the seek waits for that element: a graphic
+      doesn't need to decode its own elements. The wait follows the stage: an
+      image removed is no longer waited for, and one given another source is
+      waited for again.
+    </li>
+    <li>
+      A broken image doesn't hold the seek. One still not decoded after 3 s
+      doesn't either: the seek answers without it and warns once, and later
+      seeks don't wait for that source until it has loaded or failed. An image
+      with <code>loading="lazy"</code> is waited for only while it is on screen:
+      off screen, or under <code>display: none</code>, the browser doesn't load
+      it. One hidden by an ancestor's <code>overflow</code> may hold one seek up
+      to the 3 s; a lazy image given up on isn't waited for again.
+    </li>
+    <li>
+      Not waited for: CSS background images, SVG <code>&lt;image&gt;</code>, and
+      images in closed shadow roots. Preload those in <code>prepare()</code>.
+    </li>
+    <li>
       A path in the data, such as a GDD <code>imagePath</code>, goes through
       <code>graphic.assetUrl(path)</code>: a relative path resolves against the
       graphic's folder, which needs <code>url: import.meta.url</code> next to
