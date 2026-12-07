@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { playwrightConfig } from '../src/playwright-config.ts';
 
 // Issue 1, item 21: a project linked to a taktful checkout has its own
@@ -318,6 +318,165 @@ describe('playwrightConfig', () => {
     expect(playwrightConfig({ port: 4411 }).metadata).toEqual({
       taktfulRoot: '.',
     });
+  });
+
+  // Issue 1, item 62: with playwrightConfig({ root }), the default outDir
+  // of readManifest(), mount() and ografConformance() is dist in that root,
+  // wherever the tests run from, at collection and in the test. Checked in
+  // a Playwright run of its own (no browser, no server): the config in
+  // base/config with root '../site', the tests run from base/elsewhere/deep,
+  // a folder at another depth, so '../site' resolved against it misses
+  // base/site. Each folder has a dist whose manifest says which it is. The
+  // one in elsewhere/deep doesn't support real time, so ografConformance()
+  // reading it throws.
+  describe('the default outDir (issue 1, item 62)', () => {
+    const vite = fileURLToPath(new URL('..', import.meta.url));
+    /** A module that takes getCallSites() off node:util. */
+    const noCallSitesFile = join(
+      mkdtempSync(join(tmpdir(), 'taktful-no-call-sites-')),
+      'no-call-sites.mjs'
+    );
+    writeFileSync(
+      noCallSitesFile,
+      `import { createRequire, syncBuiltinESMExports } from 'node:module';
+delete createRequire(import.meta.url)('node:util').getCallSites;
+syncBuiltinESMExports();
+`
+    );
+    afterAll(() =>
+      rmSync(dirname(noCallSitesFile), { recursive: true, force: true })
+    );
+    const run = (
+      root: string | undefined,
+      { noCallSites = false, config = 'config' } = {}
+    ) => {
+      const base = mkdtempSync(join(tmpdir(), 'taktful-outdir-'));
+      try {
+        symlinkSync(
+          join(vite, 'node_modules'),
+          join(base, 'node_modules'),
+          'dir'
+        );
+        const manifest = (folder: string, realTime: boolean) => {
+          mkdirSync(join(base, folder, 'dist'), { recursive: true });
+          writeFileSync(
+            join(base, folder, 'dist/card.ograf.json'),
+            JSON.stringify({
+              id: 'card',
+              name: folder,
+              main: 'card.mjs',
+              supportsRealTime: realTime,
+              supportsNonRealTime: false,
+              actionDurations: [{ type: 'playAction', duration: 500 }],
+            })
+          );
+        };
+        writeFileSync(
+          join(base, 'package.json'),
+          JSON.stringify({ name: 'outdir', private: true, type: 'module' })
+        );
+        manifest('site', true);
+        manifest('elsewhere/deep', false);
+        manifest(config, true);
+        mkdirSync(join(base, config, 'tests'), { recursive: true });
+        const src = (file: string) =>
+          JSON.stringify(new URL(`../src/${file}`, import.meta.url).href);
+        const rootOption =
+          root === undefined ? '' : `, root: ${JSON.stringify(root)}`;
+        writeFileSync(
+          join(base, config, 'playwright.config.ts'),
+          `import { defineConfig } from '@playwright/test';
+import { playwrightConfig } from ${src('testing.ts')};
+const { webServer, ...config } = playwrightConfig({ port: 4411${rootOption} });
+export default defineConfig(config);
+`
+        );
+        const conformance =
+          root === undefined
+            ? ''
+            : `ografConformance(test, expect, 'card', { playDurations: [{ data: {}, duration: 500 }] });`;
+        writeFileSync(
+          join(base, config, 'tests/read.spec.ts'),
+          `import { expect, test } from '@playwright/test';
+import { readManifest } from ${src('testing.ts')};
+import { ografConformance } from ${src('conformance.ts')};
+const atCollection = readManifest('card').name;
+${conformance}
+test('reads', () => {
+  console.log('read ' + JSON.stringify({
+    atCollection,
+    inTest: readManifest('card').name,
+    given: readManifest('card', 'dist').name,
+  }));
+});
+`
+        );
+        const out = execFileSync(
+          process.execPath,
+          [
+            join(vite, 'node_modules/@playwright/test/cli.js'),
+            'test',
+            '-c',
+            join(base, config, 'playwright.config.ts'),
+            '--grep',
+            'reads',
+            '--workers=1',
+            '--reporter=line',
+          ],
+          {
+            cwd: join(base, 'elsewhere/deep'),
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: {
+              ...process.env,
+              CI: '',
+              // As on Node 20, which has no util.getCallSites(), in every
+              // process of the run.
+              ...(noCallSites && {
+                NODE_OPTIONS: `--import=${noCallSitesFile}`,
+              }),
+            },
+          }
+        );
+        return JSON.parse(/^read (.*)$/m.exec(out)![1]!) as unknown;
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    };
+
+    it('is dist in the root, at collection and in a test; a given outDir is relative to the working directory', () => {
+      expect(run('../site')).toEqual({
+        atCollection: 'site',
+        inTest: 'site',
+        given: 'elsewhere/deep',
+      });
+    }, 60_000);
+
+    it('finds the config file from the stack where Node has no util.getCallSites()', () => {
+      expect(run('../site', { noCallSites: true })).toEqual({
+        atCollection: 'site',
+        inTest: 'site',
+        given: 'elsewhere/deep',
+      });
+    }, 60_000);
+
+    it('finds a config file whose folder has a ( in its name from the stack too', () => {
+      expect(run('../site', { noCallSites: true, config: 'x (copy)' })).toEqual(
+        {
+          atCollection: 'site',
+          inTest: 'site',
+          given: 'elsewhere/deep',
+        }
+      );
+    }, 60_000);
+
+    it('is dist in the working directory without a root, as before', () => {
+      expect(run(undefined)).toEqual({
+        atCollection: 'elsewhere/deep',
+        inTest: 'elsewhere/deep',
+        given: 'elsewhere/deep',
+      });
+    }, 60_000);
   });
 
   it.each([0, 70000, 44.1, Number.NaN])('refuses port %s', (port) => {

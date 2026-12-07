@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as util from 'node:util';
 import type { PlaywrightTestConfig } from '@playwright/test';
 
 type WebServer = Exclude<
@@ -12,6 +14,68 @@ type WebServer = Exclude<
  * that resolve a file in the project (`ografThumbnail()`'s default file).
  */
 export const ROOT_METADATA = 'taktfulRoot';
+
+/**
+ * Where `playwrightConfig()` notes, in each process that loads the config,
+ * the Vite root of every call: the absolute `root`, or `''` for a call
+ * without one. Global, as the config and the specs may load two copies of
+ * this module.
+ */
+const ROOTS = Symbol.for('taktful.playwrightConfig.roots');
+
+/**
+ * The folder of the file that called `playwrightConfig()`, the config file,
+ * or `undefined` when the call doesn't come from a file. From
+ * `util.getCallSites()` (Node 22.12 and later), read when called so that
+ * importing this module works on Node 20 too; where Node has none, from
+ * the call's frame in `new Error().stack`, which gives the same file
+ * unless `Error.stackTraceLimit` is under 3 or `Error.prepareStackTrace`
+ * changes the stack's form (then the root resolves against the working
+ * directory).
+ */
+function callerDir(): string | undefined {
+  const sites = (
+    util as {
+      getCallSites?: (frames: number) => { scriptName: string }[];
+    }
+  ).getCallSites;
+  // This function, playwrightConfig(), its caller.
+  const file = sites
+    ? (sites(3)[2]?.scriptName ?? '')
+    : stackFile(new Error().stack ?? '', 2);
+  if (file.startsWith('file:')) return dirname(fileURLToPath(file));
+  return isAbsolute(file) ? dirname(file) : undefined;
+}
+
+/**
+ * The file of frame `n` (0 the first) in a V8 stack, `at f (file:1:2)` or
+ * `at file:1:2`; `''` when there is no such frame. The file is a `file:`
+ * URL or an absolute path, which may hold a `(` itself (a folder such as
+ * `x (copy)`): it is taken from the first `(`, or the start, followed by
+ * one, up to the line and column at the end.
+ */
+function stackFile(stack: string, n: number): string {
+  const line = stack.split('\n').filter((l) => /^\s+at /.test(l))[n] ?? '';
+  const at = line.replace(/^\s+at /, '');
+  return (
+    /(?:^|\()((?:file:|\/|[A-Za-z]:[\\/]).*?):\d+:\d+\)?$/.exec(at)?.[1] ?? ''
+  );
+}
+
+/**
+ * The Vite root that `playwrightConfig({ root })` gave in this process, for
+ * the default `outDir` of `mount()`, `readManifest()` and
+ * `ografConformance()`: absolute, resolved against the folder of the file
+ * that called it. `undefined` when no call gave a root, or when calls gave
+ * different roots or one gave none: the default then stays `dist` in the
+ * working directory.
+ */
+export function configuredRoot(): string | undefined {
+  const roots = (globalThis as { [ROOTS]?: Set<string> })[ROOTS];
+  if (roots?.size !== 1) return undefined;
+  const [root] = roots;
+  return root || undefined;
+}
 
 /** A Playwright config with its one web server, to combine with others. */
 export type TaktfulPlaywrightConfig = PlaywrightTestConfig & {
@@ -38,6 +102,16 @@ export interface PlaywrightConfigOptions {
    * and `ografThumbnail()` writes its default file there. Kept in the
    * config's `metadata` as `taktfulRoot`: a config that sets `metadata`
    * keeps that key. Default: the config file's folder.
+   *
+   * With it, the default `outDir` of `mount()`, `readManifest()` and
+   * `ografConformance()` is `dist` in this folder, wherever the tests run
+   * from (without it, `dist` in the working directory). For that, the
+   * config notes the root in each process that loads it, resolved against
+   * the folder of the file that calls `playwrightConfig()`: call it in the
+   * config file. Calls with different roots (or one without) leave the
+   * default in the working directory. So `root: '.'` and no `root` give
+   * different defaults: `dist` beside the config file, and `dist` in the
+   * working directory.
    */
   root?: string;
 }
@@ -152,6 +226,10 @@ export function playwrightConfig({
     );
   }
   const { devices } = loadPlaywright();
+  const store = globalThis as { [ROOTS]?: Set<string> };
+  (store[ROOTS] ??= new Set()).add(
+    root === undefined ? '' : resolve(callerDir() ?? process.cwd(), root)
+  );
   const url = `http://localhost:${port}`;
   const serve = harness ? 'vite' : 'vite preview';
   // The harness's dependencies optimized afresh, never from an earlier

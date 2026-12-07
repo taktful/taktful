@@ -30,7 +30,18 @@
       where <code>ografThumbnail()</code> finds the project (<a
         href="#/thumbnails/render"
         >Rendering them</a
-      >): a config that sets its own <code>metadata</code> keeps that key.
+      >): a config that sets its own <code>metadata</code> keeps that key. With
+      it, <code>mount()</code>, <code>readManifest()</code> and
+      <code>ografConformance()</code> read the build from <code>dist</code> in
+      that folder by default, wherever the tests run from. An
+      <code>outDir</code> you pass is relative to the working directory, as
+      before. The config notes the folder in each process that loads it,
+      relative to the file that calls <code>playwrightConfig()</code>, so call
+      it in the config file. With calls that give different roots, or one
+      without, the default stays <code>dist</code> in the working directory. So
+      <code>root: '.'</code> and no <code>root</code> differ here: the first
+      reads <code>dist</code> beside the config file, the second
+      <code>dist</code> in the working directory.
     </li>
     <li>
       In a project without <code>taktful</code>, the entries are

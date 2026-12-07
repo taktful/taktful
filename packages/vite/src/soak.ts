@@ -50,7 +50,7 @@ export interface SoakScenario {
   settle?: number;
   /**
    * The output folder of `vite build`, relative to the working directory.
-   * Default `dist`.
+   * Default: `mount()`'s.
    */
   outDir?: string;
   /**

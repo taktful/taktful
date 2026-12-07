@@ -10,7 +10,8 @@ import { describeTimings, measure } from './timing.ts';
 export interface ConformanceOptions {
   /**
    * The output folder of `vite build`, relative to the working directory.
-   * Default `dist`.
+   * Default `dist` in the `root` given to `playwrightConfig()`, or in the
+   * working directory without one.
    */
   outDir?: string;
   /** Data for `load()`. Defaults to the schema defaults. */
@@ -112,7 +113,7 @@ export function ografConformance(
   expect: Expect,
   id: string,
   {
-    outDir = 'dist',
+    outDir,
     data,
     durationTolerance = 250,
     updateData,

@@ -3,7 +3,7 @@ import { dirname, relative, resolve } from 'node:path';
 import type { Page, TestInfo, TestType } from '@playwright/test';
 import type { GraphicsManifest } from 'ograf';
 import { outputName } from './output-name.ts';
-import { ROOT_METADATA } from './playwright-config.ts';
+import { configuredRoot, ROOT_METADATA } from './playwright-config.ts';
 import type { RenderType, Resolution, ShadowMode } from './renderer.ts';
 
 export { chunkName } from './chunk-name.ts';
@@ -27,7 +27,8 @@ export {
 export interface MountOptions {
   /**
    * The output folder of `vite build`, relative to the working directory.
-   * Default `dist`.
+   * Default `dist` in the `root` given to `playwrightConfig()`, or in the
+   * working directory without one.
    */
   outDir?: string;
   data?: unknown;
@@ -467,10 +468,24 @@ export function mediaGuardMessage(
 const manifests = new Map<string, GraphicsManifest>();
 
 /**
- * The manifest of a built graphic, from `outDir`, relative to the working
- * directory.
+ * The output folder the helpers read when given none: `dist` in the Vite
+ * root `playwrightConfig({ root })` gave, wherever the tests run from, or
+ * `dist` in the working directory when no root was given (or calls gave
+ * different ones).
  */
-export function readManifest(id: string, outDir = 'dist'): GraphicsManifest {
+function defaultOutDir(): string {
+  return resolve(configuredRoot() ?? '', 'dist');
+}
+
+/**
+ * The manifest of a built graphic, from `outDir`, relative to the working
+ * directory. Default `dist` in the `root` given to `playwrightConfig()`, or
+ * in the working directory without one.
+ */
+export function readManifest(
+  id: string,
+  outDir = defaultOutDir()
+): GraphicsManifest {
   const file = resolve(outDir, `${outputName(id)}.ograf.json`);
   let manifest = manifests.get(file);
   if (!manifest) {
@@ -840,7 +855,7 @@ export async function mount(
 export async function disposeDuringLoad(
   page: Page,
   id: string,
-  outDir = 'dist',
+  outDir = defaultOutDir(),
   /**
    * Hold back fonts and images this many ms, so load() is still waiting for
    * them in build() or prepare() when dispose() is called.
@@ -901,7 +916,8 @@ export interface ThumbnailOptions {
   /**
    * The output folder of `vite build`. Default `dist`. In
    * `ografThumbnail()`, relative to the Vite root, as `file` is; in
-   * `renderThumbnail()`, to the working directory, as `mount()`'s.
+   * `renderThumbnail()`, to the working directory, with `mount()`'s
+   * default.
    */
   outDir?: string;
   /** Data for `load()`. Defaults to the schema defaults. */
@@ -1278,7 +1294,7 @@ export interface LiveEqualsExportOptions {
   until: number;
   /**
    * The output folder of `vite build`, relative to the working directory.
-   * Default `dist`.
+   * Default: `mount()`'s.
    */
   outDir?: string;
   data?: unknown;
