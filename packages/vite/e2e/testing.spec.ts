@@ -324,6 +324,19 @@ test.describe('trialStyles() in a hook (issue 1, item 74)', () => {
     ],
     until: 5600,
   });
+  // Issue 1, item 56: a field the schema refuses. Live answers the update
+  // 200 with the kept field in its status message, and export reports it
+  // in setActionsSchedule()'s v_problems, which the comparison takes.
+  ografLiveEqualsExport(test, expect, 'squeeze', {
+    title: 'an update with a refused field',
+    outDir,
+    actions: [
+      [1010, 'playAction'],
+      [1610, 'updateAction', { data: { text: 'Short', width: 'x' } }],
+      [2510, 'stopAction'],
+    ],
+    until: 3200,
+  });
 
   test('a transition on the trial property: the take reads the trial spacing, the same as without one', async ({
     page,

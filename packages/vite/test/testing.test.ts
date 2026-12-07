@@ -47,6 +47,7 @@ import {
   answerForm,
   answerKey,
   playingMediaOf,
+  problemsLiveDidNotGive,
   recheckCanvases,
   renderThumbnail,
   unreadSeekMessage,
@@ -72,6 +73,120 @@ const mounted = (
       : { statusCode: status, statusMessage },
   frame: async () => frame,
   tempoProbe: async (): Promise<TempoProbeRecord> => ({ candidates: 2, drops }),
+});
+
+// Issue 1, item 56: live-equals-export takes a problem with the schedule
+// that live answered the action with, and fails on any other.
+describe('problemsLiveDidNotGive', () => {
+  const actions = [
+    [1000, 'playAction'],
+    [1500, 'updateAction', { data: { n: 'x' } }],
+    [2000, 'customAction', { id: 'flash' }],
+  ] as const;
+  const kept = 'n must be integer, kept 0';
+  const results = [
+    { statusCode: 200 },
+    { statusCode: 200, statusMessage: kept },
+    { statusCode: 400, statusMessage: 'No custom action "flash"' },
+  ];
+
+  it('takes no report, and a field live kept with a 200', () => {
+    expect(problemsLiveDidNotGive(undefined, actions, results)).toEqual([]);
+    expect(
+      problemsLiveDidNotGive(
+        { v_problems: [`At 1500 ms: ${kept}`] },
+        actions,
+        results
+      )
+    ).toEqual([]);
+  });
+
+  it('takes one part of a message with several, and an action left out that live refused', () => {
+    const both = [
+      results[0],
+      { statusCode: 200, statusMessage: `${kept}; m must be text, kept ''` },
+      results[2],
+    ];
+    expect(
+      problemsLiveDidNotGive(
+        {
+          v_problems: [
+            `At 1500 ms: ${kept}`,
+            "At 1500 ms: m must be text, kept ''",
+            'At 2000 ms: No custom action "flash"; left out',
+          ],
+        },
+        actions,
+        both
+      )
+    ).toEqual([]);
+  });
+
+  // Opus, round 1: an update with a kept field that a hook refuses. Export
+  // reports the kept field when the schedule is set; live answers only the
+  // refusal.
+  it('takes a kept field on an update live refused, by prepare() (left out) and on air (no line for it)', () => {
+    const update = [
+      [1000, 'playAction'],
+      [1500, 'updateAction', { data: { share: 'x', text: 'no' } }],
+    ] as const;
+    expect(
+      problemsLiveDidNotGive(
+        {
+          v_problems: [
+            'At 1500 ms: share must be number, kept 0.2',
+            'At 1500 ms: No no; left out unless merged with a later update',
+          ],
+        },
+        update,
+        [{ statusCode: 200 }, { statusCode: 422, statusMessage: 'No no' }]
+      )
+    ).toEqual([]);
+    expect(
+      problemsLiveDidNotGive(
+        { v_problems: ['At 1500 ms: share must be number, kept 0.2'] },
+        update,
+        [{ statusCode: 200 }, { statusCode: 400, statusMessage: 'No update' }]
+      )
+    ).toEqual([]);
+  });
+
+  // Sol, round 1: a left-out line needs a refusal live gave.
+  it('fails on a left-out line where live took the action, or refused it otherwise', () => {
+    const lines = [`At 1500 ms: ${kept}; left out`];
+    expect(
+      problemsLiveDidNotGive({ v_problems: lines }, actions, results)
+    ).toEqual(lines);
+    const other = ['At 2000 ms: No custom action "pulse"; left out'];
+    expect(
+      problemsLiveDidNotGive({ v_problems: other }, actions, results)
+    ).toEqual(other);
+    // A data problem at a refused custom action: not an update's.
+    const data = ['At 2000 ms: n must be integer, kept 0'];
+    expect(
+      problemsLiveDidNotGive({ v_problems: data }, actions, results)
+    ).toEqual(data);
+  });
+
+  it('fails on a report live did not give: another time, another text, a part of a part, no live message', () => {
+    const lines = [
+      `At 1000 ms: ${kept}`,
+      'At 1500 ms: n must be number, kept 0',
+      'At 1500 ms: n must be integer',
+      'At 1000 ms: No take; left out',
+      'An entry without a timestamp in ms or an action; left out',
+    ];
+    expect(
+      problemsLiveDidNotGive({ v_problems: lines }, actions, results)
+    ).toEqual(lines);
+    expect(
+      problemsLiveDidNotGive({ v_problems: [`At 1500 ms: ${kept}`] }, actions, [
+        { statusCode: 200 },
+        { statusCode: 200 },
+        results[2],
+      ])
+    ).toEqual([`At 1500 ms: ${kept}`]);
+  });
 });
 
 // Sol and Opus, round 2: an answer compared whole, its result's keys in any
