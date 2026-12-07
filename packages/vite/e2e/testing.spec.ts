@@ -1565,6 +1565,34 @@ test.describe('trialStyles() in a hook (issue 1, item 74)', () => {
   });
 });
 
+test.describe("an action on the manual clock's frame grid in live-equals-export (issue 1, item 95)", () => {
+  // The ticket: a linear 500 ms take, a 400 ms takeout. A stop at 1260 ms
+  // falls on the 20 ms grid: live drew the frame at 1260 ms before the stop
+  // began, showing the take, while export's goToTime(1260) applies the stop
+  // and shows the takeout's start. A stop at 1270 ms, off the grid, passed.
+  for (const stop of [1260, 1270]) {
+    ografLiveEqualsExport(test, expect, 'ticket', {
+      title: `stop at ${stop} ms`,
+      outDir,
+      actions: [
+        [1010, 'playAction'],
+        [stop, 'stopAction'],
+      ],
+      until: 1800,
+    });
+  }
+  // A play on the grid too: its frame at 1000 ms is drawn with it.
+  ografLiveEqualsExport(test, expect, 'ticket', {
+    title: 'play at 1000 ms, stop at 1200 ms',
+    outDir,
+    actions: [
+      [1000, 'playAction'],
+      [1200, 'stopAction'],
+    ],
+    until: 1800,
+  });
+});
+
 test.describe('an empty style attribute in live-equals-export (issue 1, item 54)', () => {
   // The nudge's render sets an inline margin on the box its take fades,
   // and clears it. Export renders the later update's data first, so its box
