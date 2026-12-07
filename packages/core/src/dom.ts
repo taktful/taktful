@@ -223,6 +223,233 @@ export async function preloadImage(
   return result.ok;
 }
 
+/**
+ * Whether `img` has a source: its own `src` or `srcset`, or a `<source>`
+ * with a `srcset` in its `<picture>`.
+ */
+function imageHasSource(img: HTMLImageElement): boolean {
+  if (img.getAttribute('src') || img.getAttribute('srcset')) return true;
+  const picture = img.parentElement;
+  return (
+    picture?.localName === 'picture' &&
+    [...picture.children].some(
+      (child) => child.localName === 'source' && child.getAttribute('srcset')
+    )
+  );
+}
+
+/**
+ * The source an image shows, or will: `currentSrc` once it has one, else
+ * its `src`, its `srcset`, or its `<picture>`'s `srcset`s.
+ */
+function imageSourceOf(img: HTMLImageElement): string {
+  if (img.currentSrc) return img.currentSrc;
+  if (img.src) return img.src;
+  if (img.srcset) return img.srcset;
+  return [...(img.parentElement?.children ?? [])]
+    .filter((child) => child.localName === 'source')
+    .map((child) => child.getAttribute('srcset') ?? '')
+    .join(', ');
+}
+
+/**
+ * Whether a `loading="lazy"` image is drawn on screen, where the browser
+ * loads it: rendered (not under `display: none`), its box in the viewport.
+ * Off screen, the browser doesn't load it, and the frame doesn't show it.
+ * An ancestor that clips it away isn't looked at: one hidden so may hold a
+ * seek until the wait gives up on it.
+ */
+function onScreen(img: HTMLImageElement): boolean {
+  if (img.getClientRects().length === 0) return false;
+  const box = img.getBoundingClientRect();
+  const view = img.ownerDocument.defaultView;
+  return (
+    box.right >= 0 &&
+    box.bottom >= 0 &&
+    box.left <= (view?.innerWidth ?? Infinity) &&
+    box.top <= (view?.innerHeight ?? Infinity)
+  );
+}
+
+/**
+ * A copy of `img`, out of the page, that loads what it does: its
+ * attributes (`src`, `srcset`, `sizes`, `crossorigin`, `loading`), in a
+ * copy of its `<picture>` when it has one, so the browser picks the same
+ * candidate. A copy of a `loading="lazy"` image doesn't load, out of the
+ * page. Event handler attributes (`onload`, `onerror`, any `on…`) are left
+ * out of the copy and its `<picture>`, so a handler the page wrote runs
+ * only for the element in the page. A customized built-in (`<img is="…">`)
+ * is copied as itself, so its constructor runs for the copy too.
+ */
+export function detachedCopy(img: HTMLImageElement): HTMLImageElement {
+  const picture = img.parentElement;
+  if (picture?.localName !== 'picture') {
+    return withoutHandlers(img.cloneNode(false) as HTMLImageElement);
+  }
+  const index = [...picture.children].indexOf(img);
+  const copy = withoutHandlers(picture.cloneNode(true) as Element);
+  for (const child of copy.querySelectorAll('*')) withoutHandlers(child);
+  return copy.children[index] as HTMLImageElement;
+}
+
+/** `el` without its event handler attributes (`on…`). */
+function withoutHandlers<E extends Element>(el: E): E {
+  for (const name of el.getAttributeNames()) {
+    if (name.startsWith('on')) el.removeAttribute(name);
+  }
+  return el;
+}
+
+/**
+ * The `<img>` elements in `root` and in the open shadow roots inside it to
+ * wait for: with a source (`imageHasSource()`), not `complete` with a natural
+ * size, not of a source in `skip`, not settled already for the source they
+ * have now (`settled`), and, with `loading="lazy"`, on screen. `scopes`
+ * gets `root` and each open shadow root found.
+ */
+function imagesToWaitFor(
+  root: Element,
+  skip: ReadonlySet<string>,
+  settled: WeakMap<HTMLImageElement, string>,
+  scopes: (Element | ShadowRoot)[] = []
+): HTMLImageElement[] {
+  const found: HTMLImageElement[] = [];
+  const visit = (scope: Element | ShadowRoot) => {
+    scopes.push(scope);
+    for (const el of scope.querySelectorAll('*')) {
+      if (el.localName === 'img') {
+        const img = el as HTMLImageElement;
+        if (
+          imageHasSource(img) &&
+          !(img.complete && img.naturalWidth > 0) &&
+          !skip.has(imageSourceOf(img)) &&
+          settled.get(img) !== imageSourceOf(img) &&
+          (img.loading !== 'lazy' || onScreen(img))
+        ) {
+          found.push(img);
+        }
+      }
+      if (el.shadowRoot) visit(el.shadowRoot);
+    }
+  };
+  visit(root);
+  return found;
+}
+
+/** An image a wait gave up on: its source, and the element. */
+export interface ImageGivenUp {
+  source: string;
+  image: HTMLImageElement;
+}
+
+/** The options of `imagesDecoded()`. */
+export interface ImagesDecodedOptions {
+  /** The longest wait, in ms. Default 3000. */
+  timeoutMs?: number;
+  /** Sources not to wait for: those an earlier wait gave up on. */
+  skip?: ReadonlySet<string>;
+  /** Ends the wait at once, resolving to `[]`. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Wait until every image in `root` to wait for (`imagesToWaitFor()`) has
+ * decoded or failed, at most `timeoutMs`. It follows the stage while it
+ * waits: an image removed is no longer waited for, one added or given
+ * another source is. A `decode()` that rejects counts as a failure only
+ * for the source it was called for, and only once the image is `complete`
+ * (broken): one that rejects before the image has loaded (Chrome 115, for
+ * a lazy image not yet started) is called again after `load` or `error`.
+ * `undefined` at once, with nothing to wait for, or with `signal` aborted.
+ * Resolves to the images still not settled when the time ran out, with
+ * their sources, or `[]`; never rejects.
+ */
+export function imagesDecoded(
+  root: Element,
+  { timeoutMs = 3000, skip = new Set(), signal }: ImagesDecodedOptions = {}
+): Promise<ImageGivenUp[]> | undefined {
+  /** Per image, the source whose decode has settled (resolved or failed). */
+  const settled = new WeakMap<HTMLImageElement, string>();
+  if (signal?.aborted) return undefined;
+  if (imagesToWaitFor(root, skip, settled).length === 0) return undefined;
+  return new Promise((resolve) => {
+    /** Per image, the source a decode was started for. */
+    const started = new WeakMap<HTMLImageElement, string>();
+    /** The `load`/`error` listeners of images decoded again after them. */
+    const retries = new Map<HTMLImageElement, () => void>();
+    let done = false;
+    const finish = (left: ImageGivenUp[]) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      observer.disconnect();
+      signal?.removeEventListener('abort', abort);
+      for (const [img, again] of retries) {
+        img.removeEventListener('load', again);
+        img.removeEventListener('error', again);
+      }
+      retries.clear();
+      resolve(left);
+    };
+    const abort = () => finish([]);
+    const check = () => {
+      if (done) return;
+      const scopes: (Element | ShadowRoot)[] = [];
+      const waiting = imagesToWaitFor(root, skip, settled, scopes);
+      if (waiting.length === 0) return finish([]);
+      for (const scope of scopes) {
+        observer.observe(scope, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ['src', 'srcset', 'sizes', 'media', 'loading'],
+        });
+      }
+      for (const img of waiting) {
+        const source = imageSourceOf(img);
+        if (started.get(img) === source) continue;
+        started.set(img, source);
+        const settle = () => {
+          if (done) return;
+          if (imageSourceOf(img) !== source) {
+            // Rejected for a new source: that one is still to come.
+          } else if (img.complete) {
+            settled.set(img, source);
+          } else {
+            // Rejected before it loaded (Chrome 115, a lazy image not yet
+            // started): decoded again once it has loaded or failed.
+            if (retries.has(img)) return;
+            const again = () => {
+              img.removeEventListener('load', again);
+              img.removeEventListener('error', again);
+              retries.delete(img);
+              started.delete(img);
+              check();
+            };
+            retries.set(img, again);
+            img.addEventListener('load', again);
+            img.addEventListener('error', again);
+            return;
+          }
+          check();
+        };
+        img.decode().then(settle, settle);
+      }
+    };
+    const observer = new MutationObserver(check);
+    const timer = timeAfter(timeoutMs, () =>
+      finish(
+        imagesToWaitFor(root, skip, settled).map((image) => ({
+          source: imageSourceOf(image),
+          image,
+        }))
+      )
+    );
+    signal?.addEventListener('abort', abort, { once: true });
+    check();
+  });
+}
+
 // HTMLMediaElement's constants, as numbers: not every DOM puts them on the
 // class.
 const HAVE_CURRENT_DATA = 2;
