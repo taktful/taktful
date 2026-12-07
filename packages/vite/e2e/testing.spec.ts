@@ -118,6 +118,33 @@ test.describe('the stage watch in non-real-time mounts (issue 1, item 52)', () =
     );
   });
 
+  test('a failed seek the test never reads is printed as the page closes, after a screenshot of the frame before (issue 1, item 73)', async ({
+    context,
+  }) => {
+    const page = await context.newPage();
+    const g = await mount(page, 'scrawl', {
+      outDir,
+      renderType: 'non-realtime',
+    });
+    await g.schedule(schedule);
+    await g.goToTime(250);
+    await page.screenshot();
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => void warned.push(args.join(' '));
+    try {
+      await page.close();
+    } finally {
+      console.warn = warn;
+    }
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toContain(
+      'taktful/testing: "scrawl": goToTime(250) answered {"statusCode":'
+    );
+    expect(warned[0]).toContain('take() of \\"scrawl\\" changed the stage');
+    expect(warned[0]).toContain('and the test never read the answer');
+  });
+
   test('stageWatch: false turns it off', async ({ page }) => {
     const g = await mount(page, 'scrawl', {
       outDir,

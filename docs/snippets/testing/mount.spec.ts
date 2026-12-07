@@ -14,9 +14,11 @@ test('non-real time: a frame depends only on its time', async ({ page }) => {
     { timestamp: 0, action: { type: 'playAction', params: {} } },
     { timestamp: 3000, action: { type: 'stopAction', params: {} } },
   ]);
-  await g.goToTime(400);
+  // A failed seek leaves a frame that can't be relied on: check each one.
+  const ok = { statusCode: 200 };
+  expect(await g.goToTime(400)).toMatchObject(ok);
   const shown = await g.frame();
-  await g.goToTime(3200);
-  await g.goToTime(400);
+  expect(await g.goToTime(3200)).toMatchObject(ok);
+  expect(await g.goToTime(400)).toMatchObject(ok);
   expect(await g.frame()).toBe(shown);
 });

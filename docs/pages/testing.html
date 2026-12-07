@@ -96,6 +96,23 @@
     </li>
   </ul>
   <p>
+    <code>goToTime()</code> answers what the graphic answers, a failed seek
+    included. A seek the stage watch or the media guard fails answers other than
+    200, and what the graphic shows after it can't be relied on: it may still
+    show the frame before the seek, or a frame drawn before the check failed. So
+    a screenshot or a read after it may not show the frame for that time. Check
+    the status of every seek:
+    <code>expect(await g.goToTime(t)).toMatchObject({ statusCode: 200 })</code>.
+    A failed seek whose answer the test never reads is printed as a warning when
+    the page closes, which for Playwright's <code>page</code> is as the test
+    ends. Looking at any property's value reads it, through
+    <code>expect()</code>, <code>JSON.stringify()</code> or
+    <code>console.log()</code>; its truthiness and its keys alone don't, and
+    <code>toBe()</code> on the whole answer counts only where the matcher reads
+    its values (Playwright's does). Only the handle's <code>goToTime()</code> is
+    watched, not a seek made on the element inside <code>page.evaluate()</code>.
+  </p>
+  <p>
     A manual clock paints a frame every 20 ms (50 fps).
     <code>frameMs</code> sets another interval, such as
     <code>1000 / 60</code> for 60 fps. <code>advance(to)</code> paints frames

@@ -8,6 +8,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { format, inspect } from 'node:util';
 import type { Page } from '@playwright/test';
 import { Window } from 'happy-dom';
 import { build } from 'vite';
@@ -46,6 +47,8 @@ import {
   playingMediaOf,
   recheckCanvases,
   renderThumbnail,
+  unreadSeekMessage,
+  type MountedGraphic,
   type TempoProbeRecord,
 } from '../src/testing.ts';
 
@@ -582,6 +585,8 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
     onShow?: () => void;
     /** Runs inside the screenshot. */
     onShot?: () => void;
+    /** Gets the page's 'close' handlers. */
+    closers?: (() => void)[];
   }
 
   /**
@@ -603,6 +608,10 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
     const win = window as unknown as { __graphics?: unknown[] };
     const page = {
       goto: async () => null,
+      once: (event: string, fn: () => void) => {
+        if (event === 'close') setup.closers?.push(fn);
+        return page;
+      },
       evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
         if (arg && typeof arg === 'object' && 'main' in arg) {
           win.__graphics = [graphic];
@@ -650,6 +659,126 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
         renderType
       ).toBe('passed');
     }
+  });
+
+  // Issue 1, item 73: the frame after a failed seek can't be relied on, so
+  // one the test never reads is printed when the page closes.
+  describe("goToTime()'s answer", () => {
+    const warnings = async (run: (g: MountedGraphic) => Promise<void>) => {
+      const closers: (() => void)[] = [];
+      const g = await mount(pageFor({ goToTime: 500, closers }), id, {
+        outDir,
+      });
+      await run(g);
+      const warned: string[] = [];
+      const warn = console.warn;
+      console.warn = (...args: unknown[]) => void warned.push(args.join(' '));
+      try {
+        for (const close of closers) close();
+      } finally {
+        console.warn = warn;
+      }
+      return warned;
+    };
+
+    it('warns, as the page closes, of a failed seek whose answer the test never read', async () => {
+      expect(
+        await warnings(async (g) => {
+          await g.goToTime(250);
+        })
+      ).toEqual([unreadSeekMessage(id, 250, { statusCode: 500 })]);
+      expect(unreadSeekMessage(id, 250, { statusCode: 500 })).toBe(
+        'taktful/testing: "thumb": goToTime(250) answered {"statusCode":500}, and the test never read the answer. ' +
+          "What a graphic shows after a failed seek can't be relied on (it may still show the frame before the seek), so what the test read or screenshotted after it may not be the frame for that time. " +
+          'Check what goToTime() answers: expect(await g.goToTime(t)).toMatchObject({ statusCode: 200 }).'
+      );
+    });
+
+    it('does not warn of an answer the test read, later or at once, by expect() or a property; the answer is as the graphic gave it', async () => {
+      expect(
+        await warnings(async (g) => {
+          const later = await g.goToTime(100);
+          expect(await g.goToTime(200)).toMatchObject({ statusCode: 500 });
+          expect(await g.goToTime(300)).toEqual({ statusCode: 500 });
+          expect(JSON.stringify(await g.goToTime(400))).toBe(
+            '{"statusCode":500}'
+          );
+          expect(
+            ((await g.goToTime(500)) as { statusCode: number }).statusCode
+          ).toBe(500);
+          expect(later).not.toMatchObject({ statusCode: 200 });
+        })
+      ).toEqual([]);
+    });
+
+    it('gives a failed answer that clones, spreads, compares and turns into JSON as the plain answer does', async () => {
+      let answer: unknown;
+      const warned = await warnings(async (g) => {
+        answer = await g.goToTime(100);
+        expect(Object.getPrototypeOf(answer)).toBe(Object.prototype);
+        expect(structuredClone(answer)).toStrictEqual({ statusCode: 500 });
+      });
+      expect(warned).toEqual([]);
+      expect({ ...(answer as object) }).toStrictEqual({ statusCode: 500 });
+      expect(answer).toStrictEqual({ statusCode: 500 });
+      expect(Object.keys(answer as object)).toEqual(['statusCode']);
+      expect(JSON.stringify(answer)).toBe('{"statusCode":500}');
+      expect(inspect(answer)).toBe(inspect({ statusCode: 500 }));
+    });
+
+    it('counts console.log() as reading it, and not its truthiness, its keys alone or toBe()', async () => {
+      // Formatted as console.log() formats it, and not printed.
+      const log = console.log;
+      console.log = (...args: unknown[]) => void format(...args);
+      try {
+        expect(
+          await warnings(async (g) => {
+            console.log(await g.goToTime(100));
+          })
+        ).toEqual([]);
+      } finally {
+        console.log = log;
+      }
+      expect(
+        await warnings(async (g) => {
+          const answer = await g.goToTime(250);
+          expect(answer).toBeTruthy();
+          expect(answer).toBe(answer);
+          expect(Object.keys(answer as object)).toHaveLength(1);
+        })
+      ).toEqual([unreadSeekMessage(id, 250, { statusCode: 500 })]);
+    });
+
+    it('reads the answer of a seek exportFrameAt() fails with a drop, so it is not also warned of', async () => {
+      let failure: unknown;
+      expect(
+        await warnings(async (g) => {
+          failure = await exportFrameAt(
+            {
+              id: g.id,
+              goToTime: g.goToTime,
+              frame: async () => '',
+              tempoProbe: async () => ({
+                candidates: 2,
+                drops: [{ at: 250, error: 'boom', loadThrew: true }],
+              }),
+            },
+            250,
+            'at 250 ms'
+          ).catch((error: unknown) => error);
+        })
+      ).toEqual([]);
+      expect(String(failure)).toContain(
+        'export dropped its checkpoints at 250 ms'
+      );
+    });
+
+    it('does not watch a seek that answered 200', async () => {
+      const closers: (() => void)[] = [];
+      const g = await mount(pageFor({ closers }), id, { outDir });
+      await g.goToTime(250);
+      expect(closers).toEqual([]);
+    });
   });
 
   it('fails a mount whose load() answers other than 200, a default play() other than 200, and a goToTime(0) that answers 500', async () => {
