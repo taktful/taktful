@@ -108,6 +108,10 @@ describe('tempo: an update off air whose render refuses', () => {
       2200,
       {
         statuses: [200, 200, 200, 400, 200],
+        // Live answers the update with the refusal of the old data's render
+        // again ('B only on air'); a seek past it answers the update's own
+        // (item 82).
+        refusal: { statusCode: 400, statusMessage: 'R' },
         hooks: (box, g) => ({
           render(d: Data) {
             if (d.text === 'R') throw new UnsupportedError('R');

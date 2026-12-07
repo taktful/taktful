@@ -5,6 +5,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { type ScheduledAction, UnsupportedError } from '@taktful/core';
 import type { TempoProbe } from '../src/tempo.ts';
 import { flush, hosts, makeGraphic } from './support/harness.ts';
+import { seekAnswers } from './support/answers.ts';
 import { resetCounts } from './support/onair.ts';
 import {
   at,
@@ -30,7 +31,9 @@ async function runMode(
   options: O,
   schedule: ScheduledAction[],
   mode: Mode,
-  seeks: number[]
+  seeks: number[],
+  /** What each seek answers, from live's results (item 82); else 200. */
+  answers?: (t: number, answer: unknown) => object
 ) {
   const drops: unknown[] = [];
   const entered: string[] = [];
@@ -63,7 +66,8 @@ async function runMode(
   const errors: string[] = [];
   for (const t of seeks) {
     const r: any = await nrt.graphic.goToTime({ timestamp: t });
-    if (r.statusCode !== 200) {
+    const want = answers ? answers(t, r) : { statusCode: 200 };
+    if (JSON.stringify(r) !== JSON.stringify(want)) {
       errors.push(`${t}: ${r.statusCode} ${r.statusMessage}`);
       out.push(undefined);
     } else out.push(nrt.styles());
@@ -83,6 +87,7 @@ async function probe(
 ) {
   const schedule = list.map(([t, type, params]) => at(t, type, params));
   const live = await liveOf(options, list, end);
+  const answers = seekAnswers(live.results, schedule);
   const sets = [...seekSets];
   if (forward) {
     const times: number[] = [];
@@ -92,10 +97,12 @@ async function probe(
   const bad: string[] = [];
   let compared = 0;
   for (const seeks of sets) {
-    const ref = await runMode(options, schedule, 'load', seeks);
+    const ref = await runMode(options, schedule, 'load', seeks, answers);
     for (const mode of ['load', 'on', 'whole', 'check'] as const) {
       const got =
-        mode === 'load' ? ref : await runMode(options, schedule, mode, seeks);
+        mode === 'load'
+          ? ref
+          : await runMode(options, schedule, mode, seeks, answers);
       const label = `${mode} [${seeks.length > 4 ? 'forward' : seeks.join(',')}]`;
       for (const e of got.errors) bad.push(`${label} ERROR ${e}`);
       if (got.drops) bad.push(`${label} ${got.drops} drops`);
@@ -318,8 +325,9 @@ describe('the cut after a refused retake resets once, in the walk and in a build
         ],
       });
       walk.length = 0;
-      expect(await g.graphic.goToTime({ timestamp: 3000 })).toEqual({
-        statusCode: 200,
+      // Drawn, past the refused retake: its refusal (item 82).
+      expect(await g.graphic.goToTime({ timestamp: 3000 })).toMatchObject({
+        statusCode: 400,
       });
       const at1005 = (list: number[]) => list.filter((t) => t >= 1005).length;
       // The takeout's end, where the take would have run: the reset the
@@ -1067,7 +1075,11 @@ for (const refusal of ['take', 'render', 'known-render'] as const)
           await flush();
         }
         await live.clock.advance(4400, (t) => frames.set(t, live.styles()));
-        await Promise.all(calls);
+        // A seek past an action live refused answers it (item 82).
+        const answers = seekAnswers(
+          await Promise.all(calls),
+          events.map(atEvent)
+        );
         const times = [640, 1200, 1760, 1840, 2060, 2660, 3280, 3880, 4320];
         let refPlan: any;
         for (const mode of ['load', 'whole', 'on', 'check']) {
@@ -1099,7 +1111,7 @@ for (const refusal of ['take', 'render', 'known-render'] as const)
             });
             for (const t of path) {
               const answer = await g.graphic.goToTime({ timestamp: t });
-              expect(answer, `${mode} at ${t}`).toEqual({ statusCode: 200 });
+              expect(answer, `${mode} at ${t}`).toEqual(answers(t, answer));
               expect(g.styles(), `${mode} at ${t}`).toBe(frames.get(t));
             }
             expect(drops, mode).toEqual([]);

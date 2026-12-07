@@ -235,6 +235,8 @@ async function modeRun(
   };
   let nrt = await make();
   const out = new Map<number, string>();
+  /** Each seek's answer: 200, or past a refused action its refusal (item 82). */
+  const answers = new Map<number, string>();
   const errors: string[] = [];
   for (const t of seeks) {
     if (fresh) {
@@ -242,7 +244,8 @@ async function modeRun(
       nrt = await make();
     }
     const r: any = await nrt.graphic.goToTime({ timestamp: t });
-    if (r.statusCode !== 200) {
+    answers.set(t, JSON.stringify(r));
+    if (r.statusCode !== 200 && !(r.statusCode >= 400 && r.statusCode < 500)) {
       errors.push(
         `${t}: ${r.statusCode} ${String(r.statusMessage).slice(0, 300)}`
       );
@@ -254,7 +257,7 @@ async function modeRun(
   const steps = (
     (planned?.()?.steps ?? []) as { kind: string; at: number; event: string }[]
   ).map((s) => `${s.kind}@${s.at}:${s.event}`);
-  return { out, errors, drops: drops.length, steps };
+  return { out, answers, errors, drops: drops.length, steps };
 }
 
 const seeds = 6;
@@ -377,6 +380,9 @@ describe("refused retakes, in() and update(), off-air changes, plays and stops d
               compared++;
               if (f !== load.out.get(t) && bad++ === 0)
                 first = `at ${t}:\n   want ${load.out.get(t)}\n   got  ${f}`;
+              const answer = got.answers.get(t);
+              if (answer !== load.answers.get(t) && bad++ === 0)
+                first = `at ${t}: answered ${answer}, checkpoints off ${load.answers.get(t)}`;
             }
             if (bad)
               note(

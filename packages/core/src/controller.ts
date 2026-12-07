@@ -251,6 +251,13 @@ export interface Animator<R> {
   restAfterOffAirRender?: boolean;
   /** Non-real-time frames, when the hooks have no `seek()`. */
   seek?(ms: number): void | Promise<void>;
+  /**
+   * Non-real time, right after `seek()`: the plan the frame was drawn
+   * from. `goToTime()` answers the first action at or before the time
+   * sought that the plan's `refusals` hold, as live answers that action
+   * (issue 1, item 82).
+   */
+  drawnPlan?(): Plan<unknown> | undefined;
   teardown?(): void;
   /**
    * Every render goes through this, for an animator that must see it
@@ -475,6 +482,27 @@ const handles: Animator<AnimationHandle> = { toHandle: (a) => a };
 /** `scheduled` without a schedule: one array, as a schedule keeps one. */
 const noEntries: readonly ScheduledAction[] = Object.freeze([]);
 
+/**
+ * What a seek to `ms` answers besides its frame (issue 1, item 82): the
+ * refusal of the first action at or before `ms` that `plans` refused, the
+ * earliest of them (by time, then as planned). A refusal with no
+ * UnsupportedError (a SegmentLengths function's `null`) has no status to
+ * answer, and is passed over.
+ */
+const refusalAt = (
+  plans: readonly (Plan<unknown> | undefined)[],
+  ms: number
+): UnsupportedError | undefined => {
+  let first: { at: number; error: UnsupportedError } | undefined;
+  for (const plan of plans) {
+    for (const { at, error } of plan?.refusals ?? []) {
+      if (at > ms || !(error instanceof UnsupportedError)) continue;
+      if (!first || at < first.at) first = { at, error };
+    }
+  }
+  return first?.error;
+};
+
 /** Why a graphic that is not loaded refuses a call. */
 const notLoaded = {
   new: 'load() has not been called',
@@ -654,6 +682,11 @@ export class GraphicController<
   // Non-real time.
   #initialData: DataOf<D> | undefined;
   #lastSeek: number | undefined;
+  /**
+   * The plans a graphic's own `seek()` asked for (`planned()`, `stateAt()`)
+   * while it ran, for the refusal goToTime() answers; undefined outside it.
+   */
+  #seekPlans: Plan<DataOf<D>>[] | undefined;
   /**
    * The schedule: made by a non-real-time load(), once its import of
    * schedule.ts resolves; undefined in real time, before a load and after
@@ -1908,7 +1941,8 @@ export class GraphicController<
   /**
    * How an update on air shows, as real time's #change would decide it:
    * asked of `update()` for each update, in the state the plan has then
-   * (it may depend on `graphic.currentStep`).
+   * (it may depend on `graphic.currentStep`). A refusal is thrown on, as
+   * `hold()`'s is.
    */
   #updateMode(
     prev: DataOf<D>,
@@ -1916,14 +1950,9 @@ export class GraphicController<
     state: { onAir: boolean; step: number | undefined }
   ): UpdateMode {
     // As in real time, where `graphic.data` is the new data by then.
-    return this.#inFrameState({ ...state, data: next }, () => {
-      try {
-        return this.#update(prev, next) ? 'in-place' : 'retake';
-      } catch (error) {
-        if (error instanceof UnsupportedError) return null;
-        throw error;
-      }
-    });
+    return this.#inFrameState({ ...state, data: next }, () =>
+      this.#update(prev, next) ? 'in-place' : 'retake'
+    );
   }
 
   /**
@@ -2046,7 +2075,9 @@ export class GraphicController<
     if (this.#seeking) {
       this.#animator.readPlan?.(() => schedule.planning.noteRead());
     }
-    return this.#readable(schedule.planned(lengths));
+    const plan = schedule.planned(lengths);
+    this.#seekPlans?.push(plan);
+    return this.#readable(plan);
   }
 
   /**
@@ -2220,11 +2251,19 @@ export class GraphicController<
    * warned of once, and later seeks don't wait for its source. With every
    * image ready, the seek answers without another await.
    */
-  async #seek(ms: number) {
+  async #seek(ms: number): Promise<UnsupportedError | undefined> {
     // load() made sure there is one: #check() for the graphic, and no
     // non-real-time load of a graphic that does not support it.
+    let plans: readonly (Plan<unknown> | undefined)[];
     if (this.#hooks.seek) {
-      await this.#hooks.seek(ms);
+      const read: Plan<DataOf<D>>[] = [];
+      this.#seekPlans = read;
+      try {
+        await this.#hooks.seek(ms);
+      } finally {
+        this.#seekPlans = undefined;
+      }
+      plans = read;
     } else {
       this.#seeking = true;
       try {
@@ -2232,12 +2271,14 @@ export class GraphicController<
       } finally {
         this.#seeking = false;
       }
+      plans = [this.#animator.drawnPlan?.()];
     }
     const waiting = imagesDecoded(this.stage, {
       skip: this.#timedOutImages,
       signal: this.#lifetime.signal,
     });
     if (waiting) this.#imagesTimedOut(await waiting, ms);
+    return refusalAt(plans, ms);
   }
 
   /**
@@ -2927,9 +2968,12 @@ export class GraphicController<
         throw new UnsupportedError('goToTime() needs a timestamp in ms');
       }
       this.#lastSeek = params.timestamp;
-      await this.#seek(params.timestamp);
+      return this.#seek(params.timestamp);
     }).then(
-      () => ok(),
+      // Drawn, past an action the graphic refused: answered as live
+      // answers that action.
+      (refused) =>
+        refused ? withResult(failure(refused), refused.result) : ok(),
       (error: unknown) => failure(error)
     );
   }

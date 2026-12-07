@@ -738,6 +738,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
    */
   const fresh = () => programOf().write(now());
 
+  /** The refusal of the last bind place() answered null for. */
+  let bindRefusal: UnsupportedError | undefined;
   /** Place `anim` now; null when tempo refuses to bind it. */
   const place = (anim: Animation): Placed | null => {
     try {
@@ -747,8 +749,10 @@ export function nonRealTime<D extends GraphicDescriptor>(
       placedSinceReset = true;
       return p;
     } catch (error) {
-      if (refusal(error) instanceof UnsupportedError) return null;
-      throw error;
+      const refused = refusal(error);
+      if (!(refused instanceof UnsupportedError)) throw error;
+      bindRefusal = refused;
+      return null;
     }
   };
 
@@ -1153,8 +1157,10 @@ export function nonRealTime<D extends GraphicDescriptor>(
       );
       return anim ?? undefined;
     } catch (error) {
-      if (error instanceof UnsupportedError) return null;
-      throw error;
+      if (!(error instanceof UnsupportedError)) throw error;
+      // For the plan's refusals (issue 1, item 82).
+      segment.refusal = error;
+      return null;
     }
   };
 
@@ -1213,6 +1219,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       // render() refusing the segment's data refuses the segment.
       if (error instanceof UnsupportedError) {
         renderRefused = true;
+        segment.refusal = error;
         return null;
       }
       throw error;
@@ -1245,7 +1252,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
       const p = bindIn(anim, rewound);
       if (p === null && rewound) throw new RewindMiss('refused');
       // A takeout that does not bind fails (choice 5): a cut, as live.
-      if (p === null) return segment.kind === 'takeout' ? 'cut' : null;
+      if (p === null && segment.kind === 'takeout') return 'cut';
+      if (p === null) {
+        segment.refusal = bindRefusal;
+        return null;
+      }
       placed.set(segment, p);
       placedOrder.push(segment);
     }
@@ -3571,6 +3582,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
         throw error;
       }
     },
+    /** The plan the last seek drew from, for its refusals (item 82). */
+    drawnPlan: () => current?.walk?.planner,
     /** Runs `run` as user code, inside the read window (§7). */
     user,
     /**

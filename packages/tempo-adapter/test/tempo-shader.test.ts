@@ -265,7 +265,8 @@ describe("a render's bind error is a refusal, a draw error is not (§7)", () => 
         [100, 'updateAction', { data: { text: 'Later', image: '' } }]
       )
     );
-    expect(code(await nrt.graphic.goToTime({ timestamp: 500 }))).toBe(200);
+    // Drawn without it, and answered 400, as live (issue 1, item 82).
+    expect(code(await nrt.graphic.goToTime({ timestamp: 500 }))).toBe(400);
     expect(nrt.shader.texName).not.toBe('Later');
   });
 

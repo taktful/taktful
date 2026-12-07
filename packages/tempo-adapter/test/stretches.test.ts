@@ -899,7 +899,8 @@ describe('planning in stretches: refusals', () => {
     ];
     const x = await exportOf(schedule, refusing('X'));
     const before = [(await x.seek(150)).frame, (await x.seek(800)).frame];
-    expect((await x.seek(3200)).status).toBe(200);
+    // Past a refused update, which the seek answers (item 82).
+    expect((await x.seek(3200)).status).toBe(400);
     expect(x.planned!.from).toBe('candidate');
     expect(x.planned!.fallback).toBe(true);
     expect([(await x.seek(150)).frame, (await x.seek(800)).frame]).toEqual(
@@ -923,7 +924,8 @@ describe('planning in stretches: refusals', () => {
     ];
     const x = await exportOf(schedule, { ...refusing('B'), stepCount: 0 });
     await x.seek(1000);
-    expect((await x.seek(3200)).status).toBe(200);
+    // Past a refused update, which the seek answers (item 82).
+    expect((await x.seek(3200)).status).toBe(400);
     expect(x.planned!.from).toBe('candidate');
     expect(x.planned!.fallback).toBe(true);
     expect(x.drops).toEqual([]);
@@ -1030,7 +1032,8 @@ describe('planning in stretches: refusals', () => {
     ];
     const x = await exportOf(schedule, options);
     await x.seek(150);
-    expect((await x.seek(2200)).status).toBe(200);
+    // Past a refused update, which the seek answers (item 82).
+    expect((await x.seek(2200)).status).toBe(400);
     expect(x.planned!.from).toBe('candidate');
     expect(x.planned!.fallback).toBe(false);
     await samePrefix(schedule, options, [150, 2200, 2050, 3200]);
@@ -1070,7 +1073,8 @@ describe('planning in stretches: refusals', () => {
     const x = await exportOf(schedule, options);
     await x.seek(1050); // plans to D, from the load: the takes are placed
     await x.seek(20); // the load: the flag cleared
-    expect((await x.seek(2200)).status).toBe(200);
+    // Past a refused update, which the seek answers (item 82).
+    expect((await x.seek(2200)).status).toBe(400);
     expect(x.planned!.from).toBe('candidate');
     expect(x.planned!.fallback).toBe(false);
     expect(x.drops).toEqual([]);
@@ -1107,7 +1111,8 @@ describe('planning in stretches: refusals', () => {
     ];
     const x = await exportOf(schedule, options);
     await x.seek(150);
-    expect((await x.seek(3300)).status).toBe(200);
+    // Past a refused update, which the seek answers (item 82).
+    expect((await x.seek(3300)).status).toBe(400);
     expect(x.planned!.fallback).toBe(true);
     expect(x.planned!.rounds).toBeGreaterThanOrEqual(3);
     expect(x.drops).toEqual([]);
@@ -1145,7 +1150,8 @@ describe('planning in stretches: refusals', () => {
     const x = await exportOf(schedule, options);
     // To the end: X refused at the take (a round), then both merged values
     // found in one unmeasured round, then the round that settles.
-    expect((await x.seek(5000)).status).toBe(200);
+    // Past a refused update, which the seek answers (item 82).
+    expect((await x.seek(5000)).status).toBe(400);
     expect(x.planned!.rounds, prepared.join(' ')).toBe(3);
     expect(prepared.filter((p) => p === 'Hello/b/1000')).toHaveLength(1);
     expect(prepared.filter((p) => p === 'Hello/b/300')).toHaveLength(1);
@@ -1178,7 +1184,8 @@ describe('planning in stretches: refusals', () => {
     const x = await exportOf(schedule, options);
     await x.seek(150);
     expect(prepared).not.toContain('C/b');
-    expect((await x.seek(2200)).status).toBe(200);
+    // Past a refused update, which the seek answers (item 82).
+    expect((await x.seek(2200)).status).toBe(400);
     expect(prepared.filter((p) => p === 'C/b')).toHaveLength(1);
     const p = x.planned!;
     expect(p.from).toBe('candidate');
@@ -1330,7 +1337,8 @@ describe('planning in stretches: throws', () => {
     const ref = await exportOf(schedule, { ...options, planning: 'whole' });
     expect((await ref.seek(2075)).status).toBe(500);
     const x = await exportOf(schedule, options);
-    expect((await x.seek(150)).status).toBe(200);
+    // Past a refused update, which the seek answers (item 82).
+    expect((await x.seek(150)).status).toBe(400);
     const failed = await x.seek(2200);
     expect(failed.status).toBe(500);
     expect(failed.message).toContain('prepare C/b');
@@ -1338,7 +1346,8 @@ describe('planning in stretches: throws', () => {
     const again = await x.seek(2075);
     expect(again.status).toBe(500);
     expect(again.message).toContain('prepare C/b');
-    expect((await x.seek(150)).status).toBe(200);
+    // Past a refused update, which the seek answers (item 82).
+    expect((await x.seek(150)).status).toBe(400);
     expect(x.planned!.from).toBe('load');
     expect((await x.seek(2075)).status).toBe(500);
     expect(x.drops).toEqual([]);
@@ -1804,10 +1813,14 @@ describe('planning in stretches: a read of the plan', () => {
       });
       for (const t of [1800, 5200, 1800, 250]) {
         const got = await x.seek(t);
-        expect(got.status, `${t}`).toBe(200);
-        expect(got.frame, `${checkpoints ?? 'normal'} ${t}`).toBe(
-          (await ref.seek(t)).frame
-        );
+        const want = await ref.seek(t);
+        // The answer as the reference's: past the refused play, its
+        // refusal (item 82).
+        expect([got.status, got.message], `${t}`).toEqual([
+          want.status,
+          want.message,
+        ]);
+        expect(got.frame, `${checkpoints ?? 'normal'} ${t}`).toBe(want.frame);
       }
       expect(x.drops).toEqual([]);
       expect(x.planned!.whole).toBe(true);
@@ -1857,10 +1870,14 @@ describe('planning in stretches: a read of the plan', () => {
       const x = await exportOf(easeSchedule, { ...options, checkpoints });
       for (const t of [1800, 5200, 1800]) {
         const got = await x.seek(t);
-        expect(got.status, `${t} ${got.message}`).toBe(200);
-        expect(got.frame, `${checkpoints ?? 'normal'} ${t}`).toBe(
-          (await ref.seek(t)).frame
-        );
+        const want = await ref.seek(t);
+        // The answer as the reference's: past the refused play, its
+        // refusal (item 82).
+        expect([got.status, got.message], `${t}`).toEqual([
+          want.status,
+          want.message,
+        ]);
+        expect(got.frame, `${checkpoints ?? 'normal'} ${t}`).toBe(want.frame);
       }
       expect(x.drops).toEqual([]);
     }

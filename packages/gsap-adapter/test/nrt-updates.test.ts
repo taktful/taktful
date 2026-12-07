@@ -577,8 +577,10 @@ describe('review: moot 2, round 2', () => {
       update(2000, { share: 0.9 }),
       play(3000),
     ]);
+    // Past the refused update, which the seek answers (item 82).
     expect(await g.element.goToTime!({ timestamp: 4000 })).toEqual({
-      statusCode: 200,
+      statusCode: 400,
+      statusMessage: 'No B',
     });
     expect(g.model.target).toBe(0.9);
   });
@@ -812,9 +814,11 @@ describe('review: moot 2, round 3', () => {
     expect((await g.element.goToTime!({ timestamp: 3000 }))?.statusCode).toBe(
       500
     );
-    expect((await g.element.goToTime!({ timestamp: 3000 }))?.statusCode).toBe(
-      200
-    );
+    // Drawn now, past the refused update, which the seek answers (item 82).
+    expect(await g.element.goToTime!({ timestamp: 3000 })).toEqual({
+      statusCode: 400,
+      statusMessage: 'No',
+    });
     expect(rendered.at(-1)).toBe('A/0.9');
     errors.mockRestore();
   });
@@ -888,9 +892,11 @@ describe('review: moot 2, round 4', () => {
       },
     }));
     await g.schedule([update(100, { text: '' }), play(200)]);
-    // Refused off air, as in real time: the old data stays.
+    // Refused off air, as in real time: the old data stays, and the seek
+    // answers the refusal (item 82).
     expect(await g.element.goToTime!({ timestamp: 1000 })).toEqual({
-      statusCode: 200,
+      statusCode: 400,
+      statusMessage: 'No text',
     });
     expect(g.model.text).toBe('A');
     expect(g.controller().data.text).toBe('A');
@@ -1281,9 +1287,11 @@ describe('review: core moot, round 1', () => {
       update(1000, { text: 'ok' }),
       play(1100),
     ]);
-    // The first play refused: nothing on screen, no failure.
-    expect(await g.element.goToTime!({ timestamp: 300 })).toMatchObject({
-      statusCode: 200,
+    // The first play refused: nothing on screen, no failure; the seek
+    // answers the refusal (item 82).
+    expect(await g.element.goToTime!({ timestamp: 300 })).toEqual({
+      statusCode: 400,
+      statusMessage: 'No hold',
     });
     close((await g.at(300)).v, 0);
     // The second plays, and takes itself out after its hold.
@@ -1470,8 +1478,9 @@ describe('review: core moot, round 2', () => {
         update(1000, { text: 'B' }),
       ],
     });
-    // The update to B off air is refused, and left out: A still shows.
-    expect(await g.at(50)).toMatchObject({ statusCode: 200, text: 'A' });
+    // The update to B off air is refused, and left out: A still shows, and
+    // the seek answers the refusal (item 82).
+    expect(await g.at(50)).toMatchObject({ statusCode: 400, text: 'A' });
   });
 
   test('dispose() while a schedule is set stops it, unprepared', async () => {
@@ -3487,5 +3496,87 @@ describe('prepares run together', () => {
         'At 4000 ms: share must be number, kept 0.9',
       ],
     });
+  });
+});
+
+// Issue 1, item 82: a seek at or after a scheduled action the graphic
+// refused answers the refusal, as live answers the action, with the frame
+// drawn without it; a seek before it answers 200.
+describe('a seek past a refused action', () => {
+  const answers = async (
+    g: ReturnType<typeof graphic>,
+    refusedAt: number,
+    refusal: object,
+    times: number[]
+  ) => {
+    const frames: { v: number; text: string }[] = [];
+    for (const timestamp of times) {
+      expect(
+        await g.element.goToTime!({ timestamp }),
+        `goToTime(${timestamp})`
+      ).toEqual(timestamp < refusedAt ? { statusCode: 200 } : refusal);
+      frames.push({ v: g.model.v, text: g.model.text });
+    }
+    return frames;
+  };
+
+  test('a take that refuses (the issue’s case)', async () => {
+    const g = graphic(() => ({
+      take: () => {
+        throw new UnsupportedError('not now');
+      },
+    }));
+    expect(await g.schedule([play(1000)])).toBeUndefined();
+    const frames = await answers(
+      g,
+      1000,
+      { statusCode: 400, statusMessage: 'not now' },
+      [500, 1000, 2600, 500, 2600]
+    );
+    // Drawn without the take.
+    expect(frames.map(({ v }) => v)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  test('an update whose data prepare() refuses', async () => {
+    const g = graphic(() => ({
+      prepare: (data: Data) => {
+        if (data.text === 'no') throw new UnsupportedError('No no', 422);
+      },
+    }));
+    expect(await g.schedule([play(0), update(1000, { text: 'no' })])).toEqual({
+      v_problems: [
+        'At 1000 ms: No no; left out unless merged with a later update',
+      ],
+    });
+    // Refused once its out() has run (200 ms), where live answers it and
+    // takes the graphic off air with the old data.
+    const frames = await answers(
+      g,
+      1200,
+      { statusCode: 422, statusMessage: 'No no' },
+      [900, 1100, 1200, 2000, 900]
+    );
+    expect(frames).toEqual([
+      { v: 1, text: 'A' },
+      { v: 1, text: 'A' },
+      { v: 0, text: 'A' },
+      { v: 0, text: 'A' },
+      { v: 1, text: 'A' },
+    ]);
+  });
+
+  test('an update update() refuses', async () => {
+    const g = graphic(() => ({
+      update: () => {
+        throw new UnsupportedError('no update');
+      },
+    }));
+    await g.schedule([play(0), update(1000, { text: 'B' })]);
+    await answers(
+      g,
+      1000,
+      { statusCode: 400, statusMessage: 'no update' },
+      [900, 1000, 2000]
+    );
   });
 });

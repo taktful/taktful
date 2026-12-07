@@ -101,11 +101,17 @@
   </ul>
   <p>
     <code>goToTime()</code> answers what the graphic answers, a failed seek
-    included. A seek the stage watch or the media guard fails answers other than
-    200, and what the graphic shows after it can't be relied on: it may still
-    show the frame before the seek, or a frame drawn before the check failed. So
-    a screenshot or a read after it may not show the frame for that time. Check
-    the status of every seek:
+    included, in its JSON form, as the actions do: a value's
+    <code>toJSON()</code> called, so a <code>Date</code> is its date string, and
+    an <code>Error</code>, unless its own <code>toJSON()</code> gives something
+    else, as its name and message. A seek the stage watch or the media guard
+    fails answers other than 200, and what the graphic shows after it can't be
+    relied on: it may still show the frame before the seek, or a frame drawn
+    before the check failed. So a screenshot or a read after it may not show the
+    frame for that time. A seek at or after a scheduled action the graphic
+    refused answers that refusal (see
+    <a href="#/non-real-time/what"><code>goToTime</code></a
+    >), with the frame drawn. Check the status of every seek:
     <code>expect(await g.goToTime(t)).toMatchObject({ statusCode: 200 })</code>.
     A failed seek whose answer the test never reads is printed as a warning when
     the page closes, which for Playwright's <code>page</code> is as the test
@@ -272,7 +278,11 @@
     </li>
     <li>
       <code>statuses</code> gives each action's expected status, to compare a
-      refusal live with export.
+      refusal live with export. A seek at or after the first action live refused
+      may answer that refusal, as export answers a seek past a refused action:
+      the whole answer is compared, status, message and result, each in its JSON
+      form taken in the page as it is got (the result's keys in any order), and
+      the frame all the same.
     </li>
     <li>
       For tempo graphics, the test is annotated with the export checkpoints the

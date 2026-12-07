@@ -19,11 +19,12 @@
       refuses (an id it doesn't declare, a payload its schema refuses), an
       update whose <code>prepare</code> refuses, an entry of an unknown type or
       without a time. Problems with an update's data that
-      <code>updateAction()</code> would report go there too. A take, step or
-      takeout that a hook refuses is left out as well, without a line in
-      <code>v_problems</code>, as real time would refuse it. An update whose
-      <code>prepare</code> or <code>render</code> refuses is left out off air;
-      on air the graphic goes off air at that update, with the old data
+      <code>updateAction()</code> would report go there too. A take, step,
+      takeout or custom action that a hook refuses is left out as well, without
+      a line in <code>v_problems</code>, as real time would refuse it; seeks
+      past it answer the refusal (see <code>goToTime</code> below). An update
+      whose <code>prepare</code> or <code>render</code> refuses is left out off
+      air; on air the graphic goes off air at that update, with the old data
       rendered, as in real time (see <a href="#/hooks/refusals">Refusing</a>). A
       refusal by <code>prepare</code> of the data an update gives is found when
       the schedule is set and has its line. The rest have none and are found
@@ -42,7 +43,15 @@
     <li>
       <code>goToTime({ timestamp })</code>: draw the frame at that time. A frame
       depends only on the schedule and the time, not on the frames drawn before
-      it.
+      it. At or after an action the graphic refused (a hook threw an
+      <code>UnsupportedError</code>), the seek draws the frame, which leaves the
+      action out, and answers that refusal as real time answers the action: its
+      status code, message and result. With several, the first. The refusal's
+      time is when the action starts; for an update refused after its first half
+      has played, when it goes off air. A seek before it answers 200. A refusal
+      a function in <code>lengths</code> gives (<code>null</code>, see
+      <a href="#/non-real-time/by-hand">Frames by hand</a>) has no status code,
+      and the seek answers 200.
     </li>
   </ul>
   <p>
@@ -127,6 +136,12 @@
     animation (<code>take</code>, <code>takeout</code>, <code>step</code>,
     <code>custom</code>, <code>updateOut</code>, <code>updateIn</code>), or a
     function of the segment for one that varies.
+  </p>
+  <p>
+    A seek answers the first refusal, at or before its time, in the plans that
+    <code>seek(ms)</code> read with <code>stateAt()</code> or
+    <code>graphic.planned()</code> (see <code>goToTime</code> above); a
+    <code>seek(ms)</code> that reads no plan answers 200.
   </p>
   <p>
     Such a graphic gets data prepared only as the schedule's entries give it:

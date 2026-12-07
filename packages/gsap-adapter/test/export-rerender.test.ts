@@ -108,14 +108,22 @@ async function liveAndExport(calls: Call[], options = {}) {
     renderCharacteristics: {},
   });
   const statuses: number[] = [];
+  /** The first call live refused, answered by the export seek past it. */
+  let refused: { statusCode: number; statusMessage?: string } | undefined;
   for (const [type, params = {}] of calls) {
     const result = await (
       live.element as unknown as Record<
         string,
-        (p: object) => Promise<{ statusCode: number }>
+        (p: object) => Promise<{ statusCode: number; statusMessage?: string }>
       >
     )[type]!({ ...params, skipAnimation: true });
     statuses.push(result.statusCode);
+    if (result.statusCode !== 200 && result.statusCode !== 500) {
+      refused ??= {
+        statusCode: result.statusCode,
+        statusMessage: result.statusMessage,
+      };
+    }
   }
   const nrt = gsapGraphic(options);
   await nrt.element.load({
@@ -130,9 +138,10 @@ async function liveAndExport(calls: Call[], options = {}) {
       }) as ScheduledAction
   );
   await nrt.element.setActionsSchedule({ schedule });
+  // Past a refused action, the seek answers it (issue 1, item 82).
   expect(
     await nrt.element.goToTime({ timestamp: 1000 * (calls.length + 1) })
-  ).toEqual({ statusCode: 200 });
+  ).toEqual(refused ?? { statusCode: 200 });
   // The model's fields, not GSAP's cache on it.
   const fields = ({ v, x, text, seen }: typeof live.model) => ({
     v,
@@ -226,7 +235,8 @@ describe('replay: the planning pass renders again as the frame does', () => {
   // The take's length depends on what render() last read: the planning
   // pass must render the data again where the replay does, or the plan has
   // the take as long as a page the replay never builds.
-  const cases: [string, ScheduledAction[], boolean][] = [
+  // The refusal the seeks past the refused update answer (item 82).
+  const cases: [string, ScheduledAction[], boolean, string][] = [
     [
       'the next play after a cut prepares and renders again (B)',
       [
@@ -244,6 +254,7 @@ describe('replay: the planning pass renders again as the frame does', () => {
         { timestamp: 6600, action: { type: 'stopAction', params: {} } },
       ],
       true,
+      'No X',
     ],
     [
       'an update off air whose render refuses renders the old data (A)',
@@ -262,9 +273,10 @@ describe('replay: the planning pass renders again as the frame does', () => {
         { timestamp: 6600, action: { type: 'stopAction', params: {} } },
       ],
       false,
+      'No R',
     ],
   ];
-  for (const [name, schedule, prepare] of cases) {
+  for (const [name, schedule, prepare, refusal] of cases) {
     test(name, async () => {
       const nrt = gsapGraphic({ prepare, takeFromSeen: true });
       await nrt.element.load({
@@ -275,13 +287,10 @@ describe('replay: the planning pass renders again as the frame does', () => {
       // The take at 6000 reads the rest state off air: 500 ms long, so the
       // stop at 6600 runs its 400 ms takeout from 6600, half way at 6800.
       // Measured 1000 ms long, the takeout waits for 7000: v=1 at 6800.
-      expect(await nrt.element.goToTime({ timestamp: 6300 })).toEqual({
-        statusCode: 200,
-      });
+      const refused = { statusCode: 400, statusMessage: refusal };
+      expect(await nrt.element.goToTime({ timestamp: 6300 })).toEqual(refused);
       expect(nrt.model.seen).toBe('off/0');
-      expect(await nrt.element.goToTime({ timestamp: 6800 })).toEqual({
-        statusCode: 200,
-      });
+      expect(await nrt.element.goToTime({ timestamp: 6800 })).toEqual(refused);
       expect(nrt.model.v).toBeCloseTo(0.5, 5);
     });
   }
@@ -367,9 +376,11 @@ describe('replay: the planning pass renders again before hold()', () => {
         { timestamp: 6000, action: { type: 'playAction', params: {} } },
       ],
     });
-    // On air from the take at 6000 for 10 s, as live.
+    // On air from the take at 6000 for 10 s, as live; past the update in()
+    // refused, which the seek answers (item 82).
     expect(await nrt.element.goToTime({ timestamp: 7000 })).toEqual({
-      statusCode: 200,
+      statusCode: 400,
+      statusMessage: 'cut',
     });
     expect(nrt.model.v).toBeCloseTo(1, 5);
     expect(nrt.holds.at(-1)).toBe(10_000);
