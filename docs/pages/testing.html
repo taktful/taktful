@@ -93,6 +93,10 @@
       on a manual clock, <code>begin()</code> to start a call without waiting,
       <code>advance(to)</code> to move the clock and get the frames painted on
       the way, and <code>settled()</code>.
+      <code>advance(to, { holdFrame: true })</code> stops before the frame at
+      <code>to</code>, which the next <code>advance()</code> paints first, so a
+      call begun in between is drawn in it, as export draws an action at its
+      time.
     </li>
   </ul>
   <p>
@@ -252,6 +256,11 @@
     <li>
       Every action must have ended by <code>until</code>: the clock stops there,
       and the test fails naming each action still running.
+    </li>
+    <li>
+      An action at a time on the clock's grid, such as 1260 ms, begins before
+      the frame at that time is painted, so that frame shows the action, as
+      export's <code>goToTime()</code> draws it.
     </li>
     <li>
       Frames are compared as <code>frame()</code> gives them, so an empty

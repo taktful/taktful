@@ -200,8 +200,16 @@ export interface MountedGraphic {
    * frames painted on the way: each frame's time and what the graphic
    * showed (as `frame()` gives it), read as it was painted. Frames are
    * painted only on the clock's grid (`frameMs`): none at a `to` off it.
+   *
+   * `holdFrame: true` stops before the frame at `to`: the next `advance()`
+   * paints it first, so a call started in between (`begin()`) is drawn in
+   * it, as export draws an action at its time. `ografLiveEqualsExport()`
+   * begins each action so.
    */
-  advance(to: number): Promise<[time: number, frame: string][]>;
+  advance(
+    to: number,
+    options?: { holdFrame?: boolean }
+  ): Promise<[time: number, frame: string][]>;
   /**
    * Run `fn` in the page on the element matching `selector` in the shadow
    * root, and give what it returns (awaited when a promise). `fn` is sent
@@ -911,32 +919,36 @@ export async function mount(
         (i) => Promise.all((window as TestWindow).__begun?.[i] ?? []),
         index
       ),
-    advance: (to) =>
+    advance: (to, { holdFrame = false } = {}) =>
       page.evaluate(
-        async ([i, t, body]) => {
+        async ([i, t, body, hold]) => {
           const win = window as TestWindow;
           const clock = win.__clocks?.[i];
           if (!clock) throw new Error('Mounted without clock: manual');
           const graphic = win.__graphics![i];
           const frameOf = new Function('g', `return (${body})(g)`);
           const frames: [number, string][] = [];
-          await clock.advance(t, (time) => {
-            // Read as it is painted; a keyed canvas's verdicts are awaited
-            // after the frame's afterFrame callbacks (renderer.ts).
-            const read = frameOf(graphic) as string | Promise<string>;
-            if (typeof read === 'string') {
-              frames.push([time, read]);
-              return;
-            }
-            const entry: [number, string] = [time, ''];
-            frames.push(entry);
-            return read.then((frame) => {
-              entry[1] = frame;
-            });
-          });
+          await clock.advance(
+            t,
+            (time) => {
+              // Read as it is painted; a keyed canvas's verdicts are awaited
+              // after the frame's afterFrame callbacks (renderer.ts).
+              const read = frameOf(graphic) as string | Promise<string>;
+              if (typeof read === 'string') {
+                frames.push([time, read]);
+                return;
+              }
+              const entry: [number, string] = [time, ''];
+              frames.push(entry);
+              return read.then((frame) => {
+                entry[1] = frame;
+              });
+            },
+            { holdFrame: hold }
+          );
           return frames;
         },
-        [index, to, frameOf.toString()] as const
+        [index, to, frameOf.toString(), holdFrame] as const
       ),
     eval: evalIn,
     host: <T, Arg>(fn: (el: HTMLElement, arg: Arg) => T, arg?: Arg) =>
@@ -1607,7 +1619,9 @@ export function ografLiveEqualsExport(
     const live = await mount(page, id, { outDir, data, clock: 'manual' });
     const frames: [number, string][] = [];
     for (const [at, type, params = {}] of actions) {
-      frames.push(...(await live.advance(at)));
+      // The frame at the action's time, when it is on the grid, drawn after
+      // the action begins, as export's goToTime() applies it.
+      frames.push(...(await live.advance(at, { holdFrame: true })));
       await live.begin(type, params);
       await page.waitForTimeout(settle);
     }
@@ -1783,13 +1797,14 @@ export function ografLiveEqualsExport(
             : "no candidate after the load in the schedule's plan: every frame was built from the load, so the comparison cannot find a violation of the render contract's second part",
       });
     }
-    // A first seek: evenly spread, and the first frame after each action.
+    // A first seek: evenly spread, and the first frame drawn with each
+    // action (at its time, when that is on the grid).
     const picked = new Set<number>();
     for (let k = 0; k < firstSeeks; k++) {
       picked.add(Math.floor(((k + 0.5) * frames.length) / firstSeeks));
     }
     for (const [at] of actions) {
-      const i = frames.findIndex(([time]) => time > at);
+      const i = frames.findIndex(([time]) => time >= at);
       if (i >= 0) picked.add(i);
     }
     await page.goto('/');

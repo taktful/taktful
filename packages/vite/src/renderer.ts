@@ -125,10 +125,18 @@ export interface ManualClock {
    * Every `afterFrame` callback runs, the first throw kept. When the read
    * fails and a callback throws too,
    * `advance()` rejects with an `AggregateError` of both, the read's first.
+   *
+   * `holdFrame: true` stops before the frame at `to`, when `to` is on the
+   * grid: the clock stands at `to`, its timers due there have run, and the
+   * frame is painted first by the next `advance()`. A call made in between
+   * is then drawn in that frame, as a call at a frame's time is in export
+   * (`goToTime()` applies an action at its time) and in live play on a
+   * real clock, where a frame drawn after a call has a later time.
    */
   advance(
     to: number,
-    painted?: (time: number) => void | Promise<void>
+    painted?: (time: number) => void | Promise<void>,
+    options?: { holdFrame?: boolean }
   ): Promise<void>;
 }
 
@@ -174,6 +182,8 @@ export function manualClock(frameMs = 20): ManualClock {
     return gridTime(k);
   };
   let now = 0;
+  /** The frame advance() held back with `holdFrame`, painted next. */
+  let held: number | undefined;
   const frames = new Set<(now: number) => void>();
   let timers: { at: number; cb: () => void }[] = [];
   let afterFrame: (() => void)[] = [];
@@ -194,11 +204,11 @@ export function manualClock(frameMs = 20): ManualClock {
     afterFrame(cb) {
       afterFrame.push(cb);
     },
-    async advance(to, painted) {
+    async advance(to, painted, { holdFrame = false } = {}) {
       // What was called before runs at the time it was called.
       await settle();
       for (;;) {
-        const frame = frameAfter(now);
+        const frame = held ?? frameAfter(now);
         const timer = Math.max(now, Math.min(...timers.map((t) => t.at)));
         const next = Math.min(frame, timer);
         if (next > to) break;
@@ -212,6 +222,11 @@ export function manualClock(frameMs = 20): ManualClock {
           await settle();
         }
         if (now === frame) {
+          if (holdFrame && now === to) {
+            held = now;
+            break;
+          }
+          held = undefined;
           for (const cb of [...frames]) cb(now);
           // The frame window closes at the boundary whatever the read does,
           // and a read's wait (a verdict, §7) runs after it. A read that

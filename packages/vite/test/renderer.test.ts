@@ -387,6 +387,56 @@ describe('manualClock().advance()', () => {
   });
 });
 
+// Issue 1, item 95: holdFrame stops before the frame at `to`, so a call made
+// then is drawn in it, as export draws an action at its time.
+describe('manualClock().advance(to, painted, { holdFrame: true })', () => {
+  it('runs the timers due at `to`, holds its frame, and paints it first on the next advance(), after a call made in between', async () => {
+    const clock = manualClock();
+    const log: string[] = [];
+    clock.frame((t) => log.push(`frame ${t}`));
+    clock.timeout(40, () => log.push(`timer ${clock.now()}`));
+    await clock.advance(40, (t) => void log.push(`painted ${t}`), {
+      holdFrame: true,
+    });
+    expect(clock.now()).toBe(40);
+    log.push('call');
+    await clock.advance(60, (t) => void log.push(`painted ${t}`));
+    expect(log).toEqual([
+      'frame 20',
+      'painted 20',
+      'timer 40',
+      'call',
+      'frame 40',
+      'painted 40',
+      'frame 60',
+      'painted 60',
+    ]);
+  });
+
+  it('a timer set at the held time runs before the held frame', async () => {
+    const clock = manualClock();
+    const log: string[] = [];
+    clock.frame((t) => log.push(`frame ${t}`));
+    await clock.advance(20, undefined, { holdFrame: true });
+    clock.timeout(20, () => log.push(`timer ${clock.now()}`));
+    await clock.advance(20);
+    expect(log).toEqual(['timer 20', 'frame 20']);
+  });
+
+  it('holds the frame again at the same time, and holds nothing at a time off the grid', async () => {
+    const clock = manualClock();
+    const times: number[] = [];
+    const painted = (t: number) => void times.push(t);
+    await clock.advance(20, painted, { holdFrame: true });
+    await clock.advance(20, painted, { holdFrame: true });
+    expect(times).toEqual([]);
+    await clock.advance(30, painted, { holdFrame: true });
+    expect(times).toEqual([20]);
+    await clock.advance(40, painted);
+    expect(times).toEqual([20, 40]);
+  });
+});
+
 // Issue 1, item 12: the frame interval a test mounts with.
 describe('manualClock(frameMs)', () => {
   /** The times painted moving a clock of `frameMs` to each of `steps`. */
