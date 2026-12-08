@@ -163,6 +163,37 @@ test.describe('the stage watch in non-real-time mounts (issue 1, item 52)', () =
     ).toBeCloseTo(0.5, 2);
   });
 
+  // Issue 1, item 150: a seek where a loop an update kept animates
+  // elements none of which is in the page fails, with the stage watch on
+  // or off.
+  for (const stageWatch of [true, false]) {
+    test(`a kept loop over a span the render replaced fails the seek, stageWatch: ${stageWatch}`, async ({
+      page,
+    }) => {
+      const g = await mount(page, 'pulse', {
+        outDir,
+        renderType: 'non-realtime',
+        tempo: { stageWatch },
+      });
+      await g.schedule([
+        { timestamp: 10, action: { type: 'playAction', params: {} } },
+        {
+          timestamp: 610,
+          action: { type: 'updateAction', params: { data: { text: 'B' } } },
+        },
+      ]);
+      expect(await g.goToTime(300)).toMatchObject({ statusCode: 200 });
+      const answer = (await g.goToTime(700)) as {
+        statusCode: number;
+        statusMessage?: string;
+      };
+      expect(answer.statusCode).toBe(500);
+      expect(answer.statusMessage).toContain(
+        'at 700 ms the whileOnAir() loop of "pulse" is animating span, and none of the elements it animates is in the page'
+      );
+    });
+  }
+
   test('a graphic that keeps the contract draws as before', async ({
     page,
   }) => {
