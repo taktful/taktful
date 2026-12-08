@@ -137,6 +137,27 @@ describe('ografConformance', () => {
     });
   });
 
+  // Issue 1, item 169: updateDurations times a fixed declared update in
+  // place of updateData, which the graphic may refuse on air.
+  it('times a fixed declared update with updateDurations when given, else with updateData', () => {
+    built('live', {
+      actionDurations: [{ type: 'updateAction', duration: 300 }],
+    });
+    const timed = (options: object) => {
+      const { test, titles } = recorder();
+      ografConformance(test, noExpect, 'live', {
+        outDir,
+        updateData: { text: 'refused' },
+        ...options,
+      });
+      return titles.filter((t) => t.startsWith('updateAction'));
+    };
+    expect(timed({})).toEqual(['updateAction takes the declared 300 ms']);
+    expect(
+      timed({ updateDurations: [{ data: { text: 'a' }, duration: 300 }] })
+    ).toEqual(['updateAction with {"text":"a"} takes 300 ms']);
+  });
+
   it('gives two equal updateDurations entries distinct titles, and leaves a single one as it was', () => {
     built('live', {
       actionDurations: [{ type: 'updateAction', duration: -1 }],

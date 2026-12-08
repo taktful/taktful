@@ -185,6 +185,29 @@ test.describe('a refused update without real time, declared otherwise', () => {
   });
 });
 
+// A fixed update duration, with updateData refused on air: updateDurations
+// times the declared 300 ms with data the graphic takes, and the
+// non-real-time checks take live's refusal of updateData.
+ografConformance(test, expect, 'tally', {
+  outDir,
+  updateData: { count: 1 },
+  updateDurations: [{ data: { count: 2 }, duration: 300 }],
+});
+// Without updateDurations, the declared duration is timed with updateData,
+// which is refused. Only that check, under a title of its own.
+const untimed: Lie[] = [
+  [
+    /updateAction takes the declared 300 ms/,
+    /updateAction with updateData answered \{"statusCode":400.*give it in updateDurations/,
+  ],
+];
+test.describe('a fixed update duration timed with refused data', () => {
+  ografConformance(only(untimed), expect, 'tally', {
+    outDir,
+    updateData: { count: 1 },
+  });
+});
+
 // And a check that disappears altogether shows too.
 test('the suite has a check for each lie', () => {
   expect(declared).toEqual([
@@ -199,6 +222,7 @@ test('the suite has a check for each lie', () => {
     'a new schedule redraws the frame at the time last sought (DevTool)',
     'non-real-time frames depend only on the time',
     'a new schedule redraws the frame at the time last sought (DevTool)',
+    'updateAction takes the declared 300 ms',
   ]);
 });
 

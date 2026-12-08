@@ -224,22 +224,23 @@
     </li>
     <li>
       <code>updateData</code> gives an update that changes the screen, so its
-      declared duration is measured. The non-real-time checks schedule it at
-      1000 ms. Every seek must succeed (a 2xx, or no answer), except that at or
-      after 1000 ms a seek may answer the refusal live's
-      <code>updateAction()</code> gave that update, compared whole (status,
-      message and result). A refusal is a status other than 200 and 500; a 500
-      is never taken. Live plays the schedule's actions before the update at
-      their times, then the update at 1000 ms: on a manual clock for a graphic
-      that runs on the clock the renderer gives (tempo's), so the update meets
-      the state at exactly 1000 ms, and in real time otherwise, as close to that
-      state as real time allows. A graphic without real time has no live answer,
-      so all its seeks must succeed, unless <code>updateRefusal</code> declares
-      the refusal it gives the update, such as
-      <code>{ statusCode: 400, statusMessage: 'No new count' }</code>: a seek at
-      or after 1000 ms may then answer exactly that, compared whole, so a field
-      left out must be missing from the answer too. A graphic with real time
-      can't take <code>updateRefusal</code>, since live's answer is the one
+      declared duration is measured, with the data in
+      <code>updateDurations</code> instead when they are given. The
+      non-real-time checks schedule it at 1000 ms. Every seek must succeed (a
+      2xx, or no answer), except that at or after 1000 ms a seek may answer the
+      refusal live's <code>updateAction()</code> gave that update, compared
+      whole (status, message and result). A refusal is a status other than 200
+      and 500; a 500 is never taken. Live plays the schedule's actions before
+      the update at their times, then the update at 1000 ms: on a manual clock
+      for a graphic that runs on the clock the renderer gives (tempo's), so the
+      update meets the state at exactly 1000 ms, and in real time otherwise, as
+      close to that state as real time allows. A graphic without real time has
+      no live answer, so all its seeks must succeed, unless
+      <code>updateRefusal</code> declares the refusal it gives the update, such
+      as <code>{ statusCode: 400, statusMessage: 'No new count' }</code>: a seek
+      at or after 1000 ms may then answer exactly that, compared whole, so a
+      field left out must be missing from the answer too. A graphic with real
+      time can't take <code>updateRefusal</code>, since live's answer is the one
       taken. <code>customPayloads</code> are for custom actions the manifest's
       defaults can't measure. <code>durationTolerance</code> is 250 ms by
       default.
@@ -250,7 +251,10 @@
       depends on the data, declared <code>-1</code>. Each entry is timed on air:
       a take with its data loaded, an update with its data sent. An entry must
       agree with a fixed declared duration, and a graphic without real time
-      can't take either list.
+      can't take either list. For a fixed update duration, the entries time it
+      in place of <code>updateData</code>: a graphic that refuses
+      <code>updateData</code> on air has its refusal covered by the
+      non-real-time checks and its duration timed with data it takes.
     </li>
     <li>
       Its non-real-time checks mount the graphic as <code>mount()</code> does,
