@@ -32,7 +32,8 @@ export interface ConformanceOptions {
   durationTolerance?: number;
   /**
    * Data for an `updateAction()` that changes what is on screen. With it,
-   * the declared `updateAction` duration is measured too, and the
+   * a fixed declared `updateAction` duration is measured too (with the
+   * data in `updateDurations` instead, when given), and the
    * non-real-time checks schedule the update at 1000 ms. A seek from then
    * on may answer exactly the refusal live gave that update (a status
    * other than 200 and 500; a 500 is never taken), learned by playing the
@@ -68,8 +69,11 @@ export interface ConformanceOptions {
    * Updates and how long each takes, in ms, measured on air. For a graphic
    * whose update takes different times for different data (declared `-1`,
    * unknown), where the manifest gives the suite nothing to check against.
-   * An entry must agree with a fixed declared duration. Refused for a
-   * graphic without real time, where nothing is measured on air.
+   * An entry must agree with a fixed declared duration; with one, the
+   * entries time it in place of `updateData`, for a graphic that refuses
+   * `updateData` on air (which the non-real-time checks then cover).
+   * Refused for a graphic without real time, where nothing is measured on
+   * air.
    */
   updateDurations?: { data: unknown; duration: number }[];
   /**
@@ -559,7 +563,15 @@ export function ografConformance(
       for (const type of ['stopAction', 'updateAction'] as const) {
         const declared = durations.find((d) => d.type === type)?.duration;
         if (declared === undefined || declared < 0) continue;
-        if (type === 'updateAction' && updateData === undefined) continue;
+        // Timed with updateData, unless updateDurations gives data of its
+        // own, whose entries agree with the declared duration and are timed
+        // below: for a graphic that refuses updateData on air.
+        if (
+          type === 'updateAction' &&
+          (updateData === undefined || updateDurations.length > 0)
+        ) {
+          continue;
+        }
         library(
           `${type} takes the declared ${declared} ms`,
           async ({ page }) => {
@@ -568,7 +580,13 @@ export function ografConformance(
               const g = await open(page);
               await g.play({ skipAnimation: true });
               const timed = await g.timed(type, params);
-              expectOk(timed.result, type);
+              expectTypes(timed.result, type);
+              expect(
+                succeeded(timed.result),
+                type === 'updateAction'
+                  ? `updateAction with updateData answered ${JSON.stringify(timed.result)}; to time the declared ${declared} ms with data the graphic takes on air, give it in updateDurations`
+                  : `${type} ${JSON.stringify(timed.result)}`
+              ).toBe(true);
               return timed;
             }, near(declared));
             expect(

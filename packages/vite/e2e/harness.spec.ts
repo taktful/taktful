@@ -54,6 +54,7 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
     'scrawl',
     'slate',
     'squeeze',
+    'tally',
     'ticket',
     'veto',
   ]);
