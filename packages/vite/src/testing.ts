@@ -1663,8 +1663,11 @@ export const answerKey = (answer: unknown): string => {
   return JSON.stringify(sorted(JSON.parse(json)));
 };
 
-/** The first action of `actions` whose live result is a refusal. */
-function liveRefusal(
+/**
+ * The first action of `actions` whose live result is a refusal. Exported
+ * for `ografConformance()`.
+ */
+export function liveRefusal(
   actions: readonly (readonly [number, ...unknown[]])[],
   results: readonly unknown[]
 ): LiveRefusal | undefined {
@@ -1687,9 +1690,9 @@ function liveRefusal(
 
 /**
  * `result` is `refusal`'s answer, whole (status, message and result), at
- * or after its time.
+ * or after its time. Exported for `ografConformance()`.
  */
-function isRefusal(
+export function isRefusal(
   result: unknown,
   time: number,
   refusal: LiveRefusal | undefined

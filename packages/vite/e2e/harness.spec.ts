@@ -40,6 +40,7 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
     'banner',
     'blend',
     'board',
+    'drift',
     'easel',
     'fills',
     'flick',
@@ -53,6 +54,7 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
     'slate',
     'squeeze',
     'ticket',
+    'veto',
   ]);
   await picker.selectOption('board');
   await expect(page.locator('.panel h1')).toHaveText('Board');

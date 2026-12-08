@@ -224,7 +224,17 @@
     </li>
     <li>
       <code>updateData</code> gives an update that changes the screen, so its
-      declared duration is measured. <code>customPayloads</code> are for custom
+      declared duration is measured. The non-real-time checks schedule it at
+      1000 ms. Every seek must succeed (a 2xx, or no answer), except that at or
+      after 1000 ms a seek may answer the refusal live's
+      <code>updateAction()</code> gave that update, compared whole (status,
+      message and result). A refusal is a status other than 200 and 500; a 500
+      is never taken. Live plays the schedule's actions before the update at
+      their times, then the update at 1000 ms: on a manual clock for a graphic
+      that runs on the clock the renderer gives (tempo's), so the update meets
+      the state at exactly 1000 ms, and in real time otherwise, as close to that
+      state as real time allows. A graphic without real time has no live answer,
+      so all its seeks must succeed. <code>customPayloads</code> are for custom
       actions the manifest's defaults can't measure.
       <code>durationTolerance</code> is 250 ms by default.
     </li>
