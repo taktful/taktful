@@ -234,9 +234,15 @@
       that runs on the clock the renderer gives (tempo's), so the update meets
       the state at exactly 1000 ms, and in real time otherwise, as close to that
       state as real time allows. A graphic without real time has no live answer,
-      so all its seeks must succeed. <code>customPayloads</code> are for custom
-      actions the manifest's defaults can't measure.
-      <code>durationTolerance</code> is 250 ms by default.
+      so all its seeks must succeed, unless <code>updateRefusal</code> declares
+      the refusal it gives the update, such as
+      <code>{ statusCode: 400, statusMessage: 'No new count' }</code>: a seek at
+      or after 1000 ms may then answer exactly that, compared whole, so a field
+      left out must be missing from the answer too. A graphic with real time
+      can't take <code>updateRefusal</code>, since live's answer is the one
+      taken. <code>customPayloads</code> are for custom actions the manifest's
+      defaults can't measure. <code>durationTolerance</code> is 250 ms by
+      default.
     </li>
     <li>
       <code>playDurations</code> and <code>updateDurations</code> are lists of

@@ -44,6 +44,7 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
     'easel',
     'fills',
     'flick',
+    'hush',
     'liar',
     'nudge',
     'pane',

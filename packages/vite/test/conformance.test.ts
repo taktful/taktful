@@ -77,6 +77,66 @@ describe('ografConformance', () => {
     ).not.toThrow();
   });
 
+  // Issue 1, item 168: the refusal a graphic without real time gives its
+  // scheduled update, declared, since there is no live answer.
+  describe('updateRefusal', () => {
+    const refusal = { statusCode: 400, statusMessage: 'No' };
+    it('is taken for a graphic without real time, with updateData', () => {
+      built('frames', { supportsRealTime: false, supportsNonRealTime: true });
+      const { test } = recorder();
+      expect(() =>
+        ografConformance(test, noExpect, 'frames', {
+          outDir,
+          updateData: { text: 'a' },
+          updateRefusal: refusal,
+        })
+      ).not.toThrow();
+    });
+
+    it('is refused for a graphic with real time, where live answers', () => {
+      built('both', { supportsNonRealTime: true });
+      const { test } = recorder();
+      expect(() =>
+        ografConformance(test, noExpect, 'both', {
+          outDir,
+          updateData: { text: 'a' },
+          updateRefusal: refusal,
+        })
+      ).toThrow(
+        'ografConformance: "both" supports real time, so a seek may answer the refusal live gives updateData, not updateRefusal'
+      );
+    });
+
+    it('is refused without updateData', () => {
+      built('frames', { supportsRealTime: false, supportsNonRealTime: true });
+      const { test } = recorder();
+      expect(() =>
+        ografConformance(test, noExpect, 'frames', {
+          outDir,
+          updateRefusal: refusal,
+        })
+      ).toThrow(
+        'ografConformance: "frames" gives updateRefusal without updateData, so no update is scheduled to refuse'
+      );
+    });
+
+    it('is refused with a status that is not a refusal', () => {
+      built('frames', { supportsRealTime: false, supportsNonRealTime: true });
+      const { test } = recorder();
+      for (const statusCode of [200, 500]) {
+        expect(() =>
+          ografConformance(test, noExpect, 'frames', {
+            outDir,
+            updateData: { text: 'a' },
+            updateRefusal: { statusCode },
+          })
+        ).toThrow(
+          `ografConformance: "frames": updateRefusal's statusCode ${statusCode} is not a refusal, a status other than 200 and 500`
+        );
+      }
+    });
+  });
+
   it('gives two equal updateDurations entries distinct titles, and leaves a single one as it was', () => {
     built('live', {
       actionDurations: [{ type: 'updateAction', duration: -1 }],
