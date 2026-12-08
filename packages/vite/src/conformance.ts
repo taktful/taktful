@@ -4,7 +4,14 @@ import { OGRAF_SPEC_NAME } from '@taktful/schema/spec-revision';
 import { validateManifest } from '@taktful/schema/validate';
 import { payloadProblems } from './payload.ts';
 import { playDurations as declaredPlays } from './play-durations.ts';
-import { disposeDuringLoad, mount, readManifest } from './testing.ts';
+import {
+  disposeDuringLoad,
+  isRefusal,
+  liveRefusal,
+  mount,
+  readManifest,
+  type LiveRefusal,
+} from './testing.ts';
 import { describeTimings, measure } from './timing.ts';
 
 export interface ConformanceOptions {
@@ -25,7 +32,15 @@ export interface ConformanceOptions {
   durationTolerance?: number;
   /**
    * Data for an `updateAction()` that changes what is on screen. With it,
-   * the declared `updateAction` duration is measured too.
+   * the declared `updateAction` duration is measured too, and the
+   * non-real-time checks schedule the update at 1000 ms. A seek from then
+   * on may answer exactly the refusal live gave that update (a status
+   * other than 200 and 500; a 500 is never taken), learned by playing the
+   * schedule's actions before it live at their times: on a manual clock
+   * for a graphic that runs on the clock the renderer gives (tempo's), so the
+   * update meets the state at exactly 1000 ms; in real time otherwise, as
+   * close to that state as real time allows. A graphic without real time
+   * has no live answer, so all its seeks must succeed.
    */
   updateData?: unknown;
   /**
@@ -76,6 +91,26 @@ export const conformanceProfiles: readonly ConformanceProfile[] = [
 ];
 
 type Test = TestType<any, any>;
+
+/** How live answered a case's scheduled update, and how it was asked. */
+type LiveUpdate = {
+  /** What live answered, as `begin()` gives it (answerForm()). */
+  answer: unknown;
+  refusal: LiveRefusal | undefined;
+  how: 'on the clock' | 'in real time';
+};
+
+/**
+ * What the `n`th call started with `begin()` on graphic `index` resolved to,
+ * waiting for that call only.
+ */
+const begunAnswer = (page: Page, index: number, n: number) =>
+  page.evaluate(
+    ([i, at]) =>
+      (window as unknown as { __begun: Record<number, Promise<unknown>[]> })
+        .__begun[i]![at],
+    [index, n] as const
+  );
 
 /**
  * The titles of a list of entries, each with its place in the list when
@@ -601,19 +636,147 @@ export function ografConformance(
               { timestamp: 8000, action: action('stopAction') },
             ];
       // An update on air, which animates as in real time.
+      const updateAt = 1000;
       if (updateData !== undefined) {
         schedule.push({
-          timestamp: 1000,
+          timestamp: updateAt,
           action: action('updateAction', { data: updateData }),
         });
       }
+      /** The schedule's actions before the update, in time order. */
+      const beforeUpdate = schedule
+        .filter((entry) => entry.timestamp < updateAt)
+        .sort((a, b) => a.timestamp - b.timestamp);
+      /**
+       * Live's answer to the scheduled update, on a manual clock: the
+       * actions before it begun at their times, as in the schedule, and the
+       * update at its own, so it meets the state at exactly that time. Only
+       * for a graphic that runs on the clock the renderer gives (tempo's):
+       * undefined when the graphic scheduled nothing on it (`frame`,
+       * `timeout`, `afterFrame`) by the update's time. Reading `now` alone
+       * doesn't count: an animator with its own clock may read it.
+       */
+      const updateOnClock = async (
+        page: Page
+      ): Promise<{ answer: unknown } | undefined> => {
+        const live = await open(page, { clock: 'manual' });
+        type Clocks = Record<number, Record<string, unknown>>;
+        // The clock's scheduling methods, each marking the clock touched
+        // when called.
+        await page.evaluate((i) => {
+          const clock = (window as unknown as { __clocks: Clocks }).__clocks[
+            i
+          ]!;
+          for (const key of ['frame', 'timeout', 'afterFrame']) {
+            const method = clock[key] as (...args: unknown[]) => unknown;
+            clock[key] = (...args: unknown[]) => {
+              clock.touched = true;
+              return method(...args);
+            };
+          }
+        }, live.index);
+        for (const { timestamp, action } of beforeUpdate) {
+          await live.advance(timestamp, { holdFrame: true });
+          await live.begin(action.type, action.params);
+        }
+        await live.advance(updateAt, { holdFrame: true });
+        const touched = await page.evaluate(
+          (i) =>
+            (window as unknown as { __clocks: Clocks }).__clocks[i]!.touched ===
+            true,
+          live.index
+        );
+        if (!touched) return undefined;
+        await live.begin('updateAction', { data: updateData });
+        // The update answers once the clock has moved past its animations;
+        // the calls before it may still be running.
+        const update = beforeUpdate.length;
+        const until = updateAt + 60_000;
+        for (let to = updateAt; (await live.pending(20)).includes(update);) {
+          if (to >= until) {
+            throw new Error(
+              `ografConformance: "${id}": live's update at ${updateAt} ms had not answered at ${until} ms on the clock`
+            );
+          }
+          to += 500;
+          await live.advance(to);
+        }
+        return { answer: await begunAnswer(page, live.index, update) };
+      };
+      /**
+       * Live's answer to the scheduled update in real time: the actions
+       * before it called at their times after the load, and the update at
+       * its own, so the state it meets is as close to the schedule's as
+       * real time allows.
+       */
+      const updateInRealTime = async (page: Page): Promise<unknown> => {
+        const live = await open(page);
+        const start = Date.now();
+        const waitFor = (at: number) =>
+          page.waitForTimeout(Math.max(0, at - (Date.now() - start)));
+        for (const { timestamp, action } of beforeUpdate) {
+          await waitFor(timestamp);
+          await live.begin(action.type, action.params);
+        }
+        await waitFor(updateAt);
+        await live.begin('updateAction', { data: updateData });
+        return begunAnswer(page, live.index, beforeUpdate.length);
+      };
+      /**
+       * How live answered the scheduled update: its refusal, if it refused
+       * (a status other than 200 and 500, issue 1, item 82), which a seek
+       * at or after the update's time may answer, whole; and whether it was
+       * asked on a manual clock (a graphic that runs on it) or in real
+       * time. None for a graphic without real time, which has no live
+       * answer to take.
+       */
+      const updateAnswer = async (
+        page: Page
+      ): Promise<LiveUpdate | undefined> => {
+        if (updateData === undefined || !manifest.supportsRealTime) {
+          return undefined;
+        }
+        const onClock = await updateOnClock(page);
+        const answer = onClock ? onClock.answer : await updateInRealTime(page);
+        return {
+          answer,
+          refusal: liveRefusal([[updateAt]], [answer]),
+          how: onClock ? 'on the clock' : 'in real time',
+        };
+      };
+      /**
+       * A seek's answer: a success, or at or after the update live refused,
+       * that refusal.
+       */
+      const expectSeek = (
+        result: unknown,
+        timestamp: number,
+        live: LiveUpdate | undefined
+      ) => {
+        expectTypes(result, 'goToTime');
+        const refusal = live?.refusal;
+        // Live's answer to the update, for a seek from its time on: the
+        // refusal a seek may answer, or else what live answered.
+        const said = refusal
+          ? `; live refused the update at ${refusal.at} ms (${live.how}) with ${JSON.stringify(refusal)}`
+          : live && timestamp >= updateAt
+            ? succeeded(live.answer)
+              ? `; live accepted the update at ${updateAt} ms (${live.how}), so no refusal is taken from then on`
+              : `; live answered the update at ${updateAt} ms (${live.how}) with ${JSON.stringify(live.answer)}, which is not a refusal a seek may answer`
+            : '';
+        expect(
+          succeeded(result) || isRefusal(result, timestamp, refusal),
+          `goToTime(${timestamp}) ${JSON.stringify(result)}${said}`
+        ).toBe(true);
+      };
 
       spec('non-real-time frames depend only on the time', async ({ page }) => {
+        const live = await updateAnswer(page);
         const g = await open(page, { renderType: 'non-realtime' });
         expectOk(g.loadResult, 'load');
         expectEmpty(await g.schedule(schedule));
         const frame = async (timestamp: number) => {
-          expectOk(await g.goToTime(timestamp), 'goToTime');
+          expectSeek(await g.goToTime(timestamp), timestamp, live);
           return g.frame();
         };
         const times =
@@ -656,12 +819,13 @@ export function ografConformance(
           // DevTool does not seek to the time it last sought again, so the
           // frame must change with the schedule. The spec only asks
           // goToTime() to render.
+          const live = await updateAnswer(page);
           const g = await open(page, { renderType: 'non-realtime' });
           expectOk(g.loadResult, 'load');
           expectEmpty(await g.schedule(schedule));
-          expectOk(await g.goToTime(0), 'goToTime');
+          expectSeek(await g.goToTime(0), 0, live);
           const before = await g.frame();
-          expectOk(await g.goToTime(1500), 'goToTime');
+          expectSeek(await g.goToTime(1500), 1500, live);
           expectEmpty(await g.schedule([]));
           expect(await g.frame()).toBe(before);
         }

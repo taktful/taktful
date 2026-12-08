@@ -81,14 +81,75 @@ ografConformance(
   }
 );
 
+// An update refused on air, scheduled in the non-real-time checks: a seek
+// at or after it may answer the refusal live's updateAction() gave.
+ografConformance(test, expect, 'veto', { outDir, updateData: { count: 1 } });
+// A tempo graphic that refuses the update only while its take is under way,
+// as it is at 1000 ms in the schedule (a take at 200 ms, 2000 ms long):
+// live's answer is learned in that state, on a manual clock.
+ografConformance(test, expect, 'drift', { outDir, updateData: { count: 1 } });
+// With a take that runs past the walk's 60 s on the clock: live's answer is
+// the update's own, without waiting for the take. Only the two checks that
+// ask live, since the others play the take in real time.
+const asksLive = /non-real-time frames depend|a new schedule redraws/;
+test.describe('a take longer than the walk on the clock', () => {
+  ografConformance(
+    new Proxy(test, {
+      apply(target, self, args: Parameters<typeof test>) {
+        if (asksLive.test(args[0] as unknown as string)) {
+          return Reflect.apply(target, self, args);
+        }
+      },
+    }),
+    expect,
+    'drift',
+    {
+      outDir,
+      data: { count: 0, takeMs: 62_000 },
+      updateData: { count: 1, takeMs: 62_000 },
+    }
+  );
+});
+
+// The count 2 is refused with the render type in the message, so export's
+// refusal is not live's: the seeks after it fail, naming the time live
+// refused it at. Only those checks are declared, under a title of their own.
+const refusals: Lie[] = [
+  [
+    /non-real-time frames depend only on the time/,
+    /goToTime\(1500\).*live refused the update at 1000 ms/,
+  ],
+  [
+    /a new schedule redraws the frame/,
+    /goToTime\(1500\).*live refused the update at 1000 ms/,
+  ],
+];
+test.describe('a refusal export answers otherwise', () => {
+  ografConformance(
+    new Proxy(failing(refusals), {
+      apply(target, self, args: Parameters<typeof test>) {
+        const title = args[0] as unknown as string;
+        if (refusals.some(([pattern]) => pattern.test(title))) {
+          return Reflect.apply(target, self, args);
+        }
+      },
+    }),
+    expect,
+    'veto',
+    { outDir, updateData: { count: 2 } }
+  );
+});
+
 // And a check that disappears altogether shows too.
-test("the suite has a check for each of the liar's lies", () => {
+test('the suite has a check for each lie', () => {
   expect(declared).toEqual([
     'action payloads have only the keys the spec allows',
     'playAction to step 1 takes the declared 100 ms',
     'updateAction with {"text":"Lie"} takes 100 ms',
     'customAction wave takes the declared 100 ms',
     'playAction with {"text":"A long lie"} takes 100 ms',
+    'non-real-time frames depend only on the time',
+    'a new schedule redraws the frame at the time last sought (DevTool)',
   ]);
 });
 
