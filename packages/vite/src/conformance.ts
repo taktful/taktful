@@ -40,9 +40,23 @@ export interface ConformanceOptions {
    * for a graphic that runs on the clock the renderer gives (tempo's), so the
    * update meets the state at exactly 1000 ms; in real time otherwise, as
    * close to that state as real time allows. A graphic without real time
-   * has no live answer, so all its seeks must succeed.
+   * has no live answer, so all its seeks must succeed, unless
+   * `updateRefusal` declares the refusal.
    */
   updateData?: unknown;
+  /**
+   * For a graphic without real time, the refusal it gives `updateData`:
+   * a seek at or after the update's time (1000 ms) may answer exactly it,
+   * compared whole (status, message and result; a field left out must be
+   * missing from the answer too). The status must be a refusal's, other
+   * than 200 and 500. Refused for a graphic with real time, where live's
+   * answer is the one taken, and without `updateData`.
+   */
+  updateRefusal?: {
+    statusCode: number;
+    statusMessage?: string;
+    result?: unknown;
+  };
   /**
    * Payloads for custom actions, by id, where the defaults of the action's
    * schema are not a good one. Default: those defaults, or `null` for an
@@ -92,12 +106,15 @@ export const conformanceProfiles: readonly ConformanceProfile[] = [
 
 type Test = TestType<any, any>;
 
-/** How live answered a case's scheduled update, and how it was asked. */
+/**
+ * How live answered a case's scheduled update, and how it was asked; or,
+ * for a graphic without real time, the refusal `updateRefusal` declares.
+ */
 type LiveUpdate = {
   /** What live answered, as `begin()` gives it (answerForm()). */
   answer: unknown;
   refusal: LiveRefusal | undefined;
-  how: 'on the clock' | 'in real time';
+  how: 'on the clock' | 'in real time' | 'declared';
 };
 
 /**
@@ -152,6 +169,7 @@ export function ografConformance(
     data,
     durationTolerance = 250,
     updateData,
+    updateRefusal,
     customPayloads = {},
     updateDurations = [],
     playDurations = [],
@@ -199,6 +217,26 @@ export function ografConformance(
   const declaredUpdate = manifest.actionDurations?.find(
     (d) => d.type === 'updateAction'
   )?.duration;
+  // Live's refusal is the truth for a graphic with real time; without
+  // updateData no update is scheduled to refuse.
+  if (updateRefusal !== undefined) {
+    if (manifest.supportsRealTime) {
+      throw new Error(
+        `ografConformance: "${id}" supports real time, so a seek may answer the refusal live gives updateData, not updateRefusal`
+      );
+    }
+    if (updateData === undefined) {
+      throw new Error(
+        `ografConformance: "${id}" gives updateRefusal without updateData, so no update is scheduled to refuse`
+      );
+    }
+    const code = updateRefusal.statusCode;
+    if (typeof code !== 'number' || code === 200 || code === 500) {
+      throw new Error(
+        `ografConformance: "${id}": updateRefusal's statusCode ${JSON.stringify(code)} is not a refusal, a status other than 200 and 500`
+      );
+    }
+  }
   // The updates are timed on air, which a graphic without real time does
   // not have, so they would never run.
   if (updateDurations.length > 0 && !manifest.supportsRealTime) {
@@ -727,14 +765,21 @@ export function ografConformance(
        * (a status other than 200 and 500, issue 1, item 82), which a seek
        * at or after the update's time may answer, whole; and whether it was
        * asked on a manual clock (a graphic that runs on it) or in real
-       * time. None for a graphic without real time, which has no live
-       * answer to take.
+       * time. A graphic without real time has no live answer: the refusal
+       * `updateRefusal` declares, or none.
        */
       const updateAnswer = async (
         page: Page
       ): Promise<LiveUpdate | undefined> => {
-        if (updateData === undefined || !manifest.supportsRealTime) {
-          return undefined;
+        if (updateData === undefined) return undefined;
+        if (!manifest.supportsRealTime) {
+          if (updateRefusal === undefined) return undefined;
+          const { statusCode, statusMessage, result } = updateRefusal;
+          return {
+            answer: updateRefusal,
+            refusal: { at: updateAt, statusCode, statusMessage, result },
+            how: 'declared',
+          };
         }
         const onClock = await updateOnClock(page);
         const answer = onClock ? onClock.answer : await updateInRealTime(page);
@@ -745,8 +790,30 @@ export function ografConformance(
         };
       };
       /**
-       * A seek's answer: a success, or at or after the update live refused,
-       * that refusal.
+       * For a failed seek's message: the refusal the seek may answer, as
+       * live gave it or `updateRefusal` declares it; else, for a seek from
+       * the update's time on, what live answered, or that a graphic without
+       * real time has none and no refusal is declared.
+       */
+      const seekNote = (timestamp: number, live: LiveUpdate | undefined) => {
+        if (live?.how === 'declared') {
+          return `; updateRefusal declares the update at ${updateAt} ms refused with ${JSON.stringify(live.answer)}`;
+        }
+        if (live?.refusal) {
+          const { refusal, how } = live;
+          return `; live refused the update at ${refusal.at} ms (${how}) with ${JSON.stringify(refusal)}`;
+        }
+        if (updateData === undefined || timestamp < updateAt) return '';
+        if (!live) {
+          return `; "${id}" has no real time, so no live answer to the update at ${updateAt} ms, and updateRefusal declares no refusal`;
+        }
+        return succeeded(live.answer)
+          ? `; live accepted the update at ${updateAt} ms (${live.how}), so no refusal is taken from then on`
+          : `; live answered the update at ${updateAt} ms (${live.how}) with ${JSON.stringify(live.answer)}, which is not a refusal a seek may answer`;
+      };
+      /**
+       * A seek's answer: a success, or at or after the update live refused
+       * (or `updateRefusal` declares refused), that refusal.
        */
       const expectSeek = (
         result: unknown,
@@ -754,19 +821,9 @@ export function ografConformance(
         live: LiveUpdate | undefined
       ) => {
         expectTypes(result, 'goToTime');
-        const refusal = live?.refusal;
-        // Live's answer to the update, for a seek from its time on: the
-        // refusal a seek may answer, or else what live answered.
-        const said = refusal
-          ? `; live refused the update at ${refusal.at} ms (${live.how}) with ${JSON.stringify(refusal)}`
-          : live && timestamp >= updateAt
-            ? succeeded(live.answer)
-              ? `; live accepted the update at ${updateAt} ms (${live.how}), so no refusal is taken from then on`
-              : `; live answered the update at ${updateAt} ms (${live.how}) with ${JSON.stringify(live.answer)}, which is not a refusal a seek may answer`
-            : '';
         expect(
-          succeeded(result) || isRefusal(result, timestamp, refusal),
-          `goToTime(${timestamp}) ${JSON.stringify(result)}${said}`
+          succeeded(result) || isRefusal(result, timestamp, live?.refusal),
+          `goToTime(${timestamp}) ${JSON.stringify(result)}${seekNote(timestamp, live)}`
         ).toBe(true);
       };
 

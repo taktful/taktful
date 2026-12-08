@@ -111,6 +111,17 @@ test.describe('a take longer than the walk on the clock', () => {
   );
 });
 
+/** `failing(lies)`, declaring only the checks the lies name. */
+const only = (lies: Lie[]): typeof test =>
+  new Proxy(failing(lies), {
+    apply(target, self, args: Parameters<typeof test>) {
+      const title = args[0] as unknown as string;
+      if (lies.some(([pattern]) => pattern.test(title))) {
+        return Reflect.apply(target, self, args);
+      }
+    },
+  });
+
 // The count 2 is refused with the render type in the message, so export's
 // refusal is not live's: the seeks after it fail, naming the time live
 // refused it at. Only those checks are declared, under a title of their own.
@@ -125,19 +136,53 @@ const refusals: Lie[] = [
   ],
 ];
 test.describe('a refusal export answers otherwise', () => {
-  ografConformance(
-    new Proxy(failing(refusals), {
-      apply(target, self, args: Parameters<typeof test>) {
-        const title = args[0] as unknown as string;
-        if (refusals.some(([pattern]) => pattern.test(title))) {
-          return Reflect.apply(target, self, args);
-        }
-      },
-    }),
-    expect,
-    'veto',
-    { outDir, updateData: { count: 2 } }
-  );
+  ografConformance(only(refusals), expect, 'veto', {
+    outDir,
+    updateData: { count: 2 },
+  });
+});
+
+// A graphic without real time that refuses its update has no live answer:
+// the test declares the refusal a seek at or after the update may answer.
+ografConformance(test, expect, 'hush', {
+  outDir,
+  updateData: { count: 1 },
+  updateRefusal: { statusCode: 400, statusMessage: 'No new count' },
+});
+// Without it, or with another refusal declared, the seeks after the update
+// fail. Only those checks, under titles of their own.
+const undeclared: Lie[] = [
+  [
+    /non-real-time frames depend only on the time/,
+    /goToTime\(1500\).*updateRefusal declares no refusal/,
+  ],
+  [
+    /a new schedule redraws the frame/,
+    /goToTime\(1500\).*updateRefusal declares no refusal/,
+  ],
+];
+test.describe('a refused update without real time, not declared', () => {
+  ografConformance(only(undeclared), expect, 'hush', {
+    outDir,
+    updateData: { count: 1 },
+  });
+});
+const misdeclared: Lie[] = [
+  [
+    /non-real-time frames depend only on the time/,
+    /goToTime\(1500\).*updateRefusal declares the update at 1000 ms refused with \{"statusCode":400,"statusMessage":"No new score"\}/,
+  ],
+  [
+    /a new schedule redraws the frame/,
+    /goToTime\(1500\).*updateRefusal declares the update at 1000 ms refused with \{"statusCode":400,"statusMessage":"No new score"\}/,
+  ],
+];
+test.describe('a refused update without real time, declared otherwise', () => {
+  ografConformance(only(misdeclared), expect, 'hush', {
+    outDir,
+    updateData: { count: 1 },
+    updateRefusal: { statusCode: 400, statusMessage: 'No new score' },
+  });
 });
 
 // And a check that disappears altogether shows too.
@@ -148,6 +193,10 @@ test('the suite has a check for each lie', () => {
     'updateAction with {"text":"Lie"} takes 100 ms',
     'customAction wave takes the declared 100 ms',
     'playAction with {"text":"A long lie"} takes 100 ms',
+    'non-real-time frames depend only on the time',
+    'a new schedule redraws the frame at the time last sought (DevTool)',
+    'non-real-time frames depend only on the time',
+    'a new schedule redraws the frame at the time last sought (DevTool)',
     'non-real-time frames depend only on the time',
     'a new schedule redraws the frame at the time last sought (DevTool)',
   ]);
