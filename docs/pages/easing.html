@@ -325,7 +325,8 @@ customEase('M0,0 L0.6,0.5 L0.4,0.8 L1,1');
     <code>elastic()</code>; on <code>cubicBezier()</code> when
     <code>0 &lt;= y1 &lt;= y2 &lt;= 1</code>; on <code>easeFromCss()</code> and
     <code>customEase()</code> when their curve qualifies. On a function of your
-    own, set it yourself; <code>warp()</code> trusts it.
+    own, set it yourself; <code>warp()</code> trusts it. That holds for a
+    function that calls a marked ease too: wrapping loses the mark.
   </p>
   <pre><code>const smootherstep = Object.assign(
   (p: number) => p * p * p * (p * (6 * p - 15) + 10),

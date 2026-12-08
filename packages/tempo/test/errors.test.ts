@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import {
   createProgram,
+  cubicBezier,
   from,
   fromTo,
   hold,
@@ -286,6 +287,36 @@ describe('build errors', () => {
     buildError(() => warp(a, 100, 'outBack'), /non-decreasing/);
     buildError(() => warp(a, 100, (p) => p), /non-decreasing/);
     expect(() => warp(a, 100, 'inOutCubic')).not.toThrow();
+  });
+
+  // Issue 1, item 162: a function that wraps a warpable ease loses its
+  // mark; the error says how to mark it.
+  test('a warp ease that wraps a warpable one says how to mark it', () => {
+    const a = to({ x: 0 }, { x: 1 });
+    const cubic = cubicBezier(0.4, 0, 0.2, 1);
+    expect(cubic.warpable).toBe(true);
+    const slower = (q: number) => cubic(q * q);
+    const hint =
+      '. A function of your own has no mark, even one that only calls a warpable ease: if it keeps to those rules, mark it with Object.assign(fn, { warpable: true })';
+    expect(() => warp(a, 900, slower)).toThrow(
+      'warp: the ease must be non-decreasing with ease(0) = 0 and ease(1) = 1, and marked warpable: a named ease that qualifies, cubicBezier with 0 <= y1 <= y2 <= 1, easeFromCss or customEase of such a curve, or a function with warpable: true' +
+        hint
+    );
+    expect(() =>
+      warp(a, 900, Object.assign(slower, { warpable: true }))
+    ).not.toThrow();
+    // A library ease that doesn't qualify is marked false: no such hint.
+    for (const ease of ['outBack' as const, cubicBezier(0.4, -0.5, 0.2, 1)]) {
+      expect(() => warp(a, 900, ease)).toThrow(/function with warpable: true$/);
+    }
+    // An own function marked false is not told to mark itself.
+    expect(() =>
+      warp(
+        a,
+        900,
+        Object.assign((p: number) => p, { warpable: false })
+      )
+    ).toThrow(/function with warpable: true$/);
   });
 
   test('a spring with a duration on the tween', () => {

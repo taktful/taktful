@@ -420,8 +420,14 @@ export function warpNode(child: Node, D: number, ease: EaseFn): WarpNode {
     throw buildError(`warp: duration must be a finite number > 0, got ${D}`);
   }
   if (!ease.warpable) {
+    // A function with no mark at all: the author's own, or one that wraps
+    // a marked ease, which loses the mark (issue 1, item 162).
+    const unmarked =
+      ease.warpable === undefined
+        ? '. A function of your own has no mark, even one that only calls a warpable ease: if it keeps to those rules, mark it with Object.assign(fn, { warpable: true })'
+        : '';
     throw buildError(
-      'warp: the ease must be non-decreasing with ease(0) = 0 and ease(1) = 1, and marked warpable: a named ease that qualifies, cubicBezier with 0 <= y1 <= y2 <= 1, easeFromCss or customEase of such a curve, or a function with warpable: true'
+      `warp: the ease must be non-decreasing with ease(0) = 0 and ease(1) = 1, and marked warpable: a named ease that qualifies, cubicBezier with 0 <= y1 <= y2 <= 1, easeFromCss or customEase of such a curve, or a function with warpable: true${unmarked}`
     );
   }
   // It starts at the earliest outer time that reaches its child's start.
