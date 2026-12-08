@@ -363,6 +363,26 @@
       keeps the contract. A test that needs a hook's write mounts with
       <code>tempo: { stageWatch: false }</code>.
     </li>
+    <li>
+      <strong>Kept loops.</strong> In the same tests, a seek fails when an
+      in-place update before it kept the <code>whileOnAir()</code> loop, none of
+      the elements the loop animates was in the page after the update's render
+      and none is at the time sought, and at that time the loop is animating one
+      of them (running, holding a value or filling). The message names both
+      times and the elements. No values are compared: a loop that holds the
+      value the new element shows (an opacity of 1 to 1 over a rendered 1, red
+      to red) is reported too, since it animates an element that isn't in the
+      page. A loop is reported only when every element it animates is out of the
+      page, and only when every target is an element: a loop that also animates
+      an object, or an element still in the page (an ancestor of the stage, one
+      beside it), isn't. The frame at the update's own time isn't checked, so a
+      loop that ends at the update isn't reported. A render that takes the
+      elements out and a later render that puts the same elements back fails the
+      seeks between, while the loop runs: keep them in the page, hidden, or
+      restart the loop. The check isn't part of the stage watch, so
+      <code>tempo: { stageWatch: false }</code>
+      leaves it on.
+    </li>
   </ul>
 </section>
 

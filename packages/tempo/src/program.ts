@@ -366,6 +366,13 @@ function warningText(reason: WarnReason, detail: string | undefined): string {
   }
 }
 
+/** The targets of a placement's channels: what appending or controlling it can change. */
+function targetsOf(P: Placement): Set<object> {
+  const out = new Set<object>();
+  for (const chan of P.chans) out.add(chan.target);
+  return out;
+}
+
 /**
  * The model shared by both modes: an ordered list of entries, the store of
  * baselines, the evaluator and the writer. `createProgram()` wraps it for
@@ -450,13 +457,6 @@ export class Core {
    * same T right after it samples only those targets.
    */
   #touched: Set<object> | null = null;
-
-  /** The targets of a placement's channels: what appending or controlling it can change. */
-  static #targetsOf(P: Placement): Set<object> {
-    const out = new Set<object>();
-    for (const chan of P.chans) out.add(chan.target);
-    return out;
-  }
 
   /**
    * The one place the program's version changes: an entry appended or
@@ -763,7 +763,7 @@ export class Core {
     // stored capture, so none is dropped. Dropping them made the bind check
     // take every earlier capture of a chain again, `n(n+1)/2` captures for
     // `n` overlapping delayed captures on one channel.
-    this.#changed(this.#lastWrite?.T === at ? Core.#targetsOf(P) : null);
+    this.#changed(this.#lastWrite?.T === at ? targetsOf(P) : null);
     this.entries.push(P);
     period.placements.push(P);
     index(P);
@@ -1097,7 +1097,7 @@ export class Core {
     }
     if (P.control) return null;
     const c: Control = { kind, at, placement: P, index: this.entries.length };
-    this.invalidateFrom(at, Core.#targetsOf(P));
+    this.invalidateFrom(at, targetsOf(P));
     this.entries.push(c);
     P.control = c;
     quietControlled(P);
@@ -1733,6 +1733,40 @@ export class Program {
    */
   spentAt(p: Placed): number {
     return spentAt(this.#placement(p, 'spentAt'));
+  }
+
+  /**
+   * @internal The targets `p` writes (its channels'), in the order first
+   * bound.
+   */
+  targetsOf(p: Placed): object[] {
+    return [...targetsOf(this.#placement(p, 'targetsOf'))];
+  }
+
+  /**
+   * @internal The targets `p` has a contribution on at `T`, in the order
+   * first bound: its own stack on one of their channels is not empty there,
+   * under its control, as the composition at `T` would take it (an item
+   * whose `out()` is true is left out, as the composition leaves it out).
+   * No value is read, other than the capture an item's `out()` needs,
+   * which is read quietly and not kept, and no warning is given (a
+   * composition that reaches the item later gives its warnings as before).
+   * None before `p` starts, after a reset that came after it, or from its
+   * release on; a cancelled placement answers as frozen. Whatever
+   * placements above `p` show is not asked.
+   */
+  presentOn(p: Placed, T: number): object[] {
+    const P = this.#placement(p, 'presentOn');
+    const core = this.#core;
+    if (P.at > T || core.periodAt(T) !== P.period) return [];
+    const ev = core.evaluator;
+    const out = new Set<object>();
+    for (const chan of P.chans) {
+      if (out.has(chan.target)) continue;
+      const items = ev.placementItems(P, chan, T, true);
+      if (items.some((it) => !it.out?.())) out.add(chan.target);
+    }
+    return [...out];
   }
 
   /** Appends a reset and writes sample(r), so the host renders onto the rest state. */

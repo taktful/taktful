@@ -69,6 +69,18 @@ const checkpointModeOf = (
 };
 
 /**
+ * Whether a seek checks kept loops (item 150): in the test mode, or with
+ * `renderCharacteristics.v_tempoKeptLoops: 'check'`, a vendor key for
+ * tests only. taktful/testing's `mount()` sets it on every non-real-time
+ * mount, so the check stays on with `tempo: { stageWatch: false }`, which
+ * leaves the test mode out.
+ */
+const keptLoopCheckOf = (characteristics: RenderCharacteristics): boolean =>
+  checkpointModeOf(characteristics) !== undefined ||
+  (characteristics as { v_tempoKeptLoops?: unknown } | undefined)
+    ?.v_tempoKeptLoops === 'check';
+
+/**
  * Test only: `renderCharacteristics.v_tempoStageWatch` (a vendor key).
  * `'hooks'` keeps the stage watch to the hooks' calls: a write between
  * calls into the graphic is dropped at the next seek, not checked, as a
@@ -111,6 +123,16 @@ class StageWatchError extends Error {
  */
 class AdapterBugError extends StageWatchError {
   override name = 'AdapterBugError';
+}
+
+/**
+ * What a seek in the test mode throws after its draw when a loop an update
+ * kept is animating, at the time sought, elements of which none is in the
+ * page (item 150). Not the stage watch's: it fails that seek only, and is
+ * never thrown in a build or the planning walk.
+ */
+class KeptLoopError extends Error {
+  override name = 'KeptLoopError';
 }
 
 /**
@@ -597,6 +619,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     mark: Mark;
     /** How many segments were placed (`placedOrder.length`). */
     placed: number;
+    /** `keptOut.length` then. */
+    keptOut: number;
     /** `periodStart` then. */
     periodStart: number;
     /**
@@ -669,6 +693,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     return program;
   };
   const mode = () => checkpointModeOf(graphic.renderCharacteristics);
+  /** Kept loops are checked (keptLoopCheckOf). */
+  const keptCheck = () => keptLoopCheckOf(graphic.renderCharacteristics);
   const planning = graphic.planning;
   /** The stage watch, in `'check'` and `'watch'` (from wrapHooks). */
   let watch: ReturnType<typeof stageWatch> | undefined;
@@ -690,6 +716,16 @@ export function nonRealTime<D extends GraphicDescriptor>(
   const placed = new Map<Segment<T>, Placed>();
   /** The segments in `placed`, in program order, for a rewind. */
   let placedOrder: Segment<T>[] = [];
+  /**
+   * The test mode, or `v_tempoKeptLoops` (item 150, keptLoopCheckOf):
+   * each loop an update kept (`at`, its time)
+   * when every target of the loop was an element and none was in the page
+   * after its render, once per loop, in program order. The seek checks
+   * them after its draw (checkKeptLoops). A list in the program's history,
+   * as `placedOrder` is, and not the adapter's `loop`: a seek back to a
+   * time on air after a takeout draws with `loop` undefined.
+   */
+  let keptOut: { loop: Placed; at: number }[] = [];
 
   /** One `update()` per update in a build, shared by its two halves. */
   let updates = new Map<object, InPlaceUpdate<Animation> | undefined>();
@@ -1081,7 +1117,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const where = `update() of "${graphic.descriptor.id}"`;
     if (!update || whileOnAirOf(update, where) === 'restart') {
       startLoop(segment.data, rewound);
-    }
+    } else noteKeptOut();
     if (!update?.onAir) return undefined;
     fresh();
     const anim = refusedAs('update().onAir()', () =>
@@ -1092,6 +1128,21 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const p = placeOnAir('update().onAir()', anim, rewound);
     onAirs = [...onAirs, p];
     return p;
+  };
+  /**
+   * With the check on (keptCheck), in the keep branch, after the update's render: the kept
+   * loop noted when every target of it is an element and none is in the
+   * page (keptOut). Nothing is thrown here: the seek decides (§7).
+   */
+  const noteKeptOut = () => {
+    if (!keptCheck() || !loop) return;
+    const kept = loop;
+    if (keptOut.some((r) => r.loop === kept)) return;
+    const targets = programOf().targetsOf(kept);
+    if (targets.length === 0) return;
+    if (targets.every((t) => t instanceof Element && !t.isConnected)) {
+      keptOut.push({ loop: kept, at: now() });
+    }
   };
   /** place(), with a throw in the step a rewind entered a miss. */
   const bindIn = (anim: Animation, rewound: boolean) => {
@@ -1548,6 +1599,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       segment,
       mark,
       placed: placedOrder.length,
+      keptOut: keptOut.length,
       periodStart,
       loop,
       // One spent by the mark's time shows nothing, released or not.
@@ -1686,6 +1738,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       plan.markOf.delete(plan.marks.pop()!.segment);
     }
     for (const seg of placedOrder.splice(rec.placed)) placed.delete(seg);
+    keptOut.length = rec.keptOut;
     loop = rec.loop;
     onAirs = rec.onAirs;
     updates = new Map(
@@ -1725,6 +1778,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       current.crossed = false;
     }
     placedOrder = [];
+    keptOut = [];
     placed.clear();
     loop = undefined;
     onAirs = [];
@@ -1843,6 +1897,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const kept = placed.get(take);
     placed.clear();
     placedOrder = [];
+    keptOut = [];
     if (kept) {
       placed.set(take, kept);
       placedOrder.push(take);
@@ -1872,6 +1927,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     p.truncate();
     placed.clear();
     placedOrder = [];
+    keptOut = [];
     updates = new Map();
     periodStart = 0;
     forgetMarks();
@@ -3432,6 +3488,34 @@ export function nonRealTime<D extends GraphicDescriptor>(
   const checkCanvases = () =>
     checkCanvasesNow(graphic.stage, graphic.descriptor.id);
 
+  /**
+   * After a seek's draw, with the check on (item 150, keptCheck): a seek to `ms` fails
+   * when an update before `ms` kept a loop (keptOut), still none of the
+   * loop's targets is in the page, and at `ms` the loop has a contribution
+   * on one of them (Program.presentOn()). No value is compared: a loop that
+   * would show the value the new elements show is reported too. The frame
+   * at the update's own time is not checked.
+   */
+  const checkKeptLoops = (ms: number) => {
+    for (const { loop: kept, at } of keptOut) {
+      if (!(ms > at)) continue;
+      const p = programOf();
+      const on = p.presentOn(kept, ms);
+      if (on.length === 0) continue;
+      if (p.targetsOf(kept).some((t) => (t as Node).isConnected)) continue;
+      const names = on.map((t) => nodeName(t as Node));
+      const list =
+        names.length > 4
+          ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more`
+          : names.join(', ');
+      throw new KeptLoopError(
+        `tempo: at ${ms} ms the whileOnAir() loop of "${graphic.descriptor.id}" is animating ${list}, and none of the elements it animates is in the page: the update in place at ${at} ms kept the loop (whileOnAir: 'keep'), and after its render() none of them was in the page. ` +
+          "Leave whileOnAir out (or 'restart') to build the loop again over the new elements, or have render() keep those elements. " +
+          'See https://taktful.github.io/taktful/#/tempo-graphics/stage-watch.'
+      );
+    }
+  };
+
   return {
     render(render: () => void, data: unknown) {
       if (phase === 'plan' && !walking) checkRendered = true;
@@ -3497,6 +3581,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         p.truncate();
         placed.clear();
         placedOrder = [];
+        keptOut = [];
         updates = new Map();
         periodStart = 0;
       }
@@ -3575,6 +3660,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           }
           break;
         }
+        if (keptCheck()) checkKeptLoops(ms);
         keyed = checkCanvases();
       } catch (error) {
         // Built again, from a start-over, by the next seek.

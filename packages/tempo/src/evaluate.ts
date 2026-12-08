@@ -1106,11 +1106,26 @@ export class Evaluator {
     };
   }
 
-  /** A placement's stack for a channel at absolute T, under its control. */
-  placementItems(P: Placement, chan: Channel, T: number): Item[] {
+  /**
+   * A placement's stack for a channel at absolute T, under its control.
+   * `quiet`: asked only for what is present, so no warning is given, and an
+   * item's `out()` reads its capture quietly (#quietCapture).
+   */
+  placementItems(
+    P: Placement,
+    chan: Channel,
+    T: number,
+    quiet = false
+  ): Item[] {
     if (!P.chans.has(chan)) return [];
     const control = P.control && P.control.at <= T ? P.control : null;
-    const ctx = this.ctx(P);
+    const ctx: EvalContext = quiet
+      ? {
+          sentinel: null,
+          capture: (part) => this.#quietCapture(P, part),
+          prune: true,
+        }
+      : this.ctx(P);
     if (!control) return stack(P.root, T - P.at, chan, ctx);
     switch (control.kind) {
       case 'release':
@@ -1166,6 +1181,31 @@ export class Evaluator {
       }
     }
     return composeKind(adds.reverse(), chan, this.warn);
+  }
+
+  /**
+   * The capture of a part for a quiet stack: the stored one, or one
+   * resolved with no warning, no cycle report, and nothing kept. Every
+   * capture the resolution stored (its own, those below it) is dropped
+   * again, so the composition that reaches it later resolves it as before
+   * and gives its warnings then.
+   */
+  #quietCapture(P: Placement, part: BPart): Captured {
+    const stored = P.captures.get(part);
+    if (stored) return stored;
+    const { warn, onCycle, onStore } = this;
+    const kept: [Placement, BPart][] = [];
+    this.warn = undefined;
+    this.onCycle = undefined;
+    this.onStore = (Q, q) => kept.push([Q, q]);
+    try {
+      return this.captured(P, part);
+    } finally {
+      this.warn = warn;
+      this.onCycle = onCycle;
+      this.onStore = onStore;
+      for (const [Q, q] of kept) Q.captures.delete(q);
+    }
   }
 
   /** The captured value of a part (§5.4.3), stored once computed. */

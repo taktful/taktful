@@ -70,6 +70,9 @@ export interface MountOptions {
    * and so does the test's own.
    * `stageWatch: false` turns the watch off, for a test that needs a
    * hook's write; it cannot go with `checkpoints`, which watches the stage.
+   * A non-real-time mount checks kept loops either way (a seek where a
+   * loop an update kept animates elements none of which is in the page
+   * fails, docs/pages/tempo-graphics.html, "Finding a break").
    */
   tempo?: {
     checkpoints?: 'check' | 'watch';
@@ -624,10 +627,12 @@ function watchedSeek(
 /**
  * The tempo options mount() hands the page: `hooksOnly` when it set
  * `'watch'` itself (`v_tempoStageWatch: 'hooks'`, the hooks watched and
- * not the stage between calls).
+ * not the stage between calls); `keptLoops` in non-real time without
+ * `checkpoints` (`v_tempoKeptLoops: 'check'`, the kept-loop check alone).
  */
 type TempoHanded = Omit<NonNullable<MountOptions['tempo']>, 'stageWatch'> & {
   hooksOnly?: true;
+  keptLoops?: true;
 };
 
 /** Load a built graphic into the renderer page and return a handle to it. */
@@ -655,12 +660,19 @@ export async function mount(
   // The hooks watched in non-real time unless the test turns it off; the
   // stage between calls only when the test asks for 'watch' itself, as the
   // test may write it between seeks.
-  const tempo: TempoHanded =
+  const watched: TempoHanded =
     options.renderType === 'non-realtime' &&
     stageWatch !== false &&
     !given.checkpoints
       ? { ...given, checkpoints: 'watch', hooksOnly: true }
       : given;
+  // Kept loops are checked in non-real time whatever the stage watch is:
+  // the test mode checks them, and without it (stageWatch: false) the
+  // check is asked for alone.
+  const tempo: TempoHanded =
+    options.renderType === 'non-realtime' && !watched.checkpoints
+      ? { ...watched, keptLoops: true }
+      : watched;
   // The media guard: in non-real time, unless the test turns it off.
   const guard =
     options.renderType === 'non-realtime' && mediaGuard !== false
@@ -705,6 +717,7 @@ export async function mount(
         characteristics.v_tempoCheckpoints = tempo.checkpoints;
       }
       if (tempo?.hooksOnly) characteristics.v_tempoStageWatch = 'hooks';
+      if (tempo?.keptLoops) characteristics.v_tempoKeptLoops = 'check';
       if (tempo?.probe) {
         characteristics.v_tempoProbe = (made: {
           candidates?: number;

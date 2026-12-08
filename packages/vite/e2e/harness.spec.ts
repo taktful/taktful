@@ -47,6 +47,7 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
     'nudge',
     'pane',
     'photo',
+    'pulse',
     'reel',
     'scrawl',
     'slate',

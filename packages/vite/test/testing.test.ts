@@ -1435,7 +1435,8 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
           renderType: 'non-realtime',
           tempo: { stageWatch: false, probe: true },
         })
-      ).toEqual({ probe: true });
+        // The kept-loop check stays on (issue 1, item 150).
+      ).toEqual({ probe: true, keptLoops: true });
       await expect(
         handed({
           renderType: 'non-realtime',
