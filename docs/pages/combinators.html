@@ -284,6 +284,18 @@
 // 0 &lt;= y1 &lt;= y2 &lt;= 1, easeFromCss or customEase of such a curve, or a
 // function with warpable: true</code></pre>
   <p>
+    A function of your own has no mark, even one that only calls a warpable
+    ease, say to start it slower. If it keeps to the rules, mark it with
+    <code>Object.assign()</code>; unmarked, the error says so:
+  </p>
+  <pre><code>const cubic = cubicBezier(0.4, 0, 0.2, 1);
+const slower = (q: number) => cubic(q * q);
+warp(tl, 900, slower);
+// warp: the ease must be … or a function with warpable: true. A function of
+// your own has no mark, even one that only calls a warpable ease: if it
+// keeps to those rules, mark it with Object.assign(fn, { warpable: true })
+warp(tl, 900, Object.assign(slower, { warpable: true }));</code></pre>
+  <p>
     The duration is a finite number &gt; 0, and the animation must be finite.
   </p>
 </section>
