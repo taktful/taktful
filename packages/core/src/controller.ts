@@ -376,8 +376,16 @@ export interface AnimatorHost<D extends GraphicDescriptor, R> {
    * the data each segment shows before measuring it, and passes again
    * until a pass shows no data that is new. Cached until the schedule is
    * set again: the same plan object until then, and a new one after.
+   * `ms` is the time a seek draws: a step after it that fails as live
+   * fails its action (a hook, a render, `hold()` or `update()` throwing)
+   * ends the plan there; at or before it, the error is thrown, and the
+   * plan is measured again at the next call (issue 1, item 161). Without
+   * `ms`, any such failure throws.
    */
-  measuredPlan(pass: PlanningPass<DataOf<D>>): Promise<Plan<DataOf<D>>>;
+  measuredPlan(
+    pass: PlanningPass<DataOf<D>>,
+    ms?: number
+  ): Promise<Plan<DataOf<D>>>;
   /**
    * Non-real time, for an animator that plans in stretches (tempo): the
    * schedule's resumable planner and knowledge.
@@ -2211,8 +2219,8 @@ export class GraphicController<
               run
             )
           : run(),
-      measuredPlan: (pass: PlanningPass<DataOf<D>>) =>
-        this.#scheduleSet.measuredPlan(pass),
+      measuredPlan: (pass: PlanningPass<DataOf<D>>, ms?: number) =>
+        this.#scheduleSet.measuredPlan(pass, ms),
       get planning() {
         return controller.#scheduleSet.planning;
       },

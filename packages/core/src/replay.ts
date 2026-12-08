@@ -66,6 +66,9 @@ const unlessRefused = <T>(
  * - A part that refuses (throws an UnsupportedError) stays out of the
  *   schedule, as it would in real time; a seek at or after it answers the
  *   refusal (`drawnPlan`).
+ * - A step that fails as live fails its action (a hook or a render that
+ *   throws) ends the plan: a seek before it draws as live does then, and
+ *   a seek at or after it fails with that error (issue 1, item 161).
  */
 export function replay<D extends GraphicDescriptor, R, P>(
   graphic: AnimatorHost<D, R>,
@@ -338,7 +341,18 @@ export function replay<D extends GraphicDescriptor, R, P>(
     async seek(ms) {
       // The schedule caches the plan until it changes: a new plan object
       // is a changed schedule, and the replay starts over.
-      const planned = await graphic.measuredPlan(planPass);
+      let planned: Plan<DataOf<D>>;
+      try {
+        planned = await graphic.measuredPlan(planPass, ms);
+      } catch (error) {
+        // Planning failed, or a step at or before `ms` failed as live fails
+        // its action (issue 1, item 161): the plan is dropped, and what
+        // was built with it too.
+        revertAll();
+        current = undefined;
+        lastMs = -Infinity;
+        throw error;
+      }
       if (planned !== current) {
         revertAll();
         current = planned;
