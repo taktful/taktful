@@ -3580,3 +3580,131 @@ describe('a seek past a refused action', () => {
     );
   });
 });
+
+// Issue 1, item 161: a step that fails as live fails its action (a hook or
+// a render that throws) ends the measured plan there. A seek before it
+// answers 200 with live's frame; a seek at or after it answers live's 500
+// and drops the plan, so the next seek measures again from the load.
+describe('a seek before a step that fails', () => {
+  const seeks = async (
+    g: ReturnType<typeof graphic>,
+    failsAt: number,
+    message: string,
+    times: number[]
+  ) => {
+    const frames: { v: number; text: string }[] = [];
+    for (const timestamp of times) {
+      expect(
+        await g.element.goToTime!({ timestamp }),
+        `goToTime(${timestamp})`
+      ).toEqual(
+        timestamp < failsAt
+          ? { statusCode: 200 }
+          : { statusCode: 500, statusMessage: message }
+      );
+      if (timestamp < failsAt)
+        frames.push({ v: g.model.v, text: g.model.text });
+    }
+    return frames;
+  };
+  test('a take that throws at 1000 ms (the issue’s case)', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let takes = 0;
+    const g = graphic((model) => ({
+      take: (_step: number, data: Data) => {
+        takes++;
+        if (data.text === 'B') throw new Error('No take of B');
+        return gsap.timeline().to(model, { v: 1, duration: 0.5, ease: 'none' });
+      },
+    }));
+    expect(
+      await g.schedule([
+        play(10),
+        stop(400),
+        update(900, { text: 'B' }),
+        play(1000),
+      ])
+    ).toBeUndefined();
+    const frames = await seeks(g, 1000, 'No take of B', [300]);
+    close(frames[0]!.v, 0.58);
+    // Planned up to the failing take (both takes called), then the first
+    // drawn.
+    expect(takes).toBe(2 + 1);
+    await seeks(g, 1000, 'No take of B', [1000, 1500, 950, 300]);
+    expect(g.model).toMatchObject({ text: 'A' });
+    close(g.model.v, 0.58);
+    // 1000 answered from the plan and dropped it, so 1500 and 950 each
+    // measured it again from the load (950 drew the first take too); 300
+    // kept that plan and drew the first take again.
+    expect(takes).toBe(3 + 0 + 2 + 3 + 1);
+    errors.mockRestore();
+  });
+
+  test('an update() that throws', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const g = graphic(() => ({
+      update: () => {
+        throw new Error('No update');
+      },
+    }));
+    await g.schedule([play(0), update(1000, { text: 'B' })]);
+    const frames = await seeks(g, 1000, 'No update', [900, 1000, 2000, 500]);
+    expect(frames).toEqual([
+      { v: 1, text: 'A' },
+      { v: 1, text: 'A' },
+    ]);
+    errors.mockRestore();
+  });
+
+  test('an update’s in() that throws, after its out()', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const g = graphic((model) => ({
+      update: () => ({
+        out: () =>
+          gsap.timeline().to(model, { score: 0, duration: 0.2, ease: 'none' }),
+        in: () => {
+          throw new Error('No in');
+        },
+      }),
+    }));
+    await g.schedule([play(0), update(1000, { text: 'B' })]);
+    await seeks(g, 1200, 'No in', [900, 1100, 1200, 2000, 1100]);
+    // During the out(), as live draws it.
+    close(g.model.score, 0.5);
+    errors.mockRestore();
+  });
+
+  test('a render that throws for an update off air', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const g = graphic((model) => ({
+      render(data: Data) {
+        if (data.text === 'B') throw new Error('No B');
+        model.text = data.text;
+        model.target = data.share;
+      },
+    }));
+    await g.schedule([update(500, { text: 'B' }), play(1000)]);
+    const frames = await seeks(g, 500, 'No B', [300, 500, 1200, 300]);
+    expect(frames).toEqual([
+      { v: 0, text: 'A' },
+      { v: 0, text: 'A' },
+    ]);
+    errors.mockRestore();
+  });
+
+  test('a render that throws for an update on air', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const g = graphic((model) => ({
+      render(data: Data) {
+        if (data.text === 'B') throw new Error('No B');
+        model.text = data.text;
+        model.target = data.share;
+      },
+    }));
+    await g.schedule([play(0), update(1000, { text: 'B' })]);
+    // Rendered once the update's out() has run (200 ms).
+    await seeks(g, 1200, 'No B', [900, 1100, 1200, 2000, 900]);
+    expect(g.model).toMatchObject({ v: 1, text: 'A' });
+    errors.mockRestore();
+  });
+});

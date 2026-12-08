@@ -2098,6 +2098,88 @@ describe('waapiElement, non-real time', () => {
       }
     }
   );
+
+  // Issue 1, item 161: a step that fails as live fails its action (a hook
+  // that throws) ends the plan there; a seek before it answers 200 with
+  // live's frame, and one at or after it live's 500.
+  test.each([
+    {
+      what: 'a take that throws',
+      hooks: (made: FakeAnimation[]) => ({
+        take: (_step: number, data: { text: string }) => {
+          if (data.text === 'B') throw new Error('No take of B');
+          return animation(made, 'take', { duration: 400 })();
+        },
+        takeout: animation(made, 'takeout', { duration: 300 }),
+      }),
+      schedule: [
+        play(0),
+        stop(500),
+        {
+          timestamp: 900,
+          action: { type: 'updateAction', params: { data: { text: 'B' } } },
+        },
+        play(1000),
+      ],
+      failsAt: 1000,
+      message: 'No take of B',
+    },
+    {
+      what: 'an update() that throws',
+      hooks: (made: FakeAnimation[]) => ({
+        take: animation(made, 'take', { duration: 400 }),
+        update: () => {
+          throw new Error('No update');
+        },
+      }),
+      schedule: [
+        play(0),
+        {
+          timestamp: 600,
+          action: { type: 'updateAction', params: { data: { text: 'B' } } },
+        },
+      ],
+      failsAt: 600,
+      message: 'No update',
+    },
+    {
+      what: 'a custom action that throws',
+      hooks: (made: FakeAnimation[]) => ({
+        take: animation(made, 'take', { duration: 400 }),
+        actions: {
+          pulse: () => {
+            throw new Error('No pulse');
+          },
+        },
+      }),
+      schedule: [play(0), pulse(700)],
+      failsAt: 700,
+      message: 'No pulse',
+    },
+  ])(
+    'a seek before $what answers 200, one at or after it 500 (item 161)',
+    async ({ hooks, schedule, failsAt, message }) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const graphic = makeGraphic(hooks, { nonRealTime: true });
+      await graphic.element.load({
+        renderType: 'non-realtime',
+        renderCharacteristics: {},
+      });
+      await graphic.element.setActionsSchedule!({ schedule } as never);
+      for (const timestamp of [300, failsAt, failsAt + 1600, 300]) {
+        expect(
+          await graphic.element.goToTime!({ timestamp }),
+          `goToTime(${timestamp})`
+        ).toEqual(
+          timestamp < failsAt
+            ? { statusCode: 200 }
+            : { statusCode: 500, statusMessage: message }
+        );
+      }
+      // Drawn as live is at 300: the first take part way.
+      expect(last(graphic.made, 'take').currentTime).toBe(300);
+    }
+  );
 });
 
 describe('stagger() and chain()', () => {

@@ -97,6 +97,11 @@
       frame can start over.
     </li>
   </ul>
+  <p>
+    A step that fails as real time fails its action (a hook or a render that
+    throws) ends the plan there: a seek before it is drawn, and a seek at or
+    after it fails with that error.
+  </p>
   <p>A graphic on the toy adapter:</p>
   <div data-file="docs/snippets/adapters/graphic.ts"></div>
 </section>

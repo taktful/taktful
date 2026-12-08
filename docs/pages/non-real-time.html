@@ -51,7 +51,14 @@
       has played, when it goes off air. A seek before it answers 200. A refusal
       a function in <code>lengths</code> gives (<code>null</code>, see
       <a href="#/non-real-time/by-hand">Frames by hand</a>) has no status code,
-      and the seek answers 200.
+      and the seek answers 200. An action that fails (a hook,
+      <code>render</code>, <code>hold()</code> or <code>update()</code> throws
+      an error that is not an <code>UnsupportedError</code>, which real time
+      answers with 500) fails every seek at or after its time with the same 500
+      and message, and the frame isn't drawn; a seek before it draws the frame
+      as real time does and answers 200. So it is with the GSAP, Web Animations
+      and tempo animators; a graphic with its own <code>seek()</code> answers
+      what its <code>seek()</code> throws.
     </li>
   </ul>
   <p>
