@@ -544,6 +544,13 @@ set(card, { 'attr:hidden': absent, backgroundColor: absent });</code></pre>
     <code>z</code> takes no percentage. Rotations and skews take any angle unit.
     The scales take a bare factor.
   </p>
+  <p>
+    Numbers can take their unit as a property option:
+    <code>y: { from: 0, to: -50, unit: '%' }</code> is written from
+    <code>0%</code> to <code>-50%</code>. Both ends are then numbers and nothing
+    is captured, as with a value map (see
+    <a href="#/value-maps/unit">Value maps: unit</a>).
+  </p>
 </section>
 
 <section id="relative">

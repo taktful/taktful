@@ -317,14 +317,213 @@ describe('a failing map (§4.3)', () => {
   });
 });
 
-describe('build errors (§4.3)', () => {
-  const o = { x: 0 };
-  test('unit only with map', () => {
+// Issue 1, item 171: a unit without a map is taken as map: (v) => v, with
+// a value map's rules for everything else.
+describe('unit without map (§4.3)', () => {
+  const identity = (v: number) => v;
+  /**
+   * The frames at `times` of the tweens `make` places on a new element,
+   * given the property options' extra keys: `{ unit }`, or with the map.
+   */
+  const frames = (
+    make: (p: Program, box: HTMLElement, extra: object) => void,
+    unit: string,
+    times: number[],
+    ch = 'y'
+  ) =>
+    [{ unit }, { unit, map: identity }].map((extra) => {
+      const box = el();
+      const p = createProgram();
+      make(p, box, extra);
+      return times.map((T) => sampled(p, T, box, ch));
+    });
+
+  test('the issue’s case: y from 0 to -50 in %, as with map: (v) => v', () => {
+    const [plain, mapped] = frames(
+      (p, box, extra) =>
+        p.place(
+          to(box, {
+            y: { from: 0, to: -50, ...extra },
+            duration: 1000,
+            ...lin,
+          }),
+          { at: 0 }
+        ),
+      '%',
+      [0, 250, 500, 1000, 1500]
+    );
+    expect(plain).toEqual(['0%', '-12.5%', '-25%', '-50%', '-50%']);
+    expect(plain).toEqual(mapped);
+  });
+
+  test('fills, a set, function ends, an ease that overshoots and a later capture, as with the map', () => {
+    const cases: [
+      string,
+      (p: Program, box: HTMLElement, extra: object) => void,
+      string,
+      number[],
+    ][] = [
+      [
+        'fill both, placed at 100',
+        (p, box, extra) =>
+          p.place(
+            to(box, {
+              x: { from: 10, to: 20, ...extra },
+              duration: 100,
+              fill: 'both',
+              ...lin,
+            }),
+            { at: 100 }
+          ),
+        'em',
+        [0, 150, 300],
+      ],
+      [
+        'a set, which has no from',
+        (p, box, extra) =>
+          p.place(set(box, { x: { to: 3, ...extra } }), { at: 100 }),
+        'rem',
+        [99, 100, 500],
+      ],
+      [
+        'function ends',
+        (p, box, extra) =>
+          p.place(
+            to(box, {
+              x: { from: () => 4, to: () => 8, ...extra },
+              duration: 100,
+              ...lin,
+            }),
+            { at: 0 }
+          ),
+        'vw',
+        [0, 50, 100],
+      ],
+      [
+        'an ease that overshoots',
+        (p, box, extra) =>
+          p.place(
+            to(box, {
+              rotate: { from: 0, to: 90, ...extra },
+              duration: 100,
+              ease: 'outBack',
+            }),
+            { at: 0 }
+          ),
+        'turn',
+        [30, 60, 100],
+      ],
+      [
+        'a later tween that captures it, overlapping',
+        (p, box, extra) => {
+          p.place(
+            to(box, {
+              rotate: { from: 0, to: 90, ...extra },
+              duration: 100,
+              ...lin,
+            }),
+            { at: 0 }
+          );
+          p.place(to(box, { rotate: 180, duration: 100, ...lin }), { at: 50 });
+        },
+        'deg',
+        [25, 50, 100, 150],
+      ],
+    ];
+    for (const [what, make, unit, times] of cases) {
+      const ch =
+        what.includes('overshoots') || what.includes('captures')
+          ? 'rotate'
+          : 'x';
+      const [plain, mapped] = frames(make, unit, times, ch);
+      expect(plain, what).toEqual(mapped);
+      expect(
+        plain!.some((v) => v.endsWith(unit)),
+        what
+      ).toBe(true);
+    }
+  });
+
+  test('what a value map refuses stays refused, named by unit', () => {
+    const box = el();
     buildError(
-      () => to(o, { x: { to: 1, unit: 'px' } }),
-      /to x: unit is allowed only with map; an unmapped value carries its own unit/
+      () => to(box, { y: { to: -50, unit: '%' } }),
+      /to y: unit needs from: both ends are numbers, never captured; to start from the page, write to with its unit \('-50%'\) and leave out unit/
+    );
+    buildError(
+      () => to(box, { y: { from: 0, unit: '%' } }),
+      /to y: unit needs to: both ends are numbers, never captured; to end at the page, write from with its unit \('-50%'\) and leave out unit/
+    );
+    buildError(
+      () => set(box, { y: { unit: '%' } as never }),
+      /set y: unit needs to: the number written with unit$/
+    );
+    buildError(
+      () => to(box, { y: { from: '+=1' as never, to: 1, unit: '%' } }),
+      /to y: with unit, from "\+=1" is relative; both ends are numbers, never captured; write a relative value with its unit/
+    );
+    buildError(
+      () => to(box, { y: { from: '0' as never, to: 1, unit: '%' } }),
+      /to y: with unit, from must be a finite number, got "0"/
+    );
+    buildError(
+      () => to(box, { y: { from: 0, to: [1, 2] as never, unit: '%' } }),
+      /to y: unit with array keyframes; write each value with its unit/
+    );
+    buildError(
+      () =>
+        to(box, {
+          y: { from: 0, to: 1, unit: '%' },
+          keyframes: [{ y: 1 }, { y: 2 }],
+        }),
+      /to y: unit with object keyframes that set y/
+    );
+    buildError(
+      () => to(box, { y: { from: 0, to: 1, unit: '%', switch: 0.5 } }),
+      /to y: unit with switch; numbers with a unit interpolate/
+    );
+    buildError(
+      () =>
+        to(box, {
+          y: { to: 1, unit: '%', captured: { none: '0%' } } as never,
+        }),
+      /to y: captured with unit; numbers with a unit are never captured/
+    );
+    buildError(
+      () => to(box, { text: { from: 0, to: 1, unit: '%' } }),
+      /to text: unit on text, which writes its number through format/
+    );
+    buildError(
+      () => to(box, { scale: { from: 0, to: 1, unit: '%' } }),
+      /to scale: unit on a factor, which is a bare number/
+    );
+    buildError(
+      () => to({ x: 0 }, { x: { from: 0, to: 1, unit: 'px' } }),
+      /to x: unit on a plain object's property, which is a bare number/
+    );
+    buildError(
+      () => to(box, { y: { from: 0, to: 1, unit: 'furlong' } }),
+      /to y: unknown unit "furlong"/
+    );
+    const placed = (vars: object) => () =>
+      createProgram().place(to(box, { duration: 100, ...vars }), { at: 0 });
+    bindError(
+      placed({ padding: { from: 0, to: 1, unit: 'px' } }),
+      /<div> padding: unit on the shorthand padding; animate its longhands/
+    );
+    bindError(
+      placed({ y: { from: 0, to: () => 'x', unit: '%' } }),
+      /<div> y: with unit, to must be a finite number, got "x"/
+    );
+    bindError(
+      placed({ rotate: { from: 0, to: 1, unit: 'px' } }),
+      /<div> rotate: unit px on rotate, which takes an angle unit/
     );
   });
+});
+
+describe('build errors (§4.3)', () => {
+  const o = { x: 0 };
 
   test('map must be a function, and not with switch, text, keyframes or arrays', () => {
     buildError(
