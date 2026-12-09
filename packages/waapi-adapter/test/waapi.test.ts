@@ -2180,6 +2180,67 @@ describe('waapiElement, non-real time', () => {
       expect(last(graphic.made, 'take').currentTime).toBe(300);
     }
   );
+
+  // Issue 1, item 173: data no entry gives, which only a planning pass
+  // reaches (updates merged after a refused one), whose prepare() throws:
+  // tied to the time of the update that shows it, as live fails it there.
+  test('merged data whose prepare() throws fails seeks from its update on (item 173)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const descriptor = defineGraphic({
+      id: 'waapi-merged',
+      name: 'WAAPI merged',
+      stepCount: 1,
+      supportsNonRealTime: true,
+      schema: gdd.object({
+        text: gdd.singleLine({ default: 'Hello' }),
+        n: gdd.number({ default: 0 }),
+      }),
+    });
+    const made: FakeAnimation[] = [];
+    const Element = waapiElement(descriptor, {
+      url: 'https://renderer.example/waapi-merged.mjs',
+      setup: () => ({
+        take: animation(made, 'take', { duration: 400 }),
+        prepare(data: { text: string; n: number }) {
+          if (data.text !== 'X') return undefined;
+          if (data.n === 0) throw new UnsupportedError('No X');
+          throw new Error('No X with 1');
+        },
+      }),
+    });
+    const tag = `waapi-merged-${Math.random().toString(36).slice(2)}`;
+    customElements.define(
+      tag,
+      class extends (Element as unknown as CustomElementConstructor) {}
+    );
+    const element = document.createElement(tag) as InstanceType<typeof Element>;
+    graphics.push(element);
+    document.body.append(element);
+    await element.load({
+      renderType: 'non-realtime',
+      renderCharacteristics: {},
+    });
+    // Both during the take (0-400): merged into one update at 400, of data
+    // no entry gives (X with 1).
+    const update = (timestamp: number, data: object): Entry => ({
+      timestamp,
+      action: { type: 'updateAction', params: { data } },
+    });
+    await element.setActionsSchedule!({
+      schedule: [play(0), update(100, { text: 'X' }), update(200, { n: 1 })],
+    } as never);
+    for (const timestamp of [300, 400, 2000, 300]) {
+      expect(
+        await element.goToTime!({ timestamp }),
+        `goToTime(${timestamp})`
+      ).toEqual(
+        timestamp < 400
+          ? { statusCode: 200 }
+          : { statusCode: 500, statusMessage: 'No X with 1' }
+      );
+    }
+    expect(last(made, 'take').currentTime).toBe(300);
+  });
 });
 
 describe('stagger() and chain()', () => {
