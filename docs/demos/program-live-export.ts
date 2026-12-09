@@ -17,8 +17,12 @@ export default function (stage: HTMLElement, { log }: DemoContext): Live {
   // What was played and when, and every frame the player drew.
   const played: [(o: object) => Animation, number][] = [];
   const frames: [number, number][] = [];
+  // draw runs after every frame, also at rest: write only a changed text.
   const player = createPlayer({
-    draw: () => (big.textContent = live.x.toFixed(2)),
+    draw: () => {
+      const text = live.x.toFixed(2);
+      if (big.textContent !== text) big.textContent = text;
+    },
   });
   player.on('frame', ({ time }) => {
     if (played.length) frames.push([time, live.x]);

@@ -97,7 +97,8 @@ const c = seq(to(box, { x: 100 }), to(box, { y: 100 }));</code></pre>
     written as JavaScript properties. This is how you drive a canvas, a WebGL
     uniform or a number you render yourself. The player's
     <code>draw(time)</code> option runs after each frame's writes, the place to
-    render from the object.
+    render from the object. It runs on every frame, also when nothing plays, so
+    the demo sets a text only when it changes.
   </p>
   <div data-demo="tweens-object"></div>
   <p>
