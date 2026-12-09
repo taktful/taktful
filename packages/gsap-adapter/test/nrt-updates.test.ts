@@ -3707,4 +3707,115 @@ describe('a seek before a step that fails', () => {
     expect(g.model).toMatchObject({ v: 1, text: 'A' });
     errors.mockRestore();
   });
+
+  // Issue 1, item 173: data no entry gives, which only a planning pass
+  // reaches (updates merged after a refused one), whose prepare() or
+  // render() throws. The failure is tied to the time of the action that
+  // shows it, as live fails that action: an update's prepare() at its start
+  // (live prepares alongside the first half, and fails at once), its
+  // render() where it renders.
+  /** prepare() refuses X with share 0.2, and throws for X otherwise. */
+  const failingX = (prepares: string[] = []) => ({
+    prepare(data: Data) {
+      prepares.push(`${data.text}/${data.share}`);
+      if (data.text !== 'X') return data.text;
+      if (data.share === 0.2) throw new UnsupportedError('No X');
+      throw new Error('No X at 0.5');
+    },
+  });
+
+  test('merged data whose prepare() throws, on air (item 173)', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const prepares: string[] = [];
+    const g = graphic(() => failingX(prepares));
+    // Both during the take (0-500): merged into one update at 500, of data
+    // no entry gives (X/0.5).
+    expect(
+      await g.schedule([
+        play(0),
+        update(100, { text: 'X' }),
+        update(200, { share: 0.5 }),
+      ])
+    ).toEqual({
+      v_problems: [
+        'At 100 ms: No X; left out unless merged with a later update',
+      ],
+    });
+    const frames = await seeks(
+      g,
+      500,
+      'No X at 0.5',
+      [300, 500, 800, 2000, 300]
+    );
+    expect(frames.map(({ text }) => text)).toEqual(['A', 'A']);
+    close(frames[0]!.v, 0.6);
+    close(frames[1]!.v, 0.6);
+    // Once by the schedule (which took X as accepted at first, and fails
+    // nothing for it), then by each seek that measures the plan again: the
+    // first, each after the one that dropped it, and the last.
+    expect(prepares.filter((data) => data === 'X/0.5')).toHaveLength(1 + 4);
+    errors.mockRestore();
+  });
+
+  test('merged data whose prepare() throws, off air (item 173)', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const prepares: string[] = [];
+    const g = graphic(() => failingX(prepares));
+    // Both during the takeout (1000-1400): merged into one update at 1400,
+    // off air; the play after it shows the same data.
+    await g.schedule([
+      play(0),
+      stop(1000),
+      update(1100, { text: 'X' }),
+      update(1200, { share: 0.5 }),
+      play(2000),
+    ]);
+    const frames = await seeks(
+      g,
+      1400,
+      'No X at 0.5',
+      [1300, 1400, 2500, 1300]
+    );
+    expect(frames.map(({ text }) => text)).toEqual(['A', 'A']);
+    close(frames[0]!.v, 0.25);
+    // Once by the schedule, then by each seek that measures the plan again:
+    // the first, and each after the one that dropped it. The check after
+    // the pass that found it failing doesn't prepare it again.
+    expect(prepares.filter((data) => data === 'X/0.5')).toHaveLength(1 + 3);
+    errors.mockRestore();
+  });
+
+  test('merged data whose render() throws, on air (item 173)', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const g = graphic((model) => ({
+      // Slow for X/0.5, so the schedule drops it once X/0.2 refuses: only
+      // the planning pass prepares it, and checks its render.
+      prepare(data: Data) {
+        if (data.text !== 'X') return undefined;
+        if (data.share === 0.2) throw new UnsupportedError('No X');
+        return new Promise((resolve) => setTimeout(resolve, 10));
+      },
+      render(data: Data) {
+        if (data.text === 'X') throw new Error('No render of X');
+        model.text = data.text;
+        model.target = data.share;
+      },
+    }));
+    await g.schedule([
+      play(0),
+      update(100, { text: 'X' }),
+      update(200, { share: 0.5 }),
+    ]);
+    // Rendered once the merged update's out() has run (500-700).
+    const frames = await seeks(
+      g,
+      700,
+      'No render of X',
+      [300, 600, 700, 2000, 600]
+    );
+    expect(frames.map(({ text }) => text)).toEqual(['A', 'A', 'A']);
+    // The last seek, 600: during the out().
+    close(g.model.score, 0.5);
+    errors.mockRestore();
+  });
 });

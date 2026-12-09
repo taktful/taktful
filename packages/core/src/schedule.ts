@@ -555,9 +555,21 @@ export class Schedule<T> {
     // entry gives directly (updates merged, or after a refused one) when a
     // pass first reaches it.
     const initial = this.#host.initial();
+    // Not the pass's own throws, nor the animator's (tempo's stage watch).
+    const fails = (error: unknown) =>
+      error !== restart && error !== stopped && !this.#host.ownsError(error);
+    /**
+     * Data whose `prepare()` failed as live fails the action that shows it
+     * (an error that is not an UnsupportedError), by its JSON, with the
+     * error (issue 1, item 173): not known, so it is not refused, and the
+     * next pass ends where it first shows it. Data the plan never shows
+     * fails nothing. Kept for this measuring only, so the next one tries
+     * the prepare again.
+     */
+    const failing = new Map<string, unknown>();
     // Until a pass marks no new refusal, the only thing that changes a
     // plan. It ends: every round makes at least one more data value known
-    // (prepared) or refused, of finitely many.
+    // (prepared), refused or failing, of finitely many.
     for (;;) {
       // Data not prepared yet is noted, and from the first of it on nothing
       // is measured (so nothing renders unprepared); the pass plans on, so
@@ -582,23 +594,45 @@ export class Schedule<T> {
        * `stepCountFor()` or `update()` there next, whose throw fails there.
        */
       let asking: { at: number; plan: Plan<T> } | undefined;
-      // Not the pass's own throws, nor the animator's (tempo's stage watch).
-      const fails = (error: unknown) =>
-        error !== restart && error !== stopped && !this.#host.ownsError(error);
+      /**
+       * A step at `at` that shows `data`, or whose update prepares it
+       * alongside its first half, as live does (`next`): when one of them
+       * is failing, the pass ends there, as at a step that fails; otherwise
+       * data not known yet is noted. True when nothing is to be measured
+       * from here on (data not prepared yet, here or before).
+       */
+      const unknown = (
+        at: number,
+        state: FrameState<T>,
+        plan: Plan<T>,
+        next?: T
+      ): boolean => {
+        const key = JSON.stringify(state.data);
+        const fail = [key, ...(next ? [JSON.stringify(next)] : [])].find(
+          (key) => failing.has(key)
+        );
+        if (fail !== undefined) {
+          if (unprepared.length > 0) return true;
+          failed = { at, error: failing.get(fail), plan };
+          throw stopped;
+        }
+        if (!this.#known.has(key)) unprepared.push(state);
+        return unprepared.length > 0;
+      };
       let plan: Plan<T>;
       try {
         plan = pass(initial, (measure, superseded, reach) =>
           this.#plan(
             (segment, plan) => {
               asking = undefined;
-              if (!this.#known.has(JSON.stringify(segment.data))) {
-                unprepared.push({
-                  data: segment.data,
-                  onAir: segment.onAirBefore,
-                  step: segment.stepBefore,
-                });
+              const state = {
+                data: segment.data,
+                onAir: segment.onAirBefore,
+                step: segment.stepBefore,
+              };
+              if (unknown(segment.start, state, plan, segment.update?.next)) {
+                return 0;
               }
-              if (unprepared.length > 0) return 0;
               try {
                 return measure(segment, plan);
               } catch (error) {
@@ -617,8 +651,7 @@ export class Schedule<T> {
               ((at, data, state, plan) => {
                 asking = undefined;
                 const key = JSON.stringify(data);
-                if (!this.#known.has(key)) unprepared.push({ data, ...state });
-                if (unprepared.length > 0) return;
+                if (unknown(at, { data, ...state }, plan)) return;
                 try {
                   reach(at, data, state, plan);
                 } catch (error) {
@@ -643,29 +676,47 @@ export class Schedule<T> {
       }
       if (unprepared.length > 0) {
         // The first in its state, as the plan has it up to there; the rest
-        // prepared only, their states a plan's that measured nothing.
+        // prepared only, their states a plan's that measured nothing. A
+        // prepare that fails (not refuses) marks its data failing; a render
+        // that fails leaves it prepared, unchecked, for the next pass to
+        // render where it shows it, and fail there.
         const [first, ...rest] = unprepared;
-        await this.#prepareFor([first!]);
+        await this.#prepareFor([first!], (_index, error, by) => {
+          if (!fails(error)) return false;
+          if (by === 'prepare') failing.set(JSON.stringify(first!.data), error);
+          return true;
+        });
         // (Their data may be data the real plan never shows: prepared all
         // the same, which costs a prepare.)
         for (const { data } of rest) {
+          const key = JSON.stringify(data);
           // Known by now (listed twice, or decided by the first): kept as
           // it is, a render refusal not rewritten as a prepare one.
-          if (this.#known.has(JSON.stringify(data))) continue;
+          if (this.#known.has(key) || failing.has(key)) continue;
           try {
             await this.#prepareOne(data);
           } catch (error) {
-            this.#refuse(JSON.stringify(data), 'prepare', error);
+            if (error instanceof UnsupportedError || !fails(error)) {
+              this.#refuse(key, 'prepare', error);
+            } else failing.set(key, error);
           }
         }
         continue;
       }
       // Not the states at or after a step that failed: no seek draws them.
-      // A render check that fails as live fails the action that shows its
-      // data (throwing, not refusing) ends the plan there too, unless it is
-      // the load data's.
-      const timed = timedStatesFrom(plan, 0, 0, true, failed?.at ?? Infinity);
+      // A prepare or render check that fails as live fails the action that
+      // shows its data (throwing, not refusing) ends the plan there too,
+      // unless it is the load data's; so does data found failing before.
+      let timed = timedStatesFrom(plan, 0, 0, true, failed?.at ?? Infinity);
       let checkFailed: Failed | undefined;
+      const first = timed.findIndex(({ state }) =>
+        failing.has(JSON.stringify(state.data))
+      );
+      if (first >= 0) {
+        const { at, state } = timed[first]!;
+        checkFailed = { at, error: failing.get(JSON.stringify(state.data)) };
+        timed = timed.slice(0, first);
+      }
       const refused = await this.#prepareFor(
         timed.map(({ state }) => state),
         (index, error) => {
@@ -1032,10 +1083,18 @@ export class Schedule<T> {
    * on the frame drawn last. Data is checked once per schedule. Returns the
    * values it found refused: a refusal is the only thing that changes a
    * plan.
+   *
+   * A prepare or render that throws what is not a refusal, which `stopsAt`
+   * takes, ends the checks: that data is left as it was (what prepare()
+   * made kept, unchecked).
    */
   async #prepareFor(
     states: readonly FrameState<T>[],
-    stopsAt?: (index: number, error: unknown) => boolean
+    stopsAt?: (
+      index: number,
+      error: unknown,
+      by: 'prepare' | 'render'
+    ) => boolean
   ): Promise<Refused[]> {
     const refused: Refused[] = [];
     for (const [index, state] of states.entries()) {
@@ -1046,6 +1105,12 @@ export class Schedule<T> {
       try {
         await this.#prepareOne(state.data);
       } catch (error) {
+        if (
+          !(error instanceof UnsupportedError) &&
+          stopsAt?.(index, error, 'prepare')
+        ) {
+          break;
+        }
         this.#refuse(key, 'prepare', error);
         refused.push({ key, by: 'prepare' });
         continue;
@@ -1055,9 +1120,10 @@ export class Schedule<T> {
         this.#touch(key);
         this.#known.get(key)!.checked = true;
       } catch (error) {
-        // A render that throws what is not a refusal, which `stopsAt`
-        // takes: the checks end, what prepare() made kept, unchecked.
-        if (!(error instanceof UnsupportedError) && stopsAt?.(index, error)) {
+        if (
+          !(error instanceof UnsupportedError) &&
+          stopsAt?.(index, error, 'render')
+        ) {
           break;
         }
         this.#refuse(key, 'render', error);
