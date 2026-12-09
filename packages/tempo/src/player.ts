@@ -75,7 +75,13 @@ interface PendingAfter {
 
 interface FrameWindow {
   readonly F: Ms;
-  readonly snapshot: CoreSnapshot;
+  /**
+   * The state at the frame write, to put back after each command in the
+   * window: taken at the first one, so a window with no command copies
+   * nothing. Nothing writes in the window outside a command, so it is the
+   * state the frame write left (§5.7).
+   */
+  snapshot: CoreSnapshot | null;
   readonly outside: {
     fn: () => unknown;
     resolve: (v: unknown) => void;
@@ -581,13 +587,9 @@ export class Player {
     }
   }
 
-  /** The frame write opens the window, with a snapshot to put back (§5.7). */
+  /** The frame write opens the window; its first command takes the snapshot to put back (§5.7). */
   #openWindow(F: Ms): void {
-    const win: FrameWindow = {
-      F,
-      snapshot: this.#core.snapshot(),
-      outside: [],
-    };
+    const win: FrameWindow = { F, snapshot: null, outside: [] };
     this.#window = win;
     const end = () => {
       if (this.#window === win) this.#endWindow();
@@ -610,7 +612,7 @@ export class Player {
     const win = this.#window;
     if (!win) return;
     this.#window = null;
-    this.#core.dropSnapshot();
+    if (win.snapshot) this.#core.dropSnapshot();
     const held = this.#held ?? [];
     this.#held = null;
     // A handler may dispose the player: settlements are still delivered,
@@ -665,10 +667,11 @@ export class Player {
     ) {
       throw windowError(`${what} reaching a pending after`);
     }
+    const snapshot = (win.snapshot ??= this.#core.snapshot());
     try {
       return run();
     } finally {
-      this.#core.putBack(win.snapshot);
+      this.#core.putBack(snapshot);
       this.#safeDraw(win.F);
     }
   }

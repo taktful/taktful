@@ -15,6 +15,7 @@ import {
   type Playback,
   type Player,
 } from '../src/index.ts';
+import { Core } from '../src/program.ts';
 import { FakeClock } from './support/fake-clock.ts';
 import { exportFrames, live } from './support/live.ts';
 
@@ -800,5 +801,143 @@ describe('draw (§5.7)', () => {
     clock.advance(10);
     clock.tick();
     expect(errors.length).toBeGreaterThan(0);
+  });
+});
+
+describe("the window's snapshot is taken at its first command (§5.7)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  // A player resting with 80 tweens written: the record a snapshot copies.
+  function resting() {
+    const snap = vi.spyOn(Core.prototype, 'snapshot');
+    const clock = new FakeClock();
+    const player = createPlayer({ clock });
+    const boxes = Array.from({ length: 80 }, () => ({ x: 0, y: 0 }));
+    for (const box of boxes)
+      player.play(to(box, { x: 1, y: 1, duration: 100 }));
+    clock.advance(200);
+    clock.tick();
+    snap.mockClear();
+    return { snap, clock, player, boxes };
+  }
+
+  test('a frame with no command in its window copies nothing, playing or not', () => {
+    const { snap, clock, player } = resting();
+    for (let t = 216; t < 400; t += 16) {
+      clock.advance(t);
+      clock.tick();
+    }
+    const box = { x: 0 };
+    player.play(to(box, { x: 1, duration: 1000 }));
+    for (let t = 416; t < 600; t += 16) {
+      clock.advance(t);
+      clock.tick();
+    }
+    expect(box.x).toBeGreaterThan(0);
+    expect(snap).not.toHaveBeenCalled();
+  });
+
+  test('an after registered in the window, and one run by the frame, take none', async () => {
+    const { snap, clock, player } = resting();
+    const box = { x: 0 };
+    void player.after(250, () => player.play(set(box, { x: 5 })));
+    clock.advance(216);
+    clock.frameOnly();
+    void player.after(260, (t) => t);
+    clock.paint();
+    clock.moveTo(270); // no timers: the frame's drain runs both
+    clock.tick();
+    await flush();
+    expect(box.x).toBe(5);
+    expect(snap).not.toHaveBeenCalled();
+  });
+
+  test('the first command takes it; later commands in the window put that one back', () => {
+    const { snap, clock, player, boxes } = resting();
+    clock.advance(216);
+    clock.frameOnly();
+    expect(snap).not.toHaveBeenCalled();
+    player.play(set(boxes[0]!, { x: 9 }));
+    expect(snap).toHaveBeenCalledTimes(1);
+    expect(boxes[0]!.x).toBe(1);
+    player.play(set(boxes[1]!, { x: 9 }));
+    expect(() => player.play(to(boxes[2]!, { nope: 1 }))).toThrow();
+    player.reset();
+    expect(snap).toHaveBeenCalledTimes(1);
+    expect(boxes.every((b) => b.x === 1 && b.y === 1)).toBe(true);
+    clock.paint();
+    // The next window takes its own, at its first command.
+    clock.advance(232);
+    clock.frameOnly();
+    player.play(set(boxes[0]!, { x: 3 }));
+    expect(snap).toHaveBeenCalledTimes(2);
+    clock.paint();
+  });
+
+  test('a dispose inside the window, before or after a command, takes none of its own', async () => {
+    const { snap, clock, player, boxes } = resting();
+    clock.advance(216);
+    clock.frameOnly();
+    player.dispose();
+    expect(snap).not.toHaveBeenCalled();
+    clock.paint();
+    const second = resting();
+    second.clock.advance(216);
+    second.clock.frameOnly();
+    second.player.play(set(second.boxes[0]!, { x: 9 }));
+    second.player.dispose();
+    expect(second.snap).toHaveBeenCalledTimes(1);
+    expect(second.boxes[0]!.x).toBe(1);
+    await flush();
+  });
+
+  // What a command in the window puts back: the painted frame, each target
+  // and the writer's record as at the frame write, after one command or
+  // several, one that throws among them.
+  test('commands in the window put back the painted frame and its record, on the page', () => {
+    document.body.innerHTML =
+      '<div id="a"></div><div id="b" style="opacity: 0.5"></div><div id="c"></div>';
+    const [a, b, c] = ['a', 'b', 'c'].map(
+      (id) => document.getElementById(id) as HTMLElement
+    );
+    const clock = new FakeClock();
+    const player = createPlayer({ clock });
+    player.play(fromTo(a!, { x: 0 }, { x: 100, duration: 100, ...lin }));
+    clock.advance(50);
+    clock.frameOnly();
+    // Each declaration, and whether each style attribute is there.
+    const painted = () => [
+      a!.style.translate,
+      b!.style.opacity,
+      c!.style.opacity,
+      [a, b, c].map((el) => el!.hasAttribute('style')).join(),
+    ];
+    const frame = painted();
+    expect(frame).toEqual(['50px 0px', '0.5', '', 'true,true,false']);
+    player.play(set(b!, { opacity: 1 }));
+    expect(painted()).toEqual(frame);
+    player.play(set(c!, { opacity: 0.2 }));
+    expect(painted()).toEqual(frame);
+    player.play(set(a!, { x: 999 }));
+    expect(painted()).toEqual(frame);
+    expect(() => player.play(to(c!, { nope: 1 }))).toThrow();
+    expect(painted()).toEqual(frame);
+    clock.paint();
+    // The record is the frame's: the next frame writes what the commands
+    // placed, each of them, over the painted values.
+    clock.advance(60);
+    clock.tick();
+    expect(painted()).toEqual(['999px 0px', '1', '0.2', 'true,true,true']);
+    // A reset in the next window: put back; the frame after shows the
+    // baselines, the style attributes as they were.
+    clock.advance(76);
+    clock.frameOnly();
+    const second = painted();
+    player.reset();
+    expect(painted()).toEqual(second);
+    clock.paint();
+    clock.advance(92);
+    clock.tick();
+    expect(painted()).toEqual(['', '0.5', '', 'false,true,false']);
   });
 });
