@@ -9,11 +9,15 @@ export default function (stage: HTMLElement): Live {
   // Any object with numeric properties is a target.
   const gauge = { value: 0, angle: 0 };
 
-  // The player calls draw after each frame's writes: render from the object.
+  // The player calls draw after every frame's writes, also when nothing
+  // plays: render from the object, and touch the page only when a text
+  // changes, so the page does no layout at rest.
   const player = createPlayer({
     draw: () => {
-      big.textContent = gauge.value.toFixed(1);
-      readout.textContent = JSON.stringify(gauge);
+      const value = gauge.value.toFixed(1);
+      const json = JSON.stringify(gauge);
+      if (big.textContent !== value) big.textContent = value;
+      if (readout.textContent !== json) readout.textContent = json;
     },
   });
 

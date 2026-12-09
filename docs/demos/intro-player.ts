@@ -19,8 +19,8 @@ export default function (stage: HTMLElement, { log }: DemoContext): Live {
           'take',
           timeline().fromTo(
             plate,
-            { x: -400, opacity: 0 },
-            { x: 0, opacity: 1, duration: 800, ease: 'outCubic' }
+            { x: 0, opacity: 0 },
+            { x: 200, opacity: 1, duration: 800, ease: 'outCubic' }
           )
         ),
       // No start values: they are captured from what is on screen.

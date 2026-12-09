@@ -47,10 +47,35 @@ const pages = only ? PAGES.filter((p) => only.includes(p.slug)) : PAGES;
 // demo listed here is driven by its function instead of a press of each
 // button; a scrubbed one is checked at its end.
 const LIVE: Record<string, (demo: Locator, page: Page) => Promise<void>> = {
+  // As the play() demo: read in the task of the press, the take's plate is
+  // at its start and inside the stage, so every frame after a press shows
+  // it. Finish ends the take where it ends, still on the stage.
   'intro-player': async (demo) => {
-    await demo.getByRole('button', { name: 'Take', exact: true }).click();
+    const read = (press: boolean) =>
+      demo.evaluate((host, press) => {
+        if (press)
+          [...host.querySelectorAll<HTMLButtonElement>('.bar button')]
+            .find((b) => b.textContent === 'Take')!
+            .click();
+        const stage = host.querySelector('.stage')!.getBoundingClientRect();
+        const plate = host.querySelector<HTMLElement>('.plate')!;
+        const box = plate.getBoundingClientRect();
+        return {
+          opacity: plate.style.opacity,
+          left: box.left - stage.left,
+          right: stage.right - box.right,
+        };
+      }, press);
+    const start = await read(true);
+    expect(start.opacity).toBe('0');
+    expect(start.left).toBeGreaterThanOrEqual(0);
+    expect(start.right).toBeGreaterThanOrEqual(0);
     await demo.getByRole('button', { name: 'Finish' }).click();
     await expect(demo.locator('.log li')).toHaveText(['take: finished']);
+    const end = await read(false);
+    expect(end.opacity).toBe('1');
+    expect(end.left).toBeGreaterThan(start.left);
+    expect(end.right).toBeGreaterThanOrEqual(0);
   },
   // The readout listens to 'frame' only while its playback runs: it counts
   // up during the 1500 ms playback, still late in it, and once that has
@@ -791,45 +816,62 @@ test('no page has an install command until the packages are published', () => {
 });
 
 // A demo that writes the page at every frame while nothing plays (a
-// 'frame' listener that sets a text, say) costs a layout and a paint of the
-// page per frame for as long as the page is open, and every other demo on
-// the page then drops frames on a slow machine. So at rest the Player
-// page's demos write nothing: no element, text or attribute in the content
-// changes over ten frames. The poll waits out the one playback a demo
-// starts as it is built.
-test('the Player page writes nothing to the page while nothing plays', async ({
-  page,
-}) => {
-  test.skip(!!only && !only.includes('player'), 'only some pages');
-  await page.goto('/#/player');
-  await expect(page.locator('[data-demo][data-state="live"]')).not.toHaveCount(
-    0
-  );
-  await expect(page.locator('[data-demo]:not([data-state])')).toHaveCount(0);
-  const writes = () =>
-    page.evaluate(
-      () =>
-        new Promise<number>((resolve) => {
-          let n = 0;
-          const seen = new MutationObserver((list) => (n += list.length));
-          seen.observe(document.querySelector('#content')!, {
-            subtree: true,
-            childList: true,
-            characterData: true,
-            attributes: true,
-          });
-          let frames = 0;
-          const tick = () => {
-            if (++frames <= 10) return void requestAnimationFrame(tick);
-            n += seen.takeRecords().length;
-            seen.disconnect();
-            resolve(n);
-          };
-          requestAnimationFrame(tick);
-        })
-    );
-  await expect.poll(writes).toBe(0);
-});
+// 'frame' listener or a draw target that sets a text, say) costs a layout
+// and a paint of the page per frame for as long as the page is open, and
+// every other demo on the page then drops frames on a slow machine. So at
+// rest a page's demos write nothing: no element, text or attribute in the
+// content changes over ten frames. The poll waits out the playbacks demos
+// start as they are built. It sees a scrubbed demo only as the page loads:
+// one starts playing when it is scrolled into view. markers-count plays a
+// loop without end, to count its ticks across a stall; its writes are left
+// out.
+const PLAYS_ON = new Set(['markers-count']);
+for (const { slug } of pages) {
+  test(`${slug}: nothing is written to the page while nothing plays`, async ({
+    page,
+  }) => {
+    await page.goto(`/#/${slug}`);
+    await expect(page.locator('#content h1')).toBeVisible();
+    await expect(page.locator('[data-demo]:not([data-state])')).toHaveCount(0);
+    // The demos that wrote, and how often.
+    const writes = () =>
+      page.evaluate(
+        (playsOn) =>
+          new Promise<Record<string, number>>((resolve) => {
+            const by: Record<string, number> = {};
+            const add = (list: MutationRecord[]) => {
+              for (const m of list) {
+                const node =
+                  m.target instanceof Element
+                    ? m.target
+                    : m.target.parentElement;
+                const demo =
+                  node?.closest('[data-demo]')?.getAttribute('data-demo') ??
+                  '(no demo)';
+                if (!playsOn.includes(demo)) by[demo] = (by[demo] ?? 0) + 1;
+              }
+            };
+            const seen = new MutationObserver(add);
+            seen.observe(document.querySelector('#content')!, {
+              subtree: true,
+              childList: true,
+              characterData: true,
+              attributes: true,
+            });
+            let frames = 0;
+            const tick = () => {
+              if (++frames <= 10) return void requestAnimationFrame(tick);
+              add(seen.takeRecords());
+              seen.disconnect();
+              resolve(by);
+            };
+            requestAnimationFrame(tick);
+          }),
+        [...PLAYS_ON]
+      );
+    await expect.poll(writes, { timeout: 20_000 }).toEqual({});
+  });
+}
 
 test('leaving a page disconnects its demos’ resize observers', async ({
   page,
