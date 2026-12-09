@@ -190,7 +190,11 @@ export interface PropertyOptions {
    * `to`, and its value is `map(parameter, index, count)`. Pure; numbers only.
    */
   map?: MapFn;
-  /** The unit a value map's number is written with (§4.3); only with `map`. */
+  /**
+   * The unit a value map's number is written with (§4.3). Without `map`,
+   * the numbers `from` and `to` are written with it, as `map: (v) => v`
+   * would, under a value map's rules.
+   */
   unit?: string;
   /**
    * A morph from `tempo/path` (§5.12): any two paths interpolate, on
@@ -1833,6 +1837,9 @@ function checkCaptured(
   if (po.from !== undefined)
     refuse('with from; a written start is never captured');
   if (po.map !== undefined) refuse('with map; a value map never captures');
+  if (po.unit !== undefined) {
+    refuse('with unit; numbers with a unit are never captured');
+  }
   if (add) refuse("with compose: 'add'; an add track captures nothing");
   if (po.switch !== undefined)
     refuse('with switch; a discrete track starts from the keyword as it is');
@@ -1932,6 +1939,11 @@ function checkMorph(
       `${where}: morph with map; a value map gives numbers, a morph paths`
     );
   }
+  if (po.unit !== undefined) {
+    throw buildError(
+      `${where}: morph with unit; a unit goes with numbers, a morph with paths`
+    );
+  }
   if (po.switch !== undefined) {
     throw buildError(
       `${where}: morph with switch; a morph interpolates any two paths`
@@ -1995,7 +2007,8 @@ const FACTORS = new Set(['scale', 'scaleX', 'scaleY']);
 
 /**
  * The build-time rules of a value map (§4.3) that do not depend on the
- * target, and its unit, lower case. `unit` is allowed only with `map`. A
+ * target, and its unit, lower case. `unit` without `map` is a value map of
+ * `(v) => v` (issue 1, item 171), named `unit` in what it refuses. A
  * mapped property's ends are finite numbers, authored or from function
  * values (checked at bind), never captured or relative; `map` does not go
  * with keyframes or `switch`. `checkMapTarget` has the rest.
@@ -2009,27 +2022,27 @@ function checkMap(
   what: string
 ): string | undefined {
   const where = `${what} ${prop}`;
-  if (po?.map === undefined) {
-    if (po?.unit !== undefined) {
-      throw buildError(
-        `${where}: unit is allowed only with map; an unmapped value carries its own unit`
-      );
-    }
+  if (po === undefined || (po.map === undefined && po.unit === undefined)) {
     return undefined;
   }
-  if (!isFunction(po.map)) {
+  const mapped = po.map !== undefined;
+  if (mapped && !isFunction(po.map)) {
     throw buildError(`${where}: map must be a function, got ${shown(po.map)}`);
   }
-  const shape =
-    'put the shape into the map (map: (v) => …) or into consecutive mapped tweens';
+  const named = mapped ? 'map' : 'unit';
+  const shape = mapped
+    ? 'put the shape into the map (map: (v) => …) or into consecutive mapped tweens'
+    : "write each value with its unit ('-50%') and leave out unit";
   if (inKeyframes) {
     throw buildError(
-      `${where}: map with object keyframes that set ${prop}; ${shape}`
+      `${where}: ${named} with object keyframes that set ${prop}; ${shape}`
     );
   }
   if (po.switch !== undefined) {
     throw buildError(
-      `${where}: map with switch; a value map gives numbers, which interpolate`
+      mapped
+        ? `${where}: map with switch; a value map gives numbers, which interpolate`
+        : `${where}: unit with switch; numbers with a unit interpolate`
     );
   }
   const ends: [string, unknown][] =
@@ -2041,22 +2054,30 @@ function checkMap(
         ];
   for (const [name, v] of ends) {
     if (isArray(v)) {
-      throw buildError(`${where}: map with array keyframes; ${shape}`);
+      throw buildError(`${where}: ${named} with array keyframes; ${shape}`);
     }
     if (v === undefined) {
       throw buildError(
-        `${where}: a value map needs ${name}: both ends are numbers, never captured, since the parameter is never on the page`
+        mapped
+          ? `${where}: a value map needs ${name}: both ends are numbers, never captured, since the parameter is never on the page`
+          : mode === 'set'
+            ? `${where}: unit needs to: the number written with unit`
+            : `${where}: unit needs ${name}: both ends are numbers, never captured; to ${name === 'from' ? 'start from' : 'end at'} the page, write ${name === 'from' ? 'to' : 'from'} with its unit ('-50%') and leave out unit`
       );
     }
     if (isFunction(v)) continue;
     if (isRelative(v)) {
       throw buildError(
-        `${where}: a value map's ${name} ${shown(v)} is relative; both ends are numbers, since the parameter is never on the page`
+        mapped
+          ? `${where}: a value map's ${name} ${shown(v)} is relative; both ends are numbers, since the parameter is never on the page`
+          : `${where}: with unit, ${name} ${shown(v)} is relative; both ends are numbers, never captured; write a relative value with its unit ('+=10%') and leave out unit`
       );
     }
     if (typeof v !== 'number' || !Number.isFinite(v)) {
       throw buildError(
-        `${where}: a value map's ${name} must be a finite number, got ${shown(v)}`
+        mapped
+          ? `${where}: a value map's ${name} must be a finite number, got ${shown(v)}`
+          : `${where}: with unit, ${name} must be a finite number, got ${shown(v)}`
       );
     }
   }
@@ -2071,9 +2092,10 @@ function checkMap(
 }
 
 /**
- * A value map's rules that depend on the target (§4.3): `map` does not go
- * with an element's `text`, and `unit` not on a factor or a plain object's
- * property. `element` is the build's answer for the target.
+ * A value map's rules that depend on the target (§4.3): `map` (or `unit`
+ * without it) does not go with an element's `text`, and `unit` not on a
+ * factor or a plain object's property. `element` is the build's answer for
+ * the target.
  */
 function checkMapTarget(
   prop: string,
@@ -2082,11 +2104,11 @@ function checkMapTarget(
   element: boolean,
   what: string
 ): void {
-  if (plan.po?.map === undefined) return;
+  if (plan.po?.map === undefined && plan.unit === undefined) return;
   const where = `${what} ${prop}`;
   if (prop === 'text' && element) {
     throw buildError(
-      `${where}: map on text, which writes its number through format`
+      `${where}: ${plan.po?.map === undefined ? 'unit' : 'map'} on text, which writes its number through format`
     );
   }
   if (

@@ -106,7 +106,10 @@ export interface TrackSpec {
   readonly format?: (n: number) => unknown;
   /** A value map (§4.3): the track's value is `map(parameter, index, count)`. */
   readonly map?: MapFn;
-  /** A value map's unit, lower case (§4.3). */
+  /**
+   * A value map's unit, lower case (§4.3); without `map`, the track maps
+   * by `(v) => v`.
+   */
   readonly unit?: string;
   /** A morph (§5.12): any two paths interpolate. */
   readonly morph?: MorphSpec;

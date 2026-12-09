@@ -150,8 +150,21 @@ to x: a value map's to must be a finite number, got "1"
     <code
       >&lt;div&gt; width: the page takes no bare number on width; a bare number
       there needs a unit: give unit</code
-    >. <code>unit</code> without <code>map</code> is a build error, since an
-    unmapped value carries its own unit.
+    >.
+  </p>
+  <p>
+    <code>unit</code> without <code>map</code> writes the numbers as they are,
+    as <code>map: (v) =&gt; v</code> would:
+    <code>y: { from: 0, to: -50, unit: '%' }</code> goes from <code>0%</code> to
+    <code>-50%</code>. Everything else is as with a map: both ends are numbers
+    and nothing is captured, so a <code>to()</code> needs <code>from</code>, and
+    the errors name <code>unit</code>:
+  </p>
+  <pre><code>to y: unit needs from: both ends are numbers, never captured; to start from the page, write to with its unit ('-50%') and leave out unit
+to y: with unit, from "+=10" is relative; both ends are numbers, never captured; write a relative value with its unit ('+=10%') and leave out unit</code></pre>
+  <p>
+    To start from the value on the page, leave out <code>unit</code> and write
+    the end with its unit: <code>y: '-50%'</code>.
   </p>
   <p>
     Eases that overshoot, such as <code>outBack</code>, give the map parameters

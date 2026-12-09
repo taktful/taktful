@@ -1557,6 +1557,7 @@ function bindTrack(
     spec.prop === 'translate' &&
     spec.start.kind === 'none' &&
     !spec.map &&
+    unitOf(spec) === undefined &&
     !spec.morph &&
     resolveEnd(spec.end, spec, t, ctx) === absent
       ? { kind: 'transform', names: ['x', 'y', 'z'] }
@@ -1569,7 +1570,10 @@ function bindTrack(
       `${where}: the style attribute holds the inline declarations tempo writes and puts back one by one; animate the properties instead`
     );
   }
-  if (spec.map) return bindMapped(spec, s, e, ctx, t, prop, where);
+  // A unit without a map maps by (v) => v (issue 1, item 171).
+  if (spec.map || unitOf(spec) !== undefined) {
+    return bindMapped(spec, s, e, ctx, t, prop, where);
+  }
   if (spec.morph) return bindMorph(spec, s, e, inWrap, ctx, t, prop, where);
   let startRaw = resolveEnd(spec.start, spec, t, ctx);
   let endRaw = resolveEnd(spec.end, spec, t, ctx);
@@ -2228,7 +2232,8 @@ function shownResult(v: unknown): string {
  * authored or from function values, and are mapped here, once per target:
  * a map that throws or gives anything but a finite number for an end is a
  * bind error. The track writes the mapped ends as given, and the map's
- * value between them; it never captures.
+ * value between them; it never captures. A unit without a map maps by
+ * `(v) => v`.
  */
 function bindMapped(
   spec: TrackSpec,
@@ -2239,10 +2244,13 @@ function bindMapped(
   prop: PropertyTarget,
   where: string
 ): BTrack {
-  const map = spec.map!;
+  // A unit without a map: its numbers as they are, named by unit in what
+  // is refused (issue 1, item 171).
+  const map = spec.map ?? ((v: number) => v);
+  const named = spec.map ? 'map' : 'unit';
   if (prop.kind === 'text') {
     throw bindError(
-      `${where}: map on text, which writes its number through format`
+      `${where}: ${named} on text, which writes its number through format`
     );
   }
   const endNumber = (end: EndSpec, name: string): number | undefined => {
@@ -2250,11 +2258,17 @@ function bindMapped(
     if (end.kind !== 'raw') return undefined;
     const r = resolveEnd(end, spec, t, ctx);
     if (r === absent) {
-      throw bindError(`${where}: absent with map; a value map gives numbers`);
+      throw bindError(
+        spec.map
+          ? `${where}: absent with map; a value map gives numbers`
+          : `${where}: absent with unit; both ends are numbers`
+      );
     }
     if (typeof r !== 'number' || !Number.isFinite(r)) {
       throw bindError(
-        `${where}: a value map's ${name} must be a finite number, got ${shownResult(r)}`
+        spec.map
+          ? `${where}: a value map's ${name} must be a finite number, got ${shownResult(r)}`
+          : `${where}: with unit, ${name} must be a finite number, got ${shownResult(r)}`
       );
     }
     return r;
@@ -2289,8 +2303,8 @@ function bindMapped(
   if (prop.kind === 'css' && longhands) {
     throw bindError(
       longhands.length === 1
-        ? `${where}: map on ${prop.name}, an alias of ${longhands[0]}; map ${longhands[0]}`
-        : `${where}: map on the shorthand ${prop.name}; map its longhands`
+        ? `${where}: ${named} on ${prop.name}, an alias of ${longhands[0]}; ${spec.map ? 'map' : 'animate'} ${longhands[0]}`
+        : `${where}: ${named} on the shorthand ${prop.name}; ${spec.map ? 'map' : 'animate'} its longhands`
     );
   }
   const parts: BPart[] = [];
@@ -2324,7 +2338,7 @@ function bindMapped(
     const chan = channelOf(ctx, t, name, kind);
     if (chan.discrete) {
       throw bindError(
-        `${where}: map on a discrete property, whose values are kept as written`
+        `${where}: ${named} on a discrete property, whose values are kept as written`
       );
     }
     const add = spec.compose === 'add';
@@ -2396,9 +2410,10 @@ function bindMapped(
           `${where}: the page does not accept ${formatValue(v)} ${at}${bare ? '; a bare number there needs a unit: give unit' : ''}`
         );
       };
+      const its = spec.map ? "the map's" : 'its';
       if (start.k === 'v' && !writable(start.v))
-        refuse(start.v, "at the map's from");
-      if (!writable(end.v)) refuse(end.v, "at the map's to");
+        refuse(start.v, `at ${its} from`);
+      if (!writable(end.v)) refuse(end.v, `at ${its} to`);
       // Between the ends, for the first CSS target of the track, as a
       // structured value is checked, with no end to fall back on, so the
       // probe can fail on a replace track too. A map that fails there fails

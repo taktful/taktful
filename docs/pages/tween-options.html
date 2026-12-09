@@ -631,11 +631,17 @@ from clipPath: captured on a from(), whose end is the capture; write it as fromT
         </td>
       </tr>
       <tr>
-        <td><code>unit</code> needs <code>map</code></td>
+        <td>
+          <code>unit</code> takes numbers at both ends (<a
+            href="#/value-maps/unit"
+            >Value maps: unit</a
+          >)
+        </td>
         <td>
           <code
-            >to x: unit is allowed only with map; an unmapped value carries its
-            own unit</code
+            >to x: unit needs from: both ends are numbers, never captured; to
+            start from the page, write to with its unit ('-50%') and leave out
+            unit</code
           >
         </td>
       </tr>
