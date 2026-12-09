@@ -171,8 +171,8 @@ export interface PropertyOptions {
   space?: 'oklab' | 'srgb';
   /**
    * `'straight'` interpolates a colour's coordinates and its alpha each on
-   * their own, as GSAP does; the default `'premultiplied'` weights the
-   * colour by its alpha, as CSS does.
+   * their own, so a transparent end keeps its colour; the default
+   * `'premultiplied'` weights the colour by its alpha, as CSS does.
    */
   alpha?: 'premultiplied' | 'straight';
   /**

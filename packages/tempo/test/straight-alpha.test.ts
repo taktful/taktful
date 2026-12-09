@@ -13,7 +13,7 @@ import { morph } from '../src/morph.ts';
 import { exportFrames, live } from './support/live.ts';
 
 // Straight alpha (issue 1, item 106): `alpha: 'straight'` interpolates a
-// colour's coordinates and its alpha each on their own, as GSAP does.
+// colour's coordinates and its alpha each on their own.
 
 const lin = { ease: 'linear' } as const;
 
