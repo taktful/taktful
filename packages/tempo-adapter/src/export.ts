@@ -677,6 +677,15 @@ export function nonRealTime<D extends GraphicDescriptor>(
     dropped: boolean;
     /** Planned to the end: a read of the plan, a late key, the fallback. */
     whole: boolean;
+    /**
+     * Data whose `prepare()` failed as live fails the action that shows it
+     * (an error that is not an UnsupportedError), by its JSON, with the
+     * error (issue 1, item 176): not known, so not refused, and a walk from
+     * the load stops where it first shows it. Data the walk never shows
+     * fails nothing. Kept with the plan only, so a plan made again prepares
+     * it again.
+     */
+    failing: Map<string, unknown>;
     /** The last stretch, for the probe: see PlannedSoFar. */
     last: {
       from: 'load' | 'candidate' | 'build';
@@ -1933,6 +1942,35 @@ export function nonRealTime<D extends GraphicDescriptor>(
     forgetMarks();
   };
   /**
+   * A step at `at` that shows `data`, or whose update prepares it alongside
+   * its first half, as live does (`next`): when one of them is failing
+   * (Current's `failing`), the walk stops there, as at a step that fails
+   * (item 151): it throws what `prepare()` threw, at `at`. Not once data
+   * not prepared was met in the round: from there on nothing is measured.
+   */
+  const stopIfFailing = (w: Walk, at: number, data: T, next?: T) => {
+    const failing = current?.failing;
+    if (!failing || failing.size === 0 || w.unprepared.length > 0) return;
+    for (const value of next === undefined ? [data] : [data, next]) {
+      const key = JSON.stringify(value);
+      if (!failing.has(key)) continue;
+      time = at;
+      throw failing.get(key);
+    }
+  };
+
+  /**
+   * A `prepare()` of `data` that threw `error` (a refusal never throws out
+   * of planning's prepare): noted failing in `plan`, as live fails the
+   * action that shows it. What the walk owns (the stage watch's error, the
+   * contract's checks) is thrown on.
+   */
+  const noteFailing = (plan: Current, data: T, error: unknown) => {
+    if (walkOwns(error)) throw error;
+    plan.failing.set(JSON.stringify(data), error);
+  };
+
+  /**
    * The walk performs every data change that is not an update's (each one
    * off air: on air the planner asks update(), and its second half renders
    * the data) at its own time and in its own state, the rest state before
@@ -1975,6 +2013,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       w.changeSeq = c.seq;
       w.changeInSegment = c.inSegment === true;
       if (c.inSegment || w.unprepared.length > 0) continue;
+      stopIfFailing(w, c.at, c.next);
       if (!planning.known(c.next)) {
         w.unprepared.push({ data: c.next, onAir: c.onAir, step: c.step });
         if (w.resumed) throw unprepared;
@@ -2030,6 +2069,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const planner = planning.planner(
       (segment) => {
         passData(w, segment.start);
+        stopIfFailing(w, segment.start, segment.data, segment.update?.next);
         if (!planning.known(segment.data)) {
           w.unprepared.push({
             data: segment.data,
@@ -2091,6 +2131,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
       // update() next, on a page the refusal left half changed.
       (at, data, state) => {
         passData(w, at);
+        // The walk has already stopped at the step that brought `data` (off
+        // air passData, at the data change; on air the segment's start, by
+        // its update's `next`), in every case the tests reach. This stop
+        // stays so that update() or hold() is never asked with failing data
+        // shown, however it came.
+        stopIfFailing(w, at, data);
         if (!planning.known(data)) {
           w.unprepared.push({ data, ...state });
           if (w.resumed) throw unprepared;
@@ -2499,8 +2545,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
         iterate(plan, w, plan.whole ? Infinity : until);
       } catch (error) {
         if (error === unprepared) {
-          // Ends the resumed walk: the data prepared, nothing else kept.
-          await planning.prepare(w.unprepared[0]!.data);
+          // Ends the resumed walk: the data prepared (or noted failing),
+          // nothing else kept.
+          const { data } = w.unprepared[0]!;
+          try {
+            await planning.prepare(data);
+          } catch (error) {
+            noteFailing(plan, data, error);
+          }
           planning.journal.rollbackKeepingPrepared();
           w = undefined;
           continue;
@@ -2518,22 +2570,40 @@ export function nonRealTime<D extends GraphicDescriptor>(
       }
       if (w.unprepared.length > 0) {
         // The first in its state, as the plan has it up to there; the rest
-        // prepared only, their states a plan's that measured nothing.
+        // prepared only, their states a plan's that measured nothing. A
+        // prepare that fails (not refuses) notes its data failing; a render
+        // that fails leaves it prepared, unchecked, for the next round's
+        // walk to render where it shows it, and fail there (item 151).
         const [first, ...rest] = w.unprepared;
         try {
+          // The walk stops at failing data before it notes it unprepared;
+          // failing data first here is a stop missed, which would make the
+          // next round meet it again, and again: fail with its error.
+          const key = JSON.stringify(first!.data);
+          if (plan.failing.has(key)) throw plan.failing.get(key);
           phase = 'plan';
           // A checking render while marks may be held (data a refused
           // update() left unprepared, merged into the next update): no
           // build uses them, since the next round is from the load, whose
           // rebuild forgets them.
           checkRendered = false;
-          await planning.check([first!]);
+          await planning.check([first!], (_index, error, by) => {
+            if (walkOwns(error)) return false;
+            if (by === 'prepare') noteFailing(plan, first!.data, error);
+            return true;
+          });
           if (checkRendered && current && current.marks.length > 0) {
             checkedHeld = true;
           }
           checkRendered = false;
           for (const { data } of rest) {
-            if (!planning.known(data)) await planning.prepare(data);
+            if (planning.known(data)) continue;
+            if (plan.failing.has(JSON.stringify(data))) continue;
+            try {
+              await planning.prepare(data);
+            } catch (error) {
+              noteFailing(plan, data, error);
+            }
           }
         } catch (error) {
           dropPlan();
@@ -2739,6 +2809,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         whole:
           planning.read ||
           planningModeOf(graphic.renderCharacteristics) === 'whole',
+        failing: new Map(),
         last: { from: 'load', fallback: false, rounds: 0 },
       };
     }

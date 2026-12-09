@@ -62,10 +62,9 @@
       where real time would fail an update that gave that data, since it
       prepares alongside the update's first half and fails at once. One that
       throws for the data an update gives fails <code>setActionsSchedule</code>.
-      So it is with the GSAP, Web Animations and tempo animators, except that
-      with tempo that <code>prepare</code> can also fail seeks before the
-      update, where tempo's planning reaches that data; a graphic with its own
-      <code>seek()</code> answers what its <code>seek()</code> throws.
+      So it is with the GSAP, Web Animations and tempo animators; a graphic with
+      its own <code>seek()</code> answers what its <code>seek()</code>
+      throws.
     </li>
   </ul>
   <p>

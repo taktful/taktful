@@ -206,9 +206,19 @@ export interface StretchPlanning<T> {
   refuseRender(data: T, error: unknown): void;
   /**
    * `#prepareFor`: each state's data prepared and its render checked where
-   * it is first shown; the values found refused, in order.
+   * it is first shown; the values found refused, in order. A prepare or
+   * render that throws what is not an UnsupportedError, which `stopsAt`
+   * takes, ends the checks: that data is left as it was (what prepare()
+   * made kept, unchecked), and the error is not thrown.
    */
-  check(states: readonly FrameState<T>[]): Promise<Refused[]>;
+  check(
+    states: readonly FrameState<T>[],
+    stopsAt?: (
+      index: number,
+      error: unknown,
+      by: 'prepare' | 'render'
+    ) => boolean
+  ): Promise<Refused[]>;
   /**
    * The planning walk rendered `data` and it did not refuse: its check is done
    * (on-air checkpoints). A render's refusal, its keys and its reads depend
@@ -393,7 +403,7 @@ export class Schedule<T> {
       },
       refuseRender: (data, error) =>
         this.#refuse(JSON.stringify(data), 'render', error),
-      check: (states) => this.#prepareFor(states),
+      check: (states, stopsAt) => this.#prepareFor(states, stopsAt),
       rendered: (data) => {
         const key = JSON.stringify(data);
         const known = this.#known.get(key);
