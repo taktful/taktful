@@ -52,6 +52,58 @@ const LIVE: Record<string, (demo: Locator, page: Page) => Promise<void>> = {
     await demo.getByRole('button', { name: 'Finish' }).click();
     await expect(demo.locator('.log li')).toHaveText(['take: finished']);
   },
+  // The readout listens to 'frame' only while its playback runs: it counts
+  // up during the 1500 ms playback, still late in it, and once that has
+  // settled it stays as it is (a listener left on would write it every
+  // frame at rest).
+  'player-events': async (demo) => {
+    const readout = demo.locator('.readout');
+    const count = async () =>
+      Number((await readout.textContent())?.match(/^frame (\d+) /)?.[1] ?? 0);
+    const x = () =>
+      demo.locator('.box').evaluate((el) => {
+        const style = getComputedStyle(el);
+        return style.translate && style.translate !== 'none'
+          ? parseFloat(style.translate)
+          : new DOMMatrix(style.transform).m41;
+      });
+    const often = { intervals: [16] };
+    await demo.getByRole('button', { name: 'Play a flawed ease' }).click();
+    await expect.poll(count).toBeGreaterThan(1);
+    // A draw that throws while it plays reaches the log through the demo's
+    // 'error' listener.
+    await demo.getByRole('button', { name: 'Break draw' }).click();
+    await expect(
+      demo
+        .locator('.log li', { hasText: 'error: draw: the canvas is gone' })
+        .first()
+    ).toBeVisible();
+    await demo.getByRole('button', { name: 'Mend draw' }).click();
+    // Past the ease's gap (0.5 to 0.6): x 250 of 400 is 62.5 % in, with
+    // more than 500 ms to go, and the readout still counts.
+    await expect.poll(x, often).toBeGreaterThanOrEqual(250);
+    const late = await count();
+    await expect.poll(count, often).toBeGreaterThan(late);
+    // Unchanged over ten frames: the playback has settled.
+    const still = () =>
+      readout.evaluate(
+        (el) =>
+          new Promise<boolean>((resolve) => {
+            const before = el.textContent;
+            let frames = 0;
+            const tick = () => {
+              if (++frames <= 10) return void requestAnimationFrame(tick);
+              resolve(el.textContent === before);
+            };
+            requestAnimationFrame(tick);
+          })
+      );
+    await expect.poll(still, { timeout: 10_000 }).toBe(true);
+    expect(await count()).toBeGreaterThan(10);
+    const settled = await readout.textContent();
+    await demo.page().waitForTimeout(500);
+    await expect(readout).toHaveText(settled!);
+  },
   // play() writes the first frame before it returns, and the plate's whole
   // path is on the stage: read in the task of the press, the plate is at
   // its start, inside the stage, so every frame after a press shows it. A
@@ -736,6 +788,47 @@ test('no page has an install command until the packages are published', () => {
     for (const c of proseInstalls(html)) bad.push(`${slug}: ${c}`);
   }
   expect(bad).toEqual([]);
+});
+
+// A demo that writes the page at every frame while nothing plays (a
+// 'frame' listener that sets a text, say) costs a layout and a paint of the
+// page per frame for as long as the page is open, and every other demo on
+// the page then drops frames on a slow machine. So at rest the Player
+// page's demos write nothing: no element, text or attribute in the content
+// changes over ten frames. The poll waits out the one playback a demo
+// starts as it is built.
+test('the Player page writes nothing to the page while nothing plays', async ({
+  page,
+}) => {
+  test.skip(!!only && !only.includes('player'), 'only some pages');
+  await page.goto('/#/player');
+  await expect(page.locator('[data-demo][data-state="live"]')).not.toHaveCount(
+    0
+  );
+  await expect(page.locator('[data-demo]:not([data-state])')).toHaveCount(0);
+  const writes = () =>
+    page.evaluate(
+      () =>
+        new Promise<number>((resolve) => {
+          let n = 0;
+          const seen = new MutationObserver((list) => (n += list.length));
+          seen.observe(document.querySelector('#content')!, {
+            subtree: true,
+            childList: true,
+            characterData: true,
+            attributes: true,
+          });
+          let frames = 0;
+          const tick = () => {
+            if (++frames <= 10) return void requestAnimationFrame(tick);
+            n += seen.takeRecords().length;
+            seen.disconnect();
+            resolve(n);
+          };
+          requestAnimationFrame(tick);
+        })
+    );
+  await expect.poll(writes).toBe(0);
 });
 
 test('leaving a page disconnects its demos’ resize observers', async ({
