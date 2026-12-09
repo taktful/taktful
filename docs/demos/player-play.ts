@@ -14,8 +14,8 @@ export default function (stage: HTMLElement, { log }: DemoContext): Live {
         const pb = player.play(
           fromTo(
             plate,
-            { x: -300, opacity: 0 },
-            { x: 0, opacity: 1, duration: 800, ease: 'outCubic' }
+            { x: 0, opacity: 0 },
+            { x: 300, opacity: 1, duration: 800, ease: 'outCubic' }
           )
         );
         log(

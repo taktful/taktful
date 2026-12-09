@@ -52,6 +52,37 @@ const LIVE: Record<string, (demo: Locator, page: Page) => Promise<void>> = {
     await demo.getByRole('button', { name: 'Finish' }).click();
     await expect(demo.locator('.log li')).toHaveText(['take: finished']);
   },
+  // play() writes the first frame before it returns, and the plate's whole
+  // path is on the stage: read in the task of the press, the plate is at
+  // its start, inside the stage, so every frame after a press shows it. A
+  // start beyond the stage's edge draws nothing until the plate gets to
+  // the edge, and the press looks answered late.
+  'player-play': async (demo) => {
+    const read = (press: boolean) =>
+      demo.evaluate((host, press) => {
+        if (press)
+          host.querySelector<HTMLButtonElement>('.bar button')!.click();
+        const stage = host.querySelector('.stage')!.getBoundingClientRect();
+        const plate = host.querySelector<HTMLElement>('.plate')!;
+        const box = plate.getBoundingClientRect();
+        return {
+          opacity: plate.style.opacity,
+          left: box.left - stage.left,
+          right: stage.right - box.right,
+        };
+      }, press);
+    const start = await read(true);
+    expect(start.opacity).toBe('0');
+    expect(start.left).toBeGreaterThanOrEqual(0);
+    expect(start.right).toBeGreaterThanOrEqual(0);
+    await expect(demo.locator('.plate')).toHaveCSS('opacity', '1');
+    const end = await read(false);
+    expect(end.left).toBeGreaterThan(start.left);
+    expect(end.right).toBeGreaterThanOrEqual(0);
+    await expect(demo.locator('.log li')).toHaveText([
+      /^at [\d.]+, duration 800, end [\d.]+$/,
+    ]);
+  },
   'program-live-export': async (demo, page) => {
     await demo.getByRole('button', { name: 'Take', exact: true }).click();
     await page.waitForTimeout(400);
