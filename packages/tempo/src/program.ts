@@ -35,6 +35,7 @@ import {
   quietControlled,
   quietRemoved,
   spentAt,
+  steadyAt,
   type WarnReason,
 } from './evaluate.ts';
 import { warpForward, warpInverse } from './ease.ts';
@@ -321,6 +322,22 @@ function checkBound(v: unknown, what: string): number {
 /** No parts: shared by every placement without a morph. */
 const NO_PARTS: readonly BPart[] = [];
 
+/** A channel whose value cannot hold yet (item 183). */
+const UNSTEADY: unique symbol = Symbol('unsteady');
+
+/** A channel's kept value and the times it holds over (item 183). */
+interface Kept {
+  readonly v: Sampled | typeof UNSTEADY;
+  readonly from: number;
+  readonly until: number;
+}
+
+/**
+ * @internal Off, every write samples every channel it visits and writes
+ * every target, as before item 183: for tests that compare the two.
+ */
+export const steadySwitch = { on: true };
+
 /** A placement's absent channels (§4.3, issue 1, item 75), if any. */
 function absentOf(parts: readonly BPart[]): {
   absent?: ReadonlySet<Channel>;
@@ -448,8 +465,17 @@ export class Core {
   #stale = 0;
   /** Changes with every entry appended or dropped. */
   #version = 0;
-  /** The last write, to skip writing the same sample again. */
-  #lastWrite: { T: number; version: number; generation: number } | null = null;
+  /**
+   * The last write, to skip writing the same sample again. `clean`: no
+   * command ran during it (none changed the writer or the version), so the
+   * record it left is the one its sample makes (issue 1, item 183).
+   */
+  #lastWrite: {
+    T: number;
+    version: number;
+    generation: number;
+    clean: boolean;
+  } | null = null;
   /**
    * Targets whose channels an entry appended since the last write may have
    * changed, or null when anything may have. An entry appended at T changes
@@ -457,6 +483,17 @@ export class Core {
    * same T right after it samples only those targets.
    */
   #touched: Set<object> | null = null;
+  /**
+   * Per channel, its value in the sample at every T from `from` until
+   * `until`, while the version stays: every placement on it that has started
+   * by `from` no longer changes there, and none starts before `until`. Or,
+   * with `v` UNSTEADY, a time before which it cannot hold so: a write
+   * samples it as before and does not look again (issue 1, item 183).
+   * Replaced by an empty map whenever the version changes, and filled only
+   * by a write that started at the current version, so the kept values
+   * never outlive the entries they were sampled from.
+   */
+  #steady = new Map<Channel, Kept>();
 
   /**
    * The one place the program's version changes: an entry appended or
@@ -465,6 +502,7 @@ export class Core {
    */
   #changed(targets: Iterable<object> | null): void {
     this.#version++;
+    if (this.#steady.size > 0) this.#steady = new Map();
     if (!targets) this.#touched = null;
     else if (this.#touched) for (const t of targets) this.#touched.add(t);
   }
@@ -1417,31 +1455,147 @@ export class Core {
       w.generation === writer.generation
     )
       return;
+    // Whether a command runs while this write samples or writes: a setter,
+    // a draw or an element's reaction to a write may run one (item 183).
+    const changes = writer.changes;
+    const version = this.#version;
+    let called = true;
     const period = this.periodAt(T);
     const touched = this.#touched;
     const reaches = (t: object) => !!period && this.#reaches(period, t, T);
     if (w && w.T === T && w.generation === writer.generation && touched) {
       // Only entries at T were appended since the last write at T.
-      writer.write(
-        toDesired(this.evaluator.sampleTargets(T, touched, reaches)),
-        touched
+      const sample = new Map<Channel, Sampled>();
+      this.#sample(T, touched, reaches, null, version, sample);
+      writer.write(toDesired(sample), touched);
+    } else if (period) {
+      // The awake targets of T's period; the dormant ones are skipped. Over
+      // the record a clean write left, in the same period, when every
+      // target's every channel holds the value it had then, and no command
+      // ran while they were sampled, the writer would write nothing: it is
+      // not called (issue 1, item 183). Otherwise it gets the whole sample,
+      // from the kept values where they hold, and writes as a full write
+      // does. The version term is a guard nothing reaches: a version change
+      // empties the kept values, so no target holds after one.
+      const prev =
+        steadySwitch.on &&
+        w &&
+        w.clean &&
+        w.T < T &&
+        w.version === this.#version &&
+        w.generation === writer.generation &&
+        this.periodAt(w.T) === period
+          ? w.T
+          : null;
+      const sample = new Map<Channel, Sampled>();
+      const held = this.#sample(
+        T,
+        period.awake,
+        reaches,
+        prev,
+        version,
+        sample
       );
-    } else {
-      // The awake targets of T's period; the dormant ones are skipped.
-      writer.write(
-        toDesired(
-          period
-            ? this.evaluator.sampleTargets(T, period.awake, reaches)
-            : new Map()
-        )
-      );
-    }
+      if (held && writer.changes === changes && this.#version === version)
+        called = false;
+      else writer.write(toDesired(sample));
+    } else writer.write(new Map());
     this.#lastWrite = {
       T,
       version: this.#version,
       generation: writer.generation,
+      clean:
+        writer.changes === changes + (called ? 1 : 0) &&
+        this.#version === version,
     };
     this.#touched = new Set();
+  }
+
+  /**
+   * The sample at T on the channels of some targets, into `out`, as the
+   * evaluator's `sampleTargets` takes it: each target's channels and values
+   * read when it is visited, in the same order (item 183). Whether `prev`
+   * is given and every channel sampled read a kept value that held from
+   * `prev` to T, when it was read.
+   */
+  #sample(
+    T: number,
+    targets: Iterable<object>,
+    keep: (target: object) => boolean,
+    prev: number | null,
+    version: number,
+    out: Map<Channel, Sampled>
+  ): boolean {
+    let held = prev !== null;
+    const period = this.periodAt(T);
+    if (!period) return held;
+    const firstAt = period.firstAt;
+    for (const target of targets) {
+      const chans = period.byTarget.get(target);
+      if (!chans || !keep(target)) continue;
+      for (const chan of chans) {
+        // Not `> T`: a command run while sampling can drop the channel,
+        // and a full write leaves out a channel with no first time.
+        if (!(firstAt.get(chan)! <= T)) continue;
+        // Read now: a command run while sampling replaces the map.
+        const e = held ? this.#steady.get(chan) : undefined;
+        if (e && e.v !== UNSTEADY && e.from <= prev! && T < e.until)
+          out.set(chan, e.v);
+        else {
+          held = false;
+          out.set(chan, this.#valueAt(chan, T, period, version));
+        }
+      }
+    }
+    return held;
+  }
+
+  /**
+   * The channel's value in sample(T): the steady one where it holds. A
+   * value composed is kept only while the version is the one the write
+   * started at: after a command changed it, `period` and its channels may
+   * be gone, and a kept value could hold a target the program has dropped.
+   */
+  #valueAt(chan: Channel, T: number, period: Period, version: number): Sampled {
+    if (!steadySwitch.on) return this.evaluator.composite(chan, T);
+    const e = this.#steady.get(chan);
+    if (e && e.from <= T && T < e.until) {
+      if (e.v !== UNSTEADY) return e.v;
+      return this.evaluator.composite(chan, T);
+    }
+    const v = this.evaluator.composite(chan, T);
+    if (this.#version !== version) return v;
+    // From T the value holds while every placement on the channel that has
+    // started no longer changes, until the next one starts or the period
+    // ends.
+    let lo = -Infinity;
+    let hi = this.#periodEnd(period);
+    for (const P of period.byChan.get(chan) ?? []) {
+      if (P.at > T) {
+        if (P.at < hi) hi = P.at;
+        continue;
+      }
+      const S = steadyAt(P, chan);
+      if (S > lo) lo = S;
+    }
+    this.#steady.set(
+      chan,
+      lo < T
+        ? { v, from: T, until: hi }
+        : { v: UNSTEADY, from: T, until: Math.min(lo, hi) }
+    );
+    return v;
+  }
+
+  /**
+   * Where the period ends: the next reset's time, or Infinity. A guard
+   * nothing reaches today: channels are per period, so the next placement
+   * on one is never in a later period.
+   */
+  #periodEnd(period: Period): number {
+    const periods = this.#periods;
+    const i = periods.lastIndexOf(period);
+    return i >= 0 && i + 1 < periods.length ? periods[i + 1]!.at : Infinity;
   }
 
   /**

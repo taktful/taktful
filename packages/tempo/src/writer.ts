@@ -168,10 +168,20 @@ export class Writer {
    * put-back, an invalidation), so the same sample must be written again.
    */
   generation = 0;
+  /**
+   * Counts the calls that can change what a write does on a target whose
+   * sample is unchanged: `write`, `noteBaseline`, `restoreAll`,
+   * `invalidate`, `touch`, `putBack` and `detach` (a write run while
+   * another samples can detach a target the outer write already took).
+   * A frame write that finds every target holding its value is skipped
+   * only when none of these ran while it sampled (issue 1, item 183).
+   */
+  changes = 0;
 
   /** The next write of the same sample writes again. */
   touch(): void {
     this.generation++;
+    this.changes++;
   }
 
   #apply(decl: Decl, value: Scalar | typeof REMOVED): void {
@@ -251,6 +261,7 @@ export class Writer {
 
   /** A bind read this declaration's baseline from the page (§5.5 rule 1). */
   noteBaseline(decl: Decl): void {
+    this.changes++;
     if (!this.#record.get(decl.target)?.has(decl.key)) this.#setBase(decl);
   }
 
@@ -309,6 +320,7 @@ export class Writer {
     desired: Map<object, Map<string, { decl: Decl; value: Writable }>>,
     only?: ReadonlySet<object>
   ): void {
+    this.changes++;
     // Declarations written before that the sample does not cover.
     for (const [target, m] of [...this.#record]) {
       if (only && !only.has(target)) continue;
@@ -365,6 +377,7 @@ export class Writer {
   detach(target: object, sampled: ReadonlyMap<string, Decl>): void {
     const rec = this.#record.get(target);
     if (!rec) return;
+    this.changes++;
     for (const [key, w] of [...rec]) {
       this.#restore(sampled.get(key) ?? w.decl);
       this.#forget(target, key);
@@ -381,12 +394,14 @@ export class Writer {
     this.#styleAbsent.clear();
     this.#invalid.clear();
     this.generation++;
+    this.changes++;
   }
 
   /** The next write rewrites every channel of the target (§5.5 rule 3). */
   invalidate(target: object): void {
     this.#invalid.add(target);
     this.generation++;
+    this.changes++;
   }
 
   snapshot(): WriterSnapshot {
@@ -496,6 +511,7 @@ export class Writer {
     snap.baseUndo.clear();
     this.#baseUndo = snap.baseUndo;
     this.generation++;
+    this.changes++;
     return new Set(skipped.keys());
   }
 
