@@ -3,6 +3,7 @@ import {
   createProgram,
   to,
   type Animation,
+  type Playback,
 } from '@taktful/tempo';
 import type { DemoContext, Live } from '../src/harness.ts';
 
@@ -14,9 +15,11 @@ export default function (stage: HTMLElement, { log }: DemoContext): Live {
   const take = (o: object) => to(o, { x: 300, duration: 1500 });
   const out = (o: object) => to(o, { x: 0, duration: 800, ease: 'inCubic' });
 
-  // What was played and when, and every frame the player drew.
+  // What was played and when, and every frame the player drew while
+  // something played, up to the frame that ended it.
   const played: [(o: object) => Animation, number][] = [];
   const frames: [number, number][] = [];
+  const playing = new Set<Playback>();
   // draw runs after every frame, also at rest: write only a changed text.
   const player = createPlayer({
     draw: () => {
@@ -25,11 +28,16 @@ export default function (stage: HTMLElement, { log }: DemoContext): Live {
     },
   });
   player.on('frame', ({ time }) => {
-    if (played.length) frames.push([time, live.x]);
+    if (playing.size === 0) return;
+    frames.push([time, live.x]);
+    for (const p of playing) if (p.state !== 'running') playing.delete(p);
   });
 
-  const play = (make: (o: object) => Animation) =>
-    played.push([make, player.play(make(live)).at]);
+  const play = (make: (o: object) => Animation) => {
+    const playback = player.play(make(live));
+    played.push([make, playback.at]);
+    playing.add(playback);
+  };
 
   return {
     controls: {

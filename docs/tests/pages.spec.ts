@@ -169,6 +169,23 @@ const LIVE: Record<string, (demo: Locator, page: Page) => Promise<void>> = {
     await expect(demo.locator('.log li').last()).toHaveText(
       /^[1-9]\d* live frames, 0 differ in export$/
     );
+    // The take ends 1500 ms after its press. After it the demo records no
+    // frame: the count read at rest is the same ten frames later.
+    await page.waitForTimeout(1000);
+    const count = async () => {
+      const lines = demo.locator('.log li');
+      const before = await lines.count();
+      await demo.getByRole('button', { name: 'Export and compare' }).click();
+      await expect(lines).toHaveCount(before + 1);
+      const line = await lines.last().textContent();
+      return Number(/^(\d+) live frames, 0 differ in export$/.exec(line!)![1]);
+    };
+    const atRest = await count();
+    await page.evaluate(async () => {
+      for (let i = 0; i < 10; i++)
+        await new Promise((r) => requestAnimationFrame(r));
+    });
+    expect(await count()).toBe(atRest);
   },
   'shader-load': async (demo) => {
     const press = async (name: string) => {
