@@ -505,15 +505,32 @@ describe("channels: '8-bit' (issue 1, item 153)", () => {
   });
 
   test('every alpha is written as the 255th Chrome 115 reads from the alpha written with the precision, and reads back as that 255th', () => {
+    // One tween each, sampled at every 1000th of the fade: building a
+    // program per sample took about 3 s here (issue 1, item 190).
+    const fade = (options: object) => {
+      const a = el();
+      const p = createProgram();
+      p.place(
+        fromTo(
+          a,
+          { '--c': 'rgba(232, 232, 232, 0)' },
+          {
+            '--c': { to: 'rgb(232, 232, 232)', ...options },
+            duration: 100,
+            ...lin,
+          }
+        ),
+        { at: 0 }
+      );
+      return (at: number) => alphaOf(sampled(p, at, a, '--c'));
+    };
+    const inEight = fade(eight);
+    const inSrgb = fade(srgb);
     for (let i = 0; i <= 1000; i++) {
       const at = i / 10;
-      const written = alphaOf(
-        mid('rgba(232, 232, 232, 0)', 'rgb(232, 232, 232)', eight, at)
-      );
+      const written = inEight(at);
       // As today's string has it, with 4 decimals.
-      const today = alphaOf(
-        mid('rgba(232, 232, 232, 0)', 'rgb(232, 232, 232)', srgb, at)
-      );
+      const today = inSrgb(at);
       const step = Math.round(today * 255);
       expect(written, `at ${at}`).toBe(Number((step / 255).toFixed(6)));
       expect(Math.round(written * 255), `at ${at}`).toBe(step);
