@@ -1624,6 +1624,160 @@ export function quietBounds(node: BNode, chan: Channel): QuietBounds {
   }
 }
 
+const STEADY: QuietBounds = { after: -Infinity, before: Infinity };
+const UNSTEADY: QuietBounds = { after: Infinity, before: -Infinity };
+
+/**
+ * Local times that bound where `stack(node, t, chan)` can change (issue 1,
+ * item 183): it is the same stack, with the same values, at every double
+ * `t > after`, and at every double `t < before`. As `quietBounds`, with a
+ * fill counted as a value that holds rather than as presence: a track holds
+ * past its end (or its hold) and before its start, and a node whose own
+ * choice changes with t (which children have started, a start cut, the
+ * last copy of a repeat, a wrapper's capture time) bounds it by that too.
+ * It reads the bound tree only.
+ */
+export function steadyBounds(node: BNode, chan: Channel): QuietBounds {
+  if (!node.chans.has(chan)) return STEADY;
+  switch (node.kind) {
+    case 'track': {
+      // Past e (and past a hold) a track shows its end value or nothing,
+      // before s its start value or nothing: exact comparisons.
+      if (!node.parts.some((p) => p.chan === chan)) return STEADY;
+      return {
+        after: Math.max(node.e, node.hold ?? -Infinity),
+        before: node.s,
+      };
+    }
+    case 'marker':
+    case 'hold':
+      return STEADY;
+    case 'seq':
+    case 'par': {
+      // A child runs at fl(t - offset), and the children are ordered by
+      // whether they have started at t.
+      let after = -Infinity;
+      let before = Infinity;
+      const idx = childrenFor(node, chan);
+      for (const i of typeof idx === 'number' ? [idx] : idx) {
+        const c = node.children[i]!;
+        const off = node.kind === 'seq' ? node.offsets[i]! : 0;
+        const b = steadyBounds(c, chan);
+        const start = off + c.lead;
+        after = Math.max(after, afterSub(off, b.after), start);
+        before = Math.min(before, beforeSub(off, b.before), start);
+      }
+      return { after, before };
+    }
+    case 'at': {
+      // The child runs at fl(t - offset); before a start cut the node shows
+      // the child's stack at the cut, frozen.
+      const b = steadyBounds(node.child, chan);
+      if (node.offset >= 0)
+        return {
+          after: afterSub(node.offset, b.after),
+          before: beforeSub(node.offset, b.before),
+        };
+      const cut = -node.offset;
+      return {
+        after: afterSub(node.offset, Math.max(b.after, cut)),
+        before: beforeSub(node.offset, cut),
+      };
+    }
+    case 'speed': {
+      const b = steadyBounds(node.child, chan);
+      const f = node.f;
+      return {
+        after:
+          f === 1 || !Number.isFinite(b.after)
+            ? b.after
+            : nextUp(nextUp(b.after) / f),
+        before:
+          f === 1 || !Number.isFinite(b.before)
+            ? b.before
+            : nextDown(nextDown(b.before) / f),
+      };
+    }
+    case 'reverse': {
+      const b = steadyBounds(node.child, chan);
+      const d = node.d;
+      if (!Number.isFinite(d)) return UNSTEADY;
+      let after = Number.isFinite(b.before)
+        ? nextUp(d - nextDown(b.before))
+        : -b.before;
+      let before = Number.isFinite(b.after)
+        ? nextDown(d - nextUp(b.after))
+        : -b.after;
+      // Before its capture time the stack leaves out what needs a capture.
+      if (node.wrap) {
+        after = Math.max(after, node.wrap.wIn);
+        before = Math.min(before, node.wrap.wIn);
+      }
+      return { after, before };
+    }
+    case 'warp': {
+      const b = steadyBounds(node.child, chan);
+      const before = Math.min(b.before, 0);
+      const dc = node.child.d;
+      if (!Number.isFinite(b.after) || !Number.isFinite(dc))
+        return { after: Infinity, before };
+      const D = node.D;
+      return {
+        after: Math.max(D, nextUp(nextUp(D + nextUp(b.after)) - dc)),
+        before,
+      };
+    }
+    case 'repeat': {
+      // Before 0, copy 0 runs at t itself; past the last copy's cut the
+      // node shows that copy frozen at the cut (quietBounds' expressions).
+      const b = steadyBounds(node.child, chan);
+      const wIn = node.wrap?.wIn;
+      let before = Math.min(b.before, 0);
+      if (wIn !== undefined) before = Math.min(before, wIn);
+      const d = node.child.d;
+      if (node.k === Infinity || !Number.isFinite(d))
+        return { after: Infinity, before };
+      const p = d + node.gap;
+      const last = Math.ceil(node.k) - 1;
+      const start = last * p;
+      const cutEnd = (node.k - Math.ceil(node.k) + 1) * d;
+      let after = nextUp(start + nextUp(cutEnd));
+      if (wIn !== undefined) after = Math.max(after, wIn);
+      return { after, before };
+    }
+  }
+}
+
+const steadyTimes = new WeakMap<Placement, number | Map<Channel, number>>();
+
+/**
+ * The absolute time after which a placement's stack on a channel, under its
+ * control, no longer changes (issue 1, item 183): a control's time, since a
+ * controlled stack is read at it, or else `S + after`, rounded outward as
+ * `uncontrolledQuiet` rounds. Computed once for every channel the
+ * placement binds, at first use.
+ */
+export function steadyAt(P: Placement, chan: Channel): number {
+  if (P.control) return P.control.at;
+  let m = steadyTimes.get(P);
+  if (m === undefined) {
+    const each = new Map<Channel, number>();
+    let all: number | undefined;
+    let same = true;
+    for (const c of P.chans) {
+      const a = steadyBounds(P.root, c).after;
+      const S =
+        P.at === 0 || !Number.isFinite(a) ? a : nextUp(P.at + nextUp(a));
+      each.set(c, S);
+      if (all === undefined) all = S;
+      else if (S !== all) same = false;
+    }
+    m = same && all !== undefined ? all : each;
+    steadyTimes.set(P, m);
+  }
+  return typeof m === 'number' ? m : (m.get(chan) ?? Infinity);
+}
+
 /**
  * The absolute quiet time of a placement on a channel with no control:
  * `S + q`, rounded outward, or `q` itself at `S = 0`, since the placement

@@ -1209,3 +1209,114 @@ describe('spent placements: live equals export, fuzzed (§5.7, §6 item 20)', ()
     expect(spent).toBeGreaterThan(1000);
   }, 120_000);
 });
+
+describe('a frame at rest (issue 1, item 183)', () => {
+  /**
+   * A player with tweens finished on 80 plain objects and 4 elements, and
+   * the channels the frame writes sample and the targets they write.
+   */
+  function resting() {
+    const clock = new FakeClock();
+    const player = createPlayer({ clock });
+    // The objects the writes assign to.
+    const assigned: object[] = [];
+    const objs = Array.from(
+      { length: 80 },
+      () =>
+        new Proxy(
+          { x: 0, y: 0 },
+          {
+            set(o, k, v, proxy) {
+              assigned.push(proxy);
+              return Reflect.set(o, k, v);
+            },
+          }
+        )
+    );
+    const els = Array.from({ length: 4 }, () => {
+      const el = document.createElement('div');
+      el.style.opacity = '1';
+      document.body.append(el);
+      return el;
+    });
+    for (const o of objs) player.play(to(o, { x: 100, y: 50, duration: 200 }));
+    for (const el of els)
+      player.play(to(el, { x: 100, opacity: 0.5, duration: 200 }));
+    const core = player.core;
+    const sampled: object[] = [];
+    const composite = core.evaluator.composite.bind(core.evaluator);
+    core.evaluator.composite = (chan, T, before) => {
+      sampled.push(chan.target);
+      return composite(chan, T, before);
+    };
+    const written: number[] = [];
+    const write = core.writer.write.bind(core.writer);
+    core.writer.write = (desired, only) => {
+      written.push(desired.size);
+      write(desired, only);
+    };
+    let t = 0;
+    const frame = (k = 1) => {
+      for (let i = 0; i < k; i++) {
+        t += 16;
+        clock.advance(t);
+        clock.tick(t);
+      }
+    };
+    const clear = () => {
+      sampled.length = 0;
+      written.length = 0;
+      assigned.length = 0;
+    };
+    return { player, objs, els, frame, sampled, written, assigned, clear };
+  }
+
+  test('once every tween has ended, a frame samples no channel and writes no target', () => {
+    const { objs, els, frame, sampled, written, clear } = resting();
+    frame(20);
+    clear();
+    frame(30);
+    expect(sampled).toEqual([]);
+    expect(written).toEqual([]);
+    expect(objs[7]).toEqual({ x: 100, y: 50 });
+    expect(els[2]!.style.opacity).toBe('0.5');
+  });
+
+  test('one tween played among them: the frames sample and write only its target, and at its end none again', () => {
+    const { player, objs, frame, sampled, written, assigned, clear } =
+      resting();
+    frame(20);
+    player.play(to(objs[3]!, { x: 0, duration: 100 }));
+    // The frame after a command samples every channel once.
+    frame(1);
+    clear();
+    frame(3);
+    expect(new Set(sampled)).toEqual(new Set([objs[3]]));
+    // The writer is given every target, the others from the values they
+    // hold, and assigns only to the one that plays.
+    expect(written).toEqual([84, 84, 84]);
+    expect(new Set(assigned)).toEqual(new Set([objs[3]]));
+    frame(10);
+    clear();
+    frame(5);
+    expect(sampled).toEqual([]);
+    expect(written).toEqual([]);
+    expect(objs[3]).toEqual({ x: 0, y: 50 });
+  });
+
+  test('an invalidate or an outside edit: the next frame writes the target again, from the values it holds', () => {
+    const { player, els, frame, sampled, written, clear } = resting();
+    frame(20);
+    els[1]!.style.opacity = '0.9';
+    frame(2);
+    expect(els[1]!.style.opacity).toBe('0.9');
+    expect(player.check().map((v) => v.channel)).toEqual(['opacity']);
+    clear();
+    player.invalidate(els[1]!);
+    frame(1);
+    expect(els[1]!.style.opacity).toBe('0.5');
+    expect(sampled).toEqual([]);
+    expect(written).toEqual([84]);
+    expect(player.check()).toEqual([]);
+  });
+});
