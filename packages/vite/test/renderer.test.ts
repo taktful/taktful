@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { manualClock } from '../src/renderer.ts';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 // taktful with a shader graphic: the manual clock's advance() runs the
 // afterFrame callbacks at their boundary, also when painted throws, and awaits
@@ -438,6 +440,23 @@ describe('manualClock().advance(to, painted, { holdFrame: true })', () => {
 });
 
 // Issue 1, item 12: the frame interval a test mounts with.
+describe('realTime', () => {
+  it("manualClock() says realTime: false, so a media target seeks each frame on it (tempo's Clock.realTime)", () => {
+    expect(manualClock().realTime).toBe(false);
+  });
+
+  it("the soak's clock, which runs faster than real time, says realTime: false too", () => {
+    const source = readFileSync(
+      fileURLToPath(new URL('../src/soak.ts', import.meta.url)),
+      'utf8'
+    );
+    const clock = source.slice(source.indexOf('const fastClock = () => {'));
+    expect(clock.slice(0, clock.indexOf('now: () => now'))).toContain(
+      'realTime: false,'
+    );
+  });
+});
+
 describe('manualClock(frameMs)', () => {
   /** The times painted moving a clock of `frameMs` to each of `steps`. */
   const painted = async (frameMs: number, ...steps: number[]) => {

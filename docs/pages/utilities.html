@@ -122,6 +122,26 @@
       error. Every changed target still draws when one throws.
     </li>
   </ul>
+  <p>
+    The method is called with the write's <code>DrawInfo</code>:
+    <code>{ time, realTime }</code>. <code>time</code> is the write's time (a
+    player's frame or timer time, a program's time); <code>realTime</code> is
+    <code>false</code> for every program's write and for a player on a clock
+    that says <code>realTime: false</code> (<a href="#/clock/clock-interface"
+      >the Clock interface</a
+    >), and <code>true</code> otherwise. A drawing that only depends on its
+    values ignores both.
+  </p>
+  <h3>drawEachWrite</h3>
+  <p>
+    An object with <code>[drawEachWrite]: true</code> is drawn after every write
+    while it is bound in the current period, whether the write changed it or
+    not: a program's update writes twice, a player once per frame and at each
+    command. It is for an object that follows the writes themselves, such as a
+    <a href="#/loading/video">media target</a>, which tells a hold from a value
+    that keeps moving only by being drawn when nothing changed. Anything other
+    than <code>true</code> opts nothing in.
+  </p>
   <h3>drawFailure</h3>
   <p>
     An object that can fail to draw may have a getter under the
@@ -179,6 +199,14 @@ const chart = {
     <li>
       It only observes: a call draws nothing, so two calls with no draw between
       give the same promise. The program and the player never call it.
+    </li>
+    <li>
+      A verdict belongs to the work a draw starts, not to the draw. A draw that
+      starts no work, because what it asks for already shows, gives the standing
+      promise, the last work's, so a host that captures at every frame sees no
+      new promise while nothing new is drawn. A draw whose work waits behind
+      other work and is replaced before it starts settles with the work of the
+      draw that replaced it.
     </li>
   </ul>
   <p>

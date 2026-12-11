@@ -491,6 +491,19 @@
         </td>
       </tr>
       <tr>
+        <td><code>drawEachWrite</code></td>
+        <td>constant</td>
+        <td>
+          The symbol key a self-drawing object sets to <code>true</code> to be
+          drawn after every write while it is bound, changed or not.
+        </td>
+        <td>
+          <a href="#/utilities/draw-target"
+            >Utilities and errors: drawTarget and drawFailure</a
+          >
+        </td>
+      </tr>
+      <tr>
         <td><code>drawFailure</code></td>
         <td>constant</td>
         <td>
@@ -522,7 +535,7 @@
         <td>constant</td>
         <td>
           The symbol key of the method the writer calls after each write that
-          changed a plain object.
+          changed a plain object, with the write's <code>DrawInfo</code>.
         </td>
         <td>
           <a href="#/utilities/draw-target"
@@ -557,11 +570,34 @@
         </td>
       </tr>
       <tr>
+        <td><code>DrawEachWrite</code></td>
+        <td>interface</td>
+        <td>A plain object with <code>[drawEachWrite]: true</code>.</td>
+        <td>
+          <a href="#/utilities/draw-target"
+            >Utilities and errors: drawTarget and drawFailure</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>DrawInfo</code></td>
+        <td>interface</td>
+        <td>
+          What a draw is told about its write: <code>time</code> and
+          <code>realTime</code>.
+        </td>
+        <td>
+          <a href="#/utilities/draw-target"
+            >Utilities and errors: drawTarget and drawFailure</a
+          >
+        </td>
+      </tr>
+      <tr>
         <td><code>DrawTarget</code></td>
         <td>interface</td>
         <td>
-          A plain object with a <code>[drawTarget]()</code> method, an optional
-          <code>[drawFailure]</code> getter and an optional
+          A plain object with a <code>[drawTarget](info)</code> method, an
+          optional <code>[drawFailure]</code> getter and an optional
           <code>[drawVerdict]()</code> method.
         </td>
         <td>

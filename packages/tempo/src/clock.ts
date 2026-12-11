@@ -36,6 +36,14 @@ export interface Clock {
    * it exists.
    */
   idle?(cb: (remaining: () => Ms) => void): () => void;
+  /**
+   * Whether the clock follows real time, read once when a player is made:
+   * a target that draws on the page's own clock, such as a media target,
+   * plays along with a real clock and seeks each frame on one that is not
+   * (§5.7). Absent means real time; a clock a test moves by hand, or one
+   * that runs faster than real time, says `false`.
+   */
+  readonly realTime?: boolean;
 }
 
 const buffer = new DataView(new ArrayBuffer(8));
@@ -294,6 +302,7 @@ export interface QuantizeOptions {
 /**
  * Snaps a clock to a frame grid (§8.5): frame callbacks get grid times,
  * `now()` is rounded down to the grid and `next(t)` is the next grid time.
+ * `realTime` is the given clock's.
  */
 export function quantize(clock: Clock, options: QuantizeOptions): Clock {
   const [num, den] = options.rate;
@@ -330,5 +339,6 @@ export function quantize(clock: Clock, options: QuantizeOptions): Clock {
     ...(clock.idle && {
       idle: (cb: (remaining: () => Ms) => void) => clock.idle!(cb),
     }),
+    ...(clock.realTime !== undefined && { realTime: clock.realTime }),
   };
 }

@@ -293,6 +293,8 @@ function install(): void {
     let timing: number[] | null = null;
     return {
       clock: {
+        // Faster than real time: a media target seeks each frame.
+        realTime: false,
         now: () => now,
         frame(cb: (now: number) => void) {
           frames.add(cb);
