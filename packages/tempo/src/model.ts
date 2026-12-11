@@ -43,6 +43,15 @@ export class PathTimes {
       if (f[i] === node) return f[i + 1] as number;
     return undefined;
   }
+  /** What `of` gives for the first node on the path it gives a value for. */
+  first<T>(of: (node: BNode) => T | undefined): T | undefined {
+    const f = this.#flat;
+    for (let i = 0; i < f.length; i += 2) {
+      const v = of(f[i] as BNode);
+      if (v !== undefined) return v;
+    }
+    return undefined;
+  }
 }
 
 /**
