@@ -112,6 +112,8 @@ export async function mountGraphic(
  * 60 fps (`1000 / 60`) has its third frame at 50, not a hair past it.
  */
 export interface ManualClock {
+  /** Not real time: a media target seeks each frame on it (tempo's `Clock.realTime`). */
+  readonly realTime: false;
   now(): number;
   frame(cb: (now: number) => void): () => void;
   timeout(at: number, cb: () => void): () => void;
@@ -189,6 +191,7 @@ export function manualClock(frameMs = 20): ManualClock {
   let afterFrame: (() => void)[] = [];
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
   return {
+    realTime: false,
     now: () => now,
     frame(cb) {
       frames.add(cb);

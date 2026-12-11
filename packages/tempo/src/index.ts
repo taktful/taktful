@@ -48,11 +48,14 @@ export { TempoError, type TempoErrorCode } from './errors.ts';
 export {
   acceptsValue,
   discreteProps,
+  drawEachWrite,
   drawFailure,
   drawTarget,
   drawVerdict,
   type AcceptsValue,
   type DiscreteProps,
+  type DrawEachWrite,
+  type DrawInfo,
   type DrawTarget,
 } from './keys.ts';
 export type { MarkerReport } from './markers.ts';

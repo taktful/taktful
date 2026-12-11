@@ -1,14 +1,17 @@
 import type { TempoError } from './errors.ts';
 
 /**
- * The five registered keys a plain object may carry (§5.3.1). They change how
+ * The six registered keys a plain object may carry (§5.3.1). They change how
  * the object is bound and written, and nothing else: it stays a plain object
  * for binding, capture, precedence, ownership and restore. Registered
  * symbols, so a target made by code that imports another copy of the library,
  * or none, works with any copy; they hold no state (R10).
  */
 
-/** A method the writer calls after each write that changed the object (§5.7). */
+/**
+ * A method the writer calls after each write that changed the object
+ * (§5.7), with the write's `DrawInfo`.
+ */
 export const drawTarget: unique symbol = Symbol.for('tempo.draw');
 /** A getter for the failure that keeps the object's canvas stale (§5.3.1). */
 export const drawFailure: unique symbol = Symbol.for('tempo.drawFailure');
@@ -21,26 +24,55 @@ export const drawVerdict: unique symbol = Symbol.for('tempo.drawVerdict');
 export const discreteProps: unique symbol = Symbol.for('tempo.discrete');
 /** `(prop, value) => void`, called at bind; a throw is a bind error. */
 export const acceptsValue: unique symbol = Symbol.for('tempo.accepts');
+/**
+ * `true` on a target that draws itself after every write, changed or not,
+ * while it is bound in the current period (§5.7): a target that follows
+ * the writes themselves, such as a media target, which tells a hold from
+ * the values it is given.
+ */
+export const drawEachWrite: unique symbol = Symbol.for('tempo.drawEachWrite');
+
+/** What a draw is told about the write that made it (§5.7). */
+export interface DrawInfo {
+  /** The write's time: the player's frame or timer time, the program's time. */
+  readonly time: number;
+  /**
+   * Whether the writes follow a real clock: a player on a clock whose
+   * `realTime` is not `false`. A program's writes, a manual clock's and a
+   * quantized manual clock's are not.
+   */
+  readonly realTime: boolean;
+}
 
 /** A plain object that draws itself after each write that changed it (§5.3.1, §5.7). */
 export interface DrawTarget {
-  [drawTarget](): void;
+  [drawTarget](info?: DrawInfo): void;
   /** The outstanding failure; while set, every write draws the target (§5.7). */
   readonly [drawFailure]?: Error | undefined;
   /**
    * For a target whose draw finds errors only after it returns (§5.3.1):
    * captures the last draw made and returns a promise that resolves, and
    * never rejects, with that draw's failure, or undefined when it succeeded.
-   * Every call that captures the same draw returns the same promise; before
-   * the first draw one promise, resolved with the failure outstanding when
-   * the target was made; once disposed one promise, resolved with
-   * undefined, while a draw still pending at the disposal resolves with a
-   * failure. Calls draw nothing. A host takes it in the same turn as what
-   * it checks, then awaits it (§7). A target whose draw finds every error
-   * before it returns has none: `drawFailure`, read after the draw, is its
-   * verdict.
+   * A verdict belongs to the work a draw starts, not to the draw: a draw
+   * that starts no work (its result already shows) gives the standing
+   * promise, the last work's, so a host that captures at every frame sees
+   * no new promise while nothing new is drawn. A draw whose work is queued
+   * behind other work, and is replaced before it starts, settles with the
+   * work of the draw that replaced it. Every call that captures the same
+   * draw returns the same promise; before the first draw one promise,
+   * resolved with the failure outstanding when the target was made; once
+   * disposed one promise, resolved with undefined, while a draw still
+   * pending at the disposal resolves with a failure. Calls draw nothing
+   * and start no work. A host takes it in the same turn as what it checks,
+   * then awaits it (§7). A target whose draw finds every error before it
+   * returns has none: `drawFailure`, read after the draw, is its verdict.
    */
   [drawVerdict]?(): Promise<TempoError | undefined>;
+}
+
+/** A target drawn after every write while bound (§5.7). */
+export interface DrawEachWrite {
+  readonly [drawEachWrite]: true;
 }
 
 /** A plain object whose named properties never interpolate and stay as written (§5.3.1). */
@@ -55,6 +87,11 @@ export interface AcceptsValue {
 
 export function drawsItself(t: object): t is DrawTarget {
   return typeof (t as Partial<DrawTarget>)[drawTarget] === 'function';
+}
+
+/** Whether the target asks to be drawn after every write (§5.7). */
+export function drawsEachWrite(t: object): boolean {
+  return (t as Partial<DrawEachWrite>)[drawEachWrite] === true;
 }
 
 /** Whether `prop` is one of the object's discrete properties, read at bind. */
