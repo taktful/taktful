@@ -1,0 +1,398 @@
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpus, homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  chromium,
+  expect,
+  test,
+  type Browser,
+  type Page,
+} from '@playwright/test';
+
+// The media target in seek mode, read from screenshots (the delivery race
+// and the paint rule): two generated clips (clips/make-clips.sh), one VP9
+// with alpha shown over a contrasting page and one without, each frame
+// showing its index. Every frame the target says is shown must be the frame
+// on the screenshot: the first seek after loadeddata and after a source
+// change, a target made before loadeddata, a seek after play and pause,
+// back-to-back seeks, seeks in an arbitrary order, and a seek in the same
+// write as each kind of showing, in Chromium and in Chrome 115, and the
+// showings again under page load (30 ms of work in every animation frame,
+// the browser on one CPU).
+
+/** Chrome for Testing 115, where it is installed. */
+const CHROME_115 =
+  process.env.CHROME_115 ??
+  join(
+    homedir(),
+    '.cache/cft/chrome/linux-115.0.5790.170/chrome-linux64/chrome'
+  );
+
+type Clip = 'alpha' | 'plain';
+
+interface Lab {
+  load(
+    clip: Clip,
+    opts?: { target?: boolean; early?: boolean; hidden?: string }
+  ): Promise<void>;
+  attach(): void;
+  show(f: number): Promise<string | undefined>;
+  read(png: string, clip: Clip): Promise<number>;
+  play(ms: number): Promise<void>;
+  rawSeek(f: number): Promise<void>;
+  state(): { currentTime: number; paused: boolean; failure?: string };
+  changeSource(clip: Clip): Promise<void>;
+  busy(ms: number): void;
+  kinds(): string[];
+  showWith(kind: string, f: number): Promise<string | undefined>;
+  showSame(
+    kind: string,
+    f: number
+  ): Promise<{ same: boolean; settled: boolean; failure?: string }>;
+}
+
+async function open(page: Page): Promise<void> {
+  await page.goto('/media.html');
+  await page.waitForFunction(
+    () => (window as unknown as { ready?: boolean }).ready === true
+  );
+}
+
+function lab<A extends unknown[], R>(
+  page: Page,
+  method: keyof Lab,
+  ...args: A
+): Promise<R> {
+  return page.evaluate(
+    ([m, a]) =>
+      (
+        (window as unknown as { lab: Record<string, (...x: unknown[]) => R> })
+          .lab[m as string] as (...x: unknown[]) => R
+      )(...(a as unknown[])),
+    [method, args] as const
+  );
+}
+
+/** The frame a screenshot of the video shows. */
+async function shown(page: Page, clip: Clip): Promise<number> {
+  const png = (await page.locator('video').screenshot()).toString('base64');
+  return lab(page, 'read', png, clip);
+}
+
+/** Draws `f`, awaits its verdict, and gives the frame on screen. */
+async function showAndRead(page: Page, clip: Clip, f: number) {
+  const failure = await lab<[number], string | undefined>(page, 'show', f);
+  expect(failure).toBe(undefined);
+  return shown(page, clip);
+}
+
+/** An order of 0…49 no seek pattern gives: each a stride of 17 from 3. */
+const ARBITRARY = Array.from({ length: 50 }, (_, i) => (3 + i * 17) % 50);
+
+async function delivery(page: Page, clip: Clip): Promise<void> {
+  await open(page);
+  // The reader itself: the clip's own first frame, with no target.
+  await lab(page, 'load', clip, { target: false });
+  expect(await shown(page, clip)).toBe(0);
+
+  // The first seek after loadeddata.
+  for (const f of [37, 1, 49]) {
+    await lab(page, 'load', clip);
+    expect(await showAndRead(page, clip, f)).toBe(f);
+  }
+
+  // The first seek after a source change.
+  for (const f of [23, 2]) {
+    await lab(page, 'load', clip);
+    expect(await showAndRead(page, clip, 40)).toBe(40);
+    await lab(page, 'changeSource', clip);
+    expect(await showAndRead(page, clip, f)).toBe(f);
+  }
+
+  // A target made before loadeddata, a seek asked for after it.
+  for (const f of [31, 4]) {
+    await lab(page, 'load', clip, { early: true });
+    expect(await showAndRead(page, clip, f)).toBe(f);
+  }
+
+  // After a play and a pause.
+  await lab(page, 'load', clip);
+  for (const [ms, f] of [
+    [200, 12],
+    [100, 40],
+    [300, 3],
+  ] as const) {
+    await lab(page, 'play', ms);
+    expect(await showAndRead(page, clip, f)).toBe(f);
+  }
+
+  // Back to back: the second seek follows the first's verdict at once.
+  await lab(page, 'load', clip);
+  for (const [a, b] of [
+    [10, 11],
+    [30, 5],
+    [5, 30],
+    [48, 47],
+    [0, 49],
+  ] as const) {
+    await lab(page, 'show', a);
+    expect(await showAndRead(page, clip, b)).toBe(b);
+  }
+
+  // An arbitrary order, every frame of the clip.
+  await lab(page, 'load', clip);
+  const wrong: [number, number][] = [];
+  for (const f of ARBITRARY) {
+    const got = await showAndRead(page, clip, f);
+    if (got !== f) wrong.push([f, got]);
+  }
+  expect(wrong).toEqual([]);
+  expect((await lab<[], { failure?: string }>(page, 'state')).failure).toBe(
+    undefined
+  );
+}
+
+/** Each kind of showing, with a seek in the same write, `trials` times. */
+async function showings(
+  page: Page,
+  clip: Clip,
+  trials: number,
+  load = false
+): Promise<void> {
+  await open(page);
+  if (load) await lab(page, 'busy', 30);
+  const kinds = await lab<[], string[]>(page, 'kinds');
+  const wrong: string[] = [];
+  for (const kind of kinds) {
+    for (let i = 0; i < trials; i++) {
+      const [a, b] = [5 + i * 7, 30 + i * 5];
+      await lab(page, 'load', clip, { hidden: kind });
+      // A seek while hidden, awaited.
+      expect(await lab<[number], string | undefined>(page, 'show', a)).toBe(
+        undefined
+      );
+      const failure = await lab<[string, number], string | undefined>(
+        page,
+        'showWith',
+        kind,
+        b
+      );
+      expect(failure, kind).toBe(undefined);
+      const got = await shown(page, clip);
+      if (got !== b) wrong.push(`${kind}: ${b} showed ${got}`);
+    }
+  }
+  expect(wrong).toEqual([]);
+}
+
+/**
+ * A seek asked for before loadeddata: the clip's response held back, the
+ * draw and its capture made while the element has no data; the verdict
+ * waits, nothing is sought, and once the clip loads the frame shows.
+ */
+async function earlyRequest(page: Page, clip: Clip): Promise<void> {
+  await open(page);
+  let release!: () => void;
+  let requested!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const request = new Promise<void>((r) => (requested = r));
+  await page.route(/\.webm(?:\?.*)?$/, async (route) => {
+    requested();
+    await gate;
+    await route.continue();
+  });
+  const loading = lab(page, 'load', clip, { early: true });
+  await request;
+  const before = await page.evaluate(async () => {
+    const win = window as unknown as {
+      lab: Lab;
+      early?: Promise<string | undefined>;
+    };
+    let settled = false;
+    win.early = win.lab.show(31).then((r) => {
+      settled = true;
+      return r;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const video = document.querySelector('video')!;
+    return {
+      readyState: video.readyState,
+      settled,
+      seeking: video.seeking,
+      currentTime: video.currentTime,
+    };
+  });
+  expect(before.readyState).toBeLessThan(2);
+  expect(before).toMatchObject({
+    settled: false,
+    seeking: false,
+    currentTime: 0,
+  });
+  release();
+  await loading;
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { early: Promise<string | undefined> }).early
+    )
+  ).toBe(undefined);
+  expect(await shown(page, clip)).toBe(31);
+  await page.unroute(/\.webm(?:\?.*)?$/);
+}
+
+/** A seek while hidden, then a showing with no change of time. */
+async function showingWithoutSeek(page: Page, clip: Clip): Promise<void> {
+  await open(page);
+  for (const kind of ['opacity', 'display', 'attaching']) {
+    await lab(page, 'load', clip, { hidden: kind });
+    const result = await lab<
+      [string, number],
+      { same: boolean; settled: boolean; failure?: string }
+    >(page, 'showSame', kind, 17);
+    // Nothing voided and no verdict held: the standing promise, settled.
+    expect(result, kind).toEqual({ same: true, settled: true });
+    expect(await shown(page, clip), kind).toBe(17);
+  }
+}
+
+/** Chromium, or Chrome 115, started on one CPU (a wrapper through taskset). */
+async function launchOnOneCpu(executable: string): Promise<Browser> {
+  const dir = mkdtempSync(join(tmpdir(), 'tempo-media-'));
+  const wrapper = join(dir, 'chrome');
+  const cpu = cpus().length - 1;
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh\nexec taskset -c ${cpu} ${JSON.stringify(executable)} "$@"\n`
+  );
+  chmodSync(wrapper, 0o755);
+  return chromium.launch({
+    executablePath: wrapper,
+    args: ['--headless=new', '--no-sandbox'],
+  });
+}
+
+function hasTaskset(): boolean {
+  try {
+    execFileSync('taskset', ['-p', String(process.pid)], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test.describe('in Chromium', () => {
+  for (const clip of ['alpha', 'plain'] as const) {
+    test(`the frame the target says it shows is on screen: ${clip}`, async ({
+      page,
+    }) => {
+      test.setTimeout(180_000);
+      await delivery(page, clip);
+    });
+    test(`a seek in the same write as each kind of showing: ${clip}`, async ({
+      page,
+    }) => {
+      test.setTimeout(300_000);
+      await showings(page, clip, 2);
+    });
+    test(`a showing with no seek holds no verdict: ${clip}`, async ({
+      page,
+    }) => {
+      await showingWithoutSeek(page, clip);
+    });
+    test(`a seek asked for before loadeddata: ${clip}`, async ({ page }) => {
+      await earlyRequest(page, clip);
+    });
+  }
+
+  test("a seek someone else makes is followed by the target's own, once", async ({
+    page,
+  }) => {
+    await open(page);
+    await lab(page, 'load', 'alpha');
+    expect(await showAndRead(page, 'alpha', 20)).toBe(20);
+    await lab(page, 'rawSeek', 3);
+    // The target sought the last record again.
+    await page.waitForFunction(
+      () =>
+        Math.abs(
+          (window as unknown as { lab: Lab }).lab.state().currentTime - 0.82
+        ) < 1e-6
+    );
+    expect(await showAndRead(page, 'alpha', 20)).toBe(20);
+  });
+});
+
+test.describe('in Chrome 115', () => {
+  let browser: Browser | undefined;
+  test.beforeAll(async () => {
+    if (!existsSync(CHROME_115)) return;
+    browser = await chromium.launch({
+      executablePath: CHROME_115,
+      args: ['--headless=new', '--no-sandbox'],
+    });
+  });
+  test.afterAll(async () => {
+    await browser?.close();
+  });
+
+  for (const clip of ['alpha', 'plain'] as const) {
+    test(`the frame the target says it shows is on screen: ${clip}`, async ({
+      baseURL,
+    }) => {
+      test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+      test.setTimeout(180_000);
+      expect(browser!.version()).toMatch(/^115\./);
+      const page = await browser!.newPage({ baseURL });
+      await delivery(page, clip);
+      await page.close();
+    });
+    test(`a seek in the same write as each kind of showing: ${clip}`, async ({
+      baseURL,
+    }) => {
+      test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+      test.setTimeout(300_000);
+      const page = await browser!.newPage({ baseURL });
+      await showings(page, clip, 2);
+      await page.close();
+    });
+    test(`a showing with no seek holds no verdict: ${clip}`, async ({
+      baseURL,
+    }) => {
+      test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+      const page = await browser!.newPage({ baseURL });
+      await showingWithoutSeek(page, clip);
+      await page.close();
+    });
+    test(`a seek asked for before loadeddata: ${clip}`, async ({ baseURL }) => {
+      test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+      const page = await browser!.newPage({ baseURL });
+      await earlyRequest(page, clip);
+      await page.close();
+    });
+  }
+});
+
+test.describe('under page load', () => {
+  for (const [name, executable] of [
+    ['Chromium', chromium.executablePath()],
+    ['Chrome 115', CHROME_115],
+  ] as const) {
+    for (const clip of ['alpha', 'plain'] as const) {
+      test(`${name}: a seek in the same write as each kind of showing: ${clip}`, async ({
+        baseURL,
+      }) => {
+        test.skip(!existsSync(executable), `no browser at ${executable}`);
+        test.skip(!hasTaskset(), 'no taskset to start the browser on one CPU');
+        test.setTimeout(600_000);
+        const browser = await launchOnOneCpu(executable);
+        try {
+          const page = await browser.newPage({ baseURL });
+          await showings(page, clip, 2, true);
+        } finally {
+          await browser.close();
+        }
+      });
+    }
+  }
+});

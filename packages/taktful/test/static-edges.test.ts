@@ -17,7 +17,12 @@ const src = join(root, 'src');
 
 /** Per module in src/, the specifiers it may re-export from, exactly. */
 const allowed: Record<string, string[]> = {
-  'index.ts': ['@taktful/core', '@taktful/tempo-adapter', '@taktful/tempo'],
+  'index.ts': [
+    '@taktful/core',
+    '@taktful/tempo-adapter',
+    '@taktful/tempo',
+    '@taktful/tempo/media',
+  ],
   'plan.ts': ['@taktful/core/plan'],
   'schema.ts': ['@taktful/schema'],
   'split.ts': ['@taktful/tempo/split'],

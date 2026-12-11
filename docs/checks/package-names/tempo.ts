@@ -21,3 +21,4 @@ import { customEase, easeFromCss } from '@taktful/tempo/ease';
 import { drawPath, measurePath, morph, motionPath } from '@taktful/tempo/path';
 import { scramble, typewriter } from '@taktful/tempo/text';
 import { noise, physics, squash, wiggle } from '@taktful/tempo/motion';
+import { createMedia, mediaTime } from '@taktful/tempo/media';

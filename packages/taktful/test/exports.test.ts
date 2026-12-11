@@ -24,7 +24,12 @@ const own = readJson(join(root, 'package.json'));
 
 /** Per taktful entry, the scoped entries whose values it re-exports. */
 const sources: Record<string, string[]> = {
-  '.': ['@taktful/core', '@taktful/tempo-adapter', '@taktful/tempo'],
+  '.': [
+    '@taktful/core',
+    '@taktful/tempo-adapter',
+    '@taktful/tempo',
+    '@taktful/tempo/media',
+  ],
   './plan': ['@taktful/core/plan'],
   './schema': ['@taktful/schema'],
   './split': ['@taktful/tempo/split'],
@@ -66,8 +71,8 @@ describe('every entry re-exports the values of its sources', () => {
       expect(front[name], `${entry}: ${name}`).toBe(value);
     }
     if (entry === '.') {
-      // core 35 + tempo-adapter 5 + tempo 44
-      expect(Object.keys(front)).toHaveLength(84);
+      // core 35 + tempo-adapter 5 + tempo 44 + tempo/media 2
+      expect(Object.keys(front)).toHaveLength(86);
     }
   });
 });
@@ -114,7 +119,8 @@ function flatName(pkg: string, key: string): string | undefined {
     case '@taktful/tempo-adapter':
       return key === '.' ? '.' : undefined;
     case '@taktful/tempo':
-      return key === '.' ? '.' : `./${sub}`;
+      // A media target is part of a graphic's common case: in the root.
+      return key === '.' || key === './media' ? '.' : `./${sub}`;
     case '@taktful/schema':
       return key === '.' ? './schema' : undefined;
     case '@taktful/vite':
@@ -177,6 +183,7 @@ it('mirrors every entry of the scoped packages it re-exports', () => {
   expect(mapped.get('.')).toEqual([
     '@taktful/core',
     '@taktful/tempo',
+    '@taktful/tempo/media',
     '@taktful/tempo-adapter',
   ]);
 });
