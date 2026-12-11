@@ -1,0 +1,438 @@
+import { describe, expect, test } from 'vitest';
+import {
+  createPlayer,
+  createProgram,
+  fromTo,
+  to,
+  type Mark,
+  type Placed,
+  type Playback,
+  type ResetHandle,
+} from '../src/index.ts';
+import { steadyIndexSwitch, steadySpan } from '../src/evaluate.ts';
+import type { Writer } from '../src/writer.ts';
+import { cpuClock, cpuMs } from './support/cpu-clock.ts';
+import { FakeClock } from './support/fake-clock.ts';
+import { genAnim, genTween, int, pick, shuffle, world } from './support/gen.ts';
+import { rng } from './support/helpers.ts';
+import { snapshot } from './support/live.ts';
+
+// Issue 1, items 196 and 187: a write that composes a channel finds where
+// its value holds from the channel's steady index, not by visiting every
+// placement on the channel. Many placements on one channel at rising times
+// took N²/2 visits over a write after each, and a frame with a command
+// visited every placement of every channel. The writes with the index and
+// without it (`steadyIndexSwitch`) leave the same page, record and check().
+// `LETGO_N` scales the fuzzes.
+
+const N = Number(process.env.LETGO_N ?? 300);
+
+const lin = { ease: 'linear' } as const;
+
+/** Runs `fn` with the index on (from `min` placements) or off. */
+function indexed<T>(on: boolean, fn: () => T, min = 1): T {
+  const saved = { ...steadyIndexSwitch };
+  steadyIndexSwitch.on = on;
+  steadyIndexSwitch.min = min;
+  try {
+    return fn();
+  } finally {
+    Object.assign(steadyIndexSwitch, saved);
+  }
+}
+
+function recordOf(writer: Writer, ids: Map<object, string>): string {
+  const snap = writer.snapshot();
+  writer.dropSnapshot();
+  const out: string[] = [];
+  for (const [t, m] of snap.record)
+    for (const [k, w] of m)
+      out.push(
+        `${ids.get(t) ?? '?'}.${k}=${typeof w.value === 'symbol' ? 'removed' : String(w.value)}`
+      );
+  return out.sort().join(' ');
+}
+
+/** A rejected command's error, the same with the index and without. */
+function attempt(out: string[], fn: () => void): void {
+  try {
+    fn();
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (!code) throw e;
+    out.push(`error ${code}: ${(e as Error).message}`);
+  }
+}
+
+/**
+ * A program with many placements on each of four channels, at times that
+ * rise by steps, some zero; with controls, resets, truncates, marks and
+ * rewinds among them, and writes at times before, at and after the latest
+ * entry. Each write's page, record and check().
+ */
+function programRun(seed: number): string[] {
+  const r = rng(seed);
+  const w = world();
+  const ids = new Map<object, string>([
+    [w.A, 'A'],
+    [w.B, 'B'],
+  ]);
+  const program = createProgram();
+  let placed: Placed[] = [];
+  let resets: ResetHandle[] = [];
+  const marks: Mark[] = [];
+  let t = 0;
+  const out: string[] = [];
+  const steps = int(r, 60, 220);
+  for (let i = 0; i < steps; i++) {
+    const u = r();
+    if (u < 0.5) {
+      t += pick(r, [0, 0, 5, 20, 60, 150]);
+      attempt(out, () => {
+        const anim = r() < 0.75 ? genTween(r, w) : genAnim(r, w, 2);
+        placed.push(program.place(anim, { at: t }));
+      });
+    } else if (u < 0.6) {
+      if (placed.length === 0) continue;
+      t += pick(r, [0, 10, 40]);
+      const kind = pick(r, ['finish', 'cancel', 'release'] as const);
+      const p = r() < 0.6 ? placed[placed.length - 1]! : pick(r, placed);
+      attempt(out, () => program[kind](p, { at: t }));
+    } else if (u < 0.63) {
+      t += pick(r, [0, 50]);
+      attempt(out, () => resets.push(program.reset({ at: t })));
+    } else if (u < 0.66) {
+      if (r() < 0.3 || resets.length === 0) {
+        program.truncate();
+        placed = [];
+        resets = [];
+        t = 0;
+      } else attempt(out, () => program.truncate(pick(r, resets)));
+    } else if (u < 0.7) {
+      marks.push(program.mark());
+    } else if (u < 0.73) {
+      if (marks.length === 0) continue;
+      attempt(out, () => program.rewind(pick(r, marks)));
+    } else {
+      const T = Math.max(
+        0,
+        r() < 0.6 ? t + pick(r, [-200, -60, -5, 0, 0.001, 5, 60, 400]) : r() * t
+      );
+      program.write(T);
+      out.push(
+        `${T} ${snapshot([w.A, w.B])} ${recordOf(program.core.writer, ids)} ${JSON.stringify(program.check().map((v) => v.channel))}`
+      );
+    }
+  }
+  return out;
+}
+
+/**
+ * A player with many plays on each channel over frames, controls, a reset
+ * now and then: released and spent placements are dropped from the middle
+ * and the front of each channel's list, and a reset drops the entries
+ * before it. Each frame's page, record and check().
+ */
+function playerRun(seed: number): string[] {
+  const r = rng(seed);
+  const w = world();
+  const ids = new Map<object, string>([
+    [w.A, 'A'],
+    [w.B, 'B'],
+  ]);
+  const clock = new FakeClock();
+  const player = createPlayer({ clock });
+  const played: Playback[] = [];
+  const out: string[] = [];
+  let t = 0;
+  const frames = int(r, 40, 120);
+  for (let f = 0; f < frames; f++) {
+    const k = int(r, 0, 4);
+    for (let j = 0; j < k; j++) {
+      const target = pick(r, [w.A, w.B]);
+      const prop = pick(r, ['x', 'y'] as const);
+      const duration = pick(r, [0, 16, 50, 200]);
+      attempt(out, () => {
+        const anim =
+          r() < 0.3
+            ? genTween(r, w)
+            : r() < 0.5
+              ? fromTo(target, { [prop]: 0 }, { [prop]: 100, duration, ...lin })
+              : to(target, { [prop]: int(r, -50, 50), duration, ...lin });
+        played.push(player.play(anim));
+      });
+    }
+    if (played.length && r() < 0.25) {
+      const pb = pick(r, played);
+      const kind = pick(r, ['finish', 'cancel', 'release'] as const);
+      attempt(out, () => pb[kind]());
+    }
+    if (r() < 0.03) attempt(out, () => player.reset());
+    t += 16;
+    clock.advance(t);
+    clock.tick(t);
+    out.push(
+      `${t} ${snapshot([w.A, w.B])} ${recordOf(player.core.writer, ids)} ${JSON.stringify(player.check().map((v) => v.channel))} ${player.core.entries.length}`
+    );
+  }
+  player.dispose();
+  out.push(snapshot([w.A, w.B]));
+  return out;
+}
+
+describe('the steady index gives what visiting every placement gives (items 196, 187)', () => {
+  test('random programs with many placements per channel, controls, resets, truncates and rewinds: every span the index gives, after about one command in three and at the end, at times around every entry', () => {
+    const r = rng(20261211);
+    let checked = 0;
+    let deep = 0;
+    for (let n = 0; n < N; n++) {
+      const seed = Math.floor(r() * 1e9);
+      // Spans are compared on the program the index keeps as commands
+      // come, so its updates on a control, a truncate and a rewind are
+      // what is checked.
+      indexed(true, () => {
+        const rr = rng(seed);
+        const w = world();
+        const program = createProgram();
+        const placed: Placed[] = [];
+        const marks: Mark[] = [];
+        const resets: ResetHandle[] = [];
+        let t = 0;
+        const compare = () => {
+          for (const period of program.core.periods) {
+            const ts = new Set<number>([t + 1e6]);
+            for (const P of period.placements) {
+              ts.add(P.at)
+                .add(P.at - 1)
+                .add(P.at + 1);
+              if (P.control) ts.add(P.control.at);
+            }
+            for (const [chan, list] of period.byChan) {
+              if (list.length > 16) deep++;
+              for (const T of ts) {
+                const a = steadySpan(period, chan, list, T, 5000);
+                const b = indexed(false, () =>
+                  steadySpan(period, chan, list, T, 5000)
+                );
+                checked++;
+                if (a.lo !== b.lo || a.hi !== b.hi)
+                  throw new Error(
+                    `seed ${seed}, T ${T}: index ${a.lo}..${a.hi}, scan ${b.lo}..${b.hi}`
+                  );
+              }
+            }
+          }
+        };
+        const steps = int(rr, 60, 240);
+        for (let i = 0; i < steps; i++) {
+          const u = rr();
+          try {
+            if (u < 0.7) {
+              t += pick(rr, [0, 0, 5, 20, 60]);
+              placed.push(program.place(genTween(rr, w), { at: t }));
+            } else if (u < 0.8 && placed.length) {
+              t += pick(rr, [0, 10]);
+              program[pick(rr, ['finish', 'cancel', 'release'] as const)](
+                pick(rr, placed),
+                { at: t }
+              );
+            } else if (u < 0.83) {
+              resets.push(program.reset({ at: t }));
+            } else if (u < 0.9) {
+              marks.push(program.mark());
+            } else if (u < 0.93 && marks.length) {
+              program.rewind(pick(rr, marks));
+            } else if (u < 0.95 && resets.length) {
+              program.truncate(pick(rr, resets));
+            }
+          } catch (e) {
+            if (!(e as { code?: string }).code) throw e;
+          }
+          if (rr() < 0.3) compare();
+        }
+        compare();
+      });
+    }
+    expect(checked).toBeGreaterThan(1000 * N);
+    expect(deep).toBeGreaterThan(3 * N);
+  }, 120_000);
+
+  test('random programs: writes with the index and without leave the same page, record and check()', () => {
+    const r = rng(196187);
+    for (let n = 0; n < N; n++) {
+      const seed = Math.floor(r() * 1e9);
+      const on = indexed(true, () => programRun(seed));
+      expect(on, `seed ${seed}`).toEqual(
+        indexed(false, () => programRun(seed))
+      );
+      if (n % 4 === 0)
+        expect(on, `seed ${seed}, from 16`).toEqual(
+          indexed(true, () => programRun(seed), 16)
+        );
+    }
+  }, 120_000);
+
+  test('a player dropping released and spent placements and the entries before a reset: frames with the index and without leave the same page, record and check()', () => {
+    const r = rng(1871960);
+    for (let n = 0; n < Math.ceil(N / 3); n++) {
+      const seed = Math.floor(r() * 1e9);
+      expect(
+        indexed(true, () => playerRun(seed)),
+        `seed ${seed}`
+      ).toEqual(indexed(false, () => playerRun(seed)));
+    }
+  }, 120_000);
+
+  test('lists in any order, not only the time order entries come in: the same spans', () => {
+    const r = rng(9601);
+    let checked = 0;
+    for (let n = 0; n < N; n++) {
+      const seed = Math.floor(r() * 1e9);
+      const rr = rng(seed);
+      const box = { x: 0 };
+      const program = createProgram();
+      const placed: Placed[] = [];
+      let t = 0;
+      for (let i = int(rr, 16, 90); i > 0; i--) {
+        t += pick(rr, [0, 5, 20, 60]);
+        const duration = pick(rr, [0, 10, 100, 400]);
+        placed.push(
+          program.place(to(box, { x: i, duration, ...lin }), { at: t })
+        );
+        if (rr() < 0.2)
+          program[pick(rr, ['finish', 'cancel', 'release'] as const)](
+            pick(rr, placed),
+            { at: t }
+          );
+      }
+      const period = program.core.period;
+      const [chan, sorted] = [...period.byChan][0]!;
+      const list = shuffle(rr, [...sorted]);
+      // A period of its own, so the index is made from the shuffled list.
+      const own = { steady: new Map() } as unknown as typeof period;
+      for (const T of [0, ...list.map((P) => P.at + int(rr, -3, 3)), t + 1e3]) {
+        const a = indexed(true, () => steadySpan(own, chan, list, T, 9e9));
+        const b = indexed(false, () => steadySpan(own, chan, list, T, 9e9));
+        checked++;
+        expect([a.lo, a.hi], `seed ${seed}, T ${T}`).toEqual([b.lo, b.hi]);
+      }
+    }
+    expect(checked).toBeGreaterThan(20 * N);
+  });
+
+  test('a control on an early placement, after many later ones, moves the span it gives', () => {
+    indexed(true, () => {
+      const box = { x: 0 };
+      const program = createProgram();
+      const first = program.place(to(box, { x: 1, duration: 1000, ...lin }), {
+        at: 0,
+      });
+      for (let i = 1; i < 40; i++)
+        program.place(to(box, { x: i + 1, duration: 10, ...lin }), {
+          at: i,
+        });
+      // Still moving at 500: written there, the first tween's value.
+      program.write(500);
+      const at500 = box.x;
+      program.finish(first, { at: 600 });
+      program.write(700);
+      expect(box.x).toBe(40);
+      program.write(500);
+      expect(box.x).toBe(at500);
+      const period = program.core.period;
+      const [chan, list] = [...period.byChan][0]!;
+      expect(steadySpan(period, chan, list, 700, Infinity).lo).toBe(600);
+      expect(steadySpan(period, chan, list, 500, Infinity).lo).toBe(600);
+    });
+  });
+});
+
+/** n tweens of x, one placement each at rising times, a write after each. */
+function rising(n: number, work?: { n: number }): number {
+  const box = { x: 0 };
+  const program = createProgram();
+  program.core.steadyWork = work;
+  let ms = 0;
+  for (let i = 0; i < n; i++) {
+    program.place(to(box, { x: i + 1, duration: 10, ...lin }), { at: i * 10 });
+    const t0 = cpuMs();
+    program.write(i * 10 + 5);
+    ms += cpuMs() - t0;
+  }
+  return ms;
+}
+
+/**
+ * n plays on one object, then frames that each play a tween on another:
+ * the steps the frame writes take to find where values hold.
+ */
+function commandFrames(n: number, frames: number): number {
+  const clock = new FakeClock();
+  const player = createPlayer({ clock });
+  const box = { x: 0 };
+  const other = { y: 0 };
+  let t = 0;
+  for (let i = 0; i < n; i++)
+    player.play(to(box, { x: i + 1, duration: 1, ...lin }));
+  for (let i = 0; i < 3; i++) {
+    t += 16;
+    clock.advance(t);
+    clock.tick(t);
+  }
+  const work = { n: 0 };
+  player.core.steadyWork = work;
+  for (let i = 0; i < frames; i++) {
+    player.play(to(other, { y: i, duration: 100, ...lin }));
+    t += 16;
+    clock.advance(t);
+    clock.tick(t);
+  }
+  player.dispose();
+  return work.n;
+}
+
+describe('finding where values hold grows with the commands, not the placements (items 196, 187)', () => {
+  // Visiting every placement, the write after each of n places took
+  // n(n+1)/2 steps: four times the placements, sixteen times the steps.
+  test('placements at rising times, a write after each: about linear in steps', () => {
+    const steps = (n: number) => {
+      const work = { n: 0 };
+      rising(n, work);
+      return work.n;
+    };
+    const a = steps(200);
+    const b = steps(800);
+    expect(a).toBeGreaterThan(0);
+    expect(b / a).toBeLessThan(5);
+    const c = indexed(false, () => steps(200));
+    const d = indexed(false, () => steps(800));
+    expect(d / c).toBeGreaterThan(14);
+  });
+
+  // A frame with a command composes every channel again; on the one with
+  // many placements, the index finds where its value holds in a few steps.
+  test('frames with a command on another target: the steps do not grow with the placements on the first', () => {
+    const a = commandFrames(100, 40);
+    const b = commandFrames(1600, 40);
+    expect(a).toBeGreaterThan(0);
+    expect(b / a).toBeLessThan(1.5);
+    const c = indexed(false, () => commandFrames(100, 40));
+    const d = indexed(false, () => commandFrames(1600, 40));
+    expect(d / c).toBeGreaterThan(8);
+  });
+
+  // On the CPU clock, the writes alone: visiting every placement, 1000
+  // placements took about 38 ms and 4000 about 410 ms (11 times as long);
+  // with the index, 10 and 28 ms. Each round runs both counts in turn, and
+  // the least of each is taken.
+  test('placements at rising times, a write after each: about linear in CPU time', () => {
+    rising(100);
+    const best = [Infinity, Infinity];
+    for (let round = 0; round < 3; round++) {
+      for (const j of round % 2 ? [1, 0] : [0, 1])
+        best[j] = Math.min(best[j]!, rising(j ? 4000 : 1000));
+      if (round >= 1 && best[1]! / best[0]! < 7) break;
+    }
+    expect(best[1]! / Math.max(best[0]!, cpuClock ? 4 : 1)).toBeLessThan(7);
+  }, 60_000);
+});
