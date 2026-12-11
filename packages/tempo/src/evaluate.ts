@@ -218,6 +218,27 @@ export interface EvalContext {
    * copies up from its children count at every level.
    */
   readonly work?: { n: number };
+  /**
+   * A capture's stack, of which only the items below the sentinel are read,
+   * from the top down to the first `replace` that stays (issue 1, item 195):
+   * a seq or par may leave out a child whose items are never read, where
+   * listing them has no effect (`cutStack`). Set only where nothing between
+   * the stack and its composition filters it but `below()`.
+   */
+  readonly cut?: true;
+}
+
+/**
+ * The context without `cut`, for a stack that is filtered (§5.2, clipping):
+ * a filter can drop the `replace` a cut stopped at. A guard: the way down
+ * to a capture takes none of these branches today, since a capture moment
+ * is never before a start cut, and a repeat or reverse above a track makes
+ * its capture a wrapper's, whose outer stack stops at the wrapper.
+ */
+function uncut(ctx: EvalContext): EvalContext {
+  if (!ctx.cut) return ctx;
+  const { cut: _, ...rest } = ctx;
+  return rest;
 }
 
 function once(fn: () => boolean): () => boolean {
@@ -608,6 +629,219 @@ function orderSorted(
   return out;
 }
 
+/**
+ * @internal For the equivalence tests only: a capture's stack can list
+ * every child of a seq or par, as it did before `cutStack` (issue 1, item
+ * 195), and the cut can start at fewer children. On in the library, from
+ * 8 children that write the channel: below that, making `cutIndex` costs
+ * more than listing them (1 to 5% of a typical graphic's bind).
+ */
+export const captureCut = { on: true, min: 8 };
+
+/**
+ * Per seq or par and channel, what `cutStack` needs, made once from the
+ * children that write the channel (`childrenFor` positions j): the
+ * positions sorted as `sortedKids` sorts them, their starts in that order,
+ * each position's rank in it, the rank of a child node, and the positions
+ * whose stack may have an effect, in declaration order. Null where the
+ * starts do not rise (a NaN), or a child is there twice: `cutStack` leaves
+ * such a node to `orderSorted`.
+ */
+interface CutIndex {
+  readonly sorted: readonly number[];
+  readonly starts: readonly number[];
+  readonly rankOf: readonly number[];
+  readonly rank: ReadonlyMap<BNode, number>;
+  readonly loud: readonly number[];
+}
+
+const cutIndexes = new WeakMap<BNode, Map<Channel, CutIndex | null>>();
+
+function cutIndex(
+  node: BSeq | BPar,
+  chan: Channel,
+  idx: readonly number[]
+): CutIndex | null {
+  let m = cutIndexes.get(node);
+  if (!m) cutIndexes.set(node, (m = new Map()));
+  const known = m.get(chan);
+  if (known !== undefined) return known;
+  const kids: Kid[] = idx.map((i) => ({
+    start:
+      (node.kind === 'seq' ? node.offsets[i]! : 0) + node.children[i]!.lead,
+    decl: i,
+    items: [],
+  }));
+  const sorted = sortedKids(node, chan, kids);
+  const starts = sorted.map((j) => kids[j]!.start);
+  const rankOf = new Array<number>(idx.length);
+  const rank = new Map<BNode, number>();
+  let ci: CutIndex | null = null;
+  let ok = true;
+  for (let r = 0; r < sorted.length && ok; r++) {
+    if (r > 0 && !(starts[r - 1]! <= starts[r]!)) ok = false;
+    const c = node.children[idx[sorted[r]!]!]!;
+    if (rank.has(c)) ok = false;
+    rank.set(c, r);
+    rankOf[sorted[r]!] = r;
+  }
+  if (ok) {
+    const loud: number[] = [];
+    idx.forEach((i, j) => {
+      if (!quietBuild(node.children[i]!, chan)) loud.push(j);
+    });
+    ci = { sorted, starts, rankOf, rank, loud };
+  }
+  m.set(chan, ci);
+  return ci;
+}
+
+const quietBuilds = new WeakMap<BNode, Map<Channel, boolean>>();
+
+/**
+ * Whether listing `node`'s stack for `chan` at any time, in a context that
+ * is not listing at bind, has no effect: it gives no warning and runs no
+ * code a user wrote. Only `stackOf` on a track inside its interval can: an
+ * ease that may give no finite number (or one of the user's), a value map,
+ * a morph; and a warp's ease. Such a child is always listed.
+ */
+function quietBuild(node: BNode, chan: Channel): boolean {
+  if (!node.chans.has(chan)) return true;
+  let m = quietBuilds.get(node);
+  if (!m) quietBuilds.set(node, (m = new Map()));
+  let q = m.get(chan);
+  if (q !== undefined) return q;
+  switch (node.kind) {
+    case 'track': {
+      const part = node.parts.find((p) => p.chan === chan);
+      q =
+        !part ||
+        (!part.map &&
+          !part.morph &&
+          (part.start.k === 'none' || isFiniteEase(part.ease)));
+      break;
+    }
+    case 'marker':
+    case 'hold':
+      q = true;
+      break;
+    case 'seq':
+    case 'par': {
+      const idx = childrenFor(node, chan);
+      q = (typeof idx === 'number' ? [idx] : idx).every((i) =>
+        quietBuild(node.children[i]!, chan)
+      );
+      break;
+    }
+    case 'warp':
+      q = isFiniteEase(node.ease) && quietBuild(node.child, chan);
+      break;
+    default:
+      q = quietBuild(node.child, chan);
+  }
+  m.set(chan, q);
+  return q;
+}
+
+/** Whether an item below `end` is a `replace` that stays: none below it is read. */
+function staysBelow(items: readonly Item[], end: number): boolean {
+  for (let i = end - 1; i >= 0; i--) {
+    const it = items[i]!;
+    if (!it.sentinel && it.compose === 'replace' && it.out === undefined)
+      return true;
+  }
+  return false;
+}
+
+/**
+ * A seq or par's stack in a capture's stack (`EvalContext.cut`, issue 1,
+ * item 195), the children ordered as `orderSorted` orders them, with the
+ * children left out whose items are never read and whose listing has no
+ * effect (`quietBuild`): those above the child on the way down to the
+ * sentinel, and those below the first `replace` that stays below the
+ * sentinel. Every other child is listed as before, those that may have an
+ * effect in declaration order, so the warnings come in the same order.
+ * The composition reads the same items, in the same order, so the capture
+ * is the same. Null where it cannot tell (`cutIndex`, or no child on the
+ * way down to the sentinel): the caller lists every child.
+ */
+function cutStack(
+  node: BSeq | BPar,
+  idx: readonly number[],
+  t: number,
+  chan: Channel,
+  ctx: EvalContext,
+  noResolved: boolean,
+  fz: number | undefined
+): Item[] | null {
+  const ci = cutIndex(node, chan, idx);
+  if (!ci) return null;
+  const path = ctx.along!.first((n) => ci.rank.get(n));
+  if (path === undefined) return null;
+  const len = ci.sorted.length;
+  // Those started by t, as orderSorted counts them: the starts rise.
+  let k = 0;
+  for (let hi = len; k < hi;) {
+    const mid = (k + hi) >> 1;
+    if (ci.starts[mid]! <= t) k = mid + 1;
+    else hi = mid;
+  }
+  // A rank's place in orderSorted's order: the waiting children, latest
+  // first, then those started, earliest first.
+  const waiting = len - k;
+  const placeOf = (r: number) => (r >= k ? len - 1 - r : waiting + r);
+  const rankAt = (o: number) => (o < waiting ? len - 1 - o : o - waiting);
+  const built = new Map<number, Item[]>();
+  const list = (r: number): Item[] => {
+    const i = idx[ci.sorted[r]!]!;
+    const c = node.children[i]!;
+    const off = node.kind === 'seq' ? node.offsets[i]! : 0;
+    const items = stack(
+      c,
+      ctx.along!.get(c) ?? t - off,
+      chan,
+      ctx,
+      noResolved,
+      fz === undefined ? undefined : fz - off
+    );
+    built.set(r, items);
+    return items;
+  };
+  // The child on the way down, and those that may have an effect, in
+  // declaration order.
+  const pathJ = ci.sorted[path]!;
+  let pathDone = false;
+  for (const j of ci.loud) {
+    if (!pathDone && pathJ <= j) {
+      list(path);
+      pathDone = true;
+      if (pathJ === j) continue;
+    }
+    list(ci.rankOf[j]!);
+  }
+  if (!pathDone) list(path);
+  const own = built.get(path)!;
+  const s = own.findIndex((it) => it.sentinel);
+  let low = placeOf(path);
+  if (s < 0) {
+    // No sentinel (not expected): every child, as orderSorted lists them.
+    low = 0;
+    for (let r = 0; r < len; r++) if (!built.has(r)) list(r);
+  } else {
+    // Down from the sentinel to the first `replace` that stays.
+    let stays = staysBelow(own, s);
+    while (!stays && low > 0) {
+      const r = rankAt(--low);
+      const items = built.get(r) ?? list(r);
+      stays = staysBelow(items, items.length);
+    }
+  }
+  const places = [...built.keys()].map(placeOf).sort((a, b) => a - b);
+  const out: Item[] = [];
+  for (const o of places) for (const it of built.get(rankAt(o))!) out.push(it);
+  return out;
+}
+
 /** Repeat copy index and local time (§5.2). */
 export function copyAt(
   t: number,
@@ -809,6 +1043,16 @@ function stackOf(
           fz === undefined ? undefined : fz - off
         );
       }
+      if (
+        ctx.cut &&
+        ctx.prune &&
+        along &&
+        captureCut.on &&
+        idx.length >= captureCut.min
+      ) {
+        const items = cutStack(node, idx, t, chan, ctx, noResolved, fz);
+        if (items) return items;
+      }
       const kids: Kid[] = [];
       for (const i of idx) {
         const c = node.children[i]!;
@@ -846,7 +1090,7 @@ function stackOf(
       // Before a start cut: the stack at the cut, frozen, backward fills
       // only, without values that need a capture (their moments are at or
       // after the cut).
-      return stack(node.child, cut, chan, ctx, true, fzc).filter(
+      return stack(node.child, cut, chan, uncut(ctx), true, fzc).filter(
         (it) => it.sentinel || it.bwd
       );
     }
@@ -872,7 +1116,7 @@ function stackOf(
         // start values after a whole copy, as the forward copy before it
         // started from.
         if (u > end) {
-          return stack(node.child, d - end, chan, ctx, nr).filter(
+          return stack(node.child, d - end, chan, uncut(ctx), nr).filter(
             (it) => it.sentinel || it.fwd
           );
         }
@@ -880,7 +1124,7 @@ function stackOf(
       }
       // Beyond an end cut: the stack at the cut, frozen, forward fills only.
       if (last && u > end) {
-        return stack(node.child, end, chan, ctx, nr).filter(
+        return stack(node.child, end, chan, uncut(ctx), nr).filter(
           (it) => it.sentinel || it.fwd
         );
       }
@@ -1082,6 +1326,12 @@ export class Evaluator {
    * it is resolved; stored with it.
    */
   decide: ((part: BPart, value: Value) => Omit<Captured, 'value'>) | undefined;
+  /**
+   * @internal For the tests: counts the work of the stacks evaluated in
+   * this evaluator's contexts, as `EvalContext.work` counts it (issue 1,
+   * item 195).
+   */
+  work: { n: number } | undefined;
 
   constructor(periodAt: (T: number) => Period | null) {
     this.#periodAt = periodAt;
@@ -1095,7 +1345,8 @@ export class Evaluator {
     P: Placement,
     sentinel: BNode | null = null,
     along?: PathTimes,
-    prune = true
+    prune = true,
+    cut = false
   ): EvalContext {
     return {
       sentinel,
@@ -1103,6 +1354,8 @@ export class Evaluator {
       prune,
       ...(this.warn && { warn: this.warn }),
       ...(along && { along }),
+      ...(cut && { cut: true as const }),
+      ...(this.work && { work: this.work }),
     };
   }
 
@@ -1258,7 +1511,7 @@ export class Evaluator {
             P.root,
             slot.mLocal,
             chan,
-            this.ctx(P, part.track, slot.along, prune),
+            this.ctx(P, part.track, slot.along, prune, true),
             false,
             fz
           )
@@ -1359,7 +1612,7 @@ export class Evaluator {
         P.root,
         wrap.wLocal,
         chan,
-        this.ctx(P, wrap.node, wrap.along, prune),
+        this.ctx(P, wrap.node, wrap.along, prune, true),
         false,
         fz
       )
