@@ -189,8 +189,10 @@ const chart = {
       Every call that captures the same draw returns the same promise, so a host
       that calls it again tells with <code>===</code> whether the object drew
       meanwhile. Before the first draw every call returns one promise, resolved
-      with the failure outstanding when the object was made; once it is
-      disposed, one promise resolved with <code>undefined</code>.
+      with the failure outstanding when the object was made, or, for an object
+      that starts work of its own before any draw (a
+      <a href="#/loading/video">media target</a>'s initial seek), that work's;
+      once it is disposed, one promise resolved with <code>undefined</code>.
     </li>
     <li>
       A draw still pending when the object is disposed resolves with a failure,

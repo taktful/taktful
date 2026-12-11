@@ -60,7 +60,9 @@ export interface DrawTarget {
    * behind other work, and is replaced before it starts, settles with the
    * work of the draw that replaced it. Every call that captures the same
    * draw returns the same promise; before the first draw one promise,
-   * resolved with the failure outstanding when the target was made; once
+   * resolved with the failure outstanding when the target was made, or,
+   * for a target that starts work of its own before any draw (a media
+   * target's initial seek), that work's; once
    * disposed one promise, resolved with undefined, while a draw still
    * pending at the disposal resolves with a failure. Calls draw nothing
    * and start no work. A host takes it in the same turn as what it checks,

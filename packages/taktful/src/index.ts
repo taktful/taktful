@@ -4,3 +4,4 @@
 export * from '@taktful/core';
 export * from '@taktful/tempo-adapter';
 export * from '@taktful/tempo';
+export * from '@taktful/tempo/media';
