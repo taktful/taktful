@@ -667,10 +667,11 @@ describe('where absent goes', () => {
     // earlier placement it lists share it, and wrappers and the items a seq
     // or par copies up count (WORK_MAX). Each refusal but the million
     // copies' needs 1.3 to 1.7 times the limit, so a check left out, steps
-    // not counted or a higher limit let it bind; the million copies need
-    // far more, so a search that goes on past the limit takes longer than
-    // timed() allows, 2 s of CPU time. A refusal does the limit's work, 0.1
-    // to 0.9 s, so each is a test of its own.
+    // not counted or a higher limit let it bind, or refuse it for another
+    // reason; the million copies need far more, so a search that goes on
+    // past the limit takes longer than timed() allows, 2 s of CPU time. A
+    // refusal does the limit's work, 0.1 to 0.9 s, so each is a test of its
+    // own.
     describe('the work of one placement is bounded, and a refusal names the limit', () => {
       const tooMuch =
         'looking at them would take more than the 5000000 steps tempo spends on one placement';
@@ -696,7 +697,10 @@ describe('where absent goes', () => {
           );
 
       // About 6.6 million steps, 4.1 million if the items each stack holds
-      // went uncounted.
+      // went uncounted. The absent set at 1100 and the add over it come
+      // after every other time listed, past the limit, so a times loop that
+      // checked the work only after it ends would refuse the add as over
+      // the absent set instead.
       test("700 sets at distinct times in the add's own placement", () => {
         const a = el('<div style="opacity: 0.5"></div>');
         let t = timeline()
@@ -704,13 +708,19 @@ describe('where absent goes', () => {
           .set(a, { opacity: 0.4 }, 1);
         for (let i = 0; i < 700; i++)
           t = t.set(a, { opacity: 0.4 }, 10 + i * 1.5);
-        t = t.add(to(a, { opacity: 0.05, compose: 'add', duration: 25 }), 2);
+        t = t
+          .add(to(a, { opacity: 0.05, compose: 'add', duration: 25 }), 2)
+          .set(a, { opacity: absent }, 1100)
+          .add(to(a, { opacity: 0.05, compose: 'add', duration: 25 }), 1110);
         expect(timed(() => createProgram().place(t, { at: 0 }))).toBe(own);
       });
 
       // The same sets in an earlier placement: listing their times takes
       // about 0.1 million steps, and the stacks at those times about 6.4
-      // million, so only the check in that loop refuses it.
+      // million, so only the check in that loop refuses it. The absent set
+      // at 1100 is listed last, past the limit, so a loop that checked the
+      // work only after it ends would find the absent set shown, and the
+      // refusal would read otherwise.
       test('700 sets at distinct times in an earlier placement, under the limit to list, over it to stack', () => {
         const a = el('<div style="opacity: 0.5"></div>');
         let t = timeline()
@@ -718,6 +728,7 @@ describe('where absent goes', () => {
           .set(a, { opacity: 0.4 }, 1);
         for (let i = 0; i < 700; i++)
           t = t.set(a, { opacity: 0.4 }, 10 + i * 1.5);
+        t = t.set(a, { opacity: absent }, 1100);
         const p = createProgram();
         p.place(t, { at: 0 });
         expect(timed(() => p.place(add(a), { at: 5 }))).toBe(earlier);
