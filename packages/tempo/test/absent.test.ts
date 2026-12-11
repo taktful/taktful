@@ -26,6 +26,7 @@ import { finishStack, stack, type EvalContext } from '../src/evaluate.ts';
 import type { Placement } from '../src/model.ts';
 import { FakeClock } from './support/fake-clock.ts';
 import { exportFrames, live } from './support/live.ts';
+import { cpuMs } from './support/cpu-clock.ts';
 
 // absent (issue 1, item 75): a set's value that removes a declaration or an
 // attribute while the set wins, even one the page had.
@@ -664,31 +665,24 @@ describe('where absent goes', () => {
 
     // One count of the work for the whole placement: every channel and every
     // earlier placement it lists share it, and wrappers and the items a seq
-    // or par copies up count (WORK_MAX).
-    test('the work of one placement is bounded, and a refusal names the limit', () => {
+    // or par copies up count (WORK_MAX). Each refusal but the million
+    // copies' needs 1.3 to 1.7 times the limit, so a check left out, steps
+    // not counted or a higher limit let it bind; the million copies need
+    // far more, so a search that goes on past the limit takes longer than
+    // timed() allows, 2 s of CPU time. A refusal does the limit's work, 0.1
+    // to 0.9 s, so each is a test of its own.
+    describe('the work of one placement is bounded, and a refusal names the limit', () => {
       const tooMuch =
         'looking at them would take more than the 5000000 steps tempo spends on one placement';
       const own = `<div> opacity: an absent set may rank below this track; tempo decides that at bind from the times the tracks start and end, and ${tooMuch}`;
       const earlier = `<div> opacity: an absent set in an earlier animation may rank below this track; tempo decides that at bind from the times its tracks start and end, and ${tooMuch}`;
       const timed = (f: () => unknown) => {
-        const from = performance.now();
+        const from = cpuMs();
         const m = message(f);
-        expect(performance.now() - from).toBeLessThan(2000);
+        expect(cpuMs() - from).toBeLessThan(2000);
         return m;
       };
-      // 3000 sets at distinct times in the add's own placement.
-      let a = el('<div style="opacity: 0.5"></div>');
-      let t = timeline()
-        .set(a, { opacity: absent }, 0)
-        .set(a, { opacity: 0.4 }, 1);
-      for (let i = 0; i < 3000; i++)
-        t = t.set(a, { opacity: 0.4 }, 10 + i * 1.5);
-      t = t.add(to(a, { opacity: 0.05, compose: 'add', duration: 25 }), 2);
-      expect(timed(() => createProgram().place(t, { at: 0 }))).toBe(own);
-      // A million copies of a ticker in an earlier placement.
-      a = el('<div style="opacity: 0.5"></div>');
-      let p = createProgram();
-      p.place(
+      const ticker = (a: Element, iterations: number) =>
         timeline()
           .set(a, { opacity: absent }, 0)
           .add(
@@ -696,58 +690,90 @@ describe('where absent goes', () => {
               timeline()
                 .set(a, { opacity: 0.3 }, 0)
                 .set(a, { opacity: 0.6 }, 5),
-              { iterations: 1e6 }
+              { iterations }
             ),
             10
-          ),
-        { at: 0 }
-      );
-      expect(timed(() => p.place(add(a), { at: 9e6 }))).toBe(earlier);
-      // 20 earlier placements of 450 sets each, each under its own limit
-      // before, together over it.
-      a = el('<div style="opacity: 0.5"></div>');
-      p = createProgram();
-      for (let m = 0; m < 20; m++) {
-        let e = timeline()
+          );
+
+      // About 6.6 million steps, 4.1 million if the items each stack holds
+      // went uncounted.
+      test("700 sets at distinct times in the add's own placement", () => {
+        const a = el('<div style="opacity: 0.5"></div>');
+        let t = timeline()
           .set(a, { opacity: absent }, 0)
           .set(a, { opacity: 0.4 }, 1);
-        for (let i = 0; i < 450; i++)
-          e = e.set(a, { opacity: 0.4 }, 10 + i * 1.5);
-        p.place(e, { at: 0 });
-      }
-      expect(timed(() => p.place(add(a), { at: 5 }))).toBe(earlier);
-      // 400 adds in a par nested 400 deep, each par copying its child's
-      // stack up.
-      a = el('<div style="opacity: 0.5"></div>');
-      p = createProgram();
-      p.place(set(a, { opacity: absent }), { at: 0 });
-      let nested: Animation = set(a, { opacity: 0.4 });
-      for (let i = 0; i < 400; i++)
-        nested = par(
-          nested,
-          cut(
-            i * 10,
-            to(a, { opacity: 0.05, compose: 'add', duration: 25, ...lin })
-          )
-        );
-      nested = par(nested, cut(4100, set(a, { opacity: absent })));
-      expect(timed(() => p.place(nested, { at: 10 }))).toBe(own);
-      // 100 adds each under 40 speed() wrappers still bind.
-      a = el('<div style="opacity: 0.5"></div>');
-      p = createProgram();
-      p.place(set(a, { opacity: absent }), { at: 0 });
-      let deep = timeline().set(a, { opacity: 0.4 }, 0);
-      for (let i = 0; i < 100; i++) {
-        let x: Animation = to(a, {
-          opacity: 0.05,
-          compose: 'add',
-          duration: 25,
-          ...lin,
-        });
-        for (let j = 0; j < 40; j++) x = speed(x, j % 2 ? 2 : 0.5);
-        deep = deep.add(x, 10 * i);
-      }
-      expect(timed(() => p.place(deep, { at: 10 }))).toBe('ok');
+        for (let i = 0; i < 700; i++)
+          t = t.set(a, { opacity: 0.4 }, 10 + i * 1.5);
+        t = t.add(to(a, { opacity: 0.05, compose: 'add', duration: 25 }), 2);
+        expect(timed(() => createProgram().place(t, { at: 0 }))).toBe(own);
+      });
+
+      // The same sets in an earlier placement: listing their times takes
+      // about 0.1 million steps, and the stacks at those times about 6.4
+      // million, so only the check in that loop refuses it.
+      test('700 sets at distinct times in an earlier placement, under the limit to list, over it to stack', () => {
+        const a = el('<div style="opacity: 0.5"></div>');
+        let t = timeline()
+          .set(a, { opacity: absent }, 0)
+          .set(a, { opacity: 0.4 }, 1);
+        for (let i = 0; i < 700; i++)
+          t = t.set(a, { opacity: 0.4 }, 10 + i * 1.5);
+        const p = createProgram();
+        p.place(t, { at: 0 });
+        expect(timed(() => p.place(add(a), { at: 5 }))).toBe(earlier);
+      });
+
+      test('a million copies of a ticker in an earlier placement', () => {
+        const a = el('<div style="opacity: 0.5"></div>');
+        const p = createProgram();
+        p.place(ticker(a, 1e6), { at: 0 });
+        expect(timed(() => p.place(add(a), { at: 9e6 }))).toBe(earlier);
+      });
+
+      // Each about 0.35 million steps, together about 7 million.
+      test('20 earlier placements of 400 copies of a ticker, each under the limit alone, together over it', () => {
+        const a = el('<div style="opacity: 0.5"></div>');
+        const p = createProgram();
+        for (let m = 0; m < 20; m++) p.place(ticker(a, 400), { at: 0 });
+        expect(timed(() => p.place(add(a), { at: 5000 }))).toBe(earlier);
+      });
+
+      // About 8.5 million steps, 1.1 million if the items copied up went
+      // uncounted.
+      test("150 adds in a par nested 150 deep, each par copying its child's stack up", () => {
+        const a = el('<div style="opacity: 0.5"></div>');
+        const p = createProgram();
+        p.place(set(a, { opacity: absent }), { at: 0 });
+        let nested: Animation = set(a, { opacity: 0.4 });
+        for (let i = 0; i < 150; i++)
+          nested = par(
+            nested,
+            cut(
+              i * 10,
+              to(a, { opacity: 0.05, compose: 'add', duration: 25, ...lin })
+            )
+          );
+        nested = par(nested, cut(1600, set(a, { opacity: absent })));
+        expect(timed(() => p.place(nested, { at: 10 }))).toBe(own);
+      });
+
+      test('100 adds each under 40 speed() wrappers still bind', () => {
+        const a = el('<div style="opacity: 0.5"></div>');
+        const p = createProgram();
+        p.place(set(a, { opacity: absent }), { at: 0 });
+        let deep = timeline().set(a, { opacity: 0.4 }, 0);
+        for (let i = 0; i < 100; i++) {
+          let x: Animation = to(a, {
+            opacity: 0.05,
+            compose: 'add',
+            duration: 25,
+            ...lin,
+          });
+          for (let j = 0; j < 40; j++) x = speed(x, j % 2 ? 2 : 0.5);
+          deep = deep.add(x, 10 * i);
+        }
+        expect(timed(() => p.place(deep, { at: 10 }))).toBe('ok');
+      });
     });
 
     // An add left out at a listed time (its ease gives no finite number, or
