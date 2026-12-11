@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { cpuClock, cpuMs } from './support/cpu-clock.ts';
 import {
   addValue,
   arcFlagsWhose,
@@ -28,25 +29,6 @@ import {
 // `parseUnitNumber`, `parseCalcSum` and parseColor's arguments, and on
 // nested colour functions (one scan to the `)` and one parseColor try for
 // each `rgb(`).
-
-type CpuUsage = { user: number; system: number };
-const node = (globalThis as { process?: { threadCpuUsage?: () => CpuUsage } })
-  .process;
-
-/**
- * Milliseconds of this thread's CPU time where Node has
- * `process.threadCpuUsage` (from 23.9), else of wall time. With other
- * processes on the same CPU, a round of 5 ms can run in one time slice and
- * one of 50 ms cannot: by wall time one tenfold value took 32 times as
- * long, by CPU time 8 (Sol).
- */
-const cpuClock = node?.threadCpuUsage !== undefined;
-const clock = cpuClock
-  ? () => {
-      const { user, system } = node.threadCpuUsage!();
-      return (user + system) / 1000;
-    }
-  : () => performance.now();
 
 /**
  * How many times a SLOW row's bound a parse may take where it is timed by
@@ -81,7 +63,7 @@ const within = (bound: number) => (cpuClock ? bound : WALL * bound);
  * `make(n / 4)`, which compiles the code the value takes: if that and a
  * second try both take over `within(bound)`, the lesser is returned, as a
  * quadratic regression takes a sixteenth of its time there (0.1–1.6 s for
- * these rows), not the 2–19 s of a full parse. Timed by `clock`, as a parse
+ * these rows), not the 2–19 s of a full parse. Timed by `cpuMs`, as a parse
  * can wait for the CPU far longer than it takes.
  */
 function parseTime(
@@ -93,18 +75,18 @@ function parseTime(
   const part = make(Math.round(n / 4));
   let quarter = Infinity;
   for (let round = 0; round < 2 && quarter > limit; round++) {
-    const t0 = clock();
+    const t0 = cpuMs();
     parseString(part);
-    quarter = Math.min(quarter, clock() - t0);
+    quarter = Math.min(quarter, cpuMs() - t0);
   }
   if (quarter > limit) return quarter;
   const s = make(n);
   let best = Infinity;
   let over = 0;
   for (let round = 0; round < 5 && best >= limit; round++) {
-    const t0 = clock();
+    const t0 = cpuMs();
     parseString(s);
-    const ms = clock() - t0;
+    const ms = cpuMs() - t0;
     best = Math.min(best, ms);
     if (cpuClock && ms > 2000) break;
     if (ms > 10 * bound && ++over === 2) break;
@@ -113,7 +95,7 @@ function parseTime(
 }
 
 /**
- * The shortest round `perParse` counts. The CPU clock advances at the
+ * The shortest round `growth` counts. The CPU clock advances at the
  * scheduler's ticks, 1 ms at Linux's HZ=1000 and 4 ms at HZ=250, so its rounds
  * are at least 20 ms, chosen for Linux: a 4 ms tick is at most a fifth of one
  * (Opus: with rounds of 5 ms on an emulated 4 ms clock, ratios went in steps
@@ -125,38 +107,50 @@ function parseTime(
 const FLOOR = cpuClock ? 20 : 5;
 
 /**
- * The time of one parse of `s`: the least of five rounds of calls, enough
- * calls that each round takes at least `FLOOR` ms, so the clock's grain is
- * small beside them. A shorter round doubles the calls and starts again: a
- * first round can take longer than its calls, compiling or collecting garbage
- * (on a loaded machine one read 5 ms for calls that took 0.3), and later
- * rounds of too few calls read as no time at all. It stops when the best of
- * at least two rounds is over `limit` a parse and over 250 ms a round, which
- * a pause does not explain beside rounds of `FLOOR` ms to tens of ms, so a
- * regression is not parsed again and fails in seconds (Sol: with the
- * nested-colour guard undone, the longer parse was repeated for over a
- * minute). The best of two,
- * not one round: the first parse of a new long string can take five times as
- * long, and more on a loaded machine (Opus).
+ * How many times as long a parse of `long` takes as a parse of `short`.
+ * Each round times a run of calls on each, back to back and in turn
+ * first, so the two are timed under much the same load: timing all of
+ * one's rounds and then all of the other's let a stretch of load fall on
+ * one only (one tenfold value read 36.5 against 30 beside another test
+ * file). A run has enough calls to take at least
+ * `FLOOR` ms, so the clock's grain is small beside it. A shorter one
+ * doubles its calls and starts the rounds again: a first run can take
+ * longer than its calls, compiling or collecting garbage (on a loaded
+ * machine one read 5 ms for calls that took 0.3), and later runs of too
+ * few calls read as no time at all. The ratio is of the least time a
+ * call took on each in six rounds, or fewer: it stops once at least two
+ * rounds are in, `long`'s best run is over 250 ms, and the ratio is over
+ * `limit`, which a pause does not explain beside runs of `FLOOR` ms to
+ * tens of ms, so a regression is not parsed again and fails in seconds
+ * (Sol: with the nested-colour guard undone, the longer parse was
+ * repeated for over a minute). The best of two, not one round: the first
+ * parse of a new long string can take five times as long, and more on a
+ * loaded machine (Opus).
  */
-function perParse(s: string, limit = Infinity): number {
-  let k = 1;
-  let best = Infinity;
-  for (let round = 0; round < 5;) {
-    const t0 = clock();
+function growth(short: string, long: string, limit: number): number {
+  const run = (s: string, k: number) => {
+    const t0 = cpuMs();
     for (let i = 0; i < k; i++) parseString(s);
-    const ms = clock() - t0;
-    if (ms < FLOOR) {
-      k *= 2;
-      best = Infinity;
+    return cpuMs() - t0;
+  };
+  const k = [1, 1];
+  const best = [Infinity, Infinity];
+  for (let round = 0; round < 6;) {
+    const ms = [0, 0];
+    for (const j of round % 2 ? [1, 0] : [0, 1])
+      ms[j] = run(j ? long : short, k[j]!);
+    if (ms[0]! < FLOOR || ms[1]! < FLOOR) {
+      for (const j of [0, 1]) if (ms[j]! < FLOOR) k[j]! *= 2;
+      best.fill(Infinity);
       round = 0;
       continue;
     }
-    best = Math.min(best, ms / k);
+    for (const j of [0, 1]) best[j] = Math.min(best[j]!, ms[j]! / k[j]!);
     round++;
-    if (round >= 2 && best * k > 250 && best > limit) break;
+    const ratio = best[1]! / best[0]!;
+    if (round >= 2 && best[1]! * k[1]! > 250 && ratio > limit) break;
   }
-  return best;
+  return best[1]! / best[0]!;
 }
 
 const digits = (n: number) => '1'.repeat(n);
@@ -245,7 +239,7 @@ const SLOW: readonly (readonly [
  * eleven busy processes (Opus), and Sol's pinned runs timed out on correct
  * code. Under heavier load the slowest correct scaling row took 21.2 s, so
  * the limit is 60 s, not 30 (Opus). A failing run stops early (`parseTime`,
- * `perParse`), so the longer limit does not lengthen a red run.
+ * `growth`), so the longer limit does not lengthen a red run.
  */
 const TIMEOUT = 60_000;
 
@@ -269,15 +263,16 @@ describe('long values parse in linear time', () => {
     TIMEOUT
   );
 
-  // Each from a length n to 10n. Before the fix the ratio was about 100,
-  // and for `rgb(` alone, whose quadratic part was a fast `indexOf`, 57
-  // from 8,000 (21 from 3,000); now it is about 10. `rgb(1 ` starts at 500
-  // (3,001 characters): without the nested-colour guard 5,000 of them take
-  // about 2 s, and 30,000 a minute. The digit rows start at 1,000: with the
-  // old digit patterns 30,000 digits took 4–13 s a parse, 10,000 a ninth.
+  // Each from a length n to 10n. Before the fix the ratio was about 100, and
+  // for `rgb(` alone, whose quadratic part was a fast `indexOf`, about 50 to
+  // 65 from 16,000 (32 to 35 from 8,000, too near 30); now it is about 11.
+  // `rgb(1 ` starts at 500 (3,001 characters): without the nested-colour
+  // guard 5,000 of them take about 2 s, and 30,000 a minute. The digit rows
+  // start at 1,000: with the old digit patterns 30,000 digits took 4–13 s a
+  // parse, 10,000 a ninth.
   test.each([
     ['digits and !', 1_000, (n: number) => digits(n) + '!'],
-    ['rgb( repeated', 8_000, (n: number) => 'rgb('.repeat(n)],
+    ['rgb( repeated', 16_000, (n: number) => 'rgb('.repeat(n)],
     ['rgb(1 repeated and )', 500, (n: number) => 'rgb(1 '.repeat(n) + ')'],
     ['rgb() with digits', 1_000, (n: number) => `rgb(${digits(n)}! 0 0)`],
     // Path data is read by the grammar once, and given as its segments.
@@ -286,9 +281,7 @@ describe('long values parse in linear time', () => {
   ])(
     '%s: 10 times as long takes under 30 times as long',
     (_, n, make) => {
-      const short = perParse(make(n));
-      const long = perParse(make(10 * n), 30 * short);
-      expect(long / short).toBeLessThan(30);
+      expect(growth(make(n), make(10 * n), 30)).toBeLessThan(30);
     },
     TIMEOUT
   );
@@ -309,9 +302,9 @@ describe('long values parse in linear time', () => {
       const v = interpolate(parseString(s), parseString(s), 0.5);
       let best = Infinity;
       for (let round = 0; round < 5 && best >= within(250); round++) {
-        const t0 = clock();
+        const t0 = cpuMs();
         write(v);
-        const ms = clock() - t0;
+        const ms = cpuMs() - t0;
         best = Math.min(best, ms);
         if (ms > 2000) break;
       }
