@@ -1,0 +1,251 @@
+// The media target's page: a <video> per test inside a box (its ancestor),
+// a program to draw it in seek mode, the ways to hide and show it, and a
+// reader that tells which frame a screenshot of the video shows.
+// media.spec.ts drives it through `window.lab`.
+import alphaUrl from './clips/alpha.webm?url';
+import plainUrl from './clips/plain.webm?url';
+import { createProgram, drawVerdict, type Program } from '../../src/index.ts';
+import { createMedia, mediaTime, type Media } from '../../src/media.ts';
+
+const CLIPS = { alpha: alphaUrl, plain: plainUrl } as const;
+type Clip = keyof typeof CLIPS;
+
+let box: HTMLDivElement | undefined;
+let video: HTMLVideoElement | undefined;
+let media: Media | undefined;
+let program: Program | undefined;
+let sources = 0;
+
+type Way = (v: HTMLVideoElement, b: HTMLDivElement) => void;
+
+/**
+ * The ways a picture is hidden and shown: each a style (or an attachment)
+ * on the video or its box, hidden, then shown in one write.
+ */
+const KINDS: Record<string, { hide: Way; show: Way }> = {
+  opacity: {
+    hide: (v) => (v.style.opacity = '0'),
+    show: (v) => (v.style.opacity = '1'),
+  },
+  'ancestor opacity': {
+    hide: (_, b) => (b.style.opacity = '0'),
+    show: (_, b) => (b.style.opacity = '1'),
+  },
+  visibility: {
+    hide: (v) => (v.style.visibility = 'hidden'),
+    show: (v) => (v.style.visibility = 'visible'),
+  },
+  'ancestor visibility': {
+    hide: (_, b) => (b.style.visibility = 'hidden'),
+    show: (_, b) => (b.style.visibility = 'visible'),
+  },
+  display: {
+    hide: (v) => (v.style.display = 'none'),
+    show: (v) => (v.style.display = 'block'),
+  },
+  'ancestor display': {
+    hide: (_, b) => (b.style.display = 'none'),
+    show: (_, b) => (b.style.display = 'block'),
+  },
+  attaching: {
+    hide: (v) => v.remove(),
+    show: (v, b) => b.append(v),
+  },
+  "an ancestor's clip-path opening": {
+    hide: (_, b) => (b.style.clipPath = 'inset(50%)'),
+    show: (_, b) => (b.style.clipPath = 'none'),
+  },
+  "an ancestor's overflow clip opening": {
+    hide: (_, b) => (b.style.width = '0px'),
+    show: (_, b) => (b.style.width = '256px'),
+  },
+  'an ancestor moved on-stage': {
+    hide: (_, b) => (b.style.left = '-10000px'),
+    show: (_, b) => (b.style.left = '0px'),
+  },
+  "an ancestor's scale from 0": {
+    hide: (_, b) => (b.style.transform = 'scale(0)'),
+    show: (_, b) => (b.style.transform = 'none'),
+  },
+  // The workarounds: hidden, but the picture stays rendered.
+  'opacity 0.001': {
+    hide: (v) => (v.style.opacity = '0.001'),
+    show: (v) => (v.style.opacity = '1'),
+  },
+  'a 1 px sliver': {
+    hide: (_, b) => (b.style.clipPath = 'inset(0 0 0 255px)'),
+    show: (_, b) => (b.style.clipPath = 'none'),
+  },
+};
+
+function loaded(v: HTMLVideoElement): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    v.addEventListener('loadeddata', () => resolve(), { once: true });
+    v.addEventListener('error', () => reject(new Error('load')), {
+      once: true,
+    });
+  });
+}
+
+/**
+ * A new <video> of `clip` in a new box, hidden by `hidden` when given, and
+ * its target: made once the clip has data, or with `early` before it.
+ */
+async function load(
+  clip: Clip,
+  opts: { target?: boolean; early?: boolean; hidden?: string } = {}
+): Promise<void> {
+  media?.dispose();
+  box?.remove();
+  media = undefined;
+  box = document.createElement('div');
+  box.className = 'box';
+  video = document.createElement('video');
+  video.muted = true;
+  video.preload = 'auto';
+  box.append(video);
+  document.body.append(box);
+  if (opts.hidden) KINDS[opts.hidden]!.hide(video, box);
+  const data = loaded(video);
+  video.src = CLIPS[clip];
+  if (opts.early) attach();
+  await data;
+  if (opts.target !== false && !opts.early) attach();
+}
+
+function attach(): void {
+  media = createMedia(video!, { frameRate: 25, frames: 50 });
+  program = createProgram();
+  program.place(mediaTime(media), { at: 0 });
+}
+
+function capture(): Promise<Error | undefined> {
+  return (video as unknown as { [drawVerdict](): Promise<Error | undefined> })[
+    drawVerdict
+  ]();
+}
+
+/** Draws frame `f` in seek mode and awaits its verdict, as an export does. */
+async function show(f: number): Promise<string | undefined> {
+  program!.update(f * 40 + 20);
+  const failure = await capture();
+  return failure?.message;
+}
+
+/** Shows the picture and draws frame `f` in one task, then awaits the verdict. */
+async function showWith(kind: string, f: number): Promise<string | undefined> {
+  KINDS[kind]!.show(video!, box!);
+  program!.update(f * 40 + 20);
+  const failure = await capture();
+  return failure?.message;
+}
+
+/**
+ * Draws `f` while hidden, then shows the picture with no change of time,
+ * captured in the same task: whether the verdict is the same promise and
+ * already settled.
+ */
+async function showSame(
+  kind: string,
+  f: number
+): Promise<{ same: boolean; settled: boolean; failure?: string }> {
+  const before = await show(f);
+  if (before) return { same: false, settled: true, failure: before };
+  const standing = capture();
+  KINDS[kind]!.show(video!, box!);
+  program!.update(f * 40 + 20);
+  const after = capture();
+  let settled = false;
+  void after.then(() => (settled = true));
+  await Promise.resolve();
+  await Promise.resolve();
+  return { same: after === standing, settled };
+}
+
+/** A new source on the same element (a source change), then its data. */
+async function changeSource(clip: Clip): Promise<void> {
+  const data = loaded(video!);
+  video!.src = `${CLIPS[clip]}?change=${++sources}`;
+  await data;
+}
+
+/**
+ * Which frame a PNG of the video shows: block k's centre is white for a set
+ * bit; the eighth block is always white; -1 when the picture is not one of
+ * the clip's (a block neither white nor its unset colour).
+ */
+async function read(png: string, clip: Clip): Promise<number> {
+  const blob = await (await fetch(`data:image/png;base64,${png}`)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.drawImage(bitmap, 0, 0);
+  const block = bitmap.width / 8;
+  const y = Math.floor(bitmap.height / 2);
+  const kind = (x: number): 'set' | 'unset' | 'other' => {
+    const [r, g, b] = ctx.getImageData(Math.floor(x), y, 1, 1).data;
+    if (r! > 200 && g! > 200 && b! > 200) return 'set';
+    const unset =
+      clip === 'alpha'
+        ? r! > 200 && g! < 60 && b! > 200
+        : r! < 60 && g! < 60 && b! < 60;
+    return unset ? 'unset' : 'other';
+  };
+  if (kind(7.5 * block) !== 'set') return -1;
+  let f = 0;
+  for (let k = 0; k < 7; k++) {
+    const v = kind((k + 0.5) * block);
+    if (v === 'other') return -1;
+    if (v === 'set') f |= 1 << k;
+  }
+  return f;
+}
+
+/** Page work: `ms` of busy work in every animation frame, from now on. */
+function busy(ms: number): void {
+  const step = () => {
+    const end = performance.now() + ms;
+    while (performance.now() < end);
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+const lab = {
+  kinds: () => Object.keys(KINDS),
+  load,
+  attach,
+  show,
+  showWith,
+  showSame,
+  changeSource,
+  read,
+  busy,
+  frames: (n: number) =>
+    new Promise<void>((resolve) => {
+      const step = (k: number) =>
+        k === 0 ? resolve() : requestAnimationFrame(() => step(k - 1));
+      step(n);
+    }),
+  play: async (ms: number) => {
+    await video!.play();
+    await new Promise((r) => setTimeout(r, ms));
+    video!.pause();
+  },
+  /** Seeks the element directly, as code other than the target might. */
+  rawSeek: (f: number) =>
+    new Promise<void>((resolve) => {
+      video!.addEventListener('seeked', () => resolve(), { once: true });
+      video!.currentTime = (f + 0.5) / 25;
+    }),
+  state: () => ({
+    currentTime: video!.currentTime,
+    paused: video!.paused,
+    failure: media?.failure?.message,
+  }),
+};
+
+(window as unknown as { lab: typeof lab; ready: boolean }).lab = lab;
+(window as unknown as { ready: boolean }).ready = true;
