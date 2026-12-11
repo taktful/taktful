@@ -35,7 +35,9 @@ import {
   quietControlled,
   quietRemoved,
   spentAt,
-  steadyAt,
+  steadyControlled,
+  steadyRemoved,
+  steadySpan,
   type WarnReason,
 } from './evaluate.ts';
 import { warpForward, warpInverse } from './ease.ts';
@@ -161,6 +163,7 @@ function newPeriod(at: number): Period {
     unstored: unstoredHeap(),
     unstoredStale: 0,
     quiet: new Map(),
+    steady: new Map(),
     drawers: new Set(),
   };
 }
@@ -179,6 +182,7 @@ function clearPeriod(period: Period): void {
   period.unstored = unstoredHeap();
   period.unstoredStale = 0;
   period.quiet.clear();
+  period.steady.clear();
   period.drawers.clear();
 }
 
@@ -228,6 +232,7 @@ export function unindex(
   unbound?: (target: object, period: Period) => void
 ): void {
   quietRemoved(P);
+  steadyRemoved(P);
   const period = P.period;
   const i = period.placements.lastIndexOf(P);
   if (i >= 0) period.placements.splice(i, 1);
@@ -240,6 +245,7 @@ export function unindex(
       if (list.length === 0) {
         period.byChan.delete(chan);
         period.quiet.delete(chan);
+        period.steady.delete(chan);
       }
     }
     if (keepBound) period.keptBound.add(chan);
@@ -494,6 +500,11 @@ export class Core {
    * never outlive the entries they were sampled from.
    */
   #steady = new Map<Channel, Kept>();
+  /**
+   * @internal For the tests: counts the placements and steady-index nodes
+   * a write visits to find where a composed value holds (issue 1, item 196).
+   */
+  steadyWork: { n: number } | undefined;
 
   /**
    * The one place the program's version changes: an entry appended or
@@ -1139,6 +1150,7 @@ export class Core {
     this.entries.push(c);
     P.control = c;
     quietControlled(P);
+    steadyControlled(P);
     if (kind === 'finish') {
       // Captures not taken by the finish now resolve at it.
       for (const part of P.captureParts) {
@@ -1195,6 +1207,7 @@ export class Core {
       else if (e.kind !== 'reset' && e.placement.control === e) {
         e.placement.control = null;
         quietControlled(e.placement);
+        steadyControlled(e.placement);
       }
     }
     const pi = this.#periods.indexOf(r.period);
@@ -1236,6 +1249,7 @@ export class Core {
       } else if (e.placement.control === e) {
         e.placement.control = null;
         quietControlled(e.placement);
+        steadyControlled(e.placement);
       }
     }
     // A dropped placement's period that is kept is the current one: every
@@ -1567,17 +1581,16 @@ export class Core {
     if (this.#version !== version) return v;
     // From T the value holds while every placement on the channel that has
     // started no longer changes, until the next one starts or the period
-    // ends.
-    let lo = -Infinity;
-    let hi = this.#periodEnd(period);
-    for (const P of period.byChan.get(chan) ?? []) {
-      if (P.at > T) {
-        if (P.at < hi) hi = P.at;
-        continue;
-      }
-      const S = steadyAt(P, chan);
-      if (S > lo) lo = S;
-    }
+    // ends: found from the channel's steady index, not by visiting each
+    // placement (item 196).
+    const { lo, hi } = steadySpan(
+      period,
+      chan,
+      period.byChan.get(chan) ?? [],
+      T,
+      this.#periodEnd(period),
+      this.steadyWork
+    );
     this.#steady.set(
       chan,
       lo < T

@@ -415,6 +415,8 @@ export interface Period {
   unstoredStale: number;
   /** Per channel, the quiet index beside its list in `byChan` (§5.4.6). */
   readonly quiet: Map<Channel, QuietIndex>;
+  /** Per channel, the steady index beside its list in `byChan` (issue 1, item 196). */
+  readonly steady: Map<Channel, SteadyIndex>;
   /**
    * The targets of `byTarget` that draw themselves (§5.3.1), in the order
    * first bound: a write draws each one whose `drawFailure` gives an error
@@ -431,6 +433,22 @@ export interface Period {
 export interface QuietIndex {
   readonly q: number[];
   readonly max: number[];
+}
+
+/**
+ * Where a channel's placements, in its list's order, have started and stop
+ * changing (issue 1, item 196): a binary tree whose level 0 holds, per
+ * placement, its steady time on the channel (`steadyAt`, NaN as -Infinity)
+ * and its `at` in both `lo` and `hi`. Node j of level k covers the list's
+ * positions from `j * 2^k` to `(j + 1) * 2^k - 1`, as many as there are,
+ * and holds the latest steady time and the earliest and latest `at` among
+ * them; the last level has one node. Extended at next use; shorter than the
+ * list until then.
+ */
+export interface SteadyIndex {
+  readonly s: number[][];
+  readonly lo: number[][];
+  readonly hi: number[][];
 }
 
 export interface Placement {

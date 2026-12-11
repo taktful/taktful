@@ -15,6 +15,7 @@ import {
   type PathTimes,
   type Placement,
   type QuietIndex,
+  type SteadyIndex,
   type Sampled,
   type StoredCapture,
   type WrapInfo,
@@ -2162,5 +2163,217 @@ export function quietRemoved(P: Placement): void {
     const b = i >> 5;
     if (qi.q.length > b << 5) qi.q.length = b << 5;
     if (qi.max.length > b) qi.max.length = b;
+  }
+}
+
+/**
+ * @internal For the equivalence tests only: off, a write that composes a
+ * channel finds where its value holds by visiting every placement on the
+ * channel, as before the steady index (issue 1, item 196). On in the
+ * library, from 16 placements on the channel: below that, visiting them
+ * costs less than keeping the index.
+ */
+export const steadyIndexSwitch = { on: true, min: 16 };
+
+/**
+ * Where a channel's value at T holds over, from its placements in T's
+ * period (`list`, its list in `byChan`) and `end`, the period's end: the
+ * latest steady time of those that have started by T (`at <= T`), or
+ * -Infinity, and the earliest `at` of those that have not, or `end`
+ * (issue 1, items 183 and 196). From 16 placements, read from the
+ * channel's steady index, which skips each part of the list whose
+ * placements have all started or none has. `work`, when given, counts the
+ * placements and index nodes visited (for the tests).
+ */
+export function steadySpan(
+  period: Period,
+  chan: Channel,
+  list: readonly Placement[],
+  T: number,
+  end: number,
+  work?: { n: number }
+): { lo: number; hi: number } {
+  const out = { lo: -Infinity, hi: end };
+  if (!steadyIndexSwitch.on || list.length < steadyIndexSwitch.min) {
+    if (work) work.n += list.length;
+    for (const P of list) {
+      if (P.at > T) {
+        if (P.at < out.hi) out.hi = P.at;
+        continue;
+      }
+      const S = steadyAt(P, chan);
+      if (S > out.lo) out.lo = S;
+    }
+    return out;
+  }
+  const ix = steadyIndex(period, chan, list);
+  steadyScan(ix, ix.s.length - 1, 0, T, out, work);
+  return out;
+}
+
+/** Folds index node j of level k into `out`, its children where it must. */
+function steadyScan(
+  ix: SteadyIndex,
+  k: number,
+  j: number,
+  T: number,
+  out: { lo: number; hi: number },
+  work: { n: number } | undefined
+): void {
+  if (work) work.n++;
+  // Every placement here has started: the latest steady time counts.
+  if (ix.hi[k]![j]! <= T) {
+    if (ix.s[k]![j]! > out.lo) out.lo = ix.s[k]![j]!;
+    return;
+  }
+  // None has: the earliest start counts. A leaf is always one or the other.
+  if (ix.lo[k]![j]! > T) {
+    if (ix.lo[k]![j]! < out.hi) out.hi = ix.lo[k]![j]!;
+    return;
+  }
+  const a = 2 * j;
+  steadyScan(ix, k - 1, a, T, out, work);
+  if (a + 1 < ix.s[k - 1]!.length) steadyScan(ix, k - 1, a + 1, T, out, work);
+}
+
+/**
+ * A placement's steady time on a channel as the index keeps it. A guard:
+ * `steadyAt` gives no NaN today (starts are finite and bounds only overflow
+ * to ±Infinity), but a NaN in a node would hide its sibling's value, so one
+ * is kept as -Infinity, which never counts.
+ */
+function steadyLeaf(P: Placement, chan: Channel): number {
+  const S = steadyAt(P, chan);
+  return S === S ? S : -Infinity;
+}
+
+/** A channel's steady index in its period, extended to the list's length. */
+function steadyIndex(
+  period: Period,
+  chan: Channel,
+  list: readonly Placement[]
+): SteadyIndex {
+  let ix = period.steady.get(chan);
+  if (!ix) period.steady.set(chan, (ix = { s: [[]], lo: [[]], hi: [[]] }));
+  const from = ix.s[0]!.length;
+  for (let i = from; i < list.length; i++) {
+    const P = list[i]!;
+    ix.s[0]!.push(steadyLeaf(P, chan));
+    ix.lo[0]!.push(P.at);
+    ix.hi[0]!.push(P.at);
+  }
+  steadyBuild(ix, from);
+  return ix;
+}
+
+/**
+ * Fills the nodes above leaves from `from` on, level by level, each from
+ * its one or two children: after a cut near the front the new leaves cost
+ * one pass per level, not a walk to the top for each (`O(n)`, where one
+ * `steadyUp` per leaf is `O(n log n)`).
+ */
+function steadyBuild(ix: SteadyIndex, from: number): void {
+  const n = ix.s[0]!.length;
+  if (from >= n) return;
+  let first = from;
+  for (let k = 1; (n - 1) >> (k - 1) > 0; k++) {
+    first >>= 1;
+    if (k === ix.s.length) {
+      ix.s.push([]);
+      ix.lo.push([]);
+      ix.hi.push([]);
+    }
+    const S = ix.s[k - 1]!;
+    const L = ix.lo[k - 1]!;
+    const H = ix.hi[k - 1]!;
+    const len = ((n - 1) >> k) + 1;
+    for (let j = first; j < len; j++) {
+      const a = 2 * j;
+      let s = S[a]!;
+      let lo = L[a]!;
+      let hi = H[a]!;
+      if (a + 1 < S.length) {
+        if (S[a + 1]! > s) s = S[a + 1]!;
+        if (L[a + 1]! < lo) lo = L[a + 1]!;
+        if (H[a + 1]! > hi) hi = H[a + 1]!;
+      }
+      ix.s[k]![j] = s;
+      ix.lo[k]![j] = lo;
+      ix.hi[k]![j] = hi;
+    }
+  }
+}
+
+/**
+ * Recomputes the nodes above leaf i, up to the one node that covers every
+ * leaf: each from its one or two children.
+ */
+function steadyUp(ix: SteadyIndex, i: number): void {
+  const n = ix.s[0]!.length;
+  for (let k = 1; (n - 1) >> (k - 1) > 0; k++) {
+    const S = ix.s[k - 1]!;
+    const L = ix.lo[k - 1]!;
+    const H = ix.hi[k - 1]!;
+    const j = i >> k;
+    const a = 2 * j;
+    let s = S[a]!;
+    let lo = L[a]!;
+    let hi = H[a]!;
+    if (a + 1 < S.length) {
+      if (S[a + 1]! > s) s = S[a + 1]!;
+      if (L[a + 1]! < lo) lo = L[a + 1]!;
+      if (H[a + 1]! > hi) hi = H[a + 1]!;
+    }
+    if (k === ix.s.length) {
+      ix.s.push([]);
+      ix.lo.push([]);
+      ix.hi.push([]);
+    }
+    ix.s[k]![j] = s;
+    ix.lo[k]![j] = lo;
+    ix.hi[k]![j] = hi;
+  }
+}
+
+/** Cuts a steady index back to its first n leaves. */
+function steadyCut(ix: SteadyIndex, n: number): void {
+  if (n >= ix.s[0]!.length) return;
+  let levels = 1;
+  while (n > 0 && (n - 1) >> (levels - 1) > 0) levels++;
+  ix.s.length = ix.lo.length = ix.hi.length = levels;
+  for (let k = 0; k < levels; k++) {
+    const len = n === 0 ? 0 : ((n - 1) >> k) + 1;
+    ix.s[k]!.length = ix.lo[k]!.length = ix.hi[k]!.length = len;
+  }
+  if (n > 0) steadyUp(ix, n - 1);
+}
+
+/**
+ * A control appended to P, or removed by a truncate: each channel's steady
+ * index updates P's leaf and the nodes above it (`O(log n)`).
+ */
+export function steadyControlled(P: Placement): void {
+  for (const chan of P.chans) {
+    const ix = P.period.steady.get(chan);
+    const list = P.period.byChan.get(chan);
+    if (!ix || !list) continue;
+    const i = positionOf(list, P);
+    if (i < 0 || i >= ix.s[0]!.length) continue;
+    ix.s[0]![i] = steadyLeaf(P, chan);
+    steadyUp(ix, i);
+  }
+}
+
+/**
+ * P is about to leave its lists (a drop, or a failed bind): each steady
+ * index is cut back to P's position, to be extended again at next use.
+ */
+export function steadyRemoved(P: Placement): void {
+  for (const chan of P.chans) {
+    const ix = P.period.steady.get(chan);
+    const list = P.period.byChan.get(chan);
+    if (!ix || !list) continue;
+    const i = positionOf(list, P);
+    if (i >= 0) steadyCut(ix, i);
   }
 }
