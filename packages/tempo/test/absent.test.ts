@@ -820,26 +820,34 @@ describe('where absent goes', () => {
       }
     });
 
-    test('cancelled and finished earlier placements count towards the work', () => {
+    // Each placement covers its absent set with 3750 sets in a par under
+    // 800 speed() wrappers, and is held at 5: none shows the absent set.
+    // Each wrapper hands the par's 3751 items up, so listing the held stack
+    // takes about 3 million steps: one placement is under the limit, the
+    // second takes the work over it, and only the check after the second's
+    // held stack refuses. A refusal does the limit's work, so each kind is
+    // a test of its own, timed against 2 s of CPU time.
+    describe('cancelled and finished earlier placements count towards the work', () => {
       const tooMuch =
         'looking at them would take more than the 5000000 steps tempo spends on one placement';
-      for (const kind of ['cancel', 'finish'] as const) {
-        const a = el('<div style="opacity: 0.5"></div>');
-        const p = createProgram();
-        // Each covers its absent set at 1 with 800 sets, in pars nested
-        // 800 deep, and is held at 5: none shows the absent set.
-        let t: Animation = set(a, { opacity: absent });
-        for (let i = 0; i < 800; i++)
-          t = par(t, cut(1, set(a, { opacity: 0.4 })));
-        const placed = [];
-        for (let i = 0; i < 20; i++) placed.push(p.place(t, { at: 0 }));
-        for (const P of placed) p[kind](P, { at: 5 });
-        const from = performance.now();
-        expect(message(() => p.place(add(a), { at: 10 }))).toBe(
-          `<div> opacity: an absent set in an earlier animation may rank below this track; tempo decides that at bind from the times its tracks start and end, and ${tooMuch}`
-        );
-        expect(performance.now() - from).toBeLessThan(2000);
-      }
+      for (const kind of ['cancel', 'finish'] as const)
+        test(`two placements held by ${kind}(), each under the limit alone, together over it`, () => {
+          const a = el('<div style="opacity: 0.5"></div>');
+          const cover = set(a, { opacity: 0.4 });
+          let t: Animation = par(
+            set(a, { opacity: absent }),
+            ...Array<Animation>(3750).fill(cover)
+          );
+          for (let j = 0; j < 800; j++) t = speed(t, j % 2 ? 2 : 0.5);
+          const p = createProgram();
+          const placed = [p.place(t, { at: 0 }), p.place(t, { at: 0 })];
+          for (const P of placed) p[kind](P, { at: 5 });
+          const from = cpuMs();
+          expect(message(() => p.place(add(a), { at: 10 }))).toBe(
+            `<div> opacity: an absent set in an earlier animation may rank below this track; tempo decides that at bind from the times its tracks start and end, and ${tooMuch}`
+          );
+          expect(cpuMs() - from).toBeLessThan(2000);
+        });
     });
 
     test('the work counts what a finished endless seq or par copies up', () => {
