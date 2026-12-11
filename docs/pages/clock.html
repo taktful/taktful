@@ -67,6 +67,18 @@
           idle work.
         </td>
       </tr>
+      <tr>
+        <td><code>realTime</code></td>
+        <td>
+          Optional. Whether the clock follows real time, read once when a player
+          is made and passed to every draw as <code>realTime</code>. A
+          <a href="#/loading/video">media target</a> plays along with a real
+          clock and seeks to each frame on one that isn't. Absent is real time;
+          a clock a test moves by hand, or one that runs faster than real time,
+          says <code>false</code>. <code>quantize()</code> keeps the given
+          clock's.
+        </td>
+      </tr>
     </tbody>
   </table>
   <pre><code>import type { Clock, Ms } from '@taktful/tempo';</code></pre>
@@ -188,6 +200,39 @@ nextUp(0); // Number.MIN_VALUE</code></pre>
     <em>Play at 0</em>, then step it.
   </p>
   <div data-demo="clock-manual"></div>
+  <p>
+    A clock moved by hand is not real time, so it says
+    <code>realTime: false</code>: without it, a video driven by
+    <code>createMedia()</code> would play on its own clock while the test's
+    stands still. A clock without the field is taken as real time.
+  </p>
+  <pre><code>import type { Clock } from '@taktful/tempo';
+
+function handClock(): Clock &amp; { step(ms: number): void } {
+  let now = 0;
+  const frames = new Set&lt;(t: number) =&gt; void&gt;();
+  let timers: { at: number; cb: () =&gt; void }[] = [];
+  return {
+    realTime: false,
+    now: () =&gt; now,
+    frame(cb) {
+      frames.add(cb);
+      return () =&gt; frames.delete(cb);
+    },
+    timeout(at, cb) {
+      const timer = { at, cb };
+      timers.push(timer);
+      return () =&gt; (timers = timers.filter((t) =&gt; t !== timer));
+    },
+    step(ms) {
+      now += ms;
+      const due = timers.filter((t) =&gt; t.at &lt;= now);
+      timers = timers.filter((t) =&gt; t.at &gt; now);
+      for (const t of due.sort((a, b) =&gt; a.at - b.at)) t.cb();
+      for (const cb of [...frames]) cb(now);
+    },
+  };
+}</code></pre>
   <p>
     A station clock works the same way: its <code>now()</code> is the house
     time, and frames come from <code>requestAnimationFrame</code> converted to

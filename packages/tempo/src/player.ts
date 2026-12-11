@@ -236,6 +236,8 @@ export class Playback {
 export class Player {
   readonly #core: Core;
   readonly #clock: Clock;
+  /** Whether the clock is real time (`Clock.realTime`, read once: §5.7). */
+  readonly #realTime: boolean;
   readonly #draw: ((t: Ms) => void) | undefined;
   readonly #listeners: { [K in keyof Events]: Set<(e: Events[K]) => void> } = {
     marker: new Set(),
@@ -314,6 +316,7 @@ export class Player {
   constructor(options: PlayerOptions = {}) {
     this.#core = new Core(checkFlag(options.strict, 'createPlayer: strict'));
     this.#clock = options.clock ?? defaultClock();
+    this.#realTime = this.#clock.realTime !== false;
     this.#draw = options.draw;
     this.#core.onWarning = (message) =>
       this.deliver('error', () => this.#emit('warning', message));
@@ -410,6 +413,7 @@ export class Player {
    */
   #safeDraw(t: Ms): void {
     this.#core.drawTargets(
+      { time: t, realTime: this.#realTime },
       (source, e, failed) => this.#drawn(source, e, failed),
       (t) => this.#beforeDraw(t)
     );

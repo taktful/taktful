@@ -66,8 +66,8 @@ describe('every entry re-exports the values of its sources', () => {
       expect(front[name], `${entry}: ${name}`).toBe(value);
     }
     if (entry === '.') {
-      // core 35 + tempo-adapter 5 + tempo 43
-      expect(Object.keys(front)).toHaveLength(83);
+      // core 35 + tempo-adapter 5 + tempo 44
+      expect(Object.keys(front)).toHaveLength(84);
     }
   });
 });

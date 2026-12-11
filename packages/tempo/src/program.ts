@@ -21,7 +21,9 @@ import {
 import {
   drawFailure,
   drawTarget,
+  drawsEachWrite,
   drawsItself,
+  type DrawInfo,
   type DrawTarget,
 } from './keys.ts';
 import {
@@ -1288,11 +1290,13 @@ export class Core {
   /**
    * The draws that end a write (§5.7): each target that draws itself whose
    * properties the write changed, in the order first changed, then each one
-   * bound in the current period whose `drawFailure` gives an error, in the
-   * order first bound. Every one runs; `result` hears each outcome, an
-   * error included.
+   * bound in the current period that asks to be drawn after every write
+   * (`drawEachWrite`) or whose `drawFailure` gives an error, in the order
+   * first bound. Each is told `info`. Every one runs; `result` hears each
+   * outcome, an error included.
    */
   drawTargets(
+    info: DrawInfo,
     result: (source: object, error: unknown, failed: boolean) => void,
     before?: (target: DrawTarget) => void
   ): void {
@@ -1300,7 +1304,7 @@ export class Core {
     const draw = (t: DrawTarget) => {
       before?.(t);
       try {
-        t[drawTarget]();
+        t[drawTarget](info);
       } catch (e) {
         result(t, e, true);
         return;
@@ -1313,13 +1317,13 @@ export class Core {
     const drawn = changed.length ? new Set<object>(changed) : null;
     for (const t of drawers) {
       if (drawn?.has(t)) continue;
-      let failure: unknown;
+      let wanted: unknown;
       try {
-        failure = (t as DrawTarget)[drawFailure];
+        wanted = drawsEachWrite(t) || (t as DrawTarget)[drawFailure];
       } catch (e) {
-        failure = e;
+        wanted = e;
       }
-      if (failure) draw(t as DrawTarget);
+      if (wanted) draw(t as DrawTarget);
     }
   }
 
@@ -1828,7 +1832,7 @@ export class Program {
       if (this.#drawErrors) this.#drawErrors.push(error);
       else report(error);
     };
-    this.#core.drawTargets((_, e, isError) => {
+    this.#core.drawTargets({ time, realTime: false }, (_, e, isError) => {
       if (isError) failed(e);
     });
     if (!this.#draw) return;
