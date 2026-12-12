@@ -1401,14 +1401,14 @@ export class Core {
     if (target) {
       const set = this.#dormantOf.get(target);
       if (set) for (const p of [...set]) woke = this.#wake(p, target) || woke;
-    } else woke = this.#wakeAll();
+    } else woke = this.#wakeAll().size > 0;
     // The same sample is written again, now to them.
     if (woke) this.writer.touch();
   }
 
-  /** Every dormant target awake, in every period; whether there was one. */
-  #wakeAll(): boolean {
-    const woke = this.#dormantOf.size > 0;
+  /** Every dormant target awake, in every period; returns them. */
+  #wakeAll(): Set<object> {
+    const woke = new Set(this.#dormantOf.keys());
     for (const [t, set] of this.#dormantOf) {
       for (const p of set) {
         p.dormant.delete(t);
@@ -1726,7 +1726,16 @@ export class Core {
         failed = true;
       }
     };
+    // Dormant targets the render put back in the page: they show what the
+    // writer left when it found them detached, and are rewritten whole. They
+    // are woken before the reads, which run getters, so a getter that throws
+    // leaves none of them out of the second write (item 206).
+    let woke = new Set<object>();
+    let waking = true;
     try {
+      // Reads isConnected, which an element may override with a getter.
+      woke = this.#wakeConnected();
+      waking = false;
       const after = writer.read(owned);
       for (const [decl, now] of after) {
         if (before.has(decl)) {
@@ -1738,22 +1747,23 @@ export class Core {
         const shown = writer.expected(decl);
         if ((now ?? null) !== (shown ?? null)) moved(decl, shown, now);
       }
-      // Dormant targets the render put back in the page: they show what the
-      // writer left when it found them detached, and are rewritten whole.
-      const woke = this.#wakeConnected();
       for (const [decl, now] of writer.read(this.owned(t, woke))) {
         // Already compared above when it was awake in this period too.
         if (after.has(decl)) continue;
         const shown = writer.expected(decl);
         if ((now ?? null) !== (shown ?? null)) moved(decl, shown, now);
       }
-      for (const target of woke) changed.add(target);
     } catch (e) {
       // A getter threw: what the render changed is unknown, so every owned
-      // target is rewritten whole.
+      // target is rewritten whole, as every woken one is. One that threw
+      // while the dormant targets were looked at leaves unknown which of
+      // them the render put back: every one is woken, and the second write
+      // makes those still detached dormant again.
       fail(e);
       for (const decl of owned) changed.add(decl.target);
+      if (waking) woke = this.#wakeAll();
     }
+    for (const target of woke) changed.add(target);
     for (const target of changed) writer.invalidate(target);
     writer.touch();
     try {
