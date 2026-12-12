@@ -46,8 +46,11 @@ function createTempoGraphic<
 }
 
 // A live-equals-export test draws every live frame four ways in non-real
-// time, each time on a fresh graphic once: seconds, more under load.
-vi.setConfig({ testTimeout: 30_000 });
+// time, each time on a fresh graphic once. The tests that take this limit
+// (the fuzzes set their own) take up to 4 s each alone at a load average of
+// 6 to 7, yet one ran past 30 s in a full run at 10 to 20, when a worker can
+// stall for seconds. The limit only catches a hang, so it leaves room.
+vi.setConfig({ testTimeout: 120_000 });
 
 /** Lets promise continuations and posted work run. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -295,6 +298,9 @@ function makeGraphic(
 }
 
 const hosts: HTMLElement[] = [];
+// A limit with room, as the harness's copy of this hook has: it ran past the
+// default 10 s in full runs at a load average of 30 and more, though a
+// dispose that hangs is let go after a second.
 afterEach(async () => {
   // Disposed, so the stage watch's MutationObserver is disconnected:
   // happy-dom keeps every connected observer on its window, and with it the
@@ -316,7 +322,7 @@ afterEach(async () => {
   // on promises alone, so without this the fuzz tests one after another
   // keep every stage they made: the file needed more than 1536 MB.
   await new Promise((resolve) => setTimeout(resolve, 0));
-});
+}, 60_000);
 
 type Action = [
   at: number,

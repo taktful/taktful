@@ -323,6 +323,10 @@ const orLetGo = (promise: Promise<unknown>, what: string) => {
 
 /** Hosts removed after each test. */
 const hosts: HTMLElement[] = [];
+// The hook takes 60 ms at most alone, yet it ran past the default 10 s in a
+// full run at a load average of 10 to 20, when a worker can stall for
+// seconds: a limit of its own, with room. A dispose that hangs is let go
+// after a second anyway.
 afterEach(async () => {
   // Disposed, so the stage watch's MutationObserver is disconnected:
   // happy-dom keeps every connected observer on its window, and with it the
@@ -347,6 +351,6 @@ afterEach(async () => {
   // on promises alone, keeping every stage it made (as tempo.test.ts,
   // 34d0f98).
   await new Promise((resolve) => setTimeout(resolve, 0));
-});
+}, 60_000);
 
 export { descriptorOf, flush, hosts, makeGraphic, manualClock };
