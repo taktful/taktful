@@ -103,17 +103,35 @@ test('a pulse kept and returned again plays every time, and shows', async ({
   const g = await mount(page, 'pane', { outDir });
   await g.play({ skipAnimation: true });
   for (let round = 0; round < 3; round++) {
-    // Its scale two frames in, and how long the action took.
+    // Its scale at its first frame inside its 300 ms, and how long the
+    // action took. Waited for, not a count of frames: under load the pulse
+    // can start later than two frames in, and read scale 1 there (issue 1,
+    // item 210). If the action ends before such a frame, the scale is 1.
     const [scale, ms] = await g.host(async (el) => {
       const start = performance.now();
+      const pane = el.shadowRoot!.querySelector('.pane')!;
+      let ended = false;
       const done = (
         el as unknown as { customAction(p: object): Promise<unknown> }
-      ).customAction({ id: 'pulse', payload: null });
-      await new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve))
-      );
-      const pane = el.shadowRoot!.querySelector('.pane')!;
-      const now = Number(getComputedStyle(pane).scale);
+      )
+        .customAction({ id: 'pulse', payload: null })
+        .finally(() => (ended = true));
+      let now = 1;
+      while (!ended) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const pulse = pane
+          .getAnimations()
+          .find((a) =>
+            (a.effect as KeyframeEffect)
+              .getKeyframes()
+              .some((k) => k.scale === '1.2')
+          );
+        const t = Number(pulse?.currentTime ?? 0);
+        if (pulse?.playState === 'running' && t > 0 && t < 300) {
+          now = Number(getComputedStyle(pane).scale);
+          break;
+        }
+      }
       await done;
       return [now, performance.now() - start];
     });
@@ -249,17 +267,32 @@ test("a kept filling animation the hook plays again is its action's, after a res
   await frames(g);
   expect(await swells()).toEqual(['finished']);
   expect(await rotate()).toBe('10deg');
-  // Played again by the hook: part way two frames in, and waited for.
+  // Played again by the hook: part way at its first frame inside its
+  // 300 ms, and waited for. Waited for, not two frames in, as the pulse is
+  // (issue 1, item 210); if the action ends first, the rotation is 10.
   const [part, ms] = await g.host(async (el) => {
     const start = performance.now();
+    const pane = el.shadowRoot!.querySelector('.pane')!;
+    let ended = false;
     const done = (
       el as unknown as { customAction(p: object): Promise<unknown> }
-    ).customAction({ id: 'swell', payload: null });
-    await new Promise((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(resolve))
-    );
-    const pane = el.shadowRoot!.querySelector('.pane')!;
-    const now = parseFloat(getComputedStyle(pane).rotate);
+    )
+      .customAction({ id: 'swell', payload: null })
+      .finally(() => (ended = true));
+    let now = 10;
+    while (!ended) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const swell = pane
+        .getAnimations()
+        .find((a) =>
+          (a.effect as KeyframeEffect).getKeyframes().some((k) => k.rotate)
+        );
+      const t = Number(swell?.currentTime ?? 0);
+      if (swell?.playState === 'running' && t > 0 && t < 300) {
+        now = parseFloat(getComputedStyle(pane).rotate);
+        break;
+      }
+    }
     await done;
     return [now, performance.now() - start];
   });
