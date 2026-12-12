@@ -16,7 +16,8 @@ import {
 // showing its index. Every frame the target says is shown must be the frame
 // on the screenshot: the first seek after loadeddata and after a source
 // change, a target made before loadeddata, a seek after play and pause,
-// back-to-back seeks, seeks in an arbitrary order, and a seek in the same
+// back-to-back seeks, seeks in an arbitrary order, a target made while the
+// video is seeking, and a seek in the same
 // write as each kind of showing, in Chromium and in Chrome 115, and the
 // showings again under page load (30 ms of work in every animation frame,
 // the browser on one CPU).
@@ -42,6 +43,10 @@ interface Lab {
   play(ms: number): Promise<void>;
   rawSeek(f: number): Promise<void>;
   state(): { currentTime: number; paused: boolean; failure?: string };
+  remakeWhileSeeking(
+    via: 'page' | 'target',
+    f: number
+  ): Promise<{ seeking: boolean; readyState: number; failure?: string }>;
   changeSource(clip: Clip): Promise<void>;
   busy(ms: number): void;
   kinds(): string[];
@@ -283,6 +288,31 @@ async function nativeLoop(page: Page, maxPlays: number): Promise<void> {
   expect(audible.failure).toBe(undefined);
 }
 
+/**
+ * A target made while the video is seeking, its readyState dropped to 1 by
+ * the seek: a seek by page code, and the old target's own seek, disposed
+ * and made again in one task (an export's rewind). The new target's first
+ * draw shows its frame, with no wait for a loadeddata that does not come.
+ */
+async function madeWhileSeeking(page: Page, clip: Clip): Promise<void> {
+  await open(page);
+  for (const [via, f] of [
+    ['page', 33],
+    ['target', 7],
+    ['page', 0],
+    ['target', 0],
+  ] as const) {
+    await lab(page, 'load', clip);
+    expect(await showAndRead(page, clip, 20)).toBe(20);
+    const r = await lab<
+      [string, number],
+      { seeking: boolean; readyState: number; failure?: string }
+    >(page, 'remakeWhileSeeking', via, f);
+    expect(r, `${via} ${f}`).toEqual({ seeking: true, readyState: 1 });
+    expect(await shown(page, clip), `${via} ${f}`).toBe(f);
+  }
+}
+
 /** A seek while hidden, then a showing with no change of time. */
 async function showingWithoutSeek(page: Page, clip: Clip): Promise<void> {
   await open(page);
@@ -344,6 +374,11 @@ test.describe('in Chromium', () => {
     });
     test(`a seek asked for before loadeddata: ${clip}`, async ({ page }) => {
       await earlyRequest(page, clip);
+    });
+    test(`a target made while the video is seeking: ${clip}`, async ({
+      page,
+    }) => {
+      await madeWhileSeeking(page, clip);
     });
   }
 
@@ -417,6 +452,14 @@ test.describe('in Chrome 115', () => {
       test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
       const page = await browser!.newPage({ baseURL });
       await earlyRequest(page, clip);
+      await page.close();
+    });
+    test(`a target made while the video is seeking: ${clip}`, async ({
+      baseURL,
+    }) => {
+      test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+      const page = await browser!.newPage({ baseURL });
+      await madeWhileSeeking(page, clip);
       await page.close();
     });
   }

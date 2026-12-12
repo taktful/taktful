@@ -223,8 +223,17 @@ class MediaTarget implements Media {
   #lastValue = 0;
 
   #metadata = false;
-  /** The element has data (`loadeddata`): no seek before it. */
+  /**
+   * The element has data (`readyState` 2 or more at the making, at
+   * `loadeddata`, or at `seeked`): no seek before it. A seek drops
+   * `readyState` to 1 and fires no `loadeddata` when its data comes back.
+   */
   #data = false;
+  /**
+   * The element was seeking when the target was made, and that seek has not
+   * reached `seeked`: its `seeking` is not the target's and voids nothing.
+   */
+  #seekAtMaking = false;
   #dataTimer: ReturnType<typeof setTimeout> | undefined;
   #running: Work | undefined;
   #queued: Work | undefined;
@@ -294,13 +303,15 @@ class MediaTarget implements Media {
       enumerable: false,
     });
     this.#follower = new Follower(this.#port());
+    this.#seekAtMaking = element.seeking === true;
     this.#listen();
     // The making asks whether the picture is rendered; it is no showing.
     this.#askRendered(false);
     if (element.readyState >= 1) this.#onMetadata();
     // Once made and data is there (a making on an element with data counts
     // as its load): the initial time, after the paint rule's wait. A draw
-    // before data waits for it, within timeoutMs.
+    // before data waits for it, within timeoutMs. On an element that is
+    // seeking, the data comes at that seek's seeked (#onSeeked).
     this.#initial = true;
     if (element.readyState >= 2) this.#onLoadedData();
   }
@@ -799,6 +810,13 @@ class MediaTarget implements Media {
 
   #onSeeked(): void {
     this.#delivered(DELIVERY_FRAMES, 0);
+    if (!this.#element.seeking) this.#seekAtMaking = false;
+    // A target made on an element that was seeking (readyState 1, its data
+    // dropped by the seek) gets no loadeddata: the data comes back here,
+    // and the making's load wait counts from now.
+    if (!this.#data && !this.#disposed && this.#element.readyState >= 2) {
+      this.#onLoadedData();
+    }
     // The latest seek's seeked: none still in flight (a further seek aborts
     // the one before, whose seeked may then not come).
     if (this.#judgement && !this.#element.seeking) {
@@ -877,7 +895,11 @@ class MediaTarget implements Media {
       if ((this.#data && this.#metadata) || !this.#queued) return;
       this.#fail(
         this.#queued,
-        mediaError(`no data (loadeddata) within ${this.#timeoutMs} ms`)
+        mediaError(
+          this.#element.seeking
+            ? `no data within ${this.#timeoutMs} ms: the element's seek in flight did not reach seeked`
+            : `no data (loadeddata) within ${this.#timeoutMs} ms`
+        )
       );
     }, this.#timeoutMs);
   }
@@ -893,8 +915,9 @@ class MediaTarget implements Media {
     on('seeked', () => this.#onSeeked());
     on('emptied', () => {
       // A load starts over: no seek before its loadeddata (a seek's own
-      // drop in readyState is not one).
+      // drop in readyState is not one). It ends a seek in flight.
       this.#data = false;
+      this.#seekAtMaking = false;
       this.#onVoid('it was emptied (a source change or load())');
     });
     on('error', () => this.#onError());
@@ -964,6 +987,10 @@ class MediaTarget implements Media {
       return;
     }
     this.#delivered(DELIVERY_FRAMES, 0);
+    // The seek in flight when the target was made: the target has shown no
+    // frame yet (none is confirmed, and no play starts, before a seek of its
+    // own, which waits for this one's seeked), so nothing is lost.
+    if (this.#seekAtMaking) return;
     const el = this.#element;
     // Only while the target plays a loop element; paused by anyone, or no
     // longer loop, a seeking it didn't cause is the void (§6).

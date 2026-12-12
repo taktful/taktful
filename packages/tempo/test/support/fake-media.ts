@@ -19,6 +19,11 @@ export class FakeMedia extends EventTarget {
   currentSrc = 'clip.webm';
   /** The time from setting currentTime to `seeked` (ms). */
   seekMs = 30;
+  /**
+   * A seek drops `readyState` from 2 or more to 1 at once, and puts it back
+   * at `seeked`, firing no `loadeddata`, as a browser does.
+   */
+  seekDropsData = false;
   /** Each seek's target, in seconds. */
   readonly seeks: number[] = [];
   /** play() refuses, as a browser does without a gesture for an audible clip. */
@@ -86,11 +91,29 @@ export class FakeMedia extends EventTarget {
     this.#time = t;
     this.#reanchor();
     this.#inFlight++;
+    const restore = this.#dropData();
     this.#later(() => this.#fire('seeking'), 0);
     this.#later(() => {
       this.#inFlight--;
+      restore();
       this.#fire('seeked');
     }, this.seekMs);
+  }
+
+  /** The readyState a seek dropped, put back when none is in flight. */
+  #heldState: number | undefined;
+
+  /** With `seekDropsData`: readyState 1 until the last seek's seeked. */
+  #dropData(): () => void {
+    if (this.seekDropsData && this.readyState >= 2) {
+      this.#heldState = this.readyState;
+      this.readyState = 1;
+    }
+    return () => {
+      if (this.#inFlight > 0 || this.#heldState === undefined) return;
+      if (this.readyState === 1) this.readyState = this.#heldState;
+      this.#heldState = undefined;
+    };
   }
 
   get seeking(): boolean {
@@ -155,9 +178,28 @@ export class FakeMedia extends EventTarget {
     this.#time = t;
     this.#reanchor();
     this.#inFlight++;
+    const restore = this.#dropData();
     this.#fire('seeking');
     this.#later(() => {
       this.#inFlight--;
+      restore();
+      this.#fire('seeked');
+    }, this.seekMs);
+  }
+
+  /**
+   * A seek someone else starts, whose `seeking` comes in a task of its own,
+   * as a browser's does.
+   */
+  pageSeek(t: number): void {
+    this.#time = t;
+    this.#reanchor();
+    this.#inFlight++;
+    const restore = this.#dropData();
+    this.#later(() => this.#fire('seeking'), 0);
+    this.#later(() => {
+      this.#inFlight--;
+      restore();
       this.#fire('seeked');
     }, this.seekMs);
   }
