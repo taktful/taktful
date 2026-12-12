@@ -44,6 +44,22 @@ export class Heap<T> {
     return top;
   }
 
+  /**
+   * Calls `visit` on each item `within` accepts, leaving the heap as it
+   * is. `within` must accept every item nearer the top than one it accepts.
+   */
+  visit(within: (item: T) => boolean, visit: (item: T) => void): void {
+    const a = this.#items;
+    const stack = a.length > 0 ? [0] : [];
+    for (let i = stack.pop(); i !== undefined; i = stack.pop()) {
+      const item = a[i]!;
+      if (!within(item)) continue;
+      visit(item);
+      if (2 * i + 1 < a.length) stack.push(2 * i + 1);
+      if (2 * i + 2 < a.length) stack.push(2 * i + 2);
+    }
+  }
+
   /** Keeps only the items `keep` accepts. */
   filter(keep: (item: T) => boolean): void {
     this.#items = this.#items.filter(keep);

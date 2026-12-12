@@ -9,6 +9,7 @@ import {
 } from './clock.ts';
 import { TempoError, drawError, messageOf, report } from './errors.ts';
 import { letGoSwitches, spentAt } from './evaluate.ts';
+import { Heap } from './heap.ts';
 import { drawFailure } from './keys.ts';
 import type { MarkerReport } from './markers.ts';
 import type { Control, Placement, Reset } from './model.ts';
@@ -72,6 +73,22 @@ interface PendingAfter {
   readonly reject: (e: unknown) => void;
   cancelTimer: (() => void) | null;
 }
+
+/** A playback by its natural end, for settling the ones that ended. */
+interface EndEntry {
+  readonly end: Ms;
+  /** The order of its `play`, which is the order it settles in. */
+  readonly seq: number;
+  /** Null once the playback has left the running set, so the heap keeps nothing alive. */
+  pb: Playback | null;
+}
+
+/**
+ * @internal Tests: off, a write looks at every running playback to settle
+ * the ones that ended, as before item 197; on, only at those whose natural
+ * end it reached.
+ */
+export const settleIndexSwitch = { on: true };
 
 interface FrameWindow {
   readonly F: Ms;
@@ -236,6 +253,27 @@ export class Player {
   #held: Delivery[] | null = null;
   #prevStamp: Ms | undefined;
   readonly #playbacks = new Set<Playback>();
+  /**
+   * The playbacks in `#playbacks` with a finite natural end, by that end,
+   * so a write settles the ended ones without looking at every running
+   * one. The entry of one that leaves the set otherwise (a control, a
+   * reset) lets go of it at once and stays until its end comes up, or
+   * until such entries are half the heap (`#leave`).
+   */
+  readonly #ends = new Heap<EndEntry>(
+    (a, b) => a.end < b.end || (a.end === b.end && a.seq < b.seq)
+  );
+  readonly #endOf = new WeakMap<Playback, EndEntry>();
+  /** Entries in `#ends` whose playback has left. */
+  #endsLeft = 0;
+  #playSeq = 0;
+  /** @internal Tests: counts the playbacks a write looks at to settle the ended ones. */
+  settleWork: { n: number } | undefined;
+
+  /** @internal Tests: the entries in the heap of natural ends, left ones included. */
+  get settleIndexSize(): number {
+    return this.#ends.size;
+  }
   /** Released placements not yet dropped (§5.7 memory). */
   readonly #released = new Set<Placement>();
   /**
@@ -458,18 +496,96 @@ export class Player {
     core.pruneStored(this.#floor);
   }
 
-  /** Settles 'ended' every running playback whose natural end is at or before w. */
+  /**
+   * Settles 'ended' every running playback whose natural end is at or
+   * before w, in the order they were played.
+   */
   #settleEnded(w: Ms): void {
-    for (const pb of [...this.#playbacks]) {
-      if (
-        pb.state === 'running' &&
-        pb.placement.control === null &&
-        pb.at + pb.duration <= w
-      ) {
-        pb.settle('ended');
-        this.#playbacks.delete(pb);
+    if (!settleIndexSwitch.on) {
+      for (const pb of [...this.#playbacks]) {
+        if (this.settleWork) this.settleWork.n++;
+        if (this.#endedBy(pb, w)) {
+          pb.settle('ended');
+          this.#leave(pb);
+        }
       }
+      return;
     }
+    const ends = this.#ends;
+    const top = ends.peek();
+    if (top === undefined || top.end > w) return;
+    // The due entries stay in the heap until their playbacks settle: a
+    // settlement calls the clock's timer cancellation, and a command run
+    // from it settles, in its own write, the due playbacks still running,
+    // as when every running playback was looked at.
+    const due: EndEntry[] = [];
+    ends.visit(
+      (e) => e.end <= w,
+      (e) => {
+        if (this.settleWork) this.settleWork.n++;
+        if (e.pb !== null) due.push(e);
+      }
+    );
+    // In the order they were played, which is the order the set iterates.
+    due.sort((a, b) => a.seq - b.seq);
+    for (const e of due) {
+      const pb = e.pb;
+      // Settled, or left, by a command run during an earlier settlement.
+      if (pb === null || !this.#endedBy(pb, w)) continue;
+      pb.settle('ended');
+      this.#leave(pb);
+    }
+    for (let e = ends.peek(); e !== undefined && e.pb === null;) {
+      ends.pop();
+      this.#endsLeft--;
+      e = ends.peek();
+    }
+  }
+
+  /** Takes a playback out of the running set, and lets its heap entry go of it. */
+  #leave(pb: Playback): void {
+    this.#playbacks.delete(pb);
+    const e = this.#endOf.get(pb);
+    if (e === undefined) return;
+    this.#endOf.delete(pb);
+    e.pb = null;
+    this.#endsLeft++;
+    if (this.#endsLeft > 32 && 2 * this.#endsLeft > this.#ends.size) {
+      this.#ends.filter((x) => x.pb !== null);
+      this.#endsLeft = 0;
+    }
+  }
+
+  #endedBy(pb: Playback, w: Ms): boolean {
+    return (
+      pb.state === 'running' &&
+      pb.placement.control === null &&
+      pb.at + pb.duration <= w
+    );
+  }
+
+  /** Whether a write at w would settle a playback as ended. */
+  #endsBy(w: Ms): boolean {
+    if (!settleIndexSwitch.on)
+      return [...this.#playbacks].some((pb) => this.#endedBy(pb, w));
+    // A due entry counts only while its playback would still end by w: a
+    // timer run from a settlement's cancellation finds the settling one
+    // here, already ended, and must not write again for it.
+    const ends = this.#ends;
+    for (let top = ends.peek(); top !== undefined; top = ends.peek()) {
+      if (top.end > w) return false;
+      if (top.pb !== null) break;
+      ends.pop();
+      this.#endsLeft--;
+    }
+    let due = false;
+    ends.visit(
+      (e) => e.end <= w,
+      (e) => {
+        if (!due && e.pb !== null && this.#endedBy(e.pb, w)) due = true;
+      }
+    );
+    return due;
   }
 
   /**
@@ -644,13 +760,7 @@ export class Player {
     if (this.#window) this.#endWindow();
     const w = Math.max(at, this.#latestWritten);
     const due =
-      this.#afters.some((a) => this.#afterTime(a) <= w) ||
-      [...this.#playbacks].some(
-        (pb) =>
-          pb.state === 'running' &&
-          pb.placement.control === null &&
-          pb.at + pb.duration <= w
-      );
+      this.#afters.some((a) => this.#afterTime(a) <= w) || this.#endsBy(w);
     if (!due && w <= this.#latestWritten) return;
     this.#drain(w);
     if (this.#disposed) return;
@@ -823,6 +933,12 @@ export class Player {
       this.#byPlacement.set(P, pb);
       this.#spendableUpdate(P);
       this.#playbacks.add(pb);
+      const natural = P.at + P.duration;
+      if (Number.isFinite(natural)) {
+        const e: EndEntry = { end: natural, seq: this.#playSeq++, pb };
+        this.#ends.push(e);
+        this.#endOf.set(pb, e);
+      }
       if (P.hasMarkers) this.#reporting.push(P);
       this.#write(at, false);
       const end = P.at + P.duration;
@@ -889,7 +1005,7 @@ export class Player {
         if (
           pb.settle(kind === 'finish' && !endless ? 'finished' : 'cancelled')
         ) {
-          this.#playbacks.delete(pb);
+          this.#leave(pb);
         }
       }
       if (drainAfter) this.#drain(t);
@@ -922,7 +1038,7 @@ export class Player {
       for (const pb of [...this.#playbacks]) {
         if (pb.placement.index < r.index) {
           if (pb.end > at) pb.cutAt = at;
-          if (pb.settle('cancelled')) this.#playbacks.delete(pb);
+          if (pb.settle('cancelled')) this.#leave(pb);
         }
       }
       this.#write(at, false);
@@ -1078,6 +1194,8 @@ export class Player {
     this.#idleCancel = null;
     for (const pb of this.#playbacks) pb.settle('cancelled');
     this.#playbacks.clear();
+    this.#ends.filter(() => false);
+    this.#endsLeft = 0;
     for (const a of this.#afters) {
       a.cancelTimer?.();
       this.deliver('promise', () => a.resolve(undefined));
