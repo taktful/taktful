@@ -1690,12 +1690,17 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
       expect(mediaGuardMessage('flick', 250, ['<video> (clip.webm)'])).toBe(
         'taktful/testing: "flick": <video> (clip.webm) is playing after the seek to 250 ms. ' +
           'A seek in non-real time draws the frame its time gives, and playing media moves on a clock of its own, which no seek sets and the stage watch cannot see, so the export would show another frame than live. ' +
-          'Drive the media from the timeline with createMedia(), which seeks it to each frame where the clock is not real time, or hold it paused there (the docs, "Video"); or mount with mediaGuard: false in a test that means it.'
+          'Drive the media from the timeline with createMedia(), which seeks it to each frame where the clock is not real time (the docs, "Video"). ' +
+          'Or mount with mediaGuard: false in a test that means it.'
       );
       expect(
         mediaGuardMessage('flick', 40, ['<video> (clip.webm)'], true)
-      ).toMatch(
-        /^taktful\/testing: "flick": <video> \(clip\.webm\) is playing after advance\(\) to 40 ms\. A manual clock is not real time: .* Drive the media from the timeline with createMedia\(\)/
+      ).toBe(
+        'taktful/testing: "flick": <video> (clip.webm) is playing after advance() to 40 ms. ' +
+          'A manual clock is not real time: it draws the frame its time gives, and playing media moves on a clock of its own, which the manual clock does not move, so a frame would not be what the time gives. ' +
+          'Drive the media from the timeline with createMedia(), which seeks it to each frame where the clock is not real time (the docs, "Video"). ' +
+          "Holding it paused in non-real time is not enough: a manual-clock mount given no renderType, as the conformance tests' is, loads the graphic with renderType 'realtime', so a video it starts with play() in real time plays there. " +
+          'Or mount with mediaGuard: false in a test that means it.'
       );
       expect(mediaGuardMessage('x', 0, ['<video>', '<audio>'])).toContain(
         '<video>, <audio> are playing'
