@@ -34,7 +34,7 @@ const COMMANDS = [
   'update',
   'frame',
 ] as const;
-const NESTED = ['reset at 50', 'reset', 'dispose'] as const;
+const NESTED = ['reset at 50', 'reset at 120', 'reset', 'dispose'] as const;
 
 /**
  * A plays 0→100, B 0→1000 and C 0→2000; the clock moves to 150 with no
@@ -45,7 +45,8 @@ const NESTED = ['reset at 50', 'reset', 'dispose'] as const;
  */
 async function nestedRun(
   command: (typeof COMMANDS)[number],
-  nested: (typeof NESTED)[number]
+  nested: (typeof NESTED)[number],
+  played: [string, Playback][] = []
 ): Promise<string[]> {
   const clock = new FakeClock();
   const timeout = clock.timeout.bind(clock);
@@ -60,6 +61,7 @@ async function nestedRun(
         out.push(`${nested} from the cancellation of the timer at ${at}`);
         try {
           if (nested === 'reset at 50') player.reset({ at: 50 });
+          else if (nested === 'reset at 120') player.reset({ at: 120 });
           else if (nested === 'reset') player.reset();
           else player.dispose();
         } catch (e) {
@@ -73,7 +75,6 @@ async function nestedRun(
   player.on('frame', (f) => out.push(`frame ${f.time}`));
   player.on('error', (e) => out.push(`error ${String(e)}`));
   const box = { x: 0, y: 0, z: 0, w: 0 };
-  const played: [string, Playback][] = [];
   const play = (name: string, anim: Parameters<typeof player.play>[0]) => {
     const pb = player.play(anim);
     played.push([name, pb]);
@@ -116,19 +117,36 @@ async function nestedRun(
  * B threw "dropBefore: unknown reset" after a reset from B's cancellation,
  * and after a dispose the controls, the reset and the update went on (the
  * update's render ran), the play gave a playback that never settles, and
- * the frame sent its 'frame' event.
+ * the frame sent its 'frame' event. A reset at 50 or at 120 is refused on
+ * every command (item 200): a command that settles A 'ended' closes the
+ * times before its own, as a write does. On 359eee5 the controls and the
+ * reset took either one from A's cancellation, A ended to 50 or 100, B and C
+ * cancelled to it.
  */
 const EXPECTED: Record<string, string[]> = {
   'cancel B, with a reset at 50': [
     'reset at 50 from the cancellation of the timer at 100',
-    'draw 50',
-    'cancel B returns',
-    'A ended to 50, B cancelled to 50, C cancelled to 50',
+    '  it throws TempoError: reset: at 50 is not allowed; it must be at or after 150 and at most the command time 150',
     'draw 150',
-    'B cancelled',
-    'C cancelled',
+    'cancel B returns',
+    'A ended to 100, B cancelled to 150, C running to 2000',
+    'draw 150',
     'A ended',
+    'B cancelled',
     'after A: at 150',
+    'C cancelled',
+  ],
+  'cancel B, with a reset at 120': [
+    'reset at 120 from the cancellation of the timer at 100',
+    '  it throws TempoError: reset: at 120 is not allowed; it must be at or after 150 and at most the command time 150',
+    'draw 150',
+    'cancel B returns',
+    'A ended to 100, B cancelled to 150, C running to 2000',
+    'draw 150',
+    'A ended',
+    'B cancelled',
+    'after A: at 150',
+    'C cancelled',
   ],
   'cancel B, with a reset': [
     'reset from the cancellation of the timer at 100',
@@ -152,14 +170,27 @@ const EXPECTED: Record<string, string[]> = {
   ],
   'finish B, with a reset at 50': [
     'reset at 50 from the cancellation of the timer at 100',
-    'draw 50',
-    'finish B returns',
-    'A ended to 50, B cancelled to 50, C cancelled to 50',
+    '  it throws TempoError: reset: at 50 is not allowed; it must be at or after 150 and at most the command time 150',
     'draw 150',
-    'B cancelled',
-    'C cancelled',
+    'finish B returns',
+    'A ended to 100, B finished to 150, C running to 2000',
+    'draw 150',
     'A ended',
+    'B finished',
     'after A: at 150',
+    'C cancelled',
+  ],
+  'finish B, with a reset at 120': [
+    'reset at 120 from the cancellation of the timer at 100',
+    '  it throws TempoError: reset: at 120 is not allowed; it must be at or after 150 and at most the command time 150',
+    'draw 150',
+    'finish B returns',
+    'A ended to 100, B finished to 150, C running to 2000',
+    'draw 150',
+    'A ended',
+    'B finished',
+    'after A: at 150',
+    'C cancelled',
   ],
   'finish B, with a reset': [
     'reset from the cancellation of the timer at 100',
@@ -183,14 +214,27 @@ const EXPECTED: Record<string, string[]> = {
   ],
   'release B, with a reset at 50': [
     'reset at 50 from the cancellation of the timer at 100',
-    'draw 50',
-    'release B returns',
-    'A ended to 50, B cancelled to 50, C cancelled to 50',
+    '  it throws TempoError: reset: at 50 is not allowed; it must be at or after 150 and at most the command time 150',
     'draw 150',
-    'B cancelled',
-    'C cancelled',
+    'release B returns',
+    'A ended to 100, B cancelled to 150, C running to 2000',
+    'draw 150',
     'A ended',
+    'B cancelled',
     'after A: at 150',
+    'C cancelled',
+  ],
+  'release B, with a reset at 120': [
+    'reset at 120 from the cancellation of the timer at 100',
+    '  it throws TempoError: reset: at 120 is not allowed; it must be at or after 150 and at most the command time 150',
+    'draw 150',
+    'release B returns',
+    'A ended to 100, B cancelled to 150, C running to 2000',
+    'draw 150',
+    'A ended',
+    'B cancelled',
+    'after A: at 150',
+    'C cancelled',
   ],
   'release B, with a reset': [
     'reset from the cancellation of the timer at 100',
@@ -214,14 +258,26 @@ const EXPECTED: Record<string, string[]> = {
   ],
   'reset, with a reset at 50': [
     'reset at 50 from the cancellation of the timer at 100',
-    'draw 50',
+    '  it throws TempoError: reset: at 50 is not allowed; it must be at or after 150 and at most the command time 150',
     'draw 150',
     'reset returns',
-    'A ended to 50, B cancelled to 50, C cancelled to 50',
+    'A ended to 100, B cancelled to 150, C cancelled to 150',
     'draw 150',
+    'A ended',
     'B cancelled',
     'C cancelled',
+    'after A: at 150',
+  ],
+  'reset, with a reset at 120': [
+    'reset at 120 from the cancellation of the timer at 100',
+    '  it throws TempoError: reset: at 120 is not allowed; it must be at or after 150 and at most the command time 150',
+    'draw 150',
+    'reset returns',
+    'A ended to 100, B cancelled to 150, C cancelled to 150',
+    'draw 150',
     'A ended',
+    'B cancelled',
+    'C cancelled',
     'after A: at 150',
   ],
   'reset, with a reset': [
@@ -245,6 +301,30 @@ const EXPECTED: Record<string, string[]> = {
     'A ended',
     'after A: undefined',
   ],
+  'reset, cutting B, with a reset at 50': [
+    'reset at 50 from the cancellation of the timer at 1000',
+    '  it throws TempoError: reset: at 50 is not allowed; it must be at or after 150 and at most the command time 150',
+    'draw 150',
+    'reset, cutting B returns',
+    'A ended to 100, B cancelled to 150, C cancelled to 150',
+    'draw 150',
+    'A ended',
+    'B cancelled',
+    'C cancelled',
+    'after A: at 150',
+  ],
+  'reset, cutting B, with a reset at 120': [
+    'reset at 120 from the cancellation of the timer at 1000',
+    '  it throws TempoError: reset: at 120 is not allowed; it must be at or after 150 and at most the command time 150',
+    'draw 150',
+    'reset, cutting B returns',
+    'A ended to 100, B cancelled to 150, C cancelled to 150',
+    'draw 150',
+    'A ended',
+    'B cancelled',
+    'C cancelled',
+    'after A: at 150',
+  ],
   'reset, cutting B, with a reset': [
     'reset from the cancellation of the timer at 1000',
     'draw 150',
@@ -264,6 +344,34 @@ const EXPECTED: Record<string, string[]> = {
     'C cancelled',
     'B cancelled',
     'after A: undefined',
+  ],
+  'play D, with a reset at 50': [
+    'reset at 50 from the cancellation of the timer at 100',
+    '  it throws TempoError: reset: at 50 is not allowed; it must be at or after 150 and at most the command time 150',
+    'draw 150',
+    'draw 150',
+    'play D returns',
+    'A ended to 100, B running to 1000, C running to 2000, D running to 250',
+    'draw 150',
+    'A ended',
+    'after A: at 150',
+    'B cancelled',
+    'C cancelled',
+    'D cancelled',
+  ],
+  'play D, with a reset at 120': [
+    'reset at 120 from the cancellation of the timer at 100',
+    '  it throws TempoError: reset: at 120 is not allowed; it must be at or after 150 and at most the command time 150',
+    'draw 150',
+    'draw 150',
+    'play D returns',
+    'A ended to 100, B running to 1000, C running to 2000, D running to 250',
+    'draw 150',
+    'A ended',
+    'after A: at 150',
+    'B cancelled',
+    'C cancelled',
+    'D cancelled',
   ],
   'play D, with a reset': [
     'reset from the cancellation of the timer at 100',
@@ -288,6 +396,34 @@ const EXPECTED: Record<string, string[]> = {
     'A ended',
     'after A: undefined',
   ],
+  'update, with a reset at 50': [
+    'reset at 50 from the cancellation of the timer at 100',
+    '  it throws TempoError: reset: at 50 is not allowed; it must be at or after 150 and at most the command time 150',
+    'draw 150',
+    'render',
+    'draw 150',
+    'update returns',
+    'A ended to 100, B running to 1000, C running to 2000',
+    'draw 150',
+    'A ended',
+    'after A: at 150',
+    'B cancelled',
+    'C cancelled',
+  ],
+  'update, with a reset at 120': [
+    'reset at 120 from the cancellation of the timer at 100',
+    '  it throws TempoError: reset: at 120 is not allowed; it must be at or after 150 and at most the command time 150',
+    'draw 150',
+    'render',
+    'draw 150',
+    'update returns',
+    'A ended to 100, B running to 1000, C running to 2000',
+    'draw 150',
+    'A ended',
+    'after A: at 150',
+    'B cancelled',
+    'C cancelled',
+  ],
   'update, with a reset': [
     'reset from the cancellation of the timer at 100',
     'draw 150',
@@ -310,6 +446,32 @@ const EXPECTED: Record<string, string[]> = {
     'C cancelled',
     'A ended',
     'after A: undefined',
+  ],
+  'frame, with a reset at 50': [
+    'reset at 50 from the cancellation of the timer at 100',
+    '  it throws TempoError: reset: at 50 is not allowed; it must be at or after 150.00000000000003 and at most the command time 150.00000000000003',
+    'draw 150',
+    'frame 150',
+    'frame returns',
+    'A ended to 100, B running to 1000, C running to 2000',
+    'draw 150.00000000000003',
+    'A ended',
+    'after A: at 150.00000000000003',
+    'B cancelled',
+    'C cancelled',
+  ],
+  'frame, with a reset at 120': [
+    'reset at 120 from the cancellation of the timer at 100',
+    '  it throws TempoError: reset: at 120 is not allowed; it must be at or after 150.00000000000003 and at most the command time 150.00000000000003',
+    'draw 150',
+    'frame 150',
+    'frame returns',
+    'A ended to 100, B running to 1000, C running to 2000',
+    'draw 150.00000000000003',
+    'A ended',
+    'after A: at 150.00000000000003',
+    'B cancelled',
+    'C cancelled',
   ],
   'frame, with a reset': [
     'reset from the cancellation of the timer at 100',
@@ -356,6 +518,151 @@ describe('a reset or a dispose from the timer cancellation of a playback a comma
       }
     });
   }
+
+  test("every playback that settles 'ended' keeps its natural end, on every command and nested call (item 200)", async () => {
+    await bothHeaps(async () => {
+      for (const command of COMMANDS) {
+        for (const nested of NESTED) {
+          const played: [string, Playback][] = [];
+          await nestedRun(command, nested, played);
+          for (const [name, pb] of played) {
+            if (pb.state !== 'ended') continue;
+            expect(pb.end, `${command}, with a ${nested}: ${name}`).toBe(
+              pb.at + pb.duration
+            );
+          }
+        }
+      }
+    });
+  });
+});
+
+describe('a playback a command settles ended keeps its natural end (item 200)', () => {
+  test("C, ending at 120 after A: a reset at 50 from C's cancellation is refused", async () => {
+    // A ends at 100, C at 120 and B at 1000; B.cancel() at 150 settles A,
+    // then C; the cancellation of C's timer resets to 50. On 359eee5 C ended
+    // to 50, while A, out of the running set, kept 100.
+    await bothHeaps(async () => {
+      const { clock, player, hooks, out, play, states, entries } =
+        hookedPlayer();
+      play('A', 'x', 100);
+      play('C', 'z', 120);
+      const b = play('B', 'y', 1000);
+      await flush();
+      clock.moveTo(150);
+      out.length = 0;
+      hooks.set(120, () =>
+        attempt(out, 'reset at 50', () => player.reset({ at: 50 }))
+      );
+      attempt(out, 'cancel B', () => b.cancel());
+      out.push(states(), entries());
+      await flush();
+      player.dispose();
+      expect(out).toEqual([
+        'hook at 120',
+        'reset at 50 throws TempoError: reset: at 50 is not allowed; it must be at or after 150 and at most the command time 150',
+        'draw 150',
+        'cancel B returns',
+        'A ended to 100, C ended to 120, B cancelled to 150',
+        'entries place@0 place@0 place@0 cancel@150',
+        'A ended',
+        'C ended',
+        'B cancelled',
+      ]);
+    });
+  });
+
+  test("a control at 120: the floor is the control's time, not the clock's", async () => {
+    // B.cancel({ at: 120 }) at 150 settles A; from A's cancellation a reset
+    // at 110 is refused, and one at 120 acts.
+    for (const resetAt of [110, 120]) {
+      await bothHeaps(async () => {
+        const { clock, player, hooks, out, play, states, entries } =
+          hookedPlayer();
+        play('A', 'x', 100);
+        const b = play('B', 'y', 1000);
+        await flush();
+        clock.moveTo(150);
+        out.length = 0;
+        hooks.set(100, () =>
+          attempt(out, `reset at ${resetAt}`, () =>
+            player.reset({ at: resetAt })
+          )
+        );
+        attempt(out, 'cancel B', () => b.cancel({ at: 120 }));
+        out.push(states(), entries());
+        await flush();
+        player.dispose();
+        expect(out).toEqual(
+          resetAt === 110
+            ? [
+                'hook at 100',
+                'reset at 110 throws TempoError: reset: at 110 is not allowed; it must be at or after 120 and at most the command time 120',
+                'draw 120',
+                'cancel B returns',
+                'A ended to 100, B cancelled to 120',
+                'entries place@0 place@0 cancel@120',
+                'A ended',
+                'B cancelled',
+              ]
+            : [
+                'hook at 100',
+                'draw 120',
+                'reset at 120 returns',
+                'cancel B returns',
+                'A ended to 100, B cancelled to 120',
+                'entries reset@120',
+                'B cancelled',
+                'A ended',
+              ]
+        );
+      });
+    }
+  });
+
+  test('a control that threw from a settlement before it acted: a later reset still goes no earlier than its time', async () => {
+    // C.cancel() at 150 settles A and B 'ended', and A's cancellation throws
+    // before the cancel acts: nothing is written. A reset at 50 then is
+    // refused. On 359eee5 it was taken, and C cancelled to 50, with A and B
+    // ended to 100 and 120. With the clock gone back to 110, a reset with no
+    // `at` takes 150: the command time does not go back either (on 359eee5,
+    // and with only the floor raised, it was 110, before B's end).
+    await bothHeaps(async () => {
+      const { clock, player, hooks, out, play, states, entries } =
+        hookedPlayer();
+      play('A', 'x', 100);
+      play('B', 'y', 120);
+      const c = play('C', 'z', 1000);
+      await flush();
+      clock.moveTo(150);
+      out.length = 0;
+      hooks.set(100, () => {
+        throw new Error('the cancellation of A');
+      });
+      attempt(out, 'cancel C', () => c.cancel());
+      attempt(out, 'reset at 50', () => player.reset({ at: 50 }));
+      out.push(states());
+      await flush();
+      clock.t = 110;
+      attempt(out, 'reset', () => player.reset());
+      out.push(states(), entries());
+      await flush();
+      player.dispose();
+      expect(out).toEqual([
+        'hook at 100',
+        'cancel C throws Error: the cancellation of A',
+        'reset at 50 throws TempoError: reset: at 50 is not allowed; it must be at or after 150 and at most the command time 150',
+        'A ended to 100, B ended to 120, C running to 1000',
+        'A ended',
+        'B ended',
+        'draw 150',
+        'reset returns',
+        'A ended to 100, B ended to 120, C cancelled to 150',
+        'entries reset@150',
+        'C cancelled',
+      ]);
+    });
+  });
 });
 
 /**
