@@ -355,6 +355,20 @@ const player = createPlayer();</code></pre>
     reported once, until a draw of that source succeeds. Handlers run after the
     write, never inside it.
   </p>
+  <p>
+    An error from other user code the player calls, such as a clock's timer
+    cancellation or a target's setter, is thrown out of the command, timer or
+    frame that called it. Once a command has appended its entry, or a write has
+    written its targets, the rest still runs first: the settlements of the
+    playbacks that ended, the <code>after</code> callbacks due, the write and
+    its draw, a new playback's end timer, and the callbacks a reset drops. So a
+    <code>play()</code> that throws there has placed its animation, and it plays
+    to its end. A timer or a frame still writes when user code in the
+    <code>after</code> callbacks it runs first throws (a timer cancellation, a
+    setter in a callback's write). <code>dispose()</code> likewise settles every
+    playback and drops every callback before it throws. When more than one error
+    comes, the first is thrown and the others are reported.
+  </p>
 </section>
 
 <section id="draw">

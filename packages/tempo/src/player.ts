@@ -493,8 +493,15 @@ export class Player {
     if (allowed > this.#allowed) this.#allowed = allowed;
     const floor = frame ? nextUp(w) : w;
     if (floor > this.#floor) this.#floor = floor;
-    // Settlements first, then markers.
-    this.#settleEnded(w);
+    // Settlements first, then markers. The targets are written: a throw from
+    // a settlement's timer cancellation cuts none of the rest short, and is
+    // thrown at the end.
+    let failed: unknown[] = [];
+    try {
+      this.#settleEnded(w);
+    } catch (e) {
+      failed = [e];
+    }
     const due: Control[] = [];
     const reports = core.markers(prev, w, {
       placements: this.#reporting,
@@ -516,6 +523,7 @@ export class Player {
     this.#safeDraw(w);
     this.#compact();
     core.pruneStored(this.#floor);
+    throwFirst(failed);
   }
 
   /**
@@ -672,9 +680,10 @@ export class Player {
   }
 
   #dropAfters(): void {
+    // Only an `after` on a playback is dropped, and it has no timer to
+    // cancel: only one on a time does.
     this.#afters = this.#afters.filter((a) => {
       if (!this.#isDropped(a)) return true;
-      a.cancelTimer?.();
       this.deliver('promise', () => a.resolve(undefined));
       return false;
     });
@@ -702,11 +711,14 @@ export class Player {
       best.cancelTimer = null;
       // User code in the timer cancellation acts at the callback's time, as
       // the callback and its write do; never before an entry already
-      // appended (a control's own drain runs after its entry).
+      // appended (a control's own drain runs after its entry), nor at a
+      // frame's time (a callback left pending by a throw in a frame's drain
+      // runs after the frame's write).
       const at = Math.max(
         this.#afterTime(best),
         this.#latestWritten,
-        this.#core.lastAt
+        this.#core.lastAt,
+        this.#floor
       );
       try {
         this.#pinnedTo(at, () => cancel?.());
@@ -765,19 +777,35 @@ export class Player {
     this.#held = [];
     // Never before the last entry: user code that threw after a command
     // appended can leave it unwritten.
-    const F = Math.max(stamp, this.#latestWritten, this.#core.lastAt);
+    let F = Math.max(stamp, this.#latestWritten, this.#core.lastAt);
     const gap = this.#prevStamp === undefined ? 0 : stamp - this.#prevStamp;
     this.#prevStamp = stamp;
     try {
-      this.#drain(F);
-      if (this.#disposed) return;
-      this.#write(F, true);
+      // A throw from user code in the drain, or once the frame is written (a
+      // settlement's timer cancellation), cuts none of the frame short; the
+      // first one is thrown after.
+      const failed: unknown[] = [];
+      try {
+        this.#drain(F);
+      } catch (e) {
+        failed.push(e);
+      }
+      if (this.#disposed) return throwFirst(failed);
+      // A callback the drain ran after F (one a throw left pending) wrote
+      // past it: the frame is written, sent and opens its window there.
+      F = Math.max(F, this.#latestWritten, this.#core.lastAt);
+      try {
+        this.#write(F, true);
+      } catch (e) {
+        failed.push(e);
+      }
       // Disposed from user code in the write: no 'frame' event.
-      if (this.#disposed) return;
+      if (this.#disposed) return throwFirst(failed);
       this.#lastFrame = F;
       this.#compact();
       const event: FrameEvent = { time: F, gap };
       this.deliver('frame', () => this.#emit('frame', event));
+      throwFirst(failed);
     } finally {
       // A dispose inside the drain opens no window.
       if (!this.#disposed) this.#openWindow(F);
@@ -844,9 +872,23 @@ export class Player {
     const due =
       this.#afters.some((a) => this.#afterTime(a) <= w) || this.#endsBy(w);
     if (!due && w <= this.#latestWritten) return;
-    this.#drain(w);
-    if (this.#disposed) return;
-    this.#write(w, false);
+    // A throw from user code in the drain (a callback's timer cancellation,
+    // a setter in its write) still leaves the timer its write; the first
+    // error is thrown after.
+    const failed: unknown[] = [];
+    try {
+      this.#drain(w);
+    } catch (e) {
+      failed.push(e);
+    }
+    if (this.#disposed) return throwFirst(failed);
+    try {
+      // Not before what a callback in the drain wrote.
+      this.#write(Math.max(w, this.#latestWritten, this.#core.lastAt), false);
+    } catch (e) {
+      failed.push(e);
+    }
+    throwFirst(failed);
   }
 
   /** Runs a command inside the frame window, then puts the painted frame back (§5.7). */
@@ -1043,13 +1085,27 @@ export class Player {
         this.#endOf.set(pb, e);
       }
       if (P.hasMarkers) this.#reporting.push(P);
-      this.#write(at, false);
+      // Once it has appended, a throw from the write (user code: a setter, a
+      // settlement's timer cancellation) still leaves the playback its end
+      // timer; the first error, the write's or the clock's timeout's, is
+      // thrown after.
+      const failed: unknown[] = [];
+      try {
+        this.#write(at, false);
+      } catch (e) {
+        failed.push(e);
+      }
       const end = P.at + P.duration;
       if (pb.state === 'running' && Number.isFinite(end)) {
-        pb.cancelTimer = chainTimeout(this.#clock, end, () =>
-          this.#onTimer(end)
-        );
+        try {
+          pb.cancelTimer = chainTimeout(this.#clock, end, () =>
+            this.#onTimer(end)
+          );
+        } catch (e) {
+          failed.push(e);
+        }
       }
+      throwFirst(failed);
       this.#requestIdle();
       return pb;
     };
@@ -1095,6 +1151,10 @@ export class Player {
       // disposed the player or reset it: as after the drain.
       this.#guard(kind);
       if (gone()) return;
+      // Once it has acted, a throw from user code (its own playback's timer
+      // cancellation, a callback's in the drain) cuts none of the rest
+      // short: the first one is thrown after the write.
+      const failed: unknown[] = [];
       if (spent()) {
         // It counts as the playback's control, as on the kept placement:
         // cleared before the drain, so a control from an `after` in it, and
@@ -1110,14 +1170,29 @@ export class Player {
         }
         this.#spendableUpdate(pb.placement);
         const endless = pb.duration === Infinity;
-        this.#settle(
-          pb,
-          kind === 'finish' && !endless ? 'finished' : 'cancelled'
-        );
+        try {
+          this.#settle(
+            pb,
+            kind === 'finish' && !endless ? 'finished' : 'cancelled'
+          );
+        } catch (e) {
+          failed.push(e);
+        }
       }
-      if (drainAfter) this.#drain(t);
-      this.#write(t, false);
-      this.#requestIdle();
+      if (drainAfter) {
+        try {
+          this.#drain(t);
+        } catch (e) {
+          failed.push(e);
+        }
+      }
+      try {
+        this.#write(t, false);
+        this.#requestIdle();
+      } catch (e) {
+        failed.push(e);
+      }
+      throwFirst(failed);
     };
     const run = (t: Ms, drainAfter: boolean) =>
       this.#pinnedTo(t, () => steps(t, drainAfter));
@@ -1166,6 +1241,14 @@ export class Player {
       if (!done()) {
         try {
           this.#write(at, false);
+        } catch (e) {
+          failed.push(e);
+        }
+      }
+      // A throw from the write (a setter) leaves the entries before the
+      // reset and the cut playbacks' callbacks to drop.
+      if (!done()) {
+        try {
           this.#dropBefore(r);
           this.#dropAfters();
           this.#requestIdle();
@@ -1324,13 +1407,20 @@ export class Player {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    this.#unsubscribe();
-    this.#idleCancel?.();
-    this.#idleCancel = null;
-    // A throw from a timer cancellation (a command run from it throws, the
-    // player being disposed) cuts none of the rest short; the first one is
-    // thrown at the end.
+    // A throw from the clock's code (the frame unsubscribe, the idle
+    // cancellation, a timer cancellation, or a command run from one that
+    // throws, the player being disposed) cuts none of the rest short; the
+    // first one is thrown at the end.
     const failed: unknown[] = [];
+    const idleCancel = this.#idleCancel;
+    this.#idleCancel = null;
+    for (const stop of [this.#unsubscribe, idleCancel]) {
+      try {
+        stop?.();
+      } catch (e) {
+        failed.push(e);
+      }
+    }
     const playbacks = [...this.#playbacks];
     this.#playbacks.clear();
     this.#ends.filter(() => false);

@@ -1672,38 +1672,59 @@ export class Core {
       error = e;
       failed = true;
     }
-    const after = writer.read(owned);
     const check: Violation[] = [];
     // The second write puts back what the render changed: the targets of
     // owned declarations whose value moved are rewritten whole.
     const changed = new Set<object>();
-    const report = (decl: Decl, expected: unknown, actual: unknown) => {
+    const moved = (decl: Decl, expected: unknown, actual: unknown) => {
       changed.add(decl.target);
       check.push({ target: decl.target, channel: decl.key, expected, actual });
     };
-    for (const [decl, now] of after) {
-      if (before.has(decl)) {
-        if (before.get(decl) !== now) report(decl, before.get(decl), now);
-        continue;
+    // The first error from user code (the render, a getter read after it, a
+    // setter in the second write) is thrown once the second write is done;
+    // the others are reported.
+    const fail = (e: unknown) => {
+      if (failed) report(e);
+      else {
+        error = e;
+        failed = true;
       }
-      // Detached since the last write and put back by the render: the page
-      // read before it is what the writer last left there.
-      const shown = writer.expected(decl);
-      if ((now ?? null) !== (shown ?? null)) report(decl, shown, now);
+    };
+    try {
+      const after = writer.read(owned);
+      for (const [decl, now] of after) {
+        if (before.has(decl)) {
+          if (before.get(decl) !== now) moved(decl, before.get(decl), now);
+          continue;
+        }
+        // Detached since the last write and put back by the render: the
+        // page read before it is what the writer last left there.
+        const shown = writer.expected(decl);
+        if ((now ?? null) !== (shown ?? null)) moved(decl, shown, now);
+      }
+      // Dormant targets the render put back in the page: they show what the
+      // writer left when it found them detached, and are rewritten whole.
+      const woke = this.#wakeConnected();
+      for (const [decl, now] of writer.read(this.owned(t, woke))) {
+        // Already compared above when it was awake in this period too.
+        if (after.has(decl)) continue;
+        const shown = writer.expected(decl);
+        if ((now ?? null) !== (shown ?? null)) moved(decl, shown, now);
+      }
+      for (const target of woke) changed.add(target);
+    } catch (e) {
+      // A getter threw: what the render changed is unknown, so every owned
+      // target is rewritten whole.
+      fail(e);
+      for (const decl of owned) changed.add(decl.target);
     }
-    // Dormant targets the render put back in the page: they show what the
-    // writer left when it found them detached, and are rewritten whole.
-    const woke = this.#wakeConnected();
-    for (const [decl, now] of writer.read(this.owned(t, woke))) {
-      // Already compared above when it was awake in this period too.
-      if (after.has(decl)) continue;
-      const shown = writer.expected(decl);
-      if ((now ?? null) !== (shown ?? null)) report(decl, shown, now);
-    }
-    for (const target of woke) changed.add(target);
     for (const target of changed) writer.invalidate(target);
     writer.touch();
-    write(t);
+    try {
+      write(t);
+    } catch (e) {
+      fail(e);
+    }
     if (failed) throw error;
     return { time: t, check };
   }

@@ -1784,6 +1784,34 @@ describe('idle work', () => {
     }
   }
 
+  test("dispose(): a throw from the clock's idle cancellation cuts none of the rest short (issue 1, item 201)", async () => {
+    const clock = new IdleClock();
+    const cancel = clock.idle.bind(clock);
+    clock.idle = (cb) => {
+      const stop = cancel(cb);
+      return () => {
+        stop();
+        throw new Error('from the idle cancellation');
+      };
+    };
+    const player = createPlayer({ clock });
+    const t = { d: A };
+    const pb = player.play(
+      delay(
+        fromTo(t, { d: A }, { d: { to: B, morph: morph() }, duration: 1000 }),
+        500
+      )
+    );
+    expect(clock.requests).toHaveLength(1);
+    const out: string[] = [];
+    void pb.finished.then(({ outcome }) => out.push(outcome));
+    expect(() => player.dispose()).toThrow('from the idle cancellation');
+    expect(clock.requests).toHaveLength(0);
+    expect(() => player.write()).toThrow('the player is disposed');
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(out).toEqual(['cancelled']);
+  });
+
   test('pairs ahead in an idle period, and the frames are the same', () => {
     const clock = new IdleClock();
     const player = createPlayer({ clock });
