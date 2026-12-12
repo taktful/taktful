@@ -1292,17 +1292,23 @@ export class Core {
    * properties the write changed, in the order first changed, then each one
    * bound in the current period that asks to be drawn after every write
    * (`drawEachWrite`) or whose `drawFailure` gives an error, in the order
-   * first bound. Each is told `info`. Every one runs; `result` hears each
-   * outcome, an error included.
+   * first bound. Each is told `info`. Every one runs, until `stop` says to
+   * (a draw, or a read of a `drawFailure`, disposed the player); `result`
+   * hears each outcome, an error included.
    */
   drawTargets(
     info: DrawInfo,
     result: (source: object, error: unknown, failed: boolean) => void,
-    before?: (target: DrawTarget) => void
+    before?: (target: DrawTarget) => void,
+    stop?: () => boolean
   ): void {
     const changed = this.writer.takeChanged();
     const draw = (t: DrawTarget) => {
+      // `before` reads the target's `drawFailure`, user code that may stop
+      // the pass too.
+      if (stop?.()) return;
       before?.(t);
+      if (stop?.()) return;
       try {
         t[drawTarget](info);
       } catch (e) {
@@ -1316,6 +1322,7 @@ export class Core {
     if (drawers.size === 0) return;
     const drawn = changed.length ? new Set<object>(changed) : null;
     for (const t of drawers) {
+      if (stop?.()) return;
       if (drawn?.has(t)) continue;
       let wanted: unknown;
       try {
