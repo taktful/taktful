@@ -3068,3 +3068,96 @@ describe('update(): a getter that throws in the reads after the render leaves no
       });
     }
 });
+
+describe("after a command that threw before it acted, a frame or a timer writes no earlier than the time a playback settled 'ended' at (item 208)", () => {
+  // A plays 0→100, B 0→120 and C 0→1000; the clock moves to 150 with no
+  // timer run. C.cancel() settles A and B 'ended' at 150, and A's
+  // cancellation throws before the cancel acts: nothing is written or
+  // appended. On 1e1949c a frame stamped 110 then wrote at 110, and a reset
+  // in its window landed at 110.00000000000001, before B's end, with B
+  // 'ended' to 120.
+  test('a frame stamped 110, and a reset in its window', async () => {
+    await bothHeaps(async () => {
+      const { clock, player, hooks, out, play, states, entries } =
+        hookedPlayer();
+      player.on('frame', (f) => out.push(`frame ${f.time}`));
+      play('A', 'x', 100);
+      play('B', 'y', 120);
+      const c = play('C', 'z', 1000);
+      await flush();
+      clock.moveTo(150);
+      out.length = 0;
+      hooks.set(100, () => {
+        throw new Error('the cancellation of A');
+      });
+      attempt(out, 'cancel C', () => c.cancel());
+      clock.frameOnly(110);
+      attempt(out, 'reset', () => player.reset());
+      clock.paint();
+      out.push(states(), entries());
+      await flush();
+      player.dispose();
+      expect(out).toEqual([
+        'hook at 100',
+        'cancel C throws Error: the cancellation of A',
+        'draw 150',
+        'draw 150.00000000000003',
+        'draw 150',
+        'reset returns',
+        'frame 150',
+        'A ended to 100, B ended to 120, C cancelled to 150.00000000000003',
+        'entries reset@150.00000000000003',
+        'C cancelled',
+        'A ended',
+        'B ended',
+      ]);
+    });
+  });
+
+  // The same, on a clock whose cancellation of A's timer throws before it
+  // cancels: that timer still runs at 100. On 1e1949c it wrote and drew at
+  // 100, after A and B had settled 'ended' at 150.
+  test("the timer of a playback that settled 'ended'", async () => {
+    await bothHeaps(async () => {
+      const clock = new FakeClock();
+      const timeout = clock.timeout.bind(clock);
+      let armed = false;
+      clock.timeout = (at, cb) => {
+        const cancel = timeout(at, cb);
+        return () => {
+          if (armed && at === 100) {
+            armed = false;
+            throw new Error('the cancellation of A');
+          }
+          cancel();
+        };
+      };
+      const out: string[] = [];
+      const player = createPlayer({
+        clock,
+        draw: (t) => out.push(`draw ${t}`),
+      });
+      const box = { x: 0, y: 0, z: 0 };
+      const a = player.play(to(box, { x: 1, duration: 100 }));
+      const b = player.play(to(box, { y: 1, duration: 120 }));
+      const c = player.play(to(box, { z: 1, duration: 1000 }));
+      await flush();
+      clock.moveTo(150);
+      out.length = 0;
+      armed = true;
+      attempt(out, 'cancel C', () => c.cancel());
+      clock.advance(150);
+      out.push(
+        [a, b, c].map((pb) => `${pb.state} to ${pb.end}`).join(', '),
+        `x ${box.x}, y ${box.y}`
+      );
+      player.dispose();
+      expect(out).toEqual([
+        'cancel C throws Error: the cancellation of A',
+        'draw 150',
+        'ended to 100, ended to 120, running to 1000',
+        'x 1, y 1',
+      ]);
+    });
+  });
+});

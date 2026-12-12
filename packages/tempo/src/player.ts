@@ -260,6 +260,16 @@ export class Player {
    * against it, so a time pinned between F and `clock.next(F)` is allowed.
    */
   #floor = -Infinity;
+  /**
+   * The latest time a playback settled 'ended' at. It closes the times
+   * before it as a write there does, so a frame or a timer writes no
+   * earlier, even when the command that settled it threw before it wrote
+   * (item 208). It is always at or below `#floor`, which is raised with it
+   * and never goes down: it is the part of the floor a frame and a timer
+   * keep to. They do not take `#floor` itself: after a frame at F it is
+   * just past F, and a frame stamped F again writes at F.
+   */
+  #endedAt = -Infinity;
   #markerTime = -Infinity;
   readonly #written = new WeakSet<Placement>();
   /** Placements with markers that can still report (§5.8). */
@@ -561,6 +571,7 @@ export class Player {
       // settles nothing raises nothing.
       if (w > this.#allowed) this.#allowed = w;
       if (w > this.#floor) this.#floor = w;
+      if (w > this.#endedAt) this.#endedAt = w;
       try {
         this.#settle(pb, 'ended');
       } catch (e) {
@@ -802,8 +813,15 @@ export class Player {
     if (this.#window) this.#endWindow();
     this.#held = [];
     // Never before the last entry: user code that threw after a command
-    // appended can leave it unwritten.
-    let F = Math.max(stamp, this.#latestWritten, this.#core.lastAt);
+    // appended can leave it unwritten. Nor before a time a playback settled
+    // 'ended' at: a command that threw before it acted can leave that
+    // unwritten too (item 208).
+    let F = Math.max(
+      stamp,
+      this.#latestWritten,
+      this.#core.lastAt,
+      this.#endedAt
+    );
     const gap = this.#prevStamp === undefined ? 0 : stamp - this.#prevStamp;
     this.#prevStamp = stamp;
     try {
@@ -893,8 +911,14 @@ export class Player {
   #onTimer(at: Ms): void {
     if (this.#disposed) return;
     if (this.#window) this.#endWindow();
-    // Never before the last entry, as a command's time (see #onFrame).
-    const w = Math.max(at, this.#latestWritten, this.#core.lastAt);
+    // Never before the last entry, nor a time a playback settled 'ended'
+    // at, as a command's time (see #onFrame).
+    const w = Math.max(
+      at,
+      this.#latestWritten,
+      this.#core.lastAt,
+      this.#endedAt
+    );
     const due =
       this.#afters.some((a) => this.#afterTime(a) <= w) || this.#endsBy(w);
     if (!due && w <= this.#latestWritten) return;

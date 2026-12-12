@@ -255,8 +255,9 @@ const player = createPlayer();</code></pre>
     <code>at</code> if it has one, as the command time. Before a command settles
     a playback <code>'ended'</code>, that command's time becomes the earliest
     time a later entry may take, as after a write: an explicit
-    <code>at</code> before it is refused, so a playback that has ended keeps its
-    natural end.
+    <code>at</code> before it is refused, and no later frame or timer writes
+    before it, even when the command throws before it writes. So a playback that
+    has ended keeps its natural end.
   </p>
 </section>
 
