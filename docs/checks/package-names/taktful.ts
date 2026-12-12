@@ -4,12 +4,14 @@
 
 import {
   collectRefs,
+  createMedia,
   createPlayer,
   createTempoGraphic,
   html,
   loadFont,
   loadMedia,
   loadWithin,
+  mediaTime,
   preloadImage,
   trialStyles,
   tempoElement,

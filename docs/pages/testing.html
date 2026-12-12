@@ -160,9 +160,21 @@
       href="#/loading/video"
       >Video</a
     >). A seek called on the element in <code>page.evaluate()</code> is checked
-    too. <code>mediaGuard: false</code> turns the check off, for a test that
-    means a graphic to play media in non-real time. There is no such check in
+    too. A mount on a manual clock (<code>clock: 'manual'</code>) checks the
+    same after each <code>advance()</code>, which throws: a manual clock is not
+    real time either. A video a timeline drives with
+    <code>createMedia()</code> stays paused there, sought to each frame.
+    <code>mediaGuard: false</code> turns the check off, for a test that means a
+    graphic to play media in non-real time. There is no such check in
     production.
+  </p>
+  <p>
+    <code>frame()</code> waits for a media target's frame before it reads, and
+    holds each <code>&lt;video&gt;</code> and <code>&lt;audio&gt;</code>'s
+    <code>currentTime</code> and <code>paused</code>. Two equal frames on a
+    manual clock say the element was sought to the same time, not that the same
+    picture was painted, and they test neither the native playback a real clock
+    gives nor sound.
   </p>
   <p>
     Each call and read is a round trip to the page. A test that seeks and reads

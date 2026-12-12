@@ -428,7 +428,7 @@ export const NEEDS: Record<string, string[]> = {
   ],
   '@taktful/tempo': ['@taktful/tempo'],
   ...Object.fromEntries(
-    ['split', 'shader', 'ease', 'path', 'text', 'motion'].map((e) => [
+    ['split', 'shader', 'ease', 'path', 'text', 'motion', 'media'].map((e) => [
       `@taktful/tempo/${e}`,
       ['@taktful/tempo'],
     ])

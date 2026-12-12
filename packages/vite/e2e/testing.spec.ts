@@ -310,6 +310,23 @@ test.describe('the media guard in non-real-time mounts (issue 1, item 11)', () =
     expect(result).toMatchObject({ statusCode: 500 });
   });
 
+  test('a manual-clock mount: advance() throws while a video plays, pointing to createMedia()', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'flick', { outDir, clock: 'manual' });
+    await g.begin('playAction');
+    await expect(g.advance(100)).rejects.toThrow(
+      /taktful\/testing: "flick": <video> \(clip.*\.webm\) is playing after advance\(\) to 100 ms\. .*createMedia\(\)/
+    );
+    const off = await mount(page, 'flick', {
+      outDir,
+      clock: 'manual',
+      mediaGuard: false,
+    });
+    await off.begin('playAction');
+    await off.advance(100);
+  });
+
   test('mediaGuard: false turns it off', async ({ page }) => {
     const g = await mount(page, 'flick', {
       outDir,

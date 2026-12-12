@@ -491,6 +491,19 @@
         </td>
       </tr>
       <tr>
+        <td><code>drawEachWrite</code></td>
+        <td>constant</td>
+        <td>
+          The symbol key a self-drawing object sets to <code>true</code> to be
+          drawn after every write while it is bound, changed or not.
+        </td>
+        <td>
+          <a href="#/utilities/draw-target"
+            >Utilities and errors: drawTarget and drawFailure</a
+          >
+        </td>
+      </tr>
+      <tr>
         <td><code>drawFailure</code></td>
         <td>constant</td>
         <td>
@@ -522,7 +535,7 @@
         <td>constant</td>
         <td>
           The symbol key of the method the writer calls after each write that
-          changed a plain object.
+          changed a plain object, with the write's <code>DrawInfo</code>.
         </td>
         <td>
           <a href="#/utilities/draw-target"
@@ -557,11 +570,34 @@
         </td>
       </tr>
       <tr>
+        <td><code>DrawEachWrite</code></td>
+        <td>interface</td>
+        <td>A plain object with <code>[drawEachWrite]: true</code>.</td>
+        <td>
+          <a href="#/utilities/draw-target"
+            >Utilities and errors: drawTarget and drawFailure</a
+          >
+        </td>
+      </tr>
+      <tr>
+        <td><code>DrawInfo</code></td>
+        <td>interface</td>
+        <td>
+          What a draw is told about its write: <code>time</code> and
+          <code>realTime</code>.
+        </td>
+        <td>
+          <a href="#/utilities/draw-target"
+            >Utilities and errors: drawTarget and drawFailure</a
+          >
+        </td>
+      </tr>
+      <tr>
         <td><code>DrawTarget</code></td>
         <td>interface</td>
         <td>
-          A plain object with a <code>[drawTarget]()</code> method, an optional
-          <code>[drawFailure]</code> getter and an optional
+          A plain object with a <code>[drawTarget](info)</code> method, an
+          optional <code>[drawFailure]</code> getter and an optional
           <code>[drawVerdict]()</code> method.
         </td>
         <td>
@@ -1757,6 +1793,68 @@
             >Wiggle, noise and physics: physics() options</a
           >
         </td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="media">
+  <h2><code>@taktful/tempo/media</code></h2>
+  <p>
+    A video or audio driven by a timeline, re-exported by <code>taktful</code>.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Kind</th>
+        <th>What it is</th>
+        <th>Explained in</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>createMedia</code></td>
+        <td>function</td>
+        <td>
+          <code
+            >createMedia(element, { frameRate, frames?, sync?, timeoutMs?,
+            renderTimeoutMs? })</code
+          >: a target whose <code>time</code> (ms) drives the element: sought to
+          each frame where the clock is not real time, played natively where it
+          is.
+        </td>
+        <td><a href="#/loading/video">Loading: Video</a></td>
+      </tr>
+      <tr>
+        <td><code>mediaTime</code></td>
+        <td>function</td>
+        <td>
+          <code>mediaTime(media, { from?, to? })</code>: a linear tween of
+          <code>time</code> at 1×, <code>|to &minus; from|</code> long.
+        </td>
+        <td><a href="#/loading/video">Loading: Video</a></td>
+      </tr>
+      <tr>
+        <td><code>Media</code></td>
+        <td>interface</td>
+        <td>
+          The target: <code>time</code>, <code>element</code>,
+          <code>duration</code>, <code>failure</code>, <code>dispose()</code>.
+        </td>
+        <td><a href="#/loading/video">Loading: Video</a></td>
+      </tr>
+      <tr>
+        <td><code>MediaOptions</code></td>
+        <td>interface</td>
+        <td><code>createMedia()</code>'s options.</td>
+        <td><a href="#/loading/video">Loading: Video</a></td>
+      </tr>
+      <tr>
+        <td><code>MediaSync</code></td>
+        <td>type</td>
+        <td><code>'auto' | 'catch-up' | 'none'</code>.</td>
+        <td><a href="#/loading/video">Loading: Video</a></td>
       </tr>
     </tbody>
   </table>
