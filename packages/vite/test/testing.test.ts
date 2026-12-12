@@ -568,6 +568,140 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+/** A <video> keyed as a media target keys it: a verdict it settles later. */
+function keyedVideo(time = 0) {
+  const el = document.createElement('video');
+  let verdict: Promise<unknown> = Promise.resolve(undefined);
+  const v = {
+    canvas: el as unknown as HTMLCanvasElement,
+    failure: undefined as unknown,
+    time,
+    calls: 0,
+    draw() {
+      let settle!: (f: unknown) => void;
+      verdict = new Promise((resolve) => (settle = resolve));
+      return settle;
+    },
+  };
+  Object.defineProperty(el, 'currentTime', { get: () => v.time });
+  Object.defineProperty(el, 'paused', { get: () => true });
+  Object.defineProperty(el, VERDICT, {
+    value: () => {
+      v.calls++;
+      return verdict;
+    },
+  });
+  Object.defineProperty(el, FAILURE, { get: () => v.failure });
+  return v;
+}
+
+describe('frame() with media elements (item 11)', () => {
+  it("settles a media element's verdict before it reads, and holds each one's currentTime and paused", async () => {
+    const v = keyedVideo(1.02);
+    const settle = v.draw();
+    const graphic = graphicWith(v);
+    const frame = frameOf(graphic);
+    expect(frame).toBeInstanceOf(Promise);
+    // Read only after the verdict: the time the seek reached.
+    v.time = 1.06;
+    settle(undefined);
+    await expect(frame).resolves.toContain('currentTime=1.06;paused=true');
+  });
+
+  it("throws for a media element's failed verdict, naming the element", async () => {
+    const v = keyedVideo();
+    const settle = v.draw();
+    const frame = frameOf(graphicWith(v));
+    settle(failure('media: the seek to frame 3 did not reach seeked'));
+    await expect(frame).rejects.toThrow(
+      'frame(): a <video> does not show its current frame: media: the seek to frame 3 did not reach seeked'
+    );
+  });
+
+  it('reads a failure that stands after the verdicts settle', async () => {
+    const v = keyedVideo();
+    v.failure = failure('media: the element failed');
+    await expect(frameOf(graphicWith(v))).rejects.toThrow(
+      'frame(): a <video> does not show its current frame: media: the element failed'
+    );
+  });
+
+  it("the thumbnail's check lists media elements beside canvases, naming a <video>", async () => {
+    const v = keyedVideo();
+    const settle = v.draw();
+    const graphic = graphicWith(v);
+    const check = checkCanvases(graphic, 'thumb');
+    settle(failure('media: no animation frame came'));
+    await expect(check).rejects.toThrow(
+      'renderThumbnail: a <video> of "thumb" does not show its current frame: media: no animation frame came'
+    );
+  });
+
+  it('throws a media failure recorded while the animations are read (Sol)', async () => {
+    const v = keyedVideo();
+    const g = graphicWith(v);
+    const label = document.createElement('span');
+    g.shadowRoot!.append(label);
+    const effect = new KeyframeEffect(label, [{ opacity: 0 }, { opacity: 1 }]);
+    const getKeyframes = effect.getKeyframes.bind(effect);
+    effect.getKeyframes = () => {
+      v.failure = failure('media: animation inspection failed');
+      return getKeyframes();
+    };
+    (g.shadowRoot as unknown as { getAnimations(): unknown[] }).getAnimations =
+      () => [{ playState: 'paused', effect }];
+    await expect(frameOf(g)).rejects.toThrow(
+      'frame(): a <video> does not show its current frame: media: animation inspection failed'
+    );
+  });
+
+  it('waits for a media draw started while the animations are read, and reads again (Sol)', async () => {
+    const v = keyedVideo(1);
+    const g = graphicWith(v);
+    let drew = false;
+    let finish: (value: unknown) => void = () => {};
+    (g.shadowRoot as unknown as { getAnimations(): unknown[] }).getAnimations =
+      () => {
+        if (!drew) {
+          drew = true;
+          finish = v.draw();
+          v.time = 1.5;
+        }
+        return [];
+      };
+    let ended = false;
+    const frame = Promise.resolve(frameOf(g));
+    void frame.then(() => {
+      ended = true;
+    });
+    await tick();
+    expect(ended).toBe(false);
+    v.time = 2;
+    finish(undefined);
+    expect(await frame).toContain('currentTime=2;paused=true');
+  });
+
+  it('a media element that draws at every read fails the read as kept drawing', async () => {
+    const v = keyedVideo();
+    const g = graphicWith(v);
+    (g.shadowRoot as unknown as { getAnimations(): unknown[] }).getAnimations =
+      () => {
+        v.draw()(undefined);
+        return [];
+      };
+    await expect(Promise.resolve(frameOf(g))).rejects.toThrow(
+      'frame(): a media element kept drawing while it was read'
+    );
+  });
+
+  it('a media element without a verdict is in the frame, read at once', () => {
+    const el = document.createElement('video');
+    const frame = frameOf(graphicWith({ canvas: el as never }));
+    expect(typeof frame).toBe('string');
+    expect(frame).toContain('currentTime=0;paused=true');
+  });
+});
+
 describe('frame() with keyed canvases (§7, "Export")', () => {
   it('reads canvases without the key synchronously, with no verdict taken', () => {
     const p = plainCanvas();
@@ -1556,7 +1690,12 @@ describe('renderThumbnail() checks what it captures (§7, "Thumbnails and captur
       expect(mediaGuardMessage('flick', 250, ['<video> (clip.webm)'])).toBe(
         'taktful/testing: "flick": <video> (clip.webm) is playing after the seek to 250 ms. ' +
           'A seek in non-real time draws the frame its time gives, and playing media moves on a clock of its own, which no seek sets and the stage watch cannot see, so the export would show another frame than live. ' +
-          'Hold media paused in non-real time (the docs, "Video"), or mount with mediaGuard: false in a test that means it.'
+          'Drive the media from the timeline with createMedia(), which seeks it to each frame where the clock is not real time, or hold it paused there (the docs, "Video"); or mount with mediaGuard: false in a test that means it.'
+      );
+      expect(
+        mediaGuardMessage('flick', 40, ['<video> (clip.webm)'], true)
+      ).toMatch(
+        /^taktful\/testing: "flick": <video> \(clip\.webm\) is playing after advance\(\) to 40 ms\. A manual clock is not real time: .* Drive the media from the timeline with createMedia\(\)/
       );
       expect(mediaGuardMessage('x', 0, ['<video>', '<audio>'])).toContain(
         '<video>, <audio> are playing'

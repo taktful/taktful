@@ -343,23 +343,69 @@ function safeMessage(failure: unknown): string {
   }
 }
 
-/** The canvases of the graphic's shadow root: the ones `frame()` reads. */
-function canvasesOf(stage: Node): Element[] {
+/** Where the seek check lists: the graphic's shadow root, or the stage. */
+function scopeOf(stage: Node): ParentNode {
   const root = stage.getRootNode();
-  const scope = (
+  return (
     typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot
       ? root
       : stage
   ) as ParentNode;
-  return [...scope.querySelectorAll('canvas')];
+}
+
+/**
+ * The canvases and media elements of the graphic's shadow root: the ones
+ * `frame()` reads (a media target's verdicts are on its element).
+ */
+function canvasesOf(stage: Node): Element[] {
+  return [...scopeOf(stage).querySelectorAll('canvas, video, audio')];
+}
+
+/** `a canvas`, or `a <video>`, for a message. */
+function nameOf(el: Element | undefined): string {
+  return !el || el.localName === 'canvas' ? 'a canvas' : `a <${el.localName}>`;
 }
 
 /** The seek check's error for a failure: its message holds the failure's. */
-function canvasError(id: string, failure: unknown): Error {
+function canvasError(id: string, failure: unknown, el?: Element): Error {
   return new Error(
-    `tempo: a canvas of "${id}" does not show its current frame: ${safeMessage(failure)}`,
+    `tempo: ${nameOf(el)} of "${id}" does not show its current frame: ${safeMessage(failure)}`,
     { cause: failure }
   );
+}
+
+/** The key a target sets to be drawn after every write (a media target). */
+const DRAW_EACH_WRITE = Symbol.for('tempo.drawEachWrite');
+
+/**
+ * A media element a bound target draws that is not on the graphic's stage:
+ * the seek check could not wait for its frame, so the seek fails, naming it.
+ * Found from the program's targets (a target drawn after every write whose
+ * `element` carries a verdict), not from the page.
+ */
+function checkMediaOnStage(
+  targets: readonly object[],
+  stage: Node,
+  id: string
+): void {
+  const scope = scopeOf(stage) as unknown as Node;
+  for (const t of targets) {
+    if (t instanceof Node) continue;
+    if ((t as Record<symbol, unknown>)[DRAW_EACH_WRITE] !== true) continue;
+    const el = (t as { element?: unknown }).element;
+    if (
+      typeof Element === 'undefined' ||
+      !(el instanceof Element) ||
+      !(DRAW_VERDICT in el) ||
+      scope.contains(el)
+    ) {
+      continue;
+    }
+    const where = el.isConnected ? 'outside the graphic' : 'not in the page';
+    throw new Error(
+      `tempo: a media target of "${id}" draws <${el.localName}${el.id ? `#${el.id}` : ''}>, which is ${where}: export waits only for elements on the graphic's stage. Put the element in the stage.`
+    );
+  }
 }
 
 /** The outstanding failure a canvas's getter gives, read once. */
@@ -413,7 +459,7 @@ function checkCanvasesNow(stage: Node, id: string): Verdicts | undefined {
     if (v) (keyed ??= new Map()).set(canvas, v.p);
     else {
       const failure = failureOf(canvas);
-      if (failure) throw canvasError(id, failure);
+      if (failure) throw canvasError(id, failure, canvas);
     }
   }
   return keyed;
@@ -440,8 +486,9 @@ async function settleCanvases(
 ): Promise<Verdicts> {
   let keyed = captured;
   for (let wait = 1; ; wait++) {
-    const failure = (await Promise.all(keyed.values())).find(Boolean);
-    if (failure) throw canvasError(id, failure);
+    const list = await Promise.all(keyed.values());
+    const at = list.findIndex(Boolean);
+    if (at >= 0) throw canvasError(id, list[at], [...keyed.keys()][at]);
     const now = canvasesOf(stage);
     const next = capture(now);
     let changed = differs(keyed, next);
@@ -449,7 +496,7 @@ async function settleCanvases(
     if (!changed) {
       for (const canvas of now) {
         const f = failureOf(canvas);
-        if (f) throw canvasError(id, f);
+        if (f) throw canvasError(id, f, canvas);
       }
       const after = capture(canvasesOf(stage));
       changed = differs(keyed, after);
@@ -3556,8 +3603,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * After a seek's draw, in its turn (§7, "The seek check", step 1): the
    * verdicts captured for the keyed canvases, or undefined.
    */
-  const checkCanvases = () =>
-    checkCanvasesNow(graphic.stage, graphic.descriptor.id);
+  const checkCanvases = () => {
+    checkMediaOnStage(
+      programOf().targets(),
+      graphic.stage,
+      graphic.descriptor.id
+    );
+    return checkCanvasesNow(graphic.stage, graphic.descriptor.id);
+  };
 
   /**
    * After a seek's draw, with the check on (item 150, keptCheck): a seek to `ms` fails
