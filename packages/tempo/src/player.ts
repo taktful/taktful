@@ -255,7 +255,8 @@ export class Player {
   #allowed = -Infinity;
   /**
    * The append floor itself: after a frame at F an entry must be after F,
-   * after another write at w at or after w. An explicit `at` is checked
+   * after another write at w at or after w, and once a command at w has
+   * settled a playback 'ended', at or after w. An explicit `at` is checked
    * against it, so a time pinned between F and `clock.next(F)` is allowed.
    */
   #floor = -Infinity;
@@ -542,6 +543,13 @@ export class Player {
     // first one is thrown once they have all settled.
     const failed: unknown[] = [];
     const settle = (pb: Playback) => {
+      // A playback that settles 'ended' at w closes the times before w, as a
+      // write at w does before its settle step: an entry from its timer
+      // cancellation (a reset to an earlier time) can no longer go before
+      // w, and so cannot cut what has ended. A control or a reset that
+      // settles nothing raises nothing.
+      if (w > this.#allowed) this.#allowed = w;
+      if (w > this.#floor) this.#floor = w;
       try {
         this.#settle(pb, 'ended');
       } catch (e) {

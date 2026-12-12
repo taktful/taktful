@@ -250,7 +250,11 @@ const player = createPlayer();</code></pre>
     Inside an <code>after</code> callback the command time is the pinned time.
     While a command runs, user code it calls (a clock's timer cancellation as
     the playbacks that ended settle) has that command's time, its
-    <code>at</code> if it has one, as the command time.
+    <code>at</code> if it has one, as the command time. Before a command settles
+    a playback <code>'ended'</code>, that command's time becomes the earliest
+    time a later entry may take, as after a write: an explicit
+    <code>at</code> before it is refused, so a playback that has ended keeps its
+    natural end.
   </p>
 </section>
 
