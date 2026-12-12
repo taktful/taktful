@@ -106,6 +106,16 @@ interface FrameWindow {
   }[];
 }
 
+/**
+ * Throws the first of the errors user code threw while a loop went on past
+ * them; the others are reported, as an error with no caller is.
+ */
+function throwFirst(failed: unknown[]): void {
+  if (failed.length === 0) return;
+  for (const e of failed.slice(1)) report(e);
+  throw failed[0];
+}
+
 /** The host's `draw(time)`, as a source of draw errors (§5.7). */
 const HOST_DRAW = {};
 
@@ -175,14 +185,22 @@ export class Playback {
     return end;
   }
 
-  /** @internal Settles once; returns whether it did. */
+  /**
+   * @internal Settles once; returns whether it did. Its resolution is
+   * delivered even when the clock's timer cancellation throws (a command
+   * run from it that throws): the error goes on after.
+   */
   settle(outcome: Outcome): boolean {
     if (this.#state !== 'running') return false;
     this.#state = outcome;
-    this.cancelTimer?.();
+    const cancel = this.cancelTimer;
     this.cancelTimer = null;
     const resolve = this.#resolve;
-    this.#player.deliver('settle', () => resolve({ outcome }));
+    try {
+      cancel?.();
+    } finally {
+      this.#player.deliver('settle', () => resolve({ outcome }));
+    }
     return true;
   }
 
@@ -501,14 +519,22 @@ export class Player {
    * before w, in the order they were played.
    */
   #settleEnded(w: Ms): void {
+    // A throw from a timer cancellation cuts none of the others short; the
+    // first one is thrown once they have all settled.
+    const failed: unknown[] = [];
+    const settle = (pb: Playback) => {
+      try {
+        this.#settle(pb, 'ended');
+      } catch (e) {
+        failed.push(e);
+      }
+    };
     if (!settleIndexSwitch.on) {
       for (const pb of [...this.#playbacks]) {
         if (this.settleWork) this.settleWork.n++;
-        if (this.#endedBy(pb, w)) {
-          pb.settle('ended');
-          this.#leave(pb);
-        }
+        if (this.#endedBy(pb, w)) settle(pb);
       }
+      throwFirst(failed);
       return;
     }
     const ends = this.#ends;
@@ -532,18 +558,33 @@ export class Player {
       const pb = e.pb;
       // Settled, or left, by a command run during an earlier settlement.
       if (pb === null || !this.#endedBy(pb, w)) continue;
-      pb.settle('ended');
-      this.#leave(pb);
+      settle(pb);
     }
     for (let e = ends.peek(); e !== undefined && e.pb === null;) {
       ends.pop();
       this.#endsLeft--;
       e = ends.peek();
     }
+    throwFirst(failed);
+  }
+
+  /**
+   * Settles a running playback and takes it out of the running set, even
+   * when the clock's timer cancellation throws.
+   */
+  #settle(pb: Playback, outcome: Outcome): void {
+    if (pb.state !== 'running') return;
+    try {
+      pb.settle(outcome);
+    } finally {
+      this.#leave(pb);
+    }
   }
 
   /** Takes a playback out of the running set, and lets its heap entry go of it. */
   #leave(pb: Playback): void {
+    // A dispose emptied both.
+    if (this.#disposed) return;
     this.#playbacks.delete(pb);
     const e = this.#endOf.get(pb);
     if (e === undefined) return;
@@ -653,19 +694,51 @@ export class Player {
       }
       if (!best) return;
       this.#afters.splice(this.#afters.indexOf(best), 1);
-      best.cancelTimer?.();
-      this.#runAfter(
-        best,
-        Math.max(this.#afterTime(best), this.#latestWritten)
+      const cancel = best.cancelTimer;
+      best.cancelTimer = null;
+      // User code in the timer cancellation acts at the callback's time, as
+      // the callback and its write do; never before an entry already
+      // appended (a control's own drain runs after its entry).
+      const at = Math.max(
+        this.#afterTime(best),
+        this.#latestWritten,
+        this.#core.lastAt
       );
+      try {
+        this.#pinnedTo(at, () => cancel?.());
+      } catch (e) {
+        this.#notRun(best);
+        throw e;
+      }
+      if (this.#disposed) return this.#notRun(best);
+      this.#runAfter(best, Math.max(at, this.#latestWritten));
     }
   }
 
+  /**
+   * A callback taken out to run that user code before it (the clock's
+   * timer cancellation, a settlement in its write) stopped: a dispose drops
+   * it, resolving `undefined`, as it does the others; after a throw it is
+   * pending again.
+   */
+  #notRun(a: PendingAfter): void {
+    if (this.#disposed) this.deliver('promise', () => a.resolve(undefined));
+    else this.#afters.push(a);
+  }
+
   #runAfter(a: PendingAfter, T: Ms): void {
+    // Run inside a command, the command's own pin holds again after it.
+    const pinned = this.#pinned;
     this.#inAfter = true;
     this.#pinned = T;
     try {
-      this.#write(T, false);
+      try {
+        this.#write(T, false);
+      } catch (e) {
+        this.#notRun(a);
+        throw e;
+      }
+      if (this.#disposed) return this.#notRun(a);
       let result: unknown;
       try {
         result = a.fn(T);
@@ -676,7 +749,7 @@ export class Player {
       this.deliver('promise', () => a.resolve(result));
     } finally {
       this.#inAfter = false;
-      this.#pinned = undefined;
+      this.#pinned = pinned;
     }
   }
 
@@ -693,6 +766,8 @@ export class Player {
       this.#drain(F);
       if (this.#disposed) return;
       this.#write(F, true);
+      // Disposed from user code in the write: no 'frame' event.
+      if (this.#disposed) return;
       this.#lastFrame = F;
       this.#compact();
       const event: FrameEvent = { time: F, gap };
@@ -924,11 +999,32 @@ export class Player {
 
   // Commands.
 
+  /**
+   * Runs a command's steps with the player's time pinned at the command's
+   * time, as an `after` runs (§5.7): user code they call (the clock's timer
+   * cancellation as a playback settles) acts at that time, so its entries
+   * and writes stay in time order with the command's.
+   */
+  #pinnedTo<T>(at: Ms, run: () => T): T {
+    const pinned = this.#pinned;
+    this.#pinned = at;
+    try {
+      return run();
+    } finally {
+      this.#pinned = pinned;
+    }
+  }
+
   /** Places an animation at the command time, or at an allowed `at`. */
   play(anim: Animation, options: { at?: Ms } = {}): Playback {
     this.#guard('play');
-    const run = (at: Ms): Playback => {
-      const P = this.#core.place(anim, at, (t) => this.#write(t, false));
+    const steps = (at: Ms): Playback => {
+      const P = this.#core.place(anim, at, (t) => {
+        this.#write(t, false);
+        // A settlement in it calls the clock's timer cancellation: as after
+        // the drain, before anything is appended.
+        this.#guard('play');
+      });
       const pb = new Playback(this, P);
       this.#byPlacement.set(P, pb);
       this.#spendableUpdate(P);
@@ -950,6 +1046,7 @@ export class Player {
       this.#requestIdle();
       return pb;
     };
+    const run = (at: Ms): Playback => this.#pinnedTo(at, () => steps(at));
     if (this.#window) {
       return this.#inWindow(
         'play',
@@ -983,10 +1080,14 @@ export class Player {
         pb.placement.control !== null ||
         this.#core.entries.indexOf(pb.placement) < 0);
     if (gone()) return;
-    const run = (t: Ms, drainAfter: boolean) => {
+    const steps = (t: Ms, drainAfter: boolean) => {
       // The command's write is the first at or after an end it passes, so
       // those playbacks end before the control settles anything (§5.7).
       this.#settleEnded(t);
+      // A settlement calls the clock's timer cancellation, which may have
+      // disposed the player or reset it: as after the drain.
+      this.#guard(kind);
+      if (gone()) return;
       if (spent()) {
         // It counts as the playback's control, as on the kept placement:
         // cleared before the drain, so a control from an `after` in it, and
@@ -1002,16 +1103,17 @@ export class Player {
         }
         this.#spendableUpdate(pb.placement);
         const endless = pb.duration === Infinity;
-        if (
-          pb.settle(kind === 'finish' && !endless ? 'finished' : 'cancelled')
-        ) {
-          this.#leave(pb);
-        }
+        this.#settle(
+          pb,
+          kind === 'finish' && !endless ? 'finished' : 'cancelled'
+        );
       }
       if (drainAfter) this.#drain(t);
       this.#write(t, false);
       this.#requestIdle();
     };
+    const run = (t: Ms, drainAfter: boolean) =>
+      this.#pinnedTo(t, () => steps(t, drainAfter));
     if (this.#window) {
       const hasAfter = this.#afters.some((a) => a.playback === pb);
       this.#inWindow(
@@ -1032,20 +1134,41 @@ export class Player {
   /** Appends a reset: earlier placements show nothing, and their channels go back to their baselines. */
   reset(options: { at?: Ms } = {}): void {
     this.#guard('reset');
-    const run = (at: Ms) => {
+    const steps = (at: Ms) => {
       this.#settleEnded(at);
+      // A settlement calls the clock's timer cancellation: as after the drain.
+      this.#guard('reset');
       const r = this.#core.reset(at);
-      for (const pb of [...this.#playbacks]) {
-        if (pb.placement.index < r.index) {
-          if (pb.end > at) pb.cutAt = at;
-          if (pb.settle('cancelled')) this.#leave(pb);
+      const cut = [...this.#playbacks].filter(
+        (pb) => pb.placement.index < r.index
+      );
+      for (const pb of cut) if (pb.end > at) pb.cutAt = at;
+      // A reset or a dispose from a timer cancellation does the rest.
+      const done = () => this.#disposed || this.#core.period !== r.period;
+      // A throw from one cuts none of the others short; it is thrown once
+      // the reset is done.
+      const failed: unknown[] = [];
+      for (const pb of cut) {
+        try {
+          this.#settle(pb, 'cancelled');
+        } catch (e) {
+          failed.push(e);
+        }
+        if (done()) break;
+      }
+      if (!done()) {
+        try {
+          this.#write(at, false);
+          this.#dropBefore(r);
+          this.#dropAfters();
+          this.#requestIdle();
+        } catch (e) {
+          failed.push(e);
         }
       }
-      this.#write(at, false);
-      this.#dropBefore(r);
-      this.#dropAfters();
-      this.#requestIdle();
+      throwFirst(failed);
     };
+    const run = (at: Ms) => this.#pinnedTo(at, () => steps(at));
     if (this.#window) {
       this.#inWindow(
         'reset',
@@ -1141,9 +1264,14 @@ export class Player {
     const t = this.#commandTime();
     this.#drain(t);
     this.#guard('update');
-    const result = this.#core.update(t, render, (time) =>
-      this.#write(time, false)
-    );
+    let first = true;
+    const result = this.#core.update(t, render, (time) => {
+      this.#write(time, false);
+      // A settlement in the first write calls the clock's timer
+      // cancellation: as after the drain, before the render.
+      if (first) this.#guard('update');
+      first = false;
+    });
     this.#requestIdle();
     return result;
   }
@@ -1192,15 +1320,31 @@ export class Player {
     this.#unsubscribe();
     this.#idleCancel?.();
     this.#idleCancel = null;
-    for (const pb of this.#playbacks) pb.settle('cancelled');
+    // A throw from a timer cancellation (a command run from it throws, the
+    // player being disposed) cuts none of the rest short; the first one is
+    // thrown at the end.
+    const failed: unknown[] = [];
+    const playbacks = [...this.#playbacks];
     this.#playbacks.clear();
     this.#ends.filter(() => false);
     this.#endsLeft = 0;
-    for (const a of this.#afters) {
-      a.cancelTimer?.();
+    for (const pb of playbacks) {
+      try {
+        pb.settle('cancelled');
+      } catch (e) {
+        failed.push(e);
+      }
+    }
+    const afters = this.#afters;
+    this.#afters = [];
+    for (const a of afters) {
+      try {
+        a.cancelTimer?.();
+      } catch (e) {
+        failed.push(e);
+      }
       this.deliver('promise', () => a.resolve(undefined));
     }
-    this.#afters = [];
     this.#reporting = [];
     // Held deliveries, in a window or in a frame callback's drain: the
     // settlements are delivered, markers and 'frame' events dropped.
@@ -1220,6 +1364,7 @@ export class Player {
       this.#window = null;
       for (const o of win.outside) o.resolve(undefined);
     }
+    throwFirst(failed);
   }
 }
 

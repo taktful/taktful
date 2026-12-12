@@ -248,6 +248,9 @@ const player = createPlayer();</code></pre>
   <div data-demo="player-command-time"></div>
   <p>
     Inside an <code>after</code> callback the command time is the pinned time.
+    While a command runs, user code it calls (a clock's timer cancellation as
+    the playbacks that ended settle) has that command's time, its
+    <code>at</code> if it has one, as the command time.
   </p>
 </section>
 
@@ -412,8 +415,15 @@ const player = createPlayer();</code></pre>
     <code>undefined</code>), and leaves the page as it is. After it,
     <code>play()</code>, the controls, <code>reset()</code>,
     <code>update()</code> and <code>write()</code> throw, and
-    <code>after()</code> resolves <code>undefined</code>. Call
-    <code>reset()</code> first if the page should go back to its rest state.
+    <code>after()</code> resolves <code>undefined</code>. That holds for a
+    command that runs user code before it acts, too: when an
+    <code>after</code> callback due by its time, a clock's timer cancellation as
+    the playbacks that ended settle, or a target's or the host's draw in the
+    first write of <code>play()</code> or <code>update()</code> disposes the
+    player, the command throws. An <code>after</code> callback that such code
+    disposed the player before does not run; its promise resolves
+    <code>undefined</code>. Call <code>reset()</code> first if the page should
+    go back to its rest state.
   </p>
   <div data-demo="player-dispose"></div>
 </section>
