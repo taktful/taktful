@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import {
   createPlayer,
+  createProgram,
   drawFailure,
   drawTarget,
   set,
@@ -1379,10 +1380,17 @@ describe('user code a command runs before it acts has the command time (item 198
 
 describe('a timer or a frame writes no earlier than the last entry (item 202)', () => {
   // B plays 0→1000 on a target whose setter throws once; at 150,
-  // B.cancel({ at: 120 }) appends its entry and its write throws, so
-  // nothing is written at 120. after(110) is then registered, with a timer.
-  // That timer, or a frame stamped 115, writes and draws at 120, the
-  // cancel's time.
+  // B.cancel({ at: 120 }) appends its entry and its write throws. On
+  // 1e1949c the write recorded nothing, so after(110) was then registered
+  // with a timer, and that timer, or a frame stamped 115, wrote and drew at
+  // 120, the cancel's time (item 202). Since item 207 the write records
+  // 120 before its setters run: after(110) is late and runs at once, at the
+  // command time, 150, and a frame stamped 115 writes at 150. Neither case
+  // now reaches the bound by the last entry on its own, and no path is
+  // known that does: a command that has appended writes at its entry's
+  // time whatever user code throws, unless user code disposes the player
+  // or resets it, and that reset writes at its own entry. The bound stays
+  // as a guard.
   for (const by of ['the timer at 110', 'a frame stamped 115'] as const)
     test(by, async () => {
       await bothHeaps(async () => {
@@ -1418,10 +1426,9 @@ describe('a timer or a frame writes no earlier than the last entry (item 202)', 
         player.dispose();
         expect(out).toEqual([
           'cancel B throws Error: from the write',
-          'draw 120',
-          'after runs at 120',
-          'draw 120',
-          ...(by === 'the timer at 110' ? [] : ['frame 120']),
+          'draw 150',
+          'after runs at 150',
+          ...(by === 'the timer at 110' ? [] : ['draw 150', 'frame 150']),
           'entries place@0 cancel@120',
         ]);
       });
@@ -2049,4 +2056,714 @@ test('update(): a setter that throws in the second write after a render that ret
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+describe('a setter that throws partway through a write: what the writer records (item 207, round 2)', () => {
+  const box = (message: string) => ({
+    v: 0,
+    armed: false,
+    get q() {
+      return this.v;
+    },
+    set q(v: number) {
+      if (this.armed) {
+        this.armed = false;
+        throw new Error(message);
+      }
+      this.v = v;
+    },
+  });
+
+  test('a write run from a setter that throws keeps its invalidation after the outer write', () => {
+    // B is written before A. A's setter runs a write at 100 and catches
+    // its error; in that write B's setter throws before it assigns.
+    const program = createProgram();
+    const b = box('nested');
+    const a = {
+      v: 0,
+      nest: false,
+      get x() {
+        return this.v;
+      },
+      set x(v: number) {
+        if (this.nest) {
+          this.nest = false;
+          b.armed = true;
+          try {
+            program.write(100);
+          } catch {
+            // swallowed
+          }
+        }
+        this.v = v;
+      },
+    };
+    program.place(to(b, { q: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    program.place(to(a, { x: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    program.write(50);
+    a.nest = true;
+    program.write(150);
+    expect([a.v, b.v]).toEqual([0.15, 0.15]);
+    program.write(100);
+    expect([a.v, b.v]).toEqual([0.1, 0.1]);
+  });
+
+  test('a setter that runs restore(), assigns and throws: a later restore() puts its baseline back', () => {
+    const program = createProgram();
+    let value = 0;
+    let armed = false;
+    const target = {
+      get x() {
+        return value;
+      },
+      set x(v: number) {
+        if (armed) {
+          armed = false;
+          program.restore();
+          value = v;
+          throw new Error('after the restore');
+        }
+        value = v;
+      },
+    };
+    program.place(to(target, { x: 1, duration: 1000, ease: 'linear' }), {
+      at: 0,
+    });
+    program.write(50);
+    armed = true;
+    expect(() => program.write(150)).toThrow('after the restore');
+    expect(value).toBe(0.15);
+    program.restore();
+    expect(value).toBe(0);
+  });
+
+  test("a detached target's baseline setter that assigns and throws: the target is rewritten when it comes back", () => {
+    const program = createProgram();
+    const el = document.createElement('div');
+    el.setAttribute('data-value', '0');
+    document.body.append(el);
+    const setAttribute = el.setAttribute.bind(el);
+    let armed = false;
+    el.setAttribute = (name: string, v: string) => {
+      setAttribute(name, v);
+      if (armed && name === 'data-value') {
+        armed = false;
+        throw new Error('from the baseline');
+      }
+    };
+    try {
+      program.place(
+        to(el, { 'attr:data-value': 1, duration: 1000, ease: 'linear' }),
+        { at: 0 }
+      );
+      program.write(100);
+      expect(el.getAttribute('data-value')).toBe('0.1');
+      el.remove();
+      armed = true;
+      expect(() => program.write(150)).toThrow('from the baseline');
+      expect(el.getAttribute('data-value')).toBe('0');
+      document.body.append(el);
+      program.update(100, () => {}, { inPage: new Set([el]) });
+      expect(el.getAttribute('data-value')).toBe('0.1');
+      expect(program.check()).toEqual([]);
+    } finally {
+      el.remove();
+    }
+  });
+
+  test('a baseline shown from another period is put back again after its setter throws', () => {
+    const program = createProgram();
+    let value = 0;
+    let armed = false;
+    const target = {
+      get x() {
+        return value;
+      },
+      set x(v: number) {
+        if (armed) {
+          armed = false;
+          throw new Error('from the baseline');
+        }
+        value = v;
+      },
+    };
+    program.place(
+      to(target, { x: 1, duration: 10, ease: 'linear', fill: 'none' }),
+      { at: 0 }
+    );
+    program.write(20);
+    program.reset({ at: 30 });
+    value = 10;
+    program.place(
+      to(target, { x: 11, duration: 10, ease: 'linear', fill: 'none' }),
+      { at: 40 }
+    );
+    program.write(60);
+    expect(value).toBe(10);
+    armed = true;
+    expect(() => program.write(20)).toThrow('from the baseline');
+    expect(value).toBe(10);
+    program.write(20);
+    expect(value).toBe(0);
+    program.write(60);
+    expect(value).toBe(10);
+    expect(program.check()).toEqual([]);
+  });
+
+  test("a restore() run from a setter sees the outer write's time", () => {
+    const draws: number[] = [];
+    const program = createProgram({ draw: (t) => draws.push(t) });
+    let value = 0;
+    let armed = false;
+    const target = {
+      get x() {
+        return value;
+      },
+      set x(v: number) {
+        if (armed) {
+          armed = false;
+          program.restore();
+        }
+        value = v;
+      },
+    };
+    program.place(to(target, { x: 1, duration: 1000, ease: 'linear' }), {
+      at: 0,
+    });
+    program.write(50);
+    draws.length = 0;
+    armed = true;
+    program.write(150);
+    expect(draws).toEqual([150, 150]);
+  });
+  const nestedSetup = (assignFirst: boolean) => {
+    const program = createProgram();
+    const b = {
+      v: 0,
+      armed: false,
+      get q() {
+        return this.v;
+      },
+      set q(v: number) {
+        if (assignFirst) this.v = v;
+        if (this.armed) {
+          this.armed = false;
+          throw new Error('nested');
+        }
+        this.v = v;
+      },
+    };
+    const a = {
+      v: 0,
+      nest: false,
+      get x() {
+        return this.v;
+      },
+      set x(v: number) {
+        if (this.nest) {
+          this.nest = false;
+          b.armed = true;
+          try {
+            program.write(100);
+          } catch {
+            // swallowed
+          }
+        }
+        this.v = v;
+      },
+    };
+    program.place(to(b, { q: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    program.place(to(a, { x: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    return { program, a, b };
+  };
+
+  for (const assignFirst of [true, false]) {
+    test(`a write at the same time after a nested setter ${assignFirst ? 'assigned and threw' : 'threw before assigning'} writes again`, () => {
+      const { program, a, b } = nestedSetup(assignFirst);
+      program.write(50);
+      a.nest = true;
+      program.write(150);
+      program.write(150);
+      expect([a.v, b.v]).toEqual([0.15, 0.15]);
+      expect(program.check()).toEqual([]);
+    });
+  }
+
+  test("a write at the same time over a new entry keeps a nested setter's mark", () => {
+    const { program, a, b } = nestedSetup(false);
+    const c = { y: 0 };
+    program.write(50);
+    a.nest = true;
+    program.write(150);
+    program.place(to(c, { y: 1, duration: 1000, ease: 'linear' }), { at: 150 });
+    program.write(150);
+    program.write(100);
+    expect([a.v, b.v]).toEqual([0.1, 0.1]);
+    expect(program.check()).toEqual([]);
+  });
+
+  test('a mark a setter makes on a target the write does not sample is kept', () => {
+    const program = createProgram();
+    const c = { y: 0 };
+    let edit = false;
+    const a = {
+      v: 0,
+      get x() {
+        return this.v;
+      },
+      set x(v: number) {
+        if (edit) {
+          edit = false;
+          c.y = 7;
+          program.invalidate(c);
+        }
+        this.v = v;
+      },
+    };
+    program.place(to(a, { x: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    program.place(to(c, { y: 1, duration: 10, ease: 'linear', fill: 'none' }), {
+      at: 200,
+    });
+    program.write(250);
+    expect(c.y).toBe(0);
+    edit = true;
+    program.write(100);
+    expect(c.y).toBe(7);
+    program.write(300);
+    expect(c.y).toBe(0);
+  });
+
+  test("a snapshot's baseline put back by a setter that assigns and throws is rewritten", () => {
+    const program = createProgram();
+    let value = 0;
+    let armed = false;
+    const target = {
+      get x() {
+        return value;
+      },
+      set x(v: number) {
+        value = v;
+        if (armed) {
+          armed = false;
+          throw new Error('from the baseline');
+        }
+      },
+    };
+    program.place(
+      to(target, { x: 1, duration: 10, ease: 'linear', fill: 'none' }),
+      { at: 0 }
+    );
+    program.write(20);
+    const snap = program.core.snapshot();
+    program.reset({ at: 30 });
+    value = 10;
+    program.place(
+      to(target, { x: 11, duration: 10, ease: 'linear', fill: 'none' }),
+      { at: 40 }
+    );
+    program.write(60);
+    armed = true;
+    expect(() => program.core.putBack(snap)).toThrow('from the baseline');
+    program.write(60);
+    expect(value).toBe(10);
+  });
+  test('a mark a write run from sampling leaves on a target the write does not cover is kept', () => {
+    const program = createProgram();
+    let value = 0;
+    let armed = false;
+    let sampling = false;
+    const b = {
+      get x() {
+        return value;
+      },
+      set x(v: number) {
+        if (armed) {
+          armed = false;
+          throw new Error('nested');
+        }
+        value = v;
+      },
+    };
+    const el = document.createElement('div');
+    el.setAttribute('data-x', '0');
+    document.body.append(el);
+    Object.defineProperty(el, 'isConnected', {
+      get() {
+        if (sampling) {
+          sampling = false;
+          armed = true;
+          try {
+            program.write(100);
+          } catch {
+            // swallowed
+          }
+        }
+        return document.body.contains(el);
+      },
+    });
+    try {
+      program.place(to(b, { x: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+      program.write(150);
+      expect(value).toBe(0.15);
+      program.place(
+        to(el, { 'attr:data-x': 1, duration: 1000, ease: 'linear' }),
+        { at: 150 }
+      );
+      sampling = true;
+      program.write(150);
+      program.write(100);
+      expect(value).toBe(0.1);
+      expect(program.check()).toEqual([]);
+    } finally {
+      el.remove();
+    }
+  });
+  test('a mark sampling makes on a target a full write does not cover is kept', () => {
+    const program = createProgram();
+    const c = { y: 0 };
+    let sampling = false;
+    const el = document.createElement('div');
+    el.setAttribute('data-x', '0');
+    document.body.append(el);
+    Object.defineProperty(el, 'isConnected', {
+      get() {
+        if (sampling) {
+          sampling = false;
+          c.y = 7;
+          program.invalidate(c);
+        }
+        return document.body.contains(el);
+      },
+    });
+    try {
+      program.place(
+        to(el, { 'attr:data-x': 1, duration: 1000, ease: 'linear' }),
+        { at: 0 }
+      );
+      program.place(
+        to(c, { y: 1, duration: 10, ease: 'linear', fill: 'none' }),
+        { at: 200 }
+      );
+      program.write(250);
+      expect(c.y).toBe(0);
+      sampling = true;
+      program.write(100);
+      expect(sampling).toBe(false);
+      expect(c.y).toBe(7);
+      program.write(300);
+      expect(c.y).toBe(0);
+      expect(program.check()).toEqual([]);
+    } finally {
+      el.remove();
+    }
+  });
+});
+
+describe("a setter that throws partway through a write: the write's time holds (item 207)", () => {
+  // A plays x and B q, 0→1000, on targets written in that order; B's setter
+  // throws once, while armed. At 150 a write throws there, after A is
+  // written at 150: the page is partly at 150, so no entry may go before
+  // it. On 1e1949c a cancel at 100 was appended, and a frame's write that
+  // threw left a cancel at 150 allowed.
+  for (const by of ['write()', 'a frame at 150'] as const)
+    test(by, async () => {
+      await bothHeaps(async () => {
+        const clock = new FakeClock();
+        const player = createPlayer({ clock });
+        const a = { x: 0 };
+        const b = throwingBox('from the setter');
+        const pa = player.play(to(a, { x: 1, duration: 1000, ease: 'linear' }));
+        player.play(to(b, { q: 1, duration: 1000, ease: 'linear' }));
+        await flush();
+        clock.moveTo(150);
+        b.armed = true;
+        if (by === 'write()')
+          expect(() => player.write()).toThrow('from the setter');
+        else {
+          expect(() => clock.frameOnly(150)).toThrow('from the setter');
+          clock.paint();
+        }
+        expect(a.x).toBe(0.15);
+        const at = by === 'write()' ? 100 : 150;
+        expect(() => pa.cancel({ at })).toThrow(
+          `cancel: at ${at} is not allowed`
+        );
+        expect(() => player.reset({ at })).toThrow(
+          `reset: at ${at} is not allowed`
+        );
+        expect(pa.state).toBe('running');
+        player.dispose();
+      });
+    });
+
+  test('a program: the core keeps no record of the write that threw, so a write at the earlier time writes again', () => {
+    const program = createProgram();
+    const a = { x: 0 };
+    const b = throwingBox('from the setter');
+    program.place(to(a, { x: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    program.place(to(b, { q: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    program.write(100);
+    expect([a.x, b.v]).toEqual([0.1, 0.1]);
+    b.armed = true;
+    expect(() => program.write(150)).toThrow('from the setter');
+    expect([a.x, b.v]).toEqual([0.15, 0.1]);
+    // On 1e1949c the record of the write at 100 stood, and this wrote
+    // nothing: x stayed at 0.15.
+    program.write(100);
+    expect([a.x, b.v]).toEqual([0.1, 0.1]);
+  });
+
+  // A's setter runs a write at 100 the first time it is called while
+  // `nest` is set; B's setter throws on its next call after that. The write
+  // run from A's setter leaves the core a record of its own time; on the
+  // first round of fixes it stood after the outer write threw, and a write
+  // at that time wrote nothing: x kept the outer write's 0.15.
+  function nestedPair(write: () => void) {
+    const a = {
+      v: 0,
+      nest: false,
+      get x() {
+        return this.v;
+      },
+      set x(v: number) {
+        if (this.nest) {
+          this.nest = false;
+          write();
+          b.armed = true;
+        }
+        this.v = v;
+      },
+    };
+    const b = throwingBox('from the outer setter');
+    return { a, b };
+  }
+
+  test('a program: a write run from a setter leaves no record once the outer write throws', async () => {
+    await bothHeaps(async () => {
+      const program = createProgram();
+      const { a, b } = nestedPair(() => program.write(100));
+      program.place(to(a, { x: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+      program.place(to(b, { q: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+      program.write(50);
+      a.nest = true;
+      expect(() => program.write(150)).toThrow('from the outer setter');
+      expect([a.v, b.v]).toEqual([0.15, 0.1]);
+      program.write(100);
+      expect([a.v, b.v]).toEqual([0.1, 0.1]);
+    });
+  });
+
+  test('a player: a write run from a setter in a frame leaves no record once the frame throws', async () => {
+    await bothHeaps(async () => {
+      const clock = new FakeClock();
+      clock.next = (t) => t + 10;
+      const player = createPlayer({ clock });
+      const { a, b } = nestedPair(() => player.write());
+      player.play(to(a, { x: 1, duration: 1000, ease: 'linear' }));
+      player.play(to(b, { q: 1, duration: 1000, ease: 'linear' }));
+      await flush();
+      clock.moveTo(50);
+      player.write();
+      clock.moveTo(150);
+      a.nest = true;
+      // The write run from A's setter is at 160, after the frame at 150.
+      expect(() => clock.frameOnly(150)).toThrow('from the outer setter');
+      clock.paint();
+      expect([a.v, b.v]).toEqual([0.15, 0.16]);
+      player.write();
+      expect([a.v, b.v]).toEqual([0.16, 0.16]);
+      player.dispose();
+    });
+  });
+
+  /** A box whose setter assigns, then throws once while armed. */
+  function assigningBox(message: string) {
+    return {
+      v: 0,
+      armed: false,
+      get q() {
+        return this.v;
+      },
+      set q(v: number) {
+        this.v = v;
+        if (this.armed) {
+          this.armed = false;
+          throw new Error(message);
+        }
+      },
+    };
+  }
+
+  // The writer's record of a channel whose setter assigned and then threw:
+  // on the first round of fixes it kept the value from before, so a write
+  // of that value skipped the channel, and a first write left no record
+  // for restore() to put back.
+  test("a setter that assigns and then throws: a write of the channel's earlier value writes it again", () => {
+    const program = createProgram();
+    const a = { x: 0 };
+    const b = assigningBox('after assigning');
+    program.place(to(a, { x: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    program.place(to(b, { q: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    program.write(100);
+    b.armed = true;
+    expect(() => program.write(150)).toThrow('after assigning');
+    expect([a.x, b.v]).toEqual([0.15, 0.15]);
+    program.write(100);
+    expect([a.x, b.v]).toEqual([0.1, 0.1]);
+    expect(program.check()).toEqual([]);
+  });
+
+  // Counted as written before the setter runs: one that throws before it
+  // assigns leaves the page as it was, so the channel is written again.
+  test('a setter that throws before it assigns: a write at the same time writes it', () => {
+    const program = createProgram();
+    const b = throwingBox('before assigning');
+    program.place(to(b, { q: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    program.write(100);
+    b.armed = true;
+    expect(() => program.write(150)).toThrow('before assigning');
+    expect(b.v).toBe(0.1);
+    program.write(150);
+    expect(b.v).toBe(0.15);
+    expect(program.check()).toEqual([]);
+  });
+
+  test('a first write whose setter assigns and then throws: restore() puts the baseline back', () => {
+    const program = createProgram();
+    const b = assigningBox('after assigning');
+    program.place(to(b, { q: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    b.armed = true;
+    expect(() => program.write(100)).toThrow('after assigning');
+    expect(b.v).toBe(0.1);
+    program.restore();
+    expect(b.v).toBe(0);
+  });
+
+  // The writer puts a baseline back where the sample has none: a channel
+  // after its end with fill: 'none', or one not yet placed at the time.
+  for (const by of ["fill: 'none'", 'not yet placed'] as const)
+    test(`a setter that puts its baseline back and then throws (${by}): a write of its earlier value writes it again`, () => {
+      const program = createProgram();
+      const b = assigningBox('after the baseline');
+      const [shown, back] = by === 'not yet placed' ? [200, 50] : [5, 20];
+      if (by === 'not yet placed')
+        program.place(to(b, { q: 1, duration: 1000, ease: 'linear' }), {
+          at: 100,
+        });
+      else
+        program.place(
+          to(b, { q: 1, duration: 10, ease: 'linear', fill: 'none' }),
+          { at: 0 }
+        );
+      program.write(shown);
+      const value = b.v;
+      expect(value).not.toBe(0);
+      b.armed = true;
+      expect(() => program.write(back)).toThrow('after the baseline');
+      expect(b.v).toBe(0);
+      program.write(shown);
+      expect(b.v).toBe(value);
+    });
+
+  // restore() puts A back, then B, whose setter assigns and throws. On the
+  // first round of fixes the writer kept both records and the core its
+  // record of the write at 100: a write at 100 wrote nothing.
+  test('a restore whose setter assigns and then throws: a write at the last time writes every target again', () => {
+    const program = createProgram();
+    const a = { x: 0 };
+    const b = assigningBox('from the restore');
+    program.place(to(a, { x: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    program.place(to(b, { q: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+    program.write(100);
+    b.armed = true;
+    expect(() => program.restore()).toThrow('from the restore');
+    expect([a.x, b.v]).toEqual([0, 0]);
+    program.write(100);
+    expect([a.x, b.v]).toEqual([0.1, 0.1]);
+  });
+
+  // A frame at 150 writes x 0.15. A command in its window writes x, and the
+  // window's put-back of the frame's 0.15 assigns and throws: the next
+  // write shows what the command left. A reset puts x's baseline back; on
+  // the first round of fixes the writer had no record of the 0.15, and the
+  // next write left it on the page. A cancel just after 150 holds x at its
+  // value there; the writer counted that value as still on the page, and
+  // the next write left the 0.15.
+  for (const command of ['a reset', 'a cancel'] as const)
+    test(`a setter that assigns and then throws as a frame's window is put back, after ${command}: the next write shows the command's value`, async () => {
+      await bothHeaps(async () => {
+        const clock = new FakeClock();
+        const player = createPlayer({ clock });
+        const sets: number[] = [];
+        const a = {
+          v: 0,
+          get x() {
+            return this.v;
+          },
+          set x(v: number) {
+            this.v = v;
+            sets.push(v);
+            if (sets.length === 3) throw new Error('from the put-back');
+          },
+        };
+        const pa = player.play(to(a, { x: 1, duration: 1000, ease: 'linear' }));
+        await flush();
+        clock.moveTo(150);
+        sets.length = 0;
+        clock.frameOnly(150);
+        expect(sets).toEqual([0.15]);
+        expect(() =>
+          command === 'a reset' ? player.reset() : pa.cancel()
+        ).toThrow('from the put-back');
+        const shown = sets[1];
+        expect(shown).toSatisfy((v: number) =>
+          command === 'a reset' ? v === 0 : v > 0.15 && v < 0.16
+        );
+        expect(sets.slice(2)).toEqual([0.15]);
+        clock.paint();
+        clock.moveTo(160);
+        player.write();
+        expect(a.v).toBe(shown);
+        player.dispose();
+      });
+    });
+
+  // A program's restore() draws at its last written time. The write at 150
+  // is that time when a setter stops it partway, and when a setter runs a
+  // write at 100 within it. On the first round of fixes the write run from
+  // the setter set it to 100; before item 207 a write that threw left the
+  // time before it, 50.
+  for (const by of ['a setter that throws', 'a write run from a setter'])
+    test(`a program's last written time after ${by} is the outer write's`, () => {
+      const draws: number[] = [];
+      const program = createProgram({ draw: (t) => draws.push(t) });
+      const a = {
+        v: 0,
+        nest: false,
+        get x() {
+          return this.v;
+        },
+        set x(v: number) {
+          if (this.nest) {
+            this.nest = false;
+            program.write(100);
+          }
+          this.v = v;
+        },
+      };
+      const b = throwingBox('from the setter');
+      program.place(to(a, { x: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+      program.place(to(b, { q: 1, duration: 1000, ease: 'linear' }), { at: 0 });
+      program.write(50);
+      if (by === 'a setter that throws') {
+        b.armed = true;
+        expect(() => program.write(150)).toThrow('from the setter');
+      } else {
+        a.nest = true;
+        program.write(150);
+      }
+      draws.length = 0;
+      program.restore();
+      expect(draws).toEqual([150]);
+    });
 });

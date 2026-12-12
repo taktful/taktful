@@ -486,9 +486,9 @@ export class Player {
   #write(w: Ms, frame: boolean): void {
     if (this.#disposed) return;
     const core = this.#core;
-    core.writeTargets(w);
-    core.deliverWarnings();
-    const prev = this.#markerTime;
+    // The time is recorded before any target is written: a setter that
+    // throws partway leaves the page partly at w, so no later entry may go
+    // before it (item 207).
     if (w > this.#latestWritten) this.#latestWritten = w;
     // After a frame at F no entry may be at or before F; after another write
     // at w none may be before w. The floor never goes down.
@@ -496,6 +496,9 @@ export class Player {
     if (allowed > this.#allowed) this.#allowed = allowed;
     const floor = frame ? nextUp(w) : w;
     if (floor > this.#floor) this.#floor = floor;
+    core.writeTargets(w);
+    core.deliverWarnings();
+    const prev = this.#markerTime;
     // Settlements first, then markers. The targets are written: a throw from
     // a settlement's timer cancellation cuts none of the rest short, and is
     // thrown at the end.
