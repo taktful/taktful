@@ -1,0 +1,1036 @@
+import { describe, expect, test, vi } from 'vitest';
+import { createPlayer, to, type Playback } from '../src/index.ts';
+import { settleIndexSwitch } from '../src/player.ts';
+import { FakeClock } from './support/fake-clock.ts';
+
+// Issue 1, item 198: a command first settles the playbacks that ended by
+// its time, and a settlement calls the clock's timer cancellation at once.
+// A reset or a dispose run from there is handled as one from an `after` in
+// the command's drain: on a playback the reset cut off, a control does
+// nothing more; once the player is disposed, a command that has not yet
+// acted throws. A reset whose own settlement of a playback it cut runs a
+// reset or a dispose stops there; a frame disposed in its write sends no
+// 'frame' event.
+
+/** Lets the queued deliveries and the `.then`s on them run. */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+}
+
+const COMMANDS = [
+  'cancel B',
+  'finish B',
+  'release B',
+  'reset',
+  'reset, cutting B',
+  'play D',
+  'update',
+  'frame',
+] as const;
+const NESTED = ['reset at 50', 'reset', 'dispose'] as const;
+
+/**
+ * A plays 0→100, B 0→1000 and C 0→2000; the clock moves to 150 with no
+ * timer run, and `command` runs there. The clock's cancellation of A's
+ * timer (B's for 'reset, cutting B') runs `nested`. Returns what happens,
+ * in order: the command, every settlement, draw and frame event, each
+ * playback's state and end, and an `after` on A.
+ */
+async function nestedRun(
+  command: (typeof COMMANDS)[number],
+  nested: (typeof NESTED)[number]
+): Promise<string[]> {
+  const clock = new FakeClock();
+  const timeout = clock.timeout.bind(clock);
+  let hookAt: number | null = null;
+  const out: string[] = [];
+  let player!: ReturnType<typeof createPlayer>;
+  clock.timeout = (at, cb) => {
+    const cancel = timeout(at, cb);
+    return () => {
+      if (hookAt === at) {
+        hookAt = null;
+        out.push(`${nested} from the cancellation of the timer at ${at}`);
+        try {
+          if (nested === 'reset at 50') player.reset({ at: 50 });
+          else if (nested === 'reset') player.reset();
+          else player.dispose();
+        } catch (e) {
+          out.push(`  it throws ${String(e)}`);
+        }
+      }
+      cancel();
+    };
+  };
+  player = createPlayer({ clock, draw: (t) => out.push(`draw ${t}`) });
+  player.on('frame', (f) => out.push(`frame ${f.time}`));
+  player.on('error', (e) => out.push(`error ${String(e)}`));
+  const box = { x: 0, y: 0, z: 0, w: 0 };
+  const played: [string, Playback][] = [];
+  const play = (name: string, anim: Parameters<typeof player.play>[0]) => {
+    const pb = player.play(anim);
+    played.push([name, pb]);
+    void pb.finished.then(({ outcome }) => out.push(`${name} ${outcome}`));
+    return pb;
+  };
+  const a = play('A', to(box, { x: 1, duration: 100 }));
+  const b = play('B', to(box, { y: 1, duration: 1000 }));
+  play('C', to(box, { z: 1, duration: 2000 }));
+  await flush();
+  clock.moveTo(150);
+  out.length = 0;
+  hookAt = command === 'reset, cutting B' ? 1000 : 100;
+  try {
+    if (command === 'cancel B') b.cancel();
+    else if (command === 'finish B') b.finish();
+    else if (command === 'release B') b.release();
+    else if (command === 'reset' || command === 'reset, cutting B')
+      player.reset();
+    else if (command === 'play D') play('D', to(box, { w: 1, duration: 100 }));
+    else if (command === 'update') player.update(() => out.push('render'));
+    else clock.tick(150);
+    out.push(`${command} returns`);
+  } catch (e) {
+    out.push(`${command} throws ${String(e)}`);
+  }
+  out.push(played.map(([n, pb]) => `${n} ${pb.state} to ${pb.end}`).join(', '));
+  const after = player.after(a, (t) => `at ${t}`);
+  await flush();
+  out.push(`after A: ${String(await after)}`);
+  player.dispose();
+  await flush();
+  return out;
+}
+
+/**
+ * What each case gives. On 5a379d1 a control of B threw "unknown placement"
+ * after a reset, a reset that cut B threw "dropBefore: unknown reset" after
+ * a reset from B's cancellation, and after a dispose the controls, the
+ * reset and the update went on (the update's render ran), the play gave a
+ * playback that never settles, and the frame sent its 'frame' event.
+ */
+const EXPECTED: Record<string, string[]> = {
+  'cancel B, with a reset at 50': [
+    'reset at 50 from the cancellation of the timer at 100',
+    'draw 50',
+    'cancel B returns',
+    'A ended to 50, B cancelled to 50, C cancelled to 50',
+    'draw 150',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: at 150',
+  ],
+  'cancel B, with a reset': [
+    'reset from the cancellation of the timer at 100',
+    'draw 150',
+    'cancel B returns',
+    'A ended to 100, B cancelled to 150, C cancelled to 150',
+    'draw 150',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: at 150',
+  ],
+  'cancel B, with a dispose': [
+    'dispose from the cancellation of the timer at 100',
+    'cancel B throws TempoError: cancel: the player is disposed',
+    'A ended to 100, B cancelled to 1000, C cancelled to 2000',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: undefined',
+  ],
+  'finish B, with a reset at 50': [
+    'reset at 50 from the cancellation of the timer at 100',
+    'draw 50',
+    'finish B returns',
+    'A ended to 50, B cancelled to 50, C cancelled to 50',
+    'draw 150',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: at 150',
+  ],
+  'finish B, with a reset': [
+    'reset from the cancellation of the timer at 100',
+    'draw 150',
+    'finish B returns',
+    'A ended to 100, B cancelled to 150, C cancelled to 150',
+    'draw 150',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: at 150',
+  ],
+  'finish B, with a dispose': [
+    'dispose from the cancellation of the timer at 100',
+    'finish B throws TempoError: finish: the player is disposed',
+    'A ended to 100, B cancelled to 1000, C cancelled to 2000',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: undefined',
+  ],
+  'release B, with a reset at 50': [
+    'reset at 50 from the cancellation of the timer at 100',
+    'draw 50',
+    'release B returns',
+    'A ended to 50, B cancelled to 50, C cancelled to 50',
+    'draw 150',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: at 150',
+  ],
+  'release B, with a reset': [
+    'reset from the cancellation of the timer at 100',
+    'draw 150',
+    'release B returns',
+    'A ended to 100, B cancelled to 150, C cancelled to 150',
+    'draw 150',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: at 150',
+  ],
+  'release B, with a dispose': [
+    'dispose from the cancellation of the timer at 100',
+    'release B throws TempoError: release: the player is disposed',
+    'A ended to 100, B cancelled to 1000, C cancelled to 2000',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: undefined',
+  ],
+  'reset, with a reset at 50': [
+    'reset at 50 from the cancellation of the timer at 100',
+    'draw 50',
+    'draw 150',
+    'reset returns',
+    'A ended to 50, B cancelled to 50, C cancelled to 50',
+    'draw 150',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: at 150',
+  ],
+  'reset, with a reset': [
+    'reset from the cancellation of the timer at 100',
+    'draw 150',
+    'draw 150',
+    'reset returns',
+    'A ended to 100, B cancelled to 150, C cancelled to 150',
+    'draw 150',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: at 150',
+  ],
+  'reset, with a dispose': [
+    'dispose from the cancellation of the timer at 100',
+    'reset throws TempoError: reset: the player is disposed',
+    'A ended to 100, B cancelled to 1000, C cancelled to 2000',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: undefined',
+  ],
+  'reset, cutting B, with a reset': [
+    'reset from the cancellation of the timer at 1000',
+    'draw 150',
+    'reset, cutting B returns',
+    'A ended to 100, B cancelled to 150, C cancelled to 150',
+    'draw 150',
+    'A ended',
+    'C cancelled',
+    'B cancelled',
+    'after A: at 150',
+  ],
+  'reset, cutting B, with a dispose': [
+    'dispose from the cancellation of the timer at 1000',
+    'reset, cutting B returns',
+    'A ended to 100, B cancelled to 150, C cancelled to 150',
+    'A ended',
+    'C cancelled',
+    'B cancelled',
+    'after A: undefined',
+  ],
+  'play D, with a reset': [
+    'reset from the cancellation of the timer at 100',
+    'draw 150',
+    'draw 150',
+    'draw 150',
+    'play D returns',
+    'A ended to 100, B cancelled to 150, C cancelled to 150, D running to 250',
+    'draw 150',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: at 150',
+    'D cancelled',
+  ],
+  'play D, with a dispose': [
+    'dispose from the cancellation of the timer at 100',
+    'draw 150',
+    'play D throws TempoError: play: the player is disposed',
+    'A ended to 100, B cancelled to 1000, C cancelled to 2000',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: undefined',
+  ],
+  'update, with a reset': [
+    'reset from the cancellation of the timer at 100',
+    'draw 150',
+    'draw 150',
+    'render',
+    'draw 150',
+    'update returns',
+    'A ended to 100, B cancelled to 150, C cancelled to 150',
+    'draw 150',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: at 150',
+  ],
+  'update, with a dispose': [
+    'dispose from the cancellation of the timer at 100',
+    'draw 150',
+    'update throws TempoError: update: the player is disposed',
+    'A ended to 100, B cancelled to 1000, C cancelled to 2000',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: undefined',
+  ],
+  'frame, with a reset': [
+    'reset from the cancellation of the timer at 100',
+    'draw 150.00000000000003',
+    'draw 150',
+    'frame 150',
+    'frame returns',
+    'A ended to 100, B cancelled to 150.00000000000003, C cancelled to 150.00000000000003',
+    'draw 150.00000000000003',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: at 150.00000000000003',
+  ],
+  'frame, with a dispose': [
+    'dispose from the cancellation of the timer at 100',
+    'draw 150',
+    'frame returns',
+    'A ended to 100, B cancelled to 1000, C cancelled to 2000',
+    'B cancelled',
+    'C cancelled',
+    'A ended',
+    'after A: undefined',
+  ],
+};
+
+describe('a reset or a dispose from the timer cancellation of a playback a command settles (item 198)', () => {
+  for (const [name, expected] of Object.entries(EXPECTED)) {
+    const [command, nested] = name.split(', with a ') as [
+      (typeof COMMANDS)[number],
+      (typeof NESTED)[number],
+    ];
+    test(name, async () => {
+      for (const on of [true, false]) {
+        const saved = settleIndexSwitch.on;
+        settleIndexSwitch.on = on;
+        try {
+          expect(
+            await nestedRun(command, nested),
+            `heap ${on ? 'on' : 'off'}`
+          ).toEqual(expected);
+        } finally {
+          settleIndexSwitch.on = saved;
+        }
+      }
+    });
+  }
+});
+
+/**
+ * A player on a clock whose cancellation of the timer at `at` runs the
+ * hook set for that time, once. `out` gets every draw, hook and
+ * settlement, in order.
+ */
+function hookedPlayer() {
+  const clock = new FakeClock();
+  const timeout = clock.timeout.bind(clock);
+  const hooks = new Map<number, () => void>();
+  const out: string[] = [];
+  clock.timeout = (at, cb) => {
+    const cancel = timeout(at, cb);
+    return () => {
+      cancel();
+      const hook = hooks.get(at);
+      if (!hook) return;
+      hooks.delete(at);
+      out.push(`hook at ${at}`);
+      hook();
+    };
+  };
+  const player = createPlayer({ clock, draw: (t) => out.push(`draw ${t}`) });
+  player.on('error', (e) => out.push(`error ${String(e)}`));
+  const box = { x: 0, y: 0, z: 0, w: 0 };
+  const played: [string, Playback][] = [];
+  const play = (
+    name: string,
+    key: keyof typeof box,
+    duration: number,
+    at?: number
+  ) => {
+    const pb = player.play(to(box, { [key]: 1, duration }), { at });
+    played.push([name, pb]);
+    void pb.finished.then(({ outcome }) => out.push(`${name} ${outcome}`));
+    return pb;
+  };
+  const states = () =>
+    played.map(([n, pb]) => `${n} ${pb.state} to ${pb.end}`).join(', ');
+  const entries = () =>
+    'entries ' +
+    player.core.entries
+      .map((e) => `${e.kind}@${(e as { at: number }).at}`)
+      .join(' ');
+  return { clock, player, hooks, out, box, play, states, entries };
+}
+
+/** Runs `fn`, recording what it returns or throws. */
+function attempt(out: string[], what: string, fn: () => unknown): void {
+  try {
+    fn();
+    out.push(`${what} returns`);
+  } catch (e) {
+    out.push(`${what} throws ${String(e)}`);
+  }
+}
+
+/** Runs `fn` with the heap of natural ends on, then off. */
+async function bothHeaps(fn: () => Promise<void>): Promise<void> {
+  for (const on of [true, false]) {
+    const saved = settleIndexSwitch.on;
+    settleIndexSwitch.on = on;
+    try {
+      await fn();
+    } finally {
+      settleIndexSwitch.on = saved;
+    }
+  }
+}
+
+describe('a throw from user code in a settlement cuts nothing short', () => {
+  test('a dispose from a reset run from a timer cancellation: every settled playback resolves', async () => {
+    // A ends at 100, B at 120, C at 1000. C.cancel() at 150 settles A; A's
+    // cancellation resets, the reset settles B, and B's cancellation
+    // disposes. The reset then throws through A's settlement.
+    await bothHeaps(async () => {
+      const { clock, player, hooks, out, play, states } = hookedPlayer();
+      play('A', 'x', 100);
+      play('B', 'y', 120);
+      const c = play('C', 'z', 1000);
+      await flush();
+      clock.moveTo(150);
+      out.length = 0;
+      hooks.set(100, () => player.reset());
+      hooks.set(120, () => player.dispose());
+      attempt(out, 'cancel C', () => c.cancel());
+      out.push(states());
+      await flush();
+      expect(out).toEqual([
+        'hook at 100',
+        'hook at 120',
+        'cancel C throws TempoError: reset: the player is disposed',
+        'A ended to 100, B ended to 120, C cancelled to 1000',
+        'C cancelled',
+        'B ended',
+        'A ended',
+      ]);
+    });
+  });
+
+  test('a timer cancellation that throws: the other ended playbacks still settle, then the command throws', async () => {
+    await bothHeaps(async () => {
+      const { clock, player, hooks, out, play, states } = hookedPlayer();
+      play('A', 'x', 100);
+      play('B', 'y', 120);
+      const c = play('C', 'z', 1000);
+      await flush();
+      clock.moveTo(150);
+      out.length = 0;
+      hooks.set(100, () => {
+        throw new Error('the cancellation of A');
+      });
+      attempt(out, 'cancel C', () => c.cancel());
+      out.push(states());
+      // A and B left the running set: only C's end is in the heap.
+      if (settleIndexSwitch.on) expect(player.settleIndexSize).toBe(1);
+      await flush();
+      // The cancel throws before it acts: C still runs, and a second one
+      // cancels it.
+      attempt(out, 'cancel C', () => c.cancel());
+      out.push(states());
+      clock.advance(3000);
+      await flush();
+      player.dispose();
+      expect(out).toEqual([
+        'hook at 100',
+        'cancel C throws Error: the cancellation of A',
+        'A ended to 100, B ended to 120, C running to 1000',
+        'A ended',
+        'B ended',
+        'draw 150',
+        'cancel C returns',
+        'A ended to 100, B ended to 120, C cancelled to 150',
+        'C cancelled',
+      ]);
+    });
+  });
+
+  test("a reset whose cut playback's timer cancellation throws settles the others and finishes, then throws", async () => {
+    await bothHeaps(async () => {
+      const { clock, player, hooks, out, play, states, entries } =
+        hookedPlayer();
+      play('B', 'y', 1000);
+      play('C', 'z', 2000);
+      await flush();
+      clock.moveTo(150);
+      out.length = 0;
+      hooks.set(1000, () => {
+        throw new Error('the cancellation of B');
+      });
+      attempt(out, 'reset', () => player.reset());
+      out.push(states(), entries());
+      await flush();
+      player.dispose();
+      expect(out).toEqual([
+        'hook at 1000',
+        'draw 150',
+        'reset throws Error: the cancellation of B',
+        'B cancelled to 150, C cancelled to 150',
+        'entries reset@150',
+        'B cancelled',
+        'C cancelled',
+      ]);
+    });
+  });
+
+  test('a dispose whose timer cancellations throw settles every playback and drops every after, then throws', async () => {
+    const { player, hooks, out, play, states } = hookedPlayer();
+    const a = play('A', 'x', 100);
+    play('B', 'y', 1000);
+    await flush();
+    out.length = 0;
+    hooks.set(100, () => {
+      throw new Error('the cancellation of A');
+    });
+    hooks.set(500, () => {
+      throw new Error('the cancellation of the after at 500');
+    });
+    const afterA = player.after(a, () => 'ran');
+    const at500 = player.after(500, () => 'ran');
+    attempt(out, 'dispose', () => player.dispose());
+    out.push(states());
+    out.push(`after A: ${String(await afterA)}`);
+    out.push(`after 500: ${String(await at500)}`);
+    attempt(out, 'play', () => player.play(to({ x: 0 }, { x: 1 })));
+    expect(out).toEqual([
+      'hook at 100',
+      'hook at 500',
+      'dispose throws Error: the cancellation of A',
+      'A cancelled to 100, B cancelled to 1000',
+      'A cancelled',
+      'B cancelled',
+      'after A: undefined',
+      'after 500: undefined',
+      'play throws TempoError: play: the player is disposed',
+    ]);
+  });
+});
+
+describe('an after callback that user code before it stopped does not run', () => {
+  for (const by of ['a settlement in its write', 'its timer cancellation'])
+    test(`a dispose from ${by} drops it`, async () => {
+      const { clock, player, hooks, out, play } = hookedPlayer();
+      if (by === 'a settlement in its write') play('A', 'x', 100);
+      await flush();
+      out.length = 0;
+      hooks.set(by === 'a settlement in its write' ? 100 : 150, () =>
+        player.dispose()
+      );
+      const result = player.after(150, (t) => {
+        out.push(`after at ${t}`);
+        return 'ran';
+      });
+      clock.moveTo(150);
+      attempt(out, 'write', () => player.write());
+      out.push(`after: ${String(await result)}`);
+      expect(out).toEqual([
+        ...(by === 'a settlement in its write'
+          ? // The write goes on and draws (issue 1).
+            ['hook at 100', 'draw 150']
+          : ['hook at 150']),
+        'write throws TempoError: write: the player is disposed',
+        ...(by === 'a settlement in its write' ? ['A ended'] : []),
+        'after: undefined',
+      ]);
+    });
+
+  test('a throw from its timer cancellation leaves it pending: the next write runs it', async () => {
+    const { clock, player, hooks, out } = hookedPlayer();
+    hooks.set(150, () => {
+      throw new Error('the cancellation of the after');
+    });
+    const result = player.after(150, (t) => {
+      out.push(`after at ${t}`);
+      return 'ran';
+    });
+    clock.moveTo(150);
+    attempt(out, 'write', () => player.write());
+    attempt(out, 'write', () => player.write());
+    out.push(`after: ${String(await result)}`);
+    player.dispose();
+    expect(out).toEqual([
+      'hook at 150',
+      'write throws Error: the cancellation of the after',
+      'draw 150',
+      'after at 150',
+      'draw 150',
+      'write returns',
+      'after: ran',
+    ]);
+  });
+});
+
+describe("user code in a command's steps acts at the command's time", () => {
+  // A plays 0→100 and B 0→1000; the clock moves to 150 with no timer run.
+  // The command, at 120 or at the command time, settles A, and A's timer
+  // cancellation runs the nested command, which acts at the outer
+  // command's time: before the command's own entry, and in time order.
+  const CASES = {
+    'B.cancel, with a play of D': {
+      nested: (c: Scene) => c.play('D', 'w', 100),
+      command: (c: Scene, at?: number) => c.b.cancel({ at }),
+    },
+    'reset, with a reset': {
+      nested: (c: Scene) => c.player.reset(),
+      command: (c: Scene, at?: number) => c.player.reset({ at }),
+    },
+    'play of D, with a reset': {
+      nested: (c: Scene) => c.player.reset(),
+      command: (c: Scene, at?: number) => c.play('D', 'w', 100, at),
+    },
+    'reset, with a play of D': {
+      nested: (c: Scene) => c.play('D', 'w', 100),
+      command: (c: Scene, at?: number) => c.player.reset({ at }),
+    },
+  };
+  type Scene = {
+    player: ReturnType<typeof createPlayer>;
+    b: Playback;
+    play: (name: string, key: 'w', duration: number, at?: number) => unknown;
+  };
+
+  async function pinRun(
+    name: keyof typeof CASES,
+    at: number | undefined
+  ): Promise<string[]> {
+    const { clock, player, hooks, out, box, play, states, entries } =
+      hookedPlayer();
+    play('A', 'x', 100);
+    const b = play('B', 'y', 1000);
+    await flush();
+    clock.moveTo(150);
+    out.length = 0;
+    const scene: Scene = { player, b, play };
+    hooks.set(100, () => CASES[name].nested(scene));
+    attempt(out, 'the command', () => CASES[name].command(scene, at));
+    out.push(states(), entries());
+    clock.advance(3000);
+    await flush();
+    out.push(`box ${JSON.stringify(box)}`);
+    player.dispose();
+    await flush();
+    return out;
+  }
+
+  const EXPECTED: Record<string, string[]> = {
+    'B.cancel, with a play of D, at 120': [
+      'hook at 100',
+      'draw 120',
+      'draw 120',
+      'draw 120',
+      'the command returns',
+      'A ended to 100, B cancelled to 120, D running to 220',
+      'entries place@0 place@0 place@120 cancel@120',
+      'draw 220',
+      'A ended',
+      'B cancelled',
+      'D ended',
+      'box {"x":1,"y":0.22560000000000002,"z":0,"w":1}',
+    ],
+    'B.cancel, with a play of D, at the command time': [
+      'hook at 100',
+      'draw 150',
+      'draw 150',
+      'draw 150',
+      'the command returns',
+      'A ended to 100, B cancelled to 150, D running to 250',
+      'entries place@0 place@0 place@150 cancel@150',
+      'draw 250',
+      'A ended',
+      'B cancelled',
+      'D ended',
+      'box {"x":1,"y":0.2775000000000001,"z":0,"w":1}',
+    ],
+    'reset, with a reset, at 120': [
+      'hook at 100',
+      'draw 120',
+      'draw 120',
+      'the command returns',
+      'A ended to 100, B cancelled to 120',
+      'entries reset@120',
+      'B cancelled',
+      'A ended',
+      'box {"x":0,"y":0,"z":0,"w":0}',
+    ],
+    'reset, with a reset, at the command time': [
+      'hook at 100',
+      'draw 150',
+      'draw 150',
+      'the command returns',
+      'A ended to 100, B cancelled to 150',
+      'entries reset@150',
+      'B cancelled',
+      'A ended',
+      'box {"x":0,"y":0,"z":0,"w":0}',
+    ],
+    'play of D, with a reset, at 120': [
+      'hook at 100',
+      'draw 120',
+      'draw 120',
+      'draw 120',
+      'the command returns',
+      'A ended to 100, B cancelled to 120, D running to 220',
+      'entries reset@120 place@120',
+      'draw 220',
+      'B cancelled',
+      'A ended',
+      'D ended',
+      'box {"x":0,"y":0,"z":0,"w":1}',
+    ],
+    'play of D, with a reset, at the command time': [
+      'hook at 100',
+      'draw 150',
+      'draw 150',
+      'draw 150',
+      'the command returns',
+      'A ended to 100, B cancelled to 150, D running to 250',
+      'entries reset@150 place@150',
+      'draw 250',
+      'B cancelled',
+      'A ended',
+      'D ended',
+      'box {"x":0,"y":0,"z":0,"w":1}',
+    ],
+    'reset, with a play of D, at 120': [
+      'hook at 100',
+      'draw 120',
+      'draw 120',
+      'draw 120',
+      'the command returns',
+      'A ended to 100, B cancelled to 120, D cancelled to 120',
+      'entries reset@120',
+      'A ended',
+      'B cancelled',
+      'D cancelled',
+      'box {"x":0,"y":0,"z":0,"w":0}',
+    ],
+    'reset, with a play of D, at the command time': [
+      'hook at 100',
+      'draw 150',
+      'draw 150',
+      'draw 150',
+      'the command returns',
+      'A ended to 100, B cancelled to 150, D cancelled to 150',
+      'entries reset@150',
+      'A ended',
+      'B cancelled',
+      'D cancelled',
+      'box {"x":0,"y":0,"z":0,"w":0}',
+    ],
+  };
+
+  for (const name of Object.keys(CASES) as (keyof typeof CASES)[]) {
+    for (const at of [120, undefined]) {
+      const label = `${name}, at ${at ?? 'the command time'}`;
+      test(label, async () => {
+        await bothHeaps(async () => {
+          expect(await pinRun(name, at)).toEqual(EXPECTED[label]);
+        });
+      });
+    }
+  }
+});
+
+test('update(): a render that disposes the player does not make it throw: it has acted (item 198)', async () => {
+  const { player, out, play } = hookedPlayer();
+  play('A', 'x', 1000);
+  await flush();
+  out.length = 0;
+  attempt(out, 'update', () =>
+    player.update(() => {
+      out.push('render');
+      player.dispose();
+    })
+  );
+  attempt(out, 'write', () => player.write());
+  await flush();
+  expect(out).toEqual([
+    'draw 0',
+    'render',
+    'update returns',
+    'write throws TempoError: write: the player is disposed',
+    'A cancelled',
+  ]);
+});
+
+describe('user code a command runs before it acts has the command time (item 198, round 2)', () => {
+  /**
+   * A ends at 100 and B at 1000; the clock moves to 150 with no timer run,
+   * and `command` runs at 120. `hook` runs from the clock's cancellation of
+   * the timer at `hookAt`. Returns the draws, the entries and what the
+   * hook recorded.
+   */
+  async function at120(
+    command: 'play' | 'cancel' | 'reset',
+    hookAt: number,
+    setup: (player: ReturnType<typeof createPlayer>) => void,
+    hook: (player: ReturnType<typeof createPlayer>) => void
+  ) {
+    const clock = new FakeClock();
+    const timeout = clock.timeout.bind(clock);
+    const draws: number[] = [];
+    const player = createPlayer({ clock, draw: (t) => draws.push(t) });
+    let armed = false;
+    clock.timeout = (at, cb) => {
+      const cancel = timeout(at, cb);
+      return () => {
+        cancel();
+        if (!armed || at !== hookAt) return;
+        armed = false;
+        hook(player);
+      };
+    };
+    player.play(to({ x: 0 }, { x: 1, duration: 100 }));
+    const b = player.play(to({ x: 0 }, { x: 1, duration: 1000 }));
+    setup(player);
+    clock.moveTo(150);
+    draws.length = 0;
+    armed = true;
+    if (command === 'play')
+      player.play(to({ x: 0 }, { x: 1, duration: 100 }), { at: 120 });
+    else if (command === 'cancel') b.cancel({ at: 120 });
+    else player.reset({ at: 120 });
+    const entries = player.core.entries.map((e) => e.at);
+    player.dispose();
+    return { draws, entries };
+  }
+
+  for (const command of ['play', 'cancel', 'reset'] as const) {
+    test(`${command} at 120: an after run from a settlement's timer cancellation leaves the command's time pinned`, async () => {
+      await bothHeaps(async () => {
+        let ranAt = -1;
+        let placedAt = -1;
+        const { draws, entries } = await at120(
+          command,
+          100,
+          () => {},
+          (player) => {
+            void player.after(-1, (t) => {
+              ranAt = t;
+            });
+            placedAt = player.play(to({ y: 0 }, { y: 1, duration: 100 })).at;
+          }
+        );
+        expect(ranAt).toBe(120);
+        expect(placedAt).toBe(120);
+        expect(draws.length).toBeGreaterThan(0);
+        expect(draws.every((t) => t === 120)).toBe(true);
+        expect(entries).toEqual([...entries].sort((x, y) => x - y));
+      });
+    });
+
+    test(`${command} at 120: user code in the timer cancellation of an after its drain runs has that after's time`, async () => {
+      await bothHeaps(async () => {
+        let ranAt = -1;
+        let placedAt = -1;
+        const { draws, entries } = await at120(
+          command,
+          110,
+          (player) => {
+            void player.after(110, (t) => {
+              ranAt = t;
+            });
+          },
+          (player) => {
+            placedAt = player.play(to({ y: 0 }, { y: 1, duration: 100 })).at;
+          }
+        );
+        expect(placedAt).toBe(110);
+        expect(ranAt).toBe(110);
+        expect(draws).toEqual([...draws].sort((x, y) => x - y));
+        expect(draws.every((t) => t <= 120)).toBe(true);
+        expect(entries).toEqual([...entries].sort((x, y) => x - y));
+      });
+    });
+  }
+
+  test('an after its own write threw from is pending again, and the next write runs it', async () => {
+    await bothHeaps(async () => {
+      const { clock, player, hooks, out, play } = hookedPlayer();
+      play('A', 'x', 100);
+      play('B', 'y', 1000);
+      await flush();
+      void player
+        .after(120, (t) => {
+          out.push(`after runs at ${t}`);
+          return 'ok';
+        })
+        .then((v) => out.push(`after resolves ${String(v)}`));
+      clock.moveTo(150);
+      out.length = 0;
+      hooks.set(100, () => {
+        throw new Error('from the cancellation');
+      });
+      attempt(out, 'write', () => player.write());
+      await flush();
+      attempt(out, 'write', () => player.write());
+      await flush();
+      expect(out.filter((l) => !l.startsWith('draw '))).toEqual([
+        'hook at 100',
+        'write throws Error: from the cancellation',
+        'A ended',
+        'after runs at 120',
+        'write returns',
+        'after resolves ok',
+      ]);
+      player.dispose();
+    });
+  });
+
+  test("a control's own drain: user code in an after's timer cancellation acts no earlier than the control's entry", async () => {
+    // B.cancel({ at: 120 }) at 150: B's settlement registers after(110), and
+    // the control's drain, after its entry, runs it; the cancellation of its
+    // timer plays E.
+    await bothHeaps(async () => {
+      const { clock, player, hooks, out, play, entries } = hookedPlayer();
+      const b = play('B', 'y', 1000);
+      await flush();
+      clock.moveTo(150);
+      out.length = 0;
+      hooks.set(1000, () => {
+        void player.after(110, (t) => {
+          out.push(`after runs at ${t}`);
+        });
+      });
+      hooks.set(110, () => {
+        out.push(`E at ${play('E', 'w', 10).at}`);
+      });
+      attempt(out, 'cancel B', () => b.cancel({ at: 120 }));
+      out.push(entries());
+      await flush();
+      expect(out.filter((l) => !l.startsWith('draw '))).toEqual([
+        'hook at 1000',
+        'hook at 110',
+        'E at 120',
+        'after runs at 120',
+        'cancel B returns',
+        'entries place@0 cancel@120 place@120',
+        'B cancelled',
+      ]);
+      player.dispose();
+    });
+  });
+
+  test('a reset: a throw from its final write is reported after the throw from its cut settlement', async () => {
+    const reported: unknown[] = [];
+    vi.stubGlobal('reportError', (e: unknown) => reported.push(e));
+    try {
+      await bothHeaps(async () => {
+        reported.length = 0;
+        const { clock, player, hooks, out } = hookedPlayer();
+        let armed = false;
+        const box = {
+          v: 0,
+          get x() {
+            return this.v;
+          },
+          set x(v: number) {
+            if (armed) {
+              armed = false;
+              throw new Error('from the write');
+            }
+            this.v = v;
+          },
+        };
+        player.play(to(box, { x: 1, duration: 1000 }));
+        await flush();
+        clock.moveTo(150);
+        out.length = 0;
+        hooks.set(1000, () => {
+          armed = true;
+          throw new Error('from the cut settlement');
+        });
+        attempt(out, 'reset', () => player.reset({ at: 120 }));
+        await flush();
+        expect(out.filter((l) => !l.startsWith('draw '))).toEqual([
+          'hook at 1000',
+          'reset throws Error: from the cut settlement',
+        ]);
+        expect(reported.map(String)).toEqual(['Error: from the write']);
+        player.dispose();
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test('errors after the first that a settling loop goes on past are reported', async () => {
+    const reported: unknown[] = [];
+    vi.stubGlobal('reportError', (e: unknown) => reported.push(e));
+    try {
+      await bothHeaps(async () => {
+        reported.length = 0;
+        const { clock, player, hooks, out, play } = hookedPlayer();
+        play('A', 'x', 100);
+        play('C', 'z', 120);
+        play('B', 'y', 1000);
+        await flush();
+        clock.moveTo(150);
+        out.length = 0;
+        hooks.set(100, () => {
+          throw new Error('first');
+        });
+        hooks.set(120, () => {
+          throw new Error('second');
+        });
+        attempt(out, 'write', () => player.write());
+        await flush();
+        expect(out.filter((l) => !l.startsWith('draw '))).toEqual([
+          'hook at 100',
+          'hook at 120',
+          'write throws Error: first',
+          'A ended',
+          'C ended',
+        ]);
+        expect(reported.map(String)).toEqual(['Error: second']);
+        player.dispose();
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
