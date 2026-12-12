@@ -15,3 +15,7 @@ ffmpeg -y -loglevel error -f lavfi -i "color=c=black@0.0:s=128x16:r=25:d=2,forma
   -c:v libvpx-vp9 -pix_fmt yuva420p -g 10 -crf 10 -b:v 0 -auto-alt-ref 0 -metadata:s:v:0 alpha_mode=1 alpha.webm
 ffmpeg -y -loglevel error -f lavfi -i "color=c=black:s=128x16:r=25:d=2,format=rgb24${boxes}" \
   -c:v libvpx-vp9 -pix_fmt yuv420p -g 10 -crf 10 -b:v 0 plain.webm
+# audible.webm: plain.webm's picture with a 440 Hz tone (Opus), for a loop
+# with sound.
+ffmpeg -y -loglevel error -i plain.webm -f lavfi -i "sine=frequency=440:duration=2" \
+  -c:v copy -c:a libopus -b:a 32k -shortest audible.webm

@@ -4,7 +4,14 @@
 // media.spec.ts drives it through `window.lab`.
 import alphaUrl from './clips/alpha.webm?url';
 import plainUrl from './clips/plain.webm?url';
-import { createProgram, drawVerdict, type Program } from '../../src/index.ts';
+import audibleUrl from './clips/audible.webm?url';
+import {
+  createPlayer,
+  createProgram,
+  drawVerdict,
+  repeat,
+  type Program,
+} from '../../src/index.ts';
 import { createMedia, mediaTime, type Media } from '../../src/media.ts';
 
 const CLIPS = { alpha: alphaUrl, plain: plainUrl } as const;
@@ -203,6 +210,78 @@ async function read(png: string, clip: Clip): Promise<number> {
   return f;
 }
 
+/**
+ * A looping play on a real clock: a `loop` element (silent, or the clip with
+ * a tone and not muted), played by a player for `laps` laps of 2 s. With
+ * `pageSeek`, page code seeks the element to that time 1 s in, and the time
+ * until the clip is back within two frames of the timeline is measured.
+ */
+async function loopPlay(opts: {
+  audible?: boolean;
+  laps: number;
+  pageSeek?: number;
+}): Promise<{
+  plays: number;
+  failure?: string;
+  paused: boolean;
+  backAfter?: number;
+}> {
+  media?.dispose();
+  box?.remove();
+  media = undefined;
+  box = document.createElement('div');
+  box.className = 'box';
+  video = document.createElement('video');
+  video.loop = true;
+  video.muted = !opts.audible;
+  video.preload = 'auto';
+  box.append(video);
+  document.body.append(box);
+  const data = loaded(video);
+  video.src = opts.audible ? audibleUrl : plainUrl;
+  await data;
+  const target = createMedia(video, { frameRate: 25, frames: 50 });
+  media = target;
+  const el = video;
+  let plays = 0;
+  const play = el.play.bind(el);
+  el.play = () => {
+    plays++;
+    return play();
+  };
+  const player = createPlayer();
+  player.play(repeat(mediaTime(target), { iterations: opts.laps }));
+  let backAfter: number | undefined;
+  if (opts.pageSeek !== undefined) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const at = performance.now();
+    el.currentTime = opts.pageSeek;
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        const off = Math.abs(
+          (((target.time % 2000) + 2000) % 2000) - el.currentTime * 1000
+        );
+        const near = Math.min(off, 2000 - off) <= 80;
+        if (performance.now() - at > 100 && near && !el.seeking) {
+          backAfter = performance.now() - at;
+          resolve();
+        } else if (performance.now() - at > 3000) resolve();
+        else requestAnimationFrame(check);
+      };
+      requestAnimationFrame(check);
+    });
+  }
+  await new Promise((r) => setTimeout(r, opts.laps * 2000 + 500));
+  const result = {
+    plays,
+    failure: target.failure?.message,
+    paused: el.paused,
+    backAfter,
+  };
+  player.dispose();
+  return result;
+}
+
 /** Page work: `ms` of busy work in every animation frame, from now on. */
 function busy(ms: number): void {
   const step = () => {
@@ -214,6 +293,7 @@ function busy(ms: number): void {
 }
 
 const lab = {
+  loopPlay,
   kinds: () => Object.keys(KINDS),
   load,
   attach,
