@@ -162,11 +162,14 @@
     >). A seek called on the element in <code>page.evaluate()</code> is checked
     too. A mount on a manual clock (<code>clock: 'manual'</code>) checks the
     same after each <code>advance()</code>, which throws: a manual clock is not
-    real time either. A video a timeline drives with
-    <code>createMedia()</code> stays paused there, sought to each frame.
-    <code>mediaGuard: false</code> turns the check off, for a test that means a
-    graphic to play media in non-real time. There is no such check in
-    production.
+    real time either. Given no <code>renderType</code>, as the conformance
+    tests' is, such a mount loads the graphic with <code>'realtime'</code>: a
+    video the graphic starts with <code>play()</code> in real time plays there
+    and fails the test, even when the graphic holds it paused in non-real time.
+    A video a timeline drives with <code>createMedia()</code> stays paused
+    there, sought to each frame. <code>mediaGuard: false</code> turns the check
+    off, for a test that means a graphic to play media in non-real time. There
+    is no such check in production.
   </p>
   <p>
     <code>frame()</code> waits for a media target's frame before it reads, and

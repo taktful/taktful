@@ -350,13 +350,18 @@
   <h3>Other videos</h3>
   <ul>
     <li>
-      <strong>A background loop</strong> needs no timing: it plays in real time
-      and stays paused at its first frame in non-real time.
-      <code>setup</code> picks by <code>graphic.renderType</code>, and
-      <code>take()</code> calls <code>play()</code>. That <code>play()</code>
-      is a write outside an animation, which the stage watch can't see, so the
-      export then shows a still where live has motion. Drive it with
-      <code>createMedia()</code> when the export must match.
+      <strong>A background loop</strong> is a media target too: drive it with
+      <code>createMedia()</code>, on a <code>loop</code> element. A video
+      started with <code>play()</code> fails the manual-clock conformance tests.
+      Their mount, like any manual-clock mount given no <code>renderType</code>,
+      loads the graphic with <code>'realtime'</code>, so a graphic that picks by
+      <code>graphic.renderType</code> and calls <code>play()</code> in real time
+      plays it there, and the media guard fails each test once the clock moves
+      (<a href="#/testing/mount">mount()</a>). The frames a test reads with
+      <code>frame()</code> differ between two pages too, since each holds every
+      video's <code>currentTime</code>. And <code>play()</code> is a write
+      outside an animation, which the stage watch can't see, so an export shows
+      a still where live has motion.
     </li>
     <li>
       <strong>A live stream</strong> is real time only: either

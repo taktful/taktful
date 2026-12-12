@@ -91,9 +91,12 @@ export interface MountOptions {
    * the stage watch cannot see (`play()`, `pause()` and `currentTime`
    * write no attribute), so the export would show another frame than live.
    * Drive media from the timeline with `createMedia()`, which seeks it to
-   * each frame there, or hold it paused (the docs' "Video" section). Not
-   * checked: closed shadow roots, and media not in the page. There is no
-   * guard in production.
+   * each frame there (the docs' "Video" section). Holding it paused in
+   * non-real time is not enough: a manual-clock mount given no
+   * `renderType`, as the conformance tests' is, loads the graphic with
+   * `'realtime'`, so a video it starts with `play()` in real time plays
+   * there and fails the test. Not checked: closed shadow roots, and media
+   * not in the page. There is no guard in production.
    *
    * `mediaGuard: false` turns it off, for a test that means a graphic to
    * play media in non-real time.
@@ -589,7 +592,11 @@ export function mediaGuardMessage(
     (advance
       ? 'A manual clock is not real time: it draws the frame its time gives, and playing media moves on a clock of its own, which the manual clock does not move, so a frame would not be what the time gives. '
       : 'A seek in non-real time draws the frame its time gives, and playing media moves on a clock of its own, which no seek sets and the stage watch cannot see, so the export would show another frame than live. ') +
-    'Drive the media from the timeline with createMedia(), which seeks it to each frame where the clock is not real time, or hold it paused there (the docs, "Video"); or mount with mediaGuard: false in a test that means it.'
+    'Drive the media from the timeline with createMedia(), which seeks it to each frame where the clock is not real time (the docs, "Video"). ' +
+    (advance
+      ? "Holding it paused in non-real time is not enough: a manual-clock mount given no renderType, as the conformance tests' is, loads the graphic with renderType 'realtime', so a video it starts with play() in real time plays there. "
+      : '') +
+    'Or mount with mediaGuard: false in a test that means it.'
   );
 }
 
