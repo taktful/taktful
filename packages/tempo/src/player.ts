@@ -763,7 +763,9 @@ export class Player {
     if (this.#disposed) return;
     if (this.#window) this.#endWindow();
     this.#held = [];
-    const F = Math.max(stamp, this.#latestWritten);
+    // Never before the last entry: user code that threw after a command
+    // appended can leave it unwritten.
+    const F = Math.max(stamp, this.#latestWritten, this.#core.lastAt);
     const gap = this.#prevStamp === undefined ? 0 : stamp - this.#prevStamp;
     this.#prevStamp = stamp;
     try {
@@ -837,7 +839,8 @@ export class Player {
   #onTimer(at: Ms): void {
     if (this.#disposed) return;
     if (this.#window) this.#endWindow();
-    const w = Math.max(at, this.#latestWritten);
+    // Never before the last entry, as a command's time (see #onFrame).
+    const w = Math.max(at, this.#latestWritten, this.#core.lastAt);
     const due =
       this.#afters.some((a) => this.#afterTime(a) <= w) || this.#endsBy(w);
     if (!due && w <= this.#latestWritten) return;

@@ -1034,3 +1034,54 @@ describe('user code a command runs before it acts has the command time (item 198
     }
   });
 });
+
+describe('a timer or a frame writes no earlier than the last entry (item 202)', () => {
+  // B plays 0→1000 on a target whose setter throws once; at 150,
+  // B.cancel({ at: 120 }) appends its entry and its write throws, so
+  // nothing is written at 120. after(110) is then registered, with a timer.
+  // That timer, or a frame stamped 115, writes and draws at 120, the
+  // cancel's time.
+  for (const by of ['the timer at 110', 'a frame stamped 115'] as const)
+    test(by, async () => {
+      await bothHeaps(async () => {
+        const { clock, player, out, entries } = hookedPlayer();
+        player.on('frame', (f) => out.push(`frame ${f.time}`));
+        let armed = false;
+        const box = {
+          v: 0,
+          get q() {
+            return this.v;
+          },
+          set q(v: number) {
+            if (armed) {
+              armed = false;
+              throw new Error('from the write');
+            }
+            this.v = v;
+          },
+        };
+        const b = player.play(to(box, { q: 1, duration: 1000 }));
+        await flush();
+        clock.moveTo(150);
+        out.length = 0;
+        armed = true;
+        attempt(out, 'cancel B', () => b.cancel({ at: 120 }));
+        void player.after(110, (t) => {
+          out.push(`after runs at ${t}`);
+        });
+        if (by === 'the timer at 110') clock.advance(150);
+        else clock.tick(115);
+        await flush();
+        out.push(entries());
+        player.dispose();
+        expect(out).toEqual([
+          'cancel B throws Error: from the write',
+          'draw 120',
+          'after runs at 120',
+          'draw 120',
+          ...(by === 'the timer at 110' ? [] : ['frame 120']),
+          'entries place@0 cancel@120',
+        ]);
+      });
+    });
+});
