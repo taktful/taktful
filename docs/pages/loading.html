@@ -135,25 +135,228 @@
       An element with <code>preload="none"</code> doesn't load until it plays.
     </li>
   </ul>
+  <h3>A video timed to the animation: createMedia()</h3>
   <p>
-    A video runs on its own clock, which a seek in non-real time doesn't set, so
-    what a graphic does with one depends on what the video is for:
+    <code>createMedia(element, { frameRate, frames, sync })</code> makes a
+    <code>&lt;video&gt;</code> or <code>&lt;audio&gt;</code> a target with one
+    property, <code>time</code>: milliseconds into the clip. A timeline animates
+    it like any property; <code>mediaTime(media, { from, to })</code> is the
+    usual track, a linear <code>fromTo()</code> on <code>time</code> at 1×, as
+    long as <code>|to &minus; from|</code>. (<code>shaderTime()</code> animates
+    seconds; <code>mediaTime()</code> animates milliseconds.) Equal ends are
+    refused: hold a frame with <code>set(media, { time })</code>. With
+    <code>frames</code> given, <code>to</code> defaults to the clip's end.
   </p>
+  <div data-file="docs/snippets/loading/video.ts"></div>
+  <p>How the element follows <code>time</code> depends on the clock:</p>
   <ul>
     <li>
-      <strong>A background loop</strong> plays in real time and stays paused at
-      its first frame in non-real time. <code>setup</code> picks by
-      <code>graphic.renderType</code>, and <code>take()</code> calls
-      <code>play()</code>, or <code>render()</code> for a video an update adds.
-      That <code>play()</code> is a write outside an animation, which the stage
-      watch can't see. It is allowed only because export holds the video still,
-      and the export then differs from live: a still where live has motion.
+      <strong>Export, and a manual test clock</strong> (any clock that says
+      <code>realTime: false</code>): the element stays paused and is sought to
+      the centre of each frame, <code>floor(time × frameRate / 1000)</code>. The
+      export waits until that frame is painted, so every exported frame shows
+      the clip's frame for its time.
     </li>
     <li>
-      <strong>A wipe or another clip timed to the animation</strong> needs
-      <code>supportsNonRealTime: false</code> for now: export can't seek a video
-      yet. In real time its timing is best effort, as the video's clock and the
-      animation's are separate.
+      <strong>Live, on a real clock</strong>: the element plays natively while
+      the timeline moves <code>time</code> at 1×. A hold or the end of the track
+      pauses it and seeks the exact frame; a cut (a <code>seq</code> of two
+      clips, a <code>finish()</code>) more than two frames off pauses, seeks and
+      plays on. A rate other than 1× (<code>speed()</code>, an eased
+      <code>warp()</code>, <code>reverse()</code>) isn't played: after three
+      such intervals the clip is sought to each frame instead, with one console
+      warning, until the timeline moves at 1× again.
+    </li>
+  </ul>
+  <p>The target refuses, as a build error:</p>
+  <ul>
+    <li><code>autoplay</code>, which plays the element on its own clock;</li>
+    <li>
+      a <code>&lt;video&gt;</code> without a positive <code>frameRate</code> (an
+      <code>&lt;audio&gt;</code> without one is timed on a grid of 50 per
+      second);
+    </li>
+    <li><code>frames</code> that isn't a whole number above 0;</li>
+    <li>
+      an element that already has a target, until that one's
+      <code>dispose()</code>;
+    </li>
+    <li>a stream: a duration that isn't finite.</li>
+  </ul>
+  <p>
+    It writes no attribute or style, and reads only <code>loop</code>. The
+    element must be in the graphic's stage: export lists the stage, and a seek
+    whose target draws an element outside it fails, naming it. Without
+    <code>frames</code>, the last frame is
+    <code>round(duration × frameRate)</code>, an inference a whole number can
+    still get wrong, and a file with sound pads its duration: a duration that
+    isn't within a quarter frame of a whole number gives a console warning. Give
+    <code>frames</code> for a clip with sound.
+  </p>
+  <h3>sync and sound</h3>
+  <p>
+    A clip that plays live starts a little behind the timeline (the time a seek
+    takes) and can fall further behind when the decoder stalls.
+    <code>sync: 'auto'</code>, the default, catches up at 1.25× while the
+    element is silent (<code>muted</code>, or <code>volume</code> 0) and more
+    than two frames behind, back to 1× a frame early; while it is audible it
+    doesn't, as that would change the sound. The choice is made at each start
+    and again when the volume changes. <code>'catch-up'</code> and
+    <code>'none'</code> force one. A clip without sound needs
+    <code>muted</code> set (in code: <code>video.muted = true</code>) to catch
+    up. An audible wipe gets no correction under <code>'auto'</code>: set
+    <code>sync</code> explicitly, <code>'none'</code> to keep the sound as
+    recorded, or <code>'catch-up'</code> to keep the picture on time, and say
+    why in the code. For an audible clip the time a seek takes stays as lag. A
+    catch-up that can't keep up within a second goes back to 1× with one
+    warning, for the rest of that play.
+  </p>
+  <h3>Showing and hiding the video</h3>
+  <p>
+    After a load (data, a new source) the target waits four animation frames and
+    at least 70 ms before it seeks, and after the picture is shown (made
+    visible, attached, revealed) eight frames and 70 ms, since a seek right
+    after either can paint the earlier frame. It sees a showing by
+    <code>checkVisibility()</code> and an <code>IntersectionObserver</code> of
+    its own, asked at each draw. A graphic that hides a video and wants an exact
+    frame the moment it shows it can hide it by <code>opacity: 0.001</code>, or
+    by a clip that leaves a 1 px sliver: the picture then stays rendered, and no
+    wait comes at the reveal.
+  </p>
+  <h3>Encoding</h3>
+  <p>
+    A seek decodes from the keyframe before it. Give a clip timed to an
+    animation a keyframe every 10 frames, or make it all intra: a 4 s 1080p wipe
+    exports in about 25&ndash;30 s with one every 10 frames, and in 1.5 to 5
+    minutes with one every 128 or 200.
+  </p>
+  <h3>Limits</h3>
+  <ul>
+    <li>
+      Live, the clip is corrected when the timeline has moved more than two
+      frames from where the clip should be, observed up to one draw late. That
+      bound is on the timeline, not on the frame on screen: decoder lag and an
+      unfinished seek can leave the picture further behind.
+    </li>
+    <li>
+      After a seek the clip is the seek's own time behind (four animation frames
+      plus the seek); a start after a cut's seek, up to one write interval more.
+      For an audible clip a correction can cost more than the offset it
+      corrects. A play resuming during a stop's seek starts late by what is left
+      of it, and a seek queued behind another adds what was left of that one.
+    </li>
+    <li>
+      On a clock that writes every second display frame, every start after a
+      hold is more than two frames off and seeks.
+    </li>
+    <li>
+      A one-frame step that equals the display interval reads as 1× and briefly
+      plays; the fallback's first frame may start the clip and the second pause
+      it.
+    </li>
+    <li>
+      A hold and a cut entirely between two writes, or a whole loop between two
+      writes, can't be told apart.
+    </li>
+    <li>
+      A clip whose own clock runs fast drifts ahead: the catch-up only handles a
+      clip that is behind.
+    </li>
+    <li>
+      A native <code>loop</code> wraps by the file's duration; the picture's
+      period is <code>frames / frameRate</code>. When the two differ by more
+      than half a frame a console warning says so; only seek mode (export, and a
+      clock that isn't real time such as a manual test clock) wraps at the
+      picture's period. A smaller mismatch leaves an offset each lap, which the
+      check at each wrap (below) corrects once it passes two frames.
+    </li>
+    <li>
+      <strong>A native loop's wrap is not exact.</strong> A playing
+      <code>loop</code> clip wraps on its own, and a wrap fires
+      <code>seeking</code> as a seek does. The target doesn't count it as a lost
+      frame: at the first draw after its <code>seeked</code> it compares the
+      clip's position with where the timeline puts it, modulo the loop. Within
+      two frames it does nothing; behind by more than two frames and at most 250
+      ms it leaves the clip to the catch-up, where the catch-up is allowed and
+      hasn't given up; otherwise it pauses and seeks the draw's frame. Measured
+      per lap in headless software compositing (silent clips of 128×16 to 1080p,
+      25 and 50 fps): Chrome 115 lands 7&ndash;42 ms ahead on small clips and
+      about level on large ones, with occasional laps 93&ndash;103 ms behind;
+      Chromium 158 lands 1&ndash;40 ms behind, up to 133 ms at 1080p50 and about
+      235 ms when frames stall; a clip with a sound track, unmuted, lands
+      76&ndash;432 ms behind in both. So in Chrome 115 a small silent clip is
+      sought about every second lap at 50 fps and every fourth at 25 fps, a
+      pause of about 70 ms each. These are checks of the sampled position, made
+      up to one draw late, not a bound on the picture: while the catch-up runs
+      the clip can stay more than two frames behind, and decoding and the seeks
+      add their own error. The 250 ms is what one second at 1.25× closes; it
+      promises no time to recover. A clip with no catch-up (<code
+        >sync: 'none'</code
+      >, <code>'auto'</code> on an audible clip, or one whose catch-up has given
+      up for this play) that lands more than two frames behind is sought at each
+      lap and stays its seek's own time behind: an audible clip meant to loop
+      seamlessly needs its sound outside the clip.
+    </li>
+    <li>
+      <strong
+        >A seek page code makes on a playing <code>loop</code> clip</strong
+      >
+      is corrected the same way, not reported: within two frames it is left
+      alone, a clip sent back by at most 250 ms is left to the catch-up where it
+      is allowed, and anything else is sought back one
+      <code>seeked</code> and one draw after the page's seek. Two writers
+      seeking one looping clip are corrected without a failure while it plays;
+      once the target has paused it to seek, the page's next seek counts as a
+      lost frame, and a further one before that seek shows fails as lost twice.
+      The check reads the position at a draw, so its two frames are of sampled
+      position, made up to one draw late.
+    </li>
+    <li>
+      The waits were measured in headless Chromium 158 and Chrome 115 with
+      software compositing, at about 60 Hz, with fast animation frames and with
+      slow ones from page work (30 ms in every frame). High-refresh displays and
+      GPU video decode are not measured: a host with them needs its own probe
+      before support is claimed there, recording the lag with both forced
+      <code>sync</code> values, whether the catch-up engaged, and
+      <code>document.visibilityState</code>. Supported hosts are those at
+      50&ndash;60 Hz until then.
+    </li>
+    <li>
+      On a starved machine (animation frames more than about 30 ms apart because
+      the browser gets too little CPU), a seek right after a load or a showing
+      can still paint the earlier frame, about 3 % of the time.
+    </li>
+    <li>
+      A picture covered by another element and uncovered in the same write as a
+      seek isn't detected; nothing in the page reports it.
+    </li>
+    <li>
+      A clip hidden in a way only the observer sees (an ancestor's
+      <code>clip-path</code>, a zero-size overflow clip, off the stage,
+      <code>scale(0)</code>) whose time runs while hidden waits for each draw's
+      observer answer before it seeks, about a frame per exported frame. Hold
+      its time until it is shown, or hide it by <code>opacity</code>,
+      <code>visibility</code> or <code>display</code>.
+    </li>
+    <li>
+      A draw that needs a seek right after one with no animation frame after it
+      can count as a showing, and waits eight frames: once per target when it is
+      made and first drawn in one task (about 50 ms more than the load's wait),
+      and at each seek when a manual clock steps a clip slower than its own
+      frames (a 25p clip on a 50p manual clock: about 130 ms per seek). Export
+      through a host that renders between captures doesn't pay it.
+    </li>
+  </ul>
+  <h3>Other videos</h3>
+  <ul>
+    <li>
+      <strong>A background loop</strong> needs no timing: it plays in real time
+      and stays paused at its first frame in non-real time.
+      <code>setup</code> picks by <code>graphic.renderType</code>, and
+      <code>take()</code> calls <code>play()</code>. That <code>play()</code>
+      is a write outside an animation, which the stage watch can't see, so the
+      export then shows a still where live has motion. Drive it with
+      <code>createMedia()</code> when the export must match.
     </li>
     <li>
       <strong>A live stream</strong> is real time only: either
@@ -162,21 +365,13 @@
       when it is disposed.
     </li>
   </ul>
-  <div data-file="docs/snippets/loading/video.ts"></div>
   <p>
     A small loop needs no video at all: a sprite sheet, its frames side by side
     in one image, stepped by a tween with a <code>steps()</code> ease, is exact
-    in export today, as every tween is (<a href="#/easing/steps">steps()</a>).
+    in export, as every tween is (<a href="#/easing/steps">steps()</a>).
   </p>
   <div data-file="docs/snippets/loading/sprite.ts"></div>
   <ul>
-    <li>
-      <strong>Hold, don't rewind.</strong> In Chromium, a video that has played
-      and is sought back to its first frame can show a stale frame: the frame is
-      decoded right, but the old one stays on screen. So hold a non-real-time
-      video at its first frame from its load, and never play it and seek it
-      back.
-    </li>
     <li>
       <strong><code>muted</code>.</strong> Autoplay without a user gesture needs
       a muted video. Set <code>video.muted = true</code> in code: the
@@ -184,15 +379,10 @@
       it yet. Never mute a clip whose sound is wanted.
     </li>
     <li>
-      <strong>Encoding.</strong> Give a clip that will be sought a short
-      keyframe interval. A seek decodes from the keyframe before it: at 1080p in
-      VP9 with alpha, that took about 450 ms on average.
-    </li>
-    <li>
       <strong>Tests.</strong> A non-real-time mount in
-      <code>taktful/testing</code> fails a seek after which a video or audio is
-      playing (<a href="#/testing/mount">Mounting a graphic</a>). There is no
-      such check in production.
+      <code>taktful/testing</code>, and a mount on a manual clock, fail when a
+      video or audio is playing (<a href="#/testing/mount">Mounting a graphic</a
+      >). There is no such check in production.
     </li>
   </ul>
 </section>
