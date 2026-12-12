@@ -315,7 +315,9 @@
     </li>
     <li>
       when it animates plain objects (a canvas), or an element outside the stage
-      that isn't one of its ancestors;
+      that isn't one of its ancestors. A media target
+      (<code>createMedia()</code>) counts as its video: the checkpoints stay
+      while the video is in the page, and a disposed target doesn't cost them;
     </li>
     <li>
       with a <code>rest()</code> or <code>reset()</code> hook, or

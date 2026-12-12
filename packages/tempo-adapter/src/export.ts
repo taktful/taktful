@@ -408,6 +408,30 @@ function checkMediaOnStage(
   }
 }
 
+/** The brand every media target carries (`true`), across copies of tempo. */
+const MEDIA = Symbol.for('tempo.media');
+
+/**
+ * A media target's element, which the checkpoints judge it by (§7,
+ * "Memory"): a target with the media target's brand, live while its
+ * `element` carries the target's own verdict key. `null` for a media
+ * target disposed (its element's key is no longer its own: it never draws
+ * again), undefined for any other object, whatever its shape.
+ */
+function mediaElementOf(t: object): Element | null | undefined {
+  const target = t as Record<symbol, unknown> & { element?: unknown };
+  if (target[MEDIA] !== true) return undefined;
+  const el = target.element;
+  if (typeof Element === 'undefined' || !(el instanceof Element)) {
+    return undefined;
+  }
+  const key = target[DRAW_VERDICT];
+  if (typeof key !== 'function') return undefined;
+  return (el as unknown as Record<symbol, unknown>)[DRAW_VERDICT] === key
+    ? el
+    : null;
+}
+
 /** The outstanding failure a canvas's getter gives, read once. */
 function failureOf(canvas: Element): unknown {
   return (canvas as unknown as Record<symbol, unknown>)[DRAW_FAILURE];
@@ -641,8 +665,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
      */
     /**
      * On-air candidates whose step the walk performed without a usable
-     * mark (a target that is not a node, a bound target out of the page
-     * after the step, a step that threw or was refused): they do not count
+     * mark (a target that is neither a node nor a media target, a bound
+     * target out of the page after the step, a media target whose element
+     * is, a step that threw or was refused): they do not count
      * for where planning stops, or for a rewind. Emptied when a
      * miss turns the plan's on-air candidates off: nothing reads it then.
      */
@@ -1467,14 +1492,19 @@ export function nonRealTime<D extends GraphicDescriptor>(
   /**
    * Where a target stands: its path of child positions from the stage,
    * crossing from a shadow root to its host (`s`), or `-` out of the page.
-   * Undefined for a target that is not a node, or a node in the page that
-   * no path joins to the stage: the rewind cannot check it.
+   * A media target stands where its element does, or at `x` once disposed.
+   * Undefined for any other target that is not a node, or a node in the
+   * page that no path joins to the stage: the rewind cannot check it.
    */
   const placeOf = (
     target: object,
     positions: Positions
   ): string | undefined => {
-    if (!(target instanceof Node)) return undefined;
+    if (!(target instanceof Node)) {
+      const el = mediaElementOf(target);
+      if (el === undefined) return undefined;
+      return el === null ? 'x' : placeOf(el, positions);
+    }
     if (!target.isConnected) return '-';
     const stage = graphic.stage;
     // The stage's own place is ''.
@@ -1547,24 +1577,38 @@ export function nonRealTime<D extends GraphicDescriptor>(
       ? []
       : places.slice(colon + 1).split('|');
   };
-  /** The positions (in targets()) of the bound targets out of the page. */
+  /**
+   * The positions (in targets()) of the bound targets out of the page;
+   * undefined when one is neither a node nor a media target. A media target
+   * is never among them: a write reaches every target that is not a node,
+   * so the rewind's first write reaches it as the marking history's did.
+   */
   const outOfPage = (targets: readonly object[]): number[] | undefined => {
     const out: number[] = [];
     for (let i = 0; i < targets.length; i++) {
       const t = targets[i]!;
-      if (!(t instanceof Node)) return undefined;
+      if (!(t instanceof Node)) {
+        if (mediaElementOf(t) === undefined) return undefined;
+        continue;
+      }
       if (!t.isConnected) out.push(i);
     }
     return out;
   };
   /**
-   * Right after a step: whether a bound target is not a node or is out of
-   * the page, so the step's mark goes; the first one found decides, so a
-   * dead candidate pays for no target's place (§7, "Memory").
+   * Right after a step: whether a bound target is neither a node nor a media
+   * target, or is out of the page (a media target: its element, while it
+   * is not disposed), so the step's mark goes; the first one found decides,
+   * so a dead candidate pays for no target's place (§7, "Memory").
    */
   const someOut = (targets: readonly object[]): 'none' | 'out' | undefined => {
     for (const t of targets) {
-      if (!(t instanceof Node)) return 'none';
+      if (!(t instanceof Node)) {
+        const el = mediaElementOf(t);
+        if (el === undefined) return 'none';
+        if (el !== null && !el.isConnected) return 'out';
+        continue;
+      }
       if (!t.isConnected) return 'out';
     }
     return undefined;
@@ -1625,7 +1669,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     const p = programOf();
     const out = outOfPage(p.targets());
-    // A target that is not a node: no mark.
+    // A target that is neither a node nor a media target: no mark.
     if (out === undefined) {
       return;
     }
