@@ -482,8 +482,12 @@ export class Player {
     this.deliver('error', () => this.#emit('error', error));
   }
 
-  /** Writes sample(w), reports markers and settles what ended (§5.7, §5.8). */
-  #write(w: Ms, frame: boolean): void {
+  /**
+   * Writes sample(w), reports markers and settles what ended (§5.7, §5.8).
+   * With `acted`, a throw from user code once the targets are written (a
+   * settlement's timer cancellation) goes there instead of out of it.
+   */
+  #write(w: Ms, frame: boolean, acted?: unknown[]): void {
     if (this.#disposed) return;
     const core = this.#core;
     // The time is recorded before any target is written: a setter that
@@ -512,7 +516,11 @@ export class Player {
     // drawn, and the page is left as it is. The steps below would show
     // nothing then either (the draws stop at a dispose, and nothing is left
     // to report markers); this skips them.
-    if (this.#disposed) return throwFirst(failed);
+    const done = () => {
+      if (acted) acted.push(...failed);
+      else throwFirst(failed);
+    };
+    if (this.#disposed) return done();
     const due: Control[] = [];
     const reports = core.markers(prev, w, {
       placements: this.#reporting,
@@ -534,7 +542,7 @@ export class Player {
     this.#safeDraw(w);
     this.#compact();
     core.pruneStored(this.#floor);
-    throwFirst(failed);
+    done();
   }
 
   /**
@@ -1376,15 +1384,34 @@ export class Player {
     this.#drain(t);
     this.#guard('update');
     let first = true;
-    const result = this.#core.update(t, render, (time) => {
-      this.#write(time, false);
-      // A settlement in the first write calls the clock's timer
-      // cancellation: as after the drain, before the render.
-      if (first) this.#guard('update');
-      first = false;
-    });
-    this.#requestIdle();
-    return result;
+    // Once the first write has written the targets, a throw from a
+    // settlement in it (the clock's timer cancellation) cuts none of the
+    // rest short: the render and the second write run, and it is thrown
+    // after them, as the first error (item 205).
+    const acted: unknown[] = [];
+    let result: UpdateResult;
+    try {
+      result = this.#core.update(t, render, (time) => {
+        if (!first) return this.#write(time, false);
+        first = false;
+        this.#write(time, false, acted);
+        // A settlement in the first write calls the clock's timer
+        // cancellation: as after the drain, before the render. Disposed
+        // there, the update throws the settlement's error if there is one.
+        if (this.#disposed && acted.length > 0) throw acted.shift();
+        this.#guard('update');
+      });
+    } catch (e) {
+      if (acted.length === 0) throw e;
+      report(e);
+    }
+    try {
+      this.#requestIdle();
+    } catch (e) {
+      acted.push(e);
+    }
+    throwFirst(acted);
+    return result!;
   }
 
   /** Runs `fn` now, or at the end of the frame window; returns a promise of its result. */
