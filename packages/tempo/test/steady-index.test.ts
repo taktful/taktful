@@ -318,7 +318,9 @@ describe('the steady index gives what visiting every placement gives (items 196,
       }
     }
     expect(checked).toBeGreaterThan(20 * N);
-  });
+    // As its neighbours: it takes about 2 s alone, and ran past the default
+    // 5 s in a full run at a load average of 15 to 31 (item 209).
+  }, 120_000);
 
   test('a control on an early placement, after many later ones, moves the span it gives', () => {
     indexed(true, () => {

@@ -24,8 +24,11 @@ import {
 } from './support/probes.ts';
 
 // A live-equals-export test draws every live frame four ways in non-real
-// time, each time on a fresh graphic once: seconds, more under load.
-vi.setConfig({ testTimeout: 60_000 });
+// time, each time on a fresh graphic once: seconds, more under load. The
+// same limit as onair-rewind's and onair-places's, where one that takes 3
+// to 3.5 s alone ran past 60 s in a full run at a load average of 15 to 31.
+// The limit only catches a hang, so it leaves room (item 209).
+vi.setConfig({ testTimeout: 240_000 });
 
 async function runMode(
   options: O,

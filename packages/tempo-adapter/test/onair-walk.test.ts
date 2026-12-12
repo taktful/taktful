@@ -42,8 +42,11 @@ import {
 } from './support/probes.ts';
 
 // A live-equals-export test draws every live frame four ways in non-real
-// time, each time on a fresh graphic once: seconds, more under load.
-vi.setConfig({ testTimeout: 60_000 });
+// time, each time on a fresh graphic once: seconds, more under load. The
+// same limit as onair-rewind's and onair-places's, where one that takes 3
+// to 3.5 s alone ran past 60 s in a full run at a load average of 15 to 31.
+// The limit only catches a hang, so it leaves room (item 209).
+vi.setConfig({ testTimeout: 240_000 });
 
 /** Periods: a take, five updates in place, a stop, X then Y set during or
  * after the takeout's 400 ms out animation, the next take with Y. */
@@ -1147,7 +1150,9 @@ describe('mixed off-air checks, refusals, keys and reads', () => {
           for (const h of hosts.splice(0)) h.remove();
         }
       },
-      120000
+      // 3 to 6 s each alone; 'reset' ran past 120 s in a full run at a load
+      // average of 15 to 31. The limit only catches a hang (item 209).
+      300_000
     );
   }
 });
