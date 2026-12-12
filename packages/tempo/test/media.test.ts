@@ -1087,6 +1087,118 @@ describe('disposal', () => {
   });
 });
 
+describe('a target made while the element is seeking', () => {
+  test("made on an element whose seek dropped readyState to 1: the data comes at that seek's seeked, then the load wait, then the target's seek", async () => {
+    const el = new FakeMedia();
+    el.seekDropsData = true;
+    el.seekMs = 100;
+    el.load({ duration: 4 });
+    await runWithoutFrames(0);
+    el.pageSeek(1);
+    expect(el.readyState).toBe(1);
+    const media = createMedia(el as unknown as HTMLMediaElement, {
+      frameRate: FPS,
+    });
+    draw(media, 400);
+    const v = verdict(el);
+    // The page's seeked comes at 100 ms; four frames and 70 ms after it.
+    await run(150);
+    expect(el.seeks).toEqual([]);
+    await run(250);
+    expect(el.seeks).toEqual([centre(10)]);
+    expect(await state(v)).toBe(undefined);
+    expect(media.failure).toBe(undefined);
+    media.dispose();
+  });
+
+  test("a dispose and a make in one task while the old target's seek is in flight (an export's rewind): the new target's seek follows it", async () => {
+    const { el, media } = await loaded();
+    el.seekDropsData = true;
+    el.seekMs = 100;
+    draw(media, 400);
+    await run(40);
+    expect(el.seeking).toBe(true);
+    expect(el.readyState).toBe(1);
+    media.dispose();
+    const next = createMedia(el as unknown as HTMLMediaElement, {
+      frameRate: FPS,
+    });
+    draw(next, 800);
+    const v = verdict(el);
+    await run(1000);
+    expect(await state(v)).toBe(undefined);
+    expect(next.failure).toBe(undefined);
+    expect(el.seeks).toEqual([centre(10), centre(20)]);
+    next.dispose();
+  });
+
+  test("the seeking of a seek in flight at the making comes after it: no loss, so a page's seek after it is a first loss, not a failure", async () => {
+    const { el, media } = await loaded();
+    el.seekDropsData = true;
+    el.seekMs = 100;
+    draw(media, 400);
+    await settle();
+    // The old target's seek is set; its seeking is still to come.
+    expect(el.seeks).toEqual([centre(10)]);
+    media.dispose();
+    const next = createMedia(el as unknown as HTMLMediaElement, {
+      frameRate: FPS,
+    });
+    draw(next, 800);
+    const v = verdict(el);
+    await run(120);
+    el.foreignSeek(2);
+    await run(1000);
+    expect(next.failure).toBe(undefined);
+    expect(await state(v)).toBe(undefined);
+    expect(el.seeks.at(-1)).toBe(centre(20));
+    next.dispose();
+  });
+
+  test("the exemption ends at that seek's seeked: a page's seek after the target's frame has shown is a loss, and the target seeks its frame again", async () => {
+    const { el, media } = await loaded();
+    el.seekDropsData = true;
+    el.seekMs = 100;
+    draw(media, 400);
+    await settle();
+    expect(el.seeks).toEqual([centre(10)]);
+    media.dispose();
+    const next = createMedia(el as unknown as HTMLMediaElement, {
+      frameRate: FPS,
+    });
+    draw(next, 800);
+    await run(1000);
+    expect(el.seeks).toEqual([centre(10), centre(20)]);
+    expect(await state(verdict(el))).toBe(undefined);
+    // Frame 20 is shown and settled; the page moves the element away.
+    el.foreignSeek(2);
+    await run(1000);
+    expect(el.seeks).toEqual([centre(10), centre(20), centre(20)]);
+    expect(next.failure).toBe(undefined);
+    next.dispose();
+  });
+
+  test('a seek in flight at the making that never reaches seeked fails the draw after timeoutMs, naming it', async () => {
+    const el = new FakeMedia();
+    el.seekDropsData = true;
+    el.seekMs = 60_000;
+    el.load({ duration: 4 });
+    await runWithoutFrames(0);
+    el.pageSeek(1);
+    const media = createMedia(el as unknown as HTMLMediaElement, {
+      frameRate: FPS,
+      timeoutMs: 1000,
+    });
+    draw(media, 400);
+    const v = verdict(el);
+    await runWithoutFrames(1100);
+    expect((await v)?.message).toBe(
+      "media: no data within 1000 ms: the element's seek in flight did not reach seeked"
+    );
+    media.dispose();
+  });
+});
+
 describe('mediaTime', () => {
   test('a linear fromTo on time at 1×, its duration |to − from|', async () => {
     const { el, media } = await loaded();

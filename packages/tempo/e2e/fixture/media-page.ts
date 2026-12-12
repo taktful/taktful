@@ -139,6 +139,32 @@ async function show(f: number): Promise<string | undefined> {
   return failure?.message;
 }
 
+/**
+ * A new target made while the video is seeking, in the task that started
+ * the seek: a seek by page code (`'page'`), or the old target's own seek,
+ * which it is disposed during (`'target'`, as an export's rewind does). The
+ * new target draws `f`; its verdict, and the element's state at the making.
+ */
+async function remakeWhileSeeking(
+  via: 'page' | 'target',
+  f: number
+): Promise<{ seeking: boolean; readyState: number; failure?: string }> {
+  const v = video!;
+  if (via === 'page') {
+    v.currentTime = (f === 0 ? 30.5 : 0.5) / 25;
+  } else {
+    // The old target's seek starts in its draw's microtask.
+    program!.update((f === 0 ? 30 : 0) * 40 + 20);
+    for (let i = 0; i < 20 && !v.seeking; i++) await Promise.resolve();
+  }
+  const at = { seeking: v.seeking, readyState: v.readyState };
+  media!.dispose();
+  attach();
+  program!.update(f * 40 + 20);
+  const failure = await capture();
+  return { ...at, failure: failure?.message };
+}
+
 /** Shows the picture and draws frame `f` in one task, then awaits the verdict. */
 async function showWith(kind: string, f: number): Promise<string | undefined> {
   KINDS[kind]!.show(video!, box!);
@@ -294,6 +320,7 @@ function busy(ms: number): void {
 
 const lab = {
   loopPlay,
+  remakeWhileSeeking,
   kinds: () => Object.keys(KINDS),
   load,
   attach,

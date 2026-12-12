@@ -213,10 +213,11 @@
   </p>
   <h3>Showing and hiding the video</h3>
   <p>
-    After a load (data, a new source) the target waits four animation frames and
-    at least 70 ms before it seeks, and after the picture is shown (made
-    visible, attached, revealed) eight frames and 70 ms, since a seek right
-    after either can paint the earlier frame. It sees a showing by
+    After a load (data, a new source, or, for a target made while the video was
+    seeking, the end of that seek) the target waits four animation frames and at
+    least 70 ms before it seeks, and after the picture is shown (made visible,
+    attached, revealed) eight frames and 70 ms, since a seek right after either
+    can paint the earlier frame. It sees a showing by
     <code>checkVisibility()</code> and an <code>IntersectionObserver</code> of
     its own, asked at each draw. A graphic that hides a video and wants an exact
     frame the moment it shows it can hide it by <code>opacity: 0.001</code>, or
