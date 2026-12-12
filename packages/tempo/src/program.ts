@@ -398,6 +398,14 @@ function targetsOf(P: Placement): Set<object> {
   return out;
 }
 
+/** The core's record of its last write. */
+interface LastWrite {
+  readonly T: number;
+  readonly version: number;
+  readonly generation: number;
+  readonly clean: boolean;
+}
+
 /**
  * The model shared by both modes: an ordered list of entries, the store of
  * baselines, the evaluator and the writer. `createProgram()` wraps it for
@@ -478,12 +486,7 @@ export class Core {
    * command ran during it (none changed the writer or the version), so the
    * record it left is the one its sample makes (issue 1, item 183).
    */
-  #lastWrite: {
-    T: number;
-    version: number;
-    generation: number;
-    clean: boolean;
-  } | null = null;
+  #lastWrite: LastWrite | null = null;
   /**
    * Targets whose channels an entry appended since the last write may have
    * changed, or null when anything may have. An entry appended at T changes
@@ -1480,9 +1483,35 @@ export class Core {
       w.generation === writer.generation
     )
       return;
+    // No record while it writes, and none after a throw: a setter that
+    // throws partway leaves the targets partly at T, and the next write, at
+    // any time, writes in full rather than skip as over the last write's
+    // record (item 207). The clear in the catch is a guard: a record a write
+    // run from a setter left is already stale, since the writer invalidates
+    // a target whose setter throws and so moves its generation on, and a
+    // throw from sampling comes before anything is written.
+    this.#lastWrite = null;
+    try {
+      this.#writeTargets(T, w);
+    } catch (e) {
+      this.#lastWrite = null;
+      throw e;
+    }
+  }
+
+  #writeTargets(T: number, w: LastWrite | null): void {
+    const writer = this.writer;
     // Whether a command runs while this write samples or writes: a setter,
     // a draw or an element's reaction to a write may run one (item 183).
     const changes = writer.changes;
+    // The generation before the targets are written: a target a write run
+    // from a setter invalidated moves it on, so the next write at T is not
+    // skipped, nor taken as one over the touched targets only (item 207).
+    const generation = writer.generation;
+    // And the invalidations before it samples: sampling runs user code (a
+    // getter, isConnected), which can run a write whose setter throws; the
+    // mark it leaves is kept.
+    const since = writer.invalidations;
     const version = this.#version;
     let called = true;
     const period = this.periodAt(T);
@@ -1492,7 +1521,7 @@ export class Core {
       // Only entries at T were appended since the last write at T.
       const sample = new Map<Channel, Sampled>();
       this.#sample(T, touched, reaches, null, version, sample);
-      writer.write(toDesired(sample), touched);
+      writer.write(toDesired(sample), touched, since);
     } else if (period) {
       // The awake targets of T's period; the dormant ones are skipped. Over
       // the record a clean write left, in the same period, when every
@@ -1523,12 +1552,12 @@ export class Core {
       );
       if (held && writer.changes === changes && this.#version === version)
         called = false;
-      else writer.write(toDesired(sample));
-    } else writer.write(new Map());
+      else writer.write(toDesired(sample), undefined, since);
+    } else writer.write(new Map(), undefined, since);
     this.#lastWrite = {
       T,
       version: this.#version,
-      generation: writer.generation,
+      generation,
       clean:
         writer.changes === changes + (called ? 1 : 0) &&
         this.#version === version,
@@ -2103,8 +2132,16 @@ export class Program {
   }
 
   #write(T: number): void {
-    this.#core.writeTargets(T);
+    // Before the targets: a setter that throws partway leaves them partly
+    // at T (item 207). Set again once they are written or a setter threw:
+    // a write run from a setter sets its own time, and this write goes on
+    // writing after it.
     this.#lastWritten = T;
+    try {
+      this.#core.writeTargets(T);
+    } finally {
+      this.#lastWritten = T;
+    }
     try {
       this.#doDraw(T);
     } finally {

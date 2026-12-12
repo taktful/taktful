@@ -243,7 +243,9 @@ const player = createPlayer();</code></pre>
     An explicit <code>at</code> is checked against the same rules: it must be
     after the last frame and not before any later write, not before the latest
     entry, and not after the command time. A time a frame has already drawn is
-    refused, and so is any time in the future.
+    refused, and so is any time in the future. A write counts from its start:
+    one that a target's setter stops partway has still closed the times before
+    it.
   </p>
   <div data-demo="player-command-time"></div>
   <p>
