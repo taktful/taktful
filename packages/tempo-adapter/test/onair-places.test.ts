@@ -28,8 +28,11 @@ import {
 } from './support/probes.ts';
 
 // A live-equals-export test draws every live frame four ways in non-real
-// time, each time on a fresh graphic once: seconds, more under load.
-vi.setConfig({ testTimeout: 60_000 });
+// time, each time on a fresh graphic once: seconds, more under load. One
+// that takes 3 to 3.5 s alone ran past 60 s in a full run at a load average
+// of 15 to 31, when a worker can stall for seconds. The limit only catches
+// a hang, so it leaves room (item 209).
+vi.setConfig({ testTimeout: 240_000 });
 
 /** Plain objects keyed by letter, dropped when the letter goes; the render shows them. */
 const objects: O['hooks'] = (box) => {
