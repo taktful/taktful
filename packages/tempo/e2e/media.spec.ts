@@ -50,6 +50,16 @@ interface Lab {
     kind: string,
     f: number
   ): Promise<{ same: boolean; settled: boolean; failure?: string }>;
+  loopPlay(opts: {
+    audible?: boolean;
+    laps: number;
+    pageSeek?: number;
+  }): Promise<{
+    plays: number;
+    failure?: string;
+    paused: boolean;
+    backAfter?: number;
+  }>;
 }
 
 async function open(page: Page): Promise<void> {
@@ -241,6 +251,38 @@ async function earlyRequest(page: Page, clip: Clip): Promise<void> {
   await page.unroute(/\.webm(?:\?.*)?$/);
 }
 
+type LoopResult = Awaited<ReturnType<Lab['loopPlay']>>;
+
+/**
+ * A native loop on a real clock (§9): a silent 25p clip for eight laps,
+ * page code seeking to mid-clip during the play, and an audible clip for
+ * five laps. `maxPlays` is the browser's bound on play() calls.
+ */
+async function nativeLoop(page: Page, maxPlays: number): Promise<void> {
+  await open(page);
+  const laps = await lab<[{ laps: number }], LoopResult>(page, 'loopPlay', {
+    laps: 8,
+  });
+  expect(laps.failure).toBe(undefined);
+  expect(laps.plays).toBeGreaterThanOrEqual(1);
+  expect(laps.plays).toBeLessThanOrEqual(maxPlays);
+  expect(laps.paused).toBe(true);
+  const sought = await lab<[{ laps: number; pageSeek: number }], LoopResult>(
+    page,
+    'loopPlay',
+    { laps: 2, pageSeek: 1.5 }
+  );
+  expect(sought.failure).toBe(undefined);
+  expect(sought.backAfter).toBeDefined();
+  expect(sought.backAfter!).toBeLessThan(500);
+  const audible = await lab<[{ laps: number; audible: boolean }], LoopResult>(
+    page,
+    'loopPlay',
+    { laps: 5, audible: true }
+  );
+  expect(audible.failure).toBe(undefined);
+}
+
 /** A seek while hidden, then a showing with no change of time. */
 async function showingWithoutSeek(page: Page, clip: Clip): Promise<void> {
   await open(page);
@@ -304,6 +346,13 @@ test.describe('in Chromium', () => {
       await earlyRequest(page, clip);
     });
   }
+
+  test("a native loop's wraps, a page seek on the looping play, an audible loop", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await nativeLoop(page, 2);
+  });
 
   test("a seek someone else makes is followed by the target's own, once", async ({
     page,
@@ -371,6 +420,16 @@ test.describe('in Chrome 115', () => {
       await page.close();
     });
   }
+
+  test("a native loop's wraps, a page seek on the looping play, an audible loop", async ({
+    baseURL,
+  }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    test.setTimeout(120_000);
+    const page = await browser!.newPage({ baseURL });
+    await nativeLoop(page, 4);
+    await page.close();
+  });
 });
 
 test.describe('under page load', () => {

@@ -8,6 +8,7 @@ import {
   drawVerdict,
   type DrawInfo,
 } from './keys.ts';
+import { Follower, type FollowPort, type SeekKind } from './media-follow.ts';
 import { fromTo } from './tween.ts';
 
 /**
@@ -25,6 +26,11 @@ import { fromTo } from './tween.ts';
  *   gives, one seek at a time, each confirmed two animation frames after
  *   `seeked`. The verdict (`drawVerdict`, on the element) says when the
  *   frame is there.
+ *
+ * - **Follow mode**, for a write on a real clock (a player on a clock
+ *   whose `realTime` is not `false`): the element plays natively while the
+ *   timeline moves it at 1×, and is paused and sought at a stop, a jump or
+ *   a rate it doesn't play (the classification in `media-follow.ts`).
  *
  * Its `drawVerdict` and `drawFailure` live on the element, so a host that
  * sees only the page (an export, `frame()`) finds them, and they mark the
@@ -133,6 +139,13 @@ interface Work {
   timer?: ReturnType<typeof setTimeout>;
 }
 
+interface Judgement {
+  /** Its latest seeking has reached seeked. */
+  seeked: boolean;
+  /** timeoutMs from the first seeking: then a void. */
+  timer: ReturnType<typeof setTimeout>;
+}
+
 interface Record_ {
   value: number;
   info: DrawInfo | undefined;
@@ -183,6 +196,25 @@ class MediaTarget implements Media {
   /** The failure outstanding, and the element's own error. */
   #failure: TempoError | undefined;
   #elementError: TempoError | undefined;
+  /** A refused play(): it stands until the next start. */
+  #playFailure: TempoError | undefined;
+
+  /** Follow mode's classification, and the play's own verdict. */
+  readonly #follower: Follower;
+  readonly #playOk: Promise<TempoError | undefined> = Object.freeze(
+    Promise.resolve(undefined)
+  );
+  /**
+   * A seeking the target didn't cause on its looping play, waiting for its
+   * seeked and the first record after it (§6).
+   */
+  #judgement: Judgement | undefined;
+  /** A late play() outcome after a pause or disposal is ignored. */
+  #playGen = 0;
+  /** The writes on a real clock, for the watchdog. */
+  #writeAt: number | undefined;
+  #writeIntervals: number[] = [];
+  #framesSinceWrite = 0;
 
   /** The turn's last record, not yet acted on. */
   #pending: Record_ | undefined;
@@ -261,6 +293,7 @@ class MediaTarget implements Media {
       configurable: true,
       enumerable: false,
     });
+    this.#follower = new Follower(this.#port());
     this.#listen();
     // The making asks whether the picture is rendered; it is no showing.
     this.#askRendered(false);
@@ -289,7 +322,7 @@ class MediaTarget implements Media {
 
   get failure(): TempoError | undefined {
     if (this.#disposed) return undefined;
-    return this.#failure ?? this.#elementError;
+    return this.#failure ?? this.#playFailure ?? this.#elementError;
   }
 
   get [drawFailure](): TempoError | undefined {
@@ -324,6 +357,15 @@ class MediaTarget implements Media {
     const value = this.time;
     if (typeof value !== 'number' || !Number.isFinite(value)) return;
     this.#pending = { value, info };
+    if (info?.realTime === true) {
+      const t = now();
+      if (this.#writeAt !== undefined) {
+        this.#writeIntervals.push(t - this.#writeAt);
+        if (this.#writeIntervals.length > 8) this.#writeIntervals.shift();
+      }
+      this.#writeAt = t;
+      this.#framesSinceWrite = 0;
+    }
     if (this.#scheduled) return;
     this.#scheduled = true;
     queueMicrotask(() => {
@@ -334,6 +376,10 @@ class MediaTarget implements Media {
 
   dispose(): void {
     if (this.#disposed) return;
+    // A clip the target plays is paused.
+    this.#follower.reset();
+    this.#dropJudgement();
+    this.#playGen++;
     this.#disposed = true;
     this.#disposedVerdict = Object.freeze(Promise.resolve(undefined));
     this.#abort.abort();
@@ -368,7 +414,12 @@ class MediaTarget implements Media {
    */
   #capture(): Promise<TempoError | undefined> {
     if (this.#disposed) return this.#disposedVerdict!;
-    if (this.#pending) return this.#peek(this.#pending.value);
+    const r = this.#pending;
+    if (r) {
+      return this.#follows(r)
+        ? this.#predictFollow(r.value, r.info!.time)
+        : this.#peek(r.value);
+    }
     // Before any draw too: the initial seek's verdict once it is queued, else
     // the one made with the target.
     return this.#standing;
@@ -381,7 +432,12 @@ class MediaTarget implements Media {
     if (!this.#metadata || !this.#data) {
       return queued?.d.promise ?? this.#reserve(undefined, value).d.promise;
     }
-    const f = this.#frameOf(value);
+    return this.#peekFrame(this.#frameOf(value), value);
+  }
+
+  /** What `#wantFrame(f)` will give, with nothing started. */
+  #peekFrame(f: number, value: number): Promise<TempoError | undefined> {
+    const queued = this.#queued;
     const running = this.#running;
     if (running && running.state === 'before') return running.d.promise;
     const last = queued ?? running;
@@ -421,10 +477,22 @@ class MediaTarget implements Media {
   }
 
   #act(r: Record_): void {
-    // A seek failure or a refused play() stands until the next record.
+    // A seek failure stands until the next record.
     this.#failure = undefined;
     this.#lastValue = r.value;
     this.#askRendered(true);
+    if (this.#follows(r)) {
+      // The first record after a judged seek's seeked judges it.
+      const judge = this.#judgement?.seeked === true;
+      if (judge) this.#dropJudgement();
+      this.#follower.record(r.value, r.info!.time, judge);
+      this.#unreserve();
+      this.#check();
+      return;
+    }
+    // Seek mode: a playing clip is paused first, and follow mode forgets.
+    this.#dropJudgement();
+    this.#follower.reset();
     const el = this.#element;
     if (!el.paused) this.#pause();
     this.#want(r.value);
@@ -438,6 +506,122 @@ class MediaTarget implements Media {
     if (!w) return;
     this.#reserved = undefined;
     w.d.resolve(this.#standing);
+  }
+
+  // ---- follow mode --------------------------------------------------------
+
+  /**
+   * A record follow mode acts on: on a real clock, with data, and no element
+   * error standing (while one stands, a record keeps its failure and plays
+   * nothing).
+   */
+  #follows(r: Record_): boolean {
+    return (
+      r.info?.realTime === true &&
+      this.#metadata &&
+      this.#data &&
+      !this.#elementError
+    );
+  }
+
+  /**
+   * The verdict a follow-mode record will get, with nothing started: its
+   * classification run as a prediction. A jump's or a stop's seek gives that
+   * seek's verdict (reserved when it will be new work), a play the play's,
+   * and anything else the standing promise.
+   */
+  #predictFollow(v: number, t: number): Promise<TempoError | undefined> {
+    const actions = this.#follower.predict(
+      v,
+      t,
+      (f) =>
+        !this.#running && this.#confirmed === f && this.#element.paused
+          ? undefined
+          : f,
+      this.#judgement?.seeked === true
+    );
+    let verdict = this.#standing;
+    for (const a of actions) {
+      if (a.kind === 'play') verdict = this.#playOk;
+      else if (a.seek === 'jump' || a.seek === 'stop') {
+        verdict = this.#peekFrame(a.frame, v);
+      }
+    }
+    return verdict;
+  }
+
+  /** What the classification reads and moves. */
+  #port(): FollowPort {
+    const el = this.#element;
+    return {
+      frameMs: 1000 / this.#frameRate,
+      loopMs: () =>
+        el.loop ? (this.#count() / this.#frameRate) * 1000 : undefined,
+      frameOf: (v) => this.#frameOf(v),
+      position: () => el.currentTime * 1000,
+      pendingSeek: () => {
+        const w = this.#queued ?? this.#running;
+        if (!w) return undefined;
+        return w.frame ?? (this.#metadata ? this.#frameOf(w.value) : undefined);
+      },
+      catchUpAllowed: () =>
+        this.#sync === 'catch-up' ||
+        (this.#sync === 'auto' && (el.muted || el.volume === 0)),
+      pause: () => {
+        this.#playGen++;
+        // The target's own seek fetches the frame now.
+        this.#dropJudgement();
+        if (!el.paused) this.#pause();
+      },
+      play: () => this.#play(),
+      seek: (frame, kind) => this.#followSeek(frame, kind),
+      rate: (r) => {
+        el.playbackRate = r;
+      },
+      warn,
+    };
+  }
+
+  /**
+   * A seek follow mode asks for: a jump's or a stop's is pending work with
+   * a verdict of its own; through the fallback and the watchdog the play's
+   * verdict stands.
+   */
+  #followSeek(frame: number, kind: SeekKind): void {
+    if (this.#elementError) {
+      // The element's error stands: no seek can show the frame.
+      this.#standing = this.#elementVerdict(this.#elementError);
+      return;
+    }
+    const standing = this.#standing;
+    this.#wantFrame(frame, this.#lastValue);
+    if (kind === 'fallback' || kind === 'watchdog') this.#standing = standing;
+  }
+
+  #play(): void {
+    if (this.#disposed) return;
+    const el = this.#element;
+    this.#playFailure = undefined;
+    this.#confirmed = undefined;
+    this.#standing = this.#playOk;
+    // The target plays at the rate it measured, 1×, whatever the element had.
+    if (el.playbackRate !== 1) el.playbackRate = 1;
+    const gen = ++this.#playGen;
+    let started: Promise<void>;
+    try {
+      started = Promise.resolve(el.play());
+    } catch (e) {
+      started = Promise.reject(e);
+    }
+    started.then(undefined, (e: unknown) => {
+      if (gen !== this.#playGen || this.#disposed) return;
+      // Published at once, with no later draw; retried at the next start.
+      const failure = mediaError(`play() was refused: ${messageOf(e)}`);
+      this.#playFailure = failure;
+      this.#standing = Promise.resolve(failure);
+      this.#follower.playRefused();
+    });
+    this.#startFrames();
   }
 
   // ---- seek mode ----------------------------------------------------------
@@ -542,6 +726,7 @@ class MediaTarget implements Media {
     w.frame ??= this.#frameOf(w.value);
     if (this.#confirmed === w.frame && this.#element.paused) {
       this.#settle(w, undefined);
+      this.#idle();
       return;
     }
     this.#running = w;
@@ -576,6 +761,7 @@ class MediaTarget implements Media {
       this.#running = undefined;
       this.#settle(w, undefined);
       this.#pump();
+      this.#idle();
       return;
     }
     const el = this.#element;
@@ -613,6 +799,11 @@ class MediaTarget implements Media {
 
   #onSeeked(): void {
     this.#delivered(DELIVERY_FRAMES, 0);
+    // The latest seek's seeked: none still in flight (a further seek aborts
+    // the one before, whose seeked may then not come).
+    if (this.#judgement && !this.#element.seeking) {
+      this.#judgement.seeked = true;
+    }
     this.#seekedFrame = this.#frameCount;
     const w = this.#running;
     if (w && w.state === 'before') {
@@ -642,6 +833,12 @@ class MediaTarget implements Media {
     this.#running = undefined;
     this.#settle(w, undefined);
     this.#pump();
+    this.#idle();
+  }
+
+  /** No seek runs or is queued: a play that waited for one starts. */
+  #idle(): void {
+    if (!this.#running && !this.#queued) this.#follower.seekConfirmed();
   }
 
   /** Settles a seek; a success confirms its frame. */
@@ -669,6 +866,7 @@ class MediaTarget implements Media {
     this.#confirmed = undefined;
     this.#failure = failure;
     this.#standing = w.d.promise;
+    this.#follower.seekFailed();
     this.#pump();
   }
 
@@ -700,6 +898,7 @@ class MediaTarget implements Media {
       this.#onVoid('it was emptied (a source change or load())');
     });
     on('error', () => this.#onError());
+    on('volumechange', () => this.#follower.volumeChanged());
     on('pause', () => this.#delivered(DELIVERY_FRAMES, 0));
     if (typeof document !== 'undefined') {
       document.addEventListener(
@@ -765,7 +964,40 @@ class MediaTarget implements Media {
       return;
     }
     this.#delivered(DELIVERY_FRAMES, 0);
+    const el = this.#element;
+    // Only while the target plays a loop element; paused by anyone, or no
+    // longer loop, a seeking it didn't cause is the void (§6).
+    const looping = el.loop && !el.paused && this.#follower.mode === 'playing';
+    const j = this.#judgement;
+    if (j && looping) {
+      // A further one joins it: judged after the latest seeked.
+      j.seeked = false;
+      return;
+    }
+    if (!j && looping) {
+      // A native wrap or a page seek on the looping play: judged by its
+      // effect at the first record after its seeked (§6), not a void; with
+      // no judgement within timeoutMs, a void after all.
+      const judgement: Judgement = {
+        seeked: false,
+        timer: setTimeout(() => {
+          if (this.#judgement !== judgement) return;
+          this.#judgement = undefined;
+          this.#onVoid('a seek the target did not make');
+        }, this.#timeoutMs),
+      };
+      this.#judgement = judgement;
+      return;
+    }
     this.#onVoid('a seek the target did not make');
+  }
+
+  /** The judgement is dropped: the target paused the clip, or a load. */
+  #dropJudgement(): void {
+    const j = this.#judgement;
+    if (!j) return;
+    clearTimeout(j.timer);
+    this.#judgement = undefined;
   }
 
   /**
@@ -774,6 +1006,7 @@ class MediaTarget implements Media {
    */
   #onVoid(why: string): void {
     if (this.#disposed) return;
+    this.#dropJudgement();
     this.#confirmed = undefined;
     if (this.#element.readyState < 1) this.#metadata = false;
     // A queued seek's frame is decided again (a new source, a new duration).
@@ -788,6 +1021,9 @@ class MediaTarget implements Media {
       return;
     }
     this.#voidPending = true;
+    // A play stops: the re-queued seek waits two frames after the pause, and
+    // the next 1× record starts the play again from the frame it fetches.
+    this.#follower.interrupted();
     const w = this.#running;
     if (w) {
       this.#running = undefined;
@@ -817,6 +1053,9 @@ class MediaTarget implements Media {
     );
     this.#elementError = failure;
     this.#failAll(failure);
+    // The failure stands: follow mode forgets, so no watchdog seeks again.
+    this.#dropJudgement();
+    this.#follower.reset();
   }
 
   /** Every pending seek fails with `failure`, which stands. */
@@ -829,6 +1068,7 @@ class MediaTarget implements Media {
     const failed = Promise.resolve(failure);
     for (const w of works) this.#settle(w, failure);
     this.#standing = works.at(-1)?.d.promise ?? failed;
+    this.#follower.seekFailed();
   }
 
   #pause(): void {
@@ -997,6 +1237,20 @@ class MediaTarget implements Media {
     );
   }
 
+  /**
+   * More than four of the target's own animation frames with no write, and
+   * not before twice the longest recent write interval, while it plays:
+   * pause and seek (a player disposed, a reset, a bend with no record after).
+   */
+  #watchdog(): void {
+    this.#framesSinceWrite++;
+    if (!this.#follower.active || this.#writeAt === undefined) return;
+    const longest = Math.max(0, ...this.#writeIntervals);
+    if (this.#framesSinceWrite > 4 && now() - this.#writeAt >= 2 * longest) {
+      this.#follower.watchdog();
+    }
+  }
+
   #startFrames(): void {
     if (this.#raf !== undefined || this.#disposed) return;
     if (typeof requestAnimationFrame !== 'function') return;
@@ -1015,6 +1269,7 @@ class MediaTarget implements Media {
     const ask = this.#ask;
     return (
       !!this.#wait ||
+      this.#follower.active ||
       this.#frameCount < this.#gateFrame ||
       now() < this.#gateMs ||
       (!!ask && ask.holding && !ask.answered)
@@ -1027,11 +1282,21 @@ class MediaTarget implements Media {
     this.#ticks = 0;
     this.#frameCount++;
     this.#check();
+    this.#watchdog();
     if (this.#needFrames()) this.#startFrames();
     else if (this.#ticker !== undefined && !this.#wait) {
       clearInterval(this.#ticker);
       this.#ticker = undefined;
     }
+  }
+}
+
+/** The message of what play() rejected with, read so it cannot throw. */
+function messageOf(e: unknown): string {
+  try {
+    return e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+  } catch {
+    return 'a rejection whose message cannot be read';
   }
 }
 
