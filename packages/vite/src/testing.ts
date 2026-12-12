@@ -85,12 +85,15 @@ export interface MountOptions {
    * element in `page.evaluate()`), every `<video>` and `<audio>` in the
    * graphic, its shadow root and the shadow roots inside it must be paused.
    * A playing one fails the seek, which answers 500 with the element named,
-   * as a stage-watch failure does. A playing video moves on its own clock,
-   * which no seek sets and the stage watch cannot see (`play()`, `pause()`
-   * and `currentTime` write no attribute), so the export would show another
-   * frame than live. Hold media paused in non-real time (the docs' "Video"
-   * section). Not checked: closed shadow roots, and media not in the page.
-   * There is no guard in production.
+   * as a stage-watch failure does. On a manual-clock mount (`clock:
+   * 'manual'`) it is on too: a playing one after `advance()` makes it
+   * throw. A playing video moves on its own clock, which no seek sets and
+   * the stage watch cannot see (`play()`, `pause()` and `currentTime`
+   * write no attribute), so the export would show another frame than live.
+   * Drive media from the timeline with `createMedia()`, which seeks it to
+   * each frame there, or hold it paused (the docs' "Video" section). Not
+   * checked: closed shadow roots, and media not in the page. There is no
+   * guard in production.
    *
    * `mediaGuard: false` turns it off, for a test that means a graphic to
    * play media in non-real time.
@@ -188,9 +191,13 @@ export interface MountedGraphic {
    * (sorted, an empty `style` attribute as none, see frameOf()), the
    * computed values of what animations not running animate (Web Animations
    * write no attribute; pseudo-elements included), text and canvas pixels
-   * of every element in its shadow root.
+   * of every element in its shadow root, and each `<video>` and `<audio>`'s
+   * `currentTime` and `paused`, once a media target's verdicts have settled.
    * Screenshots are not exact enough to compare frames: Chromium rasters a
-   * layer differently the first time it is composited.
+   * layer differently the first time it is composited. Two equal frames of
+   * a media element on a manual clock say it was sought to the same time,
+   * not that the same picture was painted; and they test neither follow
+   * mode (a real clock) nor sound.
    */
   frame(): Promise<string>;
   /**
@@ -274,6 +281,13 @@ interface TestWindow {
  * no keyed canvas the frame comes back at once, as a string, and no
  * verdict is taken; otherwise a promise of it, which throws for the first
  * verdict, in the order of the canvases, that is a failure.
+ *
+ * A `<video>` or `<audio>` with a verdict (a media target's) is settled
+ * first, as the seek check settles canvases: its verdicts are captured and
+ * awaited, a failure throws, the elements are listed again and their
+ * verdicts captured; a changed one is waited on again, at most three
+ * times, then each one's `drawFailure` is read. Only then is the frame
+ * read. Each media element's `currentTime` and `paused` are in the frame.
  */
 export function frameOf(graphic: HTMLElement): string | Promise<string> {
   const root = graphic.shadowRoot;
@@ -380,9 +394,11 @@ export function frameOf(graphic: HTMLElement): string | Promise<string> {
       return `a thrown ${typeof failure} whose message cannot be read`;
     }
   };
-  const failed = (failure: unknown) =>
+  const nameOf = (el?: Element) =>
+    !el || el.localName === 'canvas' ? 'a canvas' : `a <${el.localName}>`;
+  const failed = (failure: unknown, el?: Element) =>
     new Error(
-      `frame(): a canvas does not show its current frame: ${safeMessage(failure)}`,
+      `frame(): ${nameOf(el)} does not show its current frame: ${safeMessage(failure)}`,
       { cause: failure }
     );
   const FAILURE = Symbol.for('tempo.drawFailure');
@@ -414,40 +430,106 @@ export function frameOf(graphic: HTMLElement): string | Promise<string> {
             : el.children.length
               ? ''
               : el.textContent,
+          el.localName === 'video' || el.localName === 'audio'
+            ? `currentTime=${(el as HTMLMediaElement).currentTime};paused=${(el as HTMLMediaElement).paused}`
+            : '',
         ].join('|')
       )
       .join('\n');
   };
-  for (let read = 1; ; read++) {
-    // The animations are collected first, as on main: reading an effect's
-    // keyframes may record a failure a canvas's drawFailure then gives.
-    const animated = animationsOf();
-    const canvases = [...root.querySelectorAll('canvas')];
-    // A canvas whose drawFailure gives an error is not a draw of its
-    // current properties (§5.3.1, §7): never passed as a frame. Checked
-    // before any pixels, so a failure beside a tainted canvas is thrown,
-    // not the SecurityError.
-    for (const el of canvases) {
-      const failure = (el as unknown as Record<symbol, unknown>)[FAILURE];
-      if (failure) throw failed(failure);
+  const media = () => [...root.querySelectorAll('video, audio')];
+  /** The verdicts taken now of the media elements that have one. */
+  const mediaVerdicts = () => verdicts(media());
+  const differs = (a: Map<Element, unknown>, b: Map<Element, unknown>) => {
+    if (a.size !== b.size) return true;
+    for (const [el, p] of b) if (a.get(el) !== p) return true;
+    return false;
+  };
+  const keptDrawing = () =>
+    new Error('frame(): a media element kept drawing while it was read');
+  /**
+   * The media verdicts awaited, a failure thrown, the elements listed again
+   * and their verdicts taken; a changed one is waited on again. Gives the
+   * verdicts it ended with. `waits` counts across the whole read.
+   */
+  const settleMedia = async (
+    first: Map<Element, unknown>,
+    waits: { n: number }
+  ): Promise<Map<Element, unknown>> => {
+    let keyed = first;
+    for (;;) {
+      if (++waits.n > 3) throw keptDrawing();
+      const list = await Promise.all(keyed.values());
+      const at = list.findIndex(Boolean);
+      if (at >= 0) throw failed(list[at], [...keyed.keys()][at]);
+      const next = mediaVerdicts();
+      const changed = differs(keyed, next);
+      keyed = next;
+      if (!changed) return keyed;
     }
-    const before = verdicts(canvases);
-    const frame = text(animated);
-    if (before.size === 0) return frame;
-    // Taken again in the same turn: the verdicts belong to these pixels
-    // unless a hook drew during the read.
-    const after = verdicts(canvases);
-    let same = after.size === before.size;
-    for (const [canvas, p] of after) if (before.get(canvas) !== p) same = false;
-    if (same) {
-      return Promise.all(after.values()).then((list) => {
-        const failure = list.find(Boolean);
-        if (failure) throw failed(failure);
-        return frame;
-      });
-    }
-    if (read === 3) {
-      throw new Error('frame(): a canvas kept drawing while it was read');
+  };
+  const keyedMedia = mediaVerdicts();
+  if (keyedMedia.size > 0) {
+    const waits = { n: 0 };
+    return settleMedia(keyedMedia, waits).then((settled) =>
+      readFrame(settled, waits)
+    );
+  }
+  return readFrame(keyedMedia, { n: 0 });
+
+  /**
+   * The frame read, with the media checked again around it: a media
+   * failure after the animations are collected throws, and a media verdict
+   * other than the settled one (a draw during the read) is settled and the
+   * frame read again.
+   */
+  function readFrame(
+    settled: Map<Element, unknown>,
+    waits: { n: number }
+  ): string | Promise<string> {
+    const mediaAgain = (): Promise<string> =>
+      settleMedia(mediaVerdicts(), waits).then((next) =>
+        readFrame(next, waits)
+      );
+    for (let read = 1; ; read++) {
+      // The animations are collected first, as on main: reading an effect's
+      // keyframes may record a failure a canvas's drawFailure then gives.
+      const animated = animationsOf();
+      for (const el of media()) {
+        const failure = (el as unknown as Record<symbol, unknown>)[FAILURE];
+        if (failure) throw failed(failure, el);
+      }
+      if (differs(settled, mediaVerdicts())) return mediaAgain();
+      const canvases = [...root!.querySelectorAll('canvas')];
+      // A canvas whose drawFailure gives an error is not a draw of its
+      // current properties (§5.3.1, §7): never passed as a frame. Checked
+      // before any pixels, so a failure beside a tainted canvas is thrown,
+      // not the SecurityError.
+      for (const el of canvases) {
+        const failure = (el as unknown as Record<symbol, unknown>)[FAILURE];
+        if (failure) throw failed(failure, el);
+      }
+      const before = verdicts(canvases);
+      const frame = text(animated);
+      // A media draw during the read: what was read may not be its frame.
+      if (differs(settled, mediaVerdicts())) return mediaAgain();
+      if (before.size === 0) return frame;
+      // Taken again in the same turn: the verdicts belong to these pixels
+      // unless a hook drew during the read.
+      const after = verdicts(canvases);
+      let same = after.size === before.size;
+      for (const [canvas, p] of after)
+        if (before.get(canvas) !== p) same = false;
+      if (same) {
+        return Promise.all(after.values()).then((list) => {
+          const at = list.findIndex(Boolean);
+          if (at >= 0) throw failed(list[at], [...after.keys()][at]);
+          return frame;
+        });
+      }
+      if (read === 3) {
+        throw new Error('frame(): a canvas kept drawing while it was read');
+      }
     }
   }
 }
@@ -491,17 +573,23 @@ export function playingMediaOf(graphic: Element): string[] {
   return playing;
 }
 
-/** Why the media guard fails a seek to `timestamp`: see `mediaGuard`. */
+/**
+ * Why the media guard fails a seek to `timestamp`, or with `advance` a
+ * manual clock's advance() to it: see `mediaGuard`.
+ */
 export function mediaGuardMessage(
   id: string,
   timestamp: unknown,
-  playing: string[]
+  playing: string[],
+  advance = false
 ): string {
   const one = playing.length === 1;
   return (
-    `taktful/testing: "${id}": ${playing.join(', ')} ${one ? 'is' : 'are'} playing after the seek to ${String(timestamp)} ms. ` +
-    'A seek in non-real time draws the frame its time gives, and playing media moves on a clock of its own, which no seek sets and the stage watch cannot see, so the export would show another frame than live. ' +
-    'Hold media paused in non-real time (the docs, "Video"), or mount with mediaGuard: false in a test that means it.'
+    `taktful/testing: "${id}": ${playing.join(', ')} ${one ? 'is' : 'are'} playing after ${advance ? 'advance() to' : 'the seek to'} ${String(timestamp)} ms. ` +
+    (advance
+      ? 'A manual clock is not real time: it draws the frame its time gives, and playing media moves on a clock of its own, which the manual clock does not move, so a frame would not be what the time gives. '
+      : 'A seek in non-real time draws the frame its time gives, and playing media moves on a clock of its own, which no seek sets and the stage watch cannot see, so the export would show another frame than live. ') +
+    'Drive the media from the timeline with createMedia(), which seeks it to each frame where the clock is not real time, or hold it paused there (the docs, "Video"); or mount with mediaGuard: false in a test that means it.'
   );
 }
 
@@ -682,6 +770,15 @@ export async function mount(
           message: mediaGuardMessage.toString(),
         }
       : undefined;
+  // On a manual clock: checked after each advance().
+  const advanceGuard =
+    options.clock === 'manual' && mediaGuard !== false
+      ? {
+          id,
+          playing: playingMediaOf.toString(),
+          message: mediaGuardMessage.toString(),
+        }
+      : null;
   const { main } = readManifest(id, outDir);
   if (!append) await page.goto('/');
   const { index, loadResult, selfDefined } = await page.evaluate(
@@ -964,7 +1061,7 @@ export async function mount(
       ),
     advance: (to, { holdFrame = false } = {}) =>
       page.evaluate(
-        async ([i, t, body, hold]) => {
+        async ([i, t, body, hold, guard]) => {
           const win = window as TestWindow;
           const clock = win.__clocks?.[i];
           if (!clock) throw new Error('Mounted without clock: manual');
@@ -989,9 +1086,29 @@ export async function mount(
             },
             { holdFrame: hold }
           );
+          if (guard) {
+            // The media guard on a manual clock (MountOptions' mediaGuard).
+            const playing = (
+              new Function(`return (${guard.playing})`)() as (
+                g: Element
+              ) => string[]
+            )(graphic as unknown as Element);
+            if (playing.length > 0) {
+              throw new Error(
+                (
+                  new Function(`return (${guard.message})`)() as (
+                    id: string,
+                    t: unknown,
+                    p: string[],
+                    a: boolean
+                  ) => string
+                )(guard.id, t, playing, true)
+              );
+            }
+          }
           return frames;
         },
-        [index, to, frameOf.toString(), holdFrame] as const
+        [index, to, frameOf.toString(), holdFrame, advanceGuard] as const
       ),
     eval: evalIn,
     host: <T, Arg>(fn: (el: HTMLElement, arg: Arg) => T, arg?: Arg) =>
@@ -1181,13 +1298,14 @@ export async function checkCanvases(
       return `a thrown ${typeof failure} whose message cannot be read`;
     }
   };
-  const failed = (failure: unknown) =>
+  const failed = (failure: unknown, el?: Element) =>
     new Error(
-      `renderThumbnail: a canvas of "${id}" does not show its current frame: ${safeMessage(failure)}`,
+      `renderThumbnail: ${!el || el.localName === 'canvas' ? 'a canvas' : `a <${el.localName}>`} of "${id}" does not show its current frame: ${safeMessage(failure)}`,
       { cause: failure }
     );
+  // Canvases and media elements: a media target's verdicts are on its element.
   const list = () => [
-    ...(graphic.shadowRoot?.querySelectorAll('canvas') ?? []),
+    ...(graphic.shadowRoot?.querySelectorAll('canvas, video, audio') ?? []),
   ];
   const failureOf = (canvas: Element) =>
     (canvas as unknown as Record<symbol, unknown>)[FAILURE];
@@ -1216,15 +1334,16 @@ export async function checkCanvases(
     if (v) keyed.set(canvas, v.p);
     else {
       const failure = failureOf(canvas);
-      if (failure) throw failed(failure);
+      if (failure) throw failed(failure, canvas);
     }
   }
   // With no keyed canvas the check ends here. Once it has waited, it goes
   // on to the final sweep, also when the last keyed canvas has left since.
   if (keyed.size > 0) {
     for (let wait = 1; ; wait++) {
-      const failure = (await Promise.all(keyed.values())).find(Boolean);
-      if (failure) throw failed(failure);
+      const settled = await Promise.all(keyed.values());
+      const at = settled.findIndex(Boolean);
+      if (at >= 0) throw failed(settled[at], [...keyed.keys()][at]);
       const now = list();
       const next = capture(now);
       let changed = differs(keyed, next);
@@ -1232,7 +1351,7 @@ export async function checkCanvases(
       if (!changed) {
         for (const canvas of now) {
           const f = failureOf(canvas);
-          if (f) throw failed(f);
+          if (f) throw failed(f, canvas);
         }
         const after = capture(list());
         changed = differs(keyed, after);
@@ -1274,31 +1393,37 @@ export async function recheckCanvases(
       return `a thrown ${typeof failure} whose message cannot be read`;
     }
   };
-  const failed = (failure: unknown) =>
+  const failed = (failure: unknown, el?: Element) =>
     new Error(
-      `renderThumbnail: a canvas of "${id}" does not show its captured frame: ${safeMessage(failure)}`,
+      `renderThumbnail: ${!el || el.localName === 'canvas' ? 'a canvas' : `a <${el.localName}>`} of "${id}" does not show its captured frame: ${safeMessage(failure)}`,
       { cause: failure }
     );
+  // Canvases and media elements: a media target's verdicts are on its element.
   const list = () => [
-    ...(graphic.shadowRoot?.querySelectorAll('canvas') ?? []),
+    ...(graphic.shadowRoot?.querySelectorAll('canvas, video, audio') ?? []),
   ];
   const ended =
     (window as ThumbnailWindow).__thumbnailVerdicts?.get(graphic) ??
     new Map<Element, unknown>();
   const union = new Set<Element>();
   const changed: unknown[] = [];
+  const changedOf: Element[] = [];
   for (const canvas of new Set([...ended.keys(), ...list()])) {
     const method = (canvas as unknown as Record<symbol, unknown>)[VERDICT];
     if (typeof method !== 'function') continue;
     union.add(canvas);
     const p: unknown = Reflect.apply(method, canvas, []);
-    if (!ended.has(canvas) || ended.get(canvas) !== p) changed.push(p);
+    if (!ended.has(canvas) || ended.get(canvas) !== p) {
+      changed.push(p);
+      changedOf.push(canvas);
+    }
   }
-  const failure = (await Promise.all(changed)).find(Boolean);
-  if (failure) throw failed(failure);
+  const settled = await Promise.all(changed);
+  const at = settled.findIndex(Boolean);
+  if (at >= 0) throw failed(settled[at], changedOf[at]);
   for (const canvas of new Set([...union, ...list()])) {
     const f = (canvas as unknown as Record<symbol, unknown>)[FAILURE];
-    if (f) throw failed(f);
+    if (f) throw failed(f, canvas);
   }
 }
 
