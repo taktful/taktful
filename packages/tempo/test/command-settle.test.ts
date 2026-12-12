@@ -4,6 +4,7 @@ import {
   createProgram,
   drawFailure,
   drawTarget,
+  fromTo,
   set,
   to,
   type Playback,
@@ -2853,4 +2854,217 @@ describe('update(): a throw from a settlement in its first write cuts neither th
       });
     });
   });
+});
+
+describe('update(): a getter that throws in the reads after the render leaves no target the render put back unwritten (item 206)', () => {
+  /** A program, or a player whose clock moves to each update's time. */
+  function host(mode: 'program' | 'player') {
+    const clock = new FakeClock();
+    const player = createPlayer({ clock });
+    const program = createProgram();
+    return {
+      place: (anim: Parameters<typeof program.place>[0]) =>
+        mode === 'program' ? program.place(anim, { at: 0 }) : player.play(anim),
+      write: (t: number) => {
+        if (mode === 'program') return program.write(t);
+        clock.moveTo(t);
+        player.write();
+      },
+      update: (t: number, render: () => void) => {
+        if (mode === 'program') return program.update(t, render);
+        clock.moveTo(t);
+        return player.update(render);
+      },
+      core: () => (mode === 'program' ? program : player).core,
+      dispose: () => player.dispose(),
+    };
+  }
+
+  for (const mode of ['program', 'player'] as const)
+    for (const renderThrows of [false, true]) {
+      const name = `${mode}, a render that ${renderThrows ? 'throws' : 'returns'}`;
+
+      // An element whose opacity plays 1→0 over 1000 is taken out of the
+      // page and made dormant by a write at 120; at 150 a render puts it
+      // back with 0.9, and a getter of another, awake target then throws.
+      // On 1e1949c the element stayed dormant and the second write skipped
+      // it: 0.9, not the sampled 0.85.
+      test(`a getter of an awake target: ${name}`, () => {
+        const reported: unknown[] = [];
+        vi.stubGlobal('reportError', (e: unknown) => reported.push(e));
+        const h = host(mode);
+        const el = document.createElement('div');
+        document.body.append(el);
+        try {
+          let armed = false;
+          let backing = 0;
+          const bad = {
+            get x() {
+              if (armed) {
+                armed = false;
+                throw new Error('from the getter');
+              }
+              return backing;
+            },
+            set x(v: number) {
+              backing = v;
+            },
+          };
+          h.place(to(bad, { x: 1, duration: 1000, ease: 'linear' }));
+          h.place(
+            fromTo(
+              el,
+              { opacity: 1 },
+              { opacity: 0, duration: 1000, ease: 'linear' }
+            )
+          );
+          h.write(100);
+          el.remove();
+          h.write(120);
+          expect(h.core().period.dormant.has(el)).toBe(true);
+          expect(() =>
+            h.update(150, () => {
+              document.body.append(el);
+              el.style.opacity = '0.9';
+              backing = 42;
+              armed = true;
+              if (renderThrows) throw new Error('from the render');
+            })
+          ).toThrow(renderThrows ? 'from the render' : 'from the getter');
+          expect(reported.map(String)).toEqual(
+            renderThrows ? ['Error: from the getter'] : []
+          );
+          expect([el.style.opacity, backing]).toEqual(['0.85', 0.15]);
+          expect(h.core().period.dormant.has(el)).toBe(false);
+        } finally {
+          h.dispose();
+          el.remove();
+          vi.unstubAllGlobals();
+        }
+      });
+
+      // An element's opacity plays 0.2→0.8 over 10 with fill: 'none'; an
+      // update at 20 takes it out of the page, so it is dormant. At 30 a
+      // render puts it back with 0.9, and the read of its own style then
+      // throws. On 1e1949c the fallback rewrote only the targets awake
+      // before the render: it kept 0.9, not its 0.2 baseline.
+      test(`a getter of a woken target: ${name}`, () => {
+        const reported: unknown[] = [];
+        vi.stubGlobal('reportError', (e: unknown) => reported.push(e));
+        const h = host(mode);
+        const el = document.createElement('div');
+        el.style.opacity = '0.2';
+        document.body.append(el);
+        try {
+          h.place(
+            fromTo(
+              el,
+              { opacity: 0.2 },
+              { opacity: 0.8, duration: 10, ease: 'linear', fill: 'none' }
+            )
+          );
+          h.update(20, () => el.remove());
+          expect(h.core().period.dormant.has(el)).toBe(true);
+          let armed = false;
+          const get = el.style.getPropertyValue.bind(el.style);
+          el.style.getPropertyValue = (prop: string) => {
+            if (armed) {
+              armed = false;
+              throw new Error('from the woken getter');
+            }
+            return get(prop);
+          };
+          expect(() =>
+            h.update(30, () => {
+              document.body.append(el);
+              el.style.opacity = '0.9';
+              armed = true;
+              if (renderThrows) throw new Error('from the render');
+            })
+          ).toThrow(renderThrows ? 'from the render' : 'from the woken getter');
+          expect(reported.map(String)).toEqual(
+            renderThrows ? ['Error: from the woken getter'] : []
+          );
+          expect(el.style.opacity).toBe('0.2');
+        } finally {
+          h.dispose();
+          el.remove();
+          vi.unstubAllGlobals();
+        }
+      });
+
+      // Two elements' opacity plays 0.2→0.8 over 10 with fill: 'none', and
+      // a box's x 0→1 over 1000; a write at 20 finds both elements out of
+      // the page, so they are dormant. At 30 a render puts both back with
+      // 0.9 and sets x to 42, and the first element's isConnected getter
+      // then throws, while the update looks for the dormant targets the
+      // render put back. That throw is handled as a getter's after the
+      // render: every owned target is rewritten whole, and so is every
+      // dormant one, since which the render put back is unknown. On the
+      // first round of fixes the throw cut the update short: x kept 42,
+      // and a render's error was replaced by the getter's.
+      test(`a dormant element's isConnected getter: ${name}`, () => {
+        const reported: unknown[] = [];
+        vi.stubGlobal('reportError', (e: unknown) => reported.push(e));
+        const h = host(mode);
+        const els = [0, 1].map(() => {
+          const el = document.createElement('div');
+          el.style.opacity = '0.2';
+          document.body.append(el);
+          return el;
+        });
+        let armed = false;
+        Object.defineProperty(els[0], 'isConnected', {
+          get() {
+            if (armed) {
+              armed = false;
+              throw new Error('from isConnected');
+            }
+            return document.body.contains(els[0]!);
+          },
+        });
+        const box = { x: 0 };
+        try {
+          h.place(to(box, { x: 1, duration: 1000, ease: 'linear' }));
+          for (const el of els)
+            h.place(
+              fromTo(
+                el,
+                { opacity: 0.2 },
+                { opacity: 0.8, duration: 10, ease: 'linear', fill: 'none' }
+              )
+            );
+          h.write(10);
+          for (const el of els) el.remove();
+          h.write(20);
+          expect(els.map((el) => h.core().period.dormant.has(el))).toEqual([
+            true,
+            true,
+          ]);
+          expect(() =>
+            h.update(30, () => {
+              for (const el of els) {
+                document.body.append(el);
+                el.style.opacity = '0.9';
+              }
+              box.x = 42;
+              armed = true;
+              if (renderThrows) throw new Error('from the render');
+            })
+          ).toThrow(renderThrows ? 'from the render' : 'from isConnected');
+          expect(reported.map(String)).toEqual(
+            renderThrows ? ['Error: from isConnected'] : []
+          );
+          expect([box.x, ...els.map((el) => el.style.opacity)]).toEqual([
+            0.03,
+            '0.2',
+            '0.2',
+          ]);
+        } finally {
+          h.dispose();
+          for (const el of els) el.remove();
+          vi.unstubAllGlobals();
+        }
+      });
+    }
 });
