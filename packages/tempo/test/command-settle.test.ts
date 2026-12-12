@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { createPlayer, to, type Playback } from '../src/index.ts';
+import { createPlayer, set, to, type Playback } from '../src/index.ts';
 import { settleIndexSwitch } from '../src/player.ts';
 import { FakeClock } from './support/fake-clock.ts';
 
@@ -405,6 +405,37 @@ function attempt(out: string[], what: string, fn: () => unknown): void {
     out.push(`${what} returns`);
   } catch (e) {
     out.push(`${what} throws ${String(e)}`);
+  }
+}
+
+/** A target whose setter of `q` throws `message` once, while armed. */
+function throwingBox(message: string) {
+  return {
+    v: 0,
+    armed: false,
+    get q() {
+      return this.v;
+    },
+    set q(v: number) {
+      if (this.armed) {
+        this.armed = false;
+        throw new Error(message);
+      }
+      this.v = v;
+    },
+  };
+}
+
+/** Runs `fn` with `reportError` recording into the array it is given. */
+async function reporting(
+  fn: (reported: unknown[]) => Promise<void>
+): Promise<void> {
+  const reported: unknown[] = [];
+  vi.stubGlobal('reportError', (e: unknown) => reported.push(e));
+  try {
+    await fn(reported);
+  } finally {
+    vi.unstubAllGlobals();
   }
 }
 
@@ -1084,4 +1115,494 @@ describe('a timer or a frame writes no earlier than the last entry (item 202)', 
         ]);
       });
     });
+});
+
+describe('a throw from user code after a command has acted cuts none of its steps short (item 201)', () => {
+  // B plays 0→1000 with an after on it; at 150 a control of B appends, and
+  // the cancellation of B's own timer throws. The control still drains
+  // (the after on B runs at 150, unless a release dropped it) and writes,
+  // then throws.
+  for (const kind of ['cancel', 'finish', 'release'] as const)
+    test(`${kind} B: its own timer cancellation throws`, async () => {
+      await bothHeaps(async () => {
+        const { clock, player, hooks, out, play, states, entries } =
+          hookedPlayer();
+        const b = play('B', 'y', 1000);
+        void player
+          .after(b, (t) => {
+            out.push(`after B runs at ${t}`);
+            return 'ran';
+          })
+          .then((v) => out.push(`after B resolves ${String(v)}`));
+        await flush();
+        clock.moveTo(150);
+        out.length = 0;
+        hooks.set(1000, () => {
+          throw new Error('from the cancellation of B');
+        });
+        attempt(out, kind, () => b[kind]());
+        out.push(states(), entries());
+        await flush();
+        player.dispose();
+        expect(out).toEqual([
+          'hook at 1000',
+          ...(kind === 'release' ? [] : ['draw 150', 'after B runs at 150']),
+          'draw 150',
+          `${kind} throws Error: from the cancellation of B`,
+          `B ${kind === 'finish' ? 'finished' : 'cancelled'} to 150`,
+          `entries place@0 ${kind}@150`,
+          `B ${kind === 'finish' ? 'finished' : 'cancelled'}`,
+          `after B resolves ${kind === 'release' ? 'undefined' : 'ran'}`,
+        ]);
+      });
+    });
+
+  test('play(): a throw from its write after it appended still leaves the playback its end timer', async () => {
+    await bothHeaps(async () => {
+      const { clock, player, out } = hookedPlayer();
+      let armed = false;
+      const box = {
+        v: 0,
+        get q() {
+          return this.v;
+        },
+        set q(v: number) {
+          if (armed) {
+            armed = false;
+            throw new Error('from the write');
+          }
+          this.v = v;
+        },
+      };
+      await flush();
+      clock.moveTo(150);
+      armed = true;
+      attempt(out, 'play D', () =>
+        player.play(to(box, { q: 1, duration: 100 }))
+      );
+      out.push(`entries ${player.core.entries.map((e) => e.at).join(' ')}`);
+      clock.advance(300);
+      out.push(`q ${box.q}`);
+      player.dispose();
+      expect(out).toEqual([
+        'draw 150',
+        'play D throws Error: from the write',
+        'entries 150',
+        'draw 250',
+        'q 1',
+      ]);
+    });
+  });
+
+  for (const by of ['write()', 'a frame'] as const)
+    test(`${by}: a settlement's timer cancellation that throws cuts none of the write short`, async () => {
+      await bothHeaps(async () => {
+        const { clock, player, hooks, out, play } = hookedPlayer();
+        player.on('frame', (f) => out.push(`frame ${f.time}`));
+        play('A', 'x', 100);
+        await flush();
+        clock.moveTo(150);
+        out.length = 0;
+        hooks.set(100, () => {
+          throw new Error('from the cancellation of A');
+        });
+        attempt(out, by, () =>
+          by === 'write()' ? player.write() : clock.frameOnly(150)
+        );
+        clock.paint();
+        await flush();
+        player.dispose();
+        expect(out).toEqual([
+          'hook at 100',
+          'draw 150',
+          `${by} throws Error: from the cancellation of A`,
+          // The frame event goes out at the paint.
+          ...(by === 'a frame' ? ['frame 150'] : []),
+          'A ended',
+        ]);
+      });
+    });
+
+  test('reset(): a throw from its write still drops the entries before it and the callbacks of what it cut', async () => {
+    await bothHeaps(async () => {
+      const { clock, player, out, entries } = hookedPlayer();
+      let armed = false;
+      const box = {
+        v: 0,
+        get q() {
+          return this.v;
+        },
+        set q(v: number) {
+          if (armed) {
+            armed = false;
+            throw new Error('from the write');
+          }
+          this.v = v;
+        },
+      };
+      const b = player.play(to(box, { q: 1, duration: 1000 }));
+      void b.finished.then(({ outcome }) => out.push(`B ${outcome}`));
+      void player
+        .after(b, () => 'ran')
+        .then((v) => out.push(`after B resolves ${String(v)}`));
+      await flush();
+      clock.moveTo(150);
+      out.length = 0;
+      armed = true;
+      attempt(out, 'reset', () => player.reset());
+      out.push(entries());
+      await flush();
+      player.dispose();
+      expect(out).toEqual([
+        'reset throws Error: from the write',
+        'entries reset@150',
+        'B cancelled',
+        'after B resolves undefined',
+      ]);
+    });
+  });
+
+  test("play(): a throw from the clock's timeout after its write threw is reported; the write's is thrown", async () => {
+    await reporting(async (reported) => {
+      await bothHeaps(async () => {
+        reported.length = 0;
+        const { clock, player, out } = hookedPlayer();
+        const box = throwingBox('from the write');
+        const timeout = clock.timeout;
+        let timeoutArmed = false;
+        clock.timeout = (at, cb) => {
+          if (timeoutArmed) {
+            timeoutArmed = false;
+            throw new Error('from the timeout');
+          }
+          return timeout(at, cb);
+        };
+        clock.moveTo(150);
+        box.armed = true;
+        timeoutArmed = true;
+        attempt(out, 'play D', () =>
+          player.play(to(box, { q: 1, duration: 100 }))
+        );
+        player.dispose();
+        expect(out).toEqual([
+          'draw 150',
+          'play D throws Error: from the write',
+        ]);
+        expect(reported.map(String)).toEqual(['Error: from the timeout']);
+      });
+    });
+  });
+
+  test("update(): a throw from its second write after the render threw is reported; the render's is thrown", async () => {
+    await reporting(async (reported) => {
+      await bothHeaps(async () => {
+        reported.length = 0;
+        const { clock, player, out } = hookedPlayer();
+        const box = throwingBox('from the write');
+        player.play(to(box, { q: 1, duration: 1000 }));
+        await flush();
+        clock.moveTo(150);
+        out.length = 0;
+        attempt(out, 'update', () =>
+          player.update(() => {
+            out.push('render');
+            box.v = 0.5;
+            box.armed = true;
+            throw new Error('from the render');
+          })
+        );
+        out.push(`q ${box.q}`);
+        player.dispose();
+        expect(out).toEqual([
+          'draw 150',
+          'render',
+          'update throws Error: from the render',
+          'q 0.5',
+        ]);
+        expect(reported.map(String)).toEqual(['Error: from the write']);
+      });
+    });
+  });
+
+  test("a control's drain: a throw from an after's write still leaves the control its write", async () => {
+    // B plays 0→1000 with an after on it; at 150 B.cancel() appends and
+    // settles B, and the drain runs the after, whose write throws in the
+    // setter. The control still writes and draws 150, then throws; the
+    // after is pending again, and the next write runs it.
+    await bothHeaps(async () => {
+      const { clock, player, out } = hookedPlayer();
+      const box = throwingBox('from the write');
+      const b = player.play(to(box, { q: 1, duration: 1000 }));
+      void player.after(b, (t) => {
+        out.push(`after B runs at ${t}`);
+      });
+      await flush();
+      clock.moveTo(150);
+      out.length = 0;
+      box.armed = true;
+      attempt(out, 'cancel B', () => b.cancel());
+      out.push(`q ${box.q}`);
+      attempt(out, 'write', () => player.write());
+      player.dispose();
+      expect(out).toEqual([
+        'draw 150',
+        'cancel B throws Error: from the write',
+        'q 0.2775000000000001',
+        'draw 150',
+        'after B runs at 150',
+        'draw 150',
+        'write returns',
+      ]);
+    });
+  });
+
+  // A plays 0→100. The timer at 100 (A's end) drains an after(100) first,
+  // or a frame stamped 150 drains an after(120); the cancellation of the
+  // after's timer throws. The timer or the frame still writes, so A ends,
+  // then it throws; the after is pending again, and the next write runs it,
+  // after the frame's time once a frame has written.
+  for (const by of ['a timer', 'a frame'] as const)
+    test(`${by}: a throw from user code in its drain still leaves it its write`, async () => {
+      await bothHeaps(async () => {
+        const { clock, player, hooks, out, play, states } = hookedPlayer();
+        player.on('frame', (f) => out.push(`frame ${f.time}`));
+        const afterAt = by === 'a timer' ? 100 : 120;
+        play('A', 'x', 100);
+        void player.after(afterAt, (t) => {
+          out.push(`after runs at ${t}`);
+        });
+        await flush();
+        out.length = 0;
+        hooks.set(afterAt, () => {
+          throw new Error('from the cancellation of the after');
+        });
+        if (by === 'a timer') {
+          attempt(out, by, () => clock.advance(500));
+        } else {
+          clock.moveTo(150);
+          attempt(out, by, () => clock.frameOnly(150));
+          clock.paint();
+        }
+        out.push(states());
+        await flush();
+        clock.moveTo(500);
+        attempt(out, 'write', () => player.write());
+        player.dispose();
+        expect(out).toEqual(
+          by === 'a timer'
+            ? [
+                'hook at 100',
+                'draw 100',
+                'a timer throws Error: from the cancellation of the after',
+                'A ended to 100',
+                'A ended',
+                'draw 100',
+                'after runs at 100',
+                'draw 500',
+                'write returns',
+              ]
+            : [
+                'hook at 120',
+                'draw 150',
+                'a frame throws Error: from the cancellation of the after',
+                'frame 150',
+                'A ended to 100',
+                'A ended',
+                'draw 150.00000000000003',
+                'after runs at 150.00000000000003',
+                'draw 500',
+                'write returns',
+              ]
+        );
+      });
+    });
+
+  test("dispose(): a throw from the clock's frame unsubscribe cuts none of the rest short", async () => {
+    const clock = new FakeClock();
+    const frame = clock.frame.bind(clock);
+    clock.frame = (cb) => {
+      const unsubscribe = frame(cb);
+      return () => {
+        unsubscribe();
+        throw new Error('from the unsubscribe');
+      };
+    };
+    const out: string[] = [];
+    const player = createPlayer({ clock });
+    const a = player.play(to({ x: 0 }, { x: 1, duration: 100 }));
+    void a.finished.then(({ outcome }) => out.push(`A ${outcome}`));
+    void player
+      .after(500, () => 'ran')
+      .then((v) => out.push(`after 500 resolves ${String(v)}`));
+    attempt(out, 'dispose', () => player.dispose());
+    attempt(out, 'play', () => player.play(to({ x: 0 }, { x: 1 })));
+    await flush();
+    expect(out).toEqual([
+      'dispose throws Error: from the unsubscribe',
+      'play throws TempoError: play: the player is disposed',
+      'A cancelled',
+      'after 500 resolves undefined',
+    ]);
+  });
+});
+
+describe('a timer or a frame writes no earlier than what its drain wrote (item 201, round 2)', () => {
+  for (const retry of ['timer', 'frame', 'write'] as const) {
+    test(`a callback a throw left pending runs after the frame, and the ${retry} that runs it keeps what it set`, async () => {
+      await bothHeaps(async () => {
+        const clock = new FakeClock();
+        const timeout = clock.timeout.bind(clock);
+        let armed = false;
+        clock.timeout = (at, cb) => {
+          const cancel = timeout(at, cb);
+          return () => {
+            cancel();
+            if (armed && at === 120) {
+              armed = false;
+              throw new Error('from the cancellation');
+            }
+          };
+        };
+        const draws: number[] = [];
+        const player = createPlayer({ clock, draw: (t) => draws.push(t) });
+        const frames: number[] = [];
+        player.on('frame', (f) => frames.push(f.time));
+        const box = { y: 0 };
+        player.play(to(box, { y: 1, duration: 1000 }));
+        const a = player.play(to({ x: 0 }, { x: 1, duration: 100 }));
+        void player.after(120, (t) => {
+          player.play(set(box, { y: 99 }), { at: t });
+        });
+        if (retry === 'timer') void player.after(130, () => {});
+        armed = true;
+        clock.moveTo(150);
+        draws.length = 0;
+        expect(() => clock.frameOnly(150)).toThrow('from the cancellation');
+        clock.paint();
+        expect(a.state).toBe('ended');
+        if (retry === 'timer') clock.advance(500);
+        else if (retry === 'frame') {
+          frames.length = 0;
+          clock.tick(150);
+          // The frame is sent at the time it wrote, past its stamp.
+          expect(frames).toEqual([draws.at(-1)]);
+          expect(frames[0]).toBeGreaterThan(150);
+        } else {
+          clock.moveTo(500);
+          player.write();
+        }
+        expect(box.y).toBe(99);
+        expect(draws).toEqual([...draws].sort((x, y) => x - y));
+        player.dispose();
+      });
+    });
+  }
+});
+
+test('update(): a getter that throws after the render threw is reported, and what the render changed is put back (item 201, round 2)', () => {
+  const reported: unknown[] = [];
+  vi.stubGlobal('reportError', (e: unknown) => reported.push(e));
+  try {
+    const clock = new FakeClock();
+    let armed = false;
+    const target = {
+      value: 0,
+      get x() {
+        if (armed) {
+          armed = false;
+          throw new Error('from the getter');
+        }
+        return this.value;
+      },
+      set x(v: number) {
+        this.value = v;
+      },
+    };
+    const player = createPlayer({ clock });
+    player.play(to(target, { x: 1, duration: 1000 }));
+    clock.moveTo(150);
+    expect(() =>
+      player.update(() => {
+        target.value = 42;
+        armed = true;
+        throw new Error('from the render');
+      })
+    ).toThrow('from the render');
+    expect(reported.map(String)).toEqual(['Error: from the getter']);
+    expect(target.value).not.toBe(42);
+    player.dispose();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('update(): a getter that throws after a render that returned is thrown, and what the render changed is put back (item 201, round 3)', () => {
+  const reported: unknown[] = [];
+  vi.stubGlobal('reportError', (e: unknown) => reported.push(e));
+  try {
+    const clock = new FakeClock();
+    let armed = false;
+    const target = {
+      value: 0,
+      get x() {
+        if (armed) {
+          armed = false;
+          throw new Error('from the getter');
+        }
+        return this.value;
+      },
+      set x(v: number) {
+        this.value = v;
+      },
+    };
+    const player = createPlayer({ clock });
+    player.play(to(target, { x: 1, duration: 1000 }));
+    clock.moveTo(150);
+    expect(() =>
+      player.update(() => {
+        target.value = 42;
+        armed = true;
+      })
+    ).toThrow('from the getter');
+    expect(reported).toEqual([]);
+    expect(target.value).not.toBe(42);
+    player.dispose();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('update(): a setter that throws in the second write after a render that returned is thrown (item 201, round 3)', () => {
+  const reported: unknown[] = [];
+  vi.stubGlobal('reportError', (e: unknown) => reported.push(e));
+  try {
+    const clock = new FakeClock();
+    let armed = false;
+    const target = {
+      value: 0,
+      get x() {
+        return this.value;
+      },
+      set x(v: number) {
+        if (armed) {
+          armed = false;
+          throw new Error('from the setter');
+        }
+        this.value = v;
+      },
+    };
+    const player = createPlayer({ clock });
+    player.play(to(target, { x: 1, duration: 1000 }));
+    clock.moveTo(150);
+    expect(() =>
+      player.update(() => {
+        target.value = 42;
+        armed = true;
+      })
+    ).toThrow('from the setter');
+    expect(reported).toEqual([]);
+    player.dispose();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
