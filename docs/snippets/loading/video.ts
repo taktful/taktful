@@ -1,39 +1,40 @@
-import { loadMedia, tempoElement, timeline } from 'taktful';
+import {
+  createMedia,
+  loadMedia,
+  mediaTime,
+  tempoElement,
+  timeline,
+} from 'taktful';
 import { defineGraphic, gdd } from 'taktful/schema';
-import loopUrl from './loop.webm?url';
+import wipeUrl from './wipe.webm?url';
 
-// A background loop: it plays in real time, and in non-real time it stays
-// paused at its first frame, so every export frame shows that frame.
+// A wipe timed to the take: 25 fps, 50 frames (2 s), with no sound. Live it
+// plays natively; in export each frame is sought, so every exported frame
+// shows the wipe's frame for its time.
 const descriptor = defineGraphic({
-  id: 'backdrop',
-  name: 'Backdrop',
+  id: 'wipe',
+  name: 'Wipe',
   supportsNonRealTime: true,
   schema: gdd.object({}),
 });
 
 export default tempoElement(descriptor, {
-  styles: 'video { position: absolute; inset: 0; opacity: 0; }',
+  styles: 'video { position: absolute; inset: 0; }',
   url: import.meta.url,
   setup(graphic) {
-    const live = graphic.renderType === 'realtime';
     const video = document.createElement('video');
-    video.src = loopUrl;
-    video.loop = true;
-    // Set in code: autoplay without a gesture needs it.
+    video.src = wipeUrl;
+    // Silent: muted, so the catch-up keeps it on time live.
     video.muted = true;
     graphic.stage.append(video);
+    const media = createMedia(video, { frameRate: 25, frames: 50 });
     return {
-      // The video the graphic shows, at its first frame before the take.
       build: async (signal) => {
         await loadMedia(video, { signal, budget: graphic.loadBudget });
       },
-      take: () => {
-        // A write the stage watch can't see, allowed only because export
-        // holds the video still.
-        if (live) void video.play();
-        return timeline().to(video, { opacity: 1, duration: 300 });
-      },
+      take: () => timeline().add(mediaTime(media)),
       takeout: () => timeline().to(video, { opacity: 0, duration: 300 }),
+      teardown: () => media.dispose(),
     };
   },
 });

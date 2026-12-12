@@ -1797,3 +1797,65 @@
     </tbody>
   </table>
 </section>
+
+<section id="media">
+  <h2><code>@taktful/tempo/media</code></h2>
+  <p>
+    A video or audio driven by a timeline, re-exported by <code>taktful</code>.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Kind</th>
+        <th>What it is</th>
+        <th>Explained in</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>createMedia</code></td>
+        <td>function</td>
+        <td>
+          <code
+            >createMedia(element, { frameRate, frames?, sync?, timeoutMs?,
+            renderTimeoutMs? })</code
+          >: a target whose <code>time</code> (ms) drives the element: sought to
+          each frame where the clock is not real time, played natively where it
+          is.
+        </td>
+        <td><a href="#/loading/video">Loading: Video</a></td>
+      </tr>
+      <tr>
+        <td><code>mediaTime</code></td>
+        <td>function</td>
+        <td>
+          <code>mediaTime(media, { from?, to? })</code>: a linear tween of
+          <code>time</code> at 1×, <code>|to &minus; from|</code> long.
+        </td>
+        <td><a href="#/loading/video">Loading: Video</a></td>
+      </tr>
+      <tr>
+        <td><code>Media</code></td>
+        <td>interface</td>
+        <td>
+          The target: <code>time</code>, <code>element</code>,
+          <code>duration</code>, <code>failure</code>, <code>dispose()</code>.
+        </td>
+        <td><a href="#/loading/video">Loading: Video</a></td>
+      </tr>
+      <tr>
+        <td><code>MediaOptions</code></td>
+        <td>interface</td>
+        <td><code>createMedia()</code>'s options.</td>
+        <td><a href="#/loading/video">Loading: Video</a></td>
+      </tr>
+      <tr>
+        <td><code>MediaSync</code></td>
+        <td>type</td>
+        <td><code>'auto' | 'catch-up' | 'none'</code>.</td>
+        <td><a href="#/loading/video">Loading: Video</a></td>
+      </tr>
+    </tbody>
+  </table>
+</section>
