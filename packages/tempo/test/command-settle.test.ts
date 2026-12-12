@@ -1,5 +1,12 @@
 import { describe, expect, test, vi } from 'vitest';
-import { createPlayer, set, to, type Playback } from '../src/index.ts';
+import {
+  createPlayer,
+  drawFailure,
+  drawTarget,
+  set,
+  to,
+  type Playback,
+} from '../src/index.ts';
 import { settleIndexSwitch } from '../src/player.ts';
 import { FakeClock } from './support/fake-clock.ts';
 
@@ -103,11 +110,13 @@ async function nestedRun(
 }
 
 /**
- * What each case gives. On 5a379d1 a control of B threw "unknown placement"
- * after a reset, a reset that cut B threw "dropBefore: unknown reset" after
- * a reset from B's cancellation, and after a dispose the controls, the
- * reset and the update went on (the update's render ran), the play gave a
- * playback that never settles, and the frame sent its 'frame' event.
+ * What each case gives. A dispose is followed by no draw (item 199; on
+ * c8d431f the play, the update and the frame drew 150 after it). On 5a379d1
+ * a control of B threw "unknown placement" after a reset, a reset that cut
+ * B threw "dropBefore: unknown reset" after a reset from B's cancellation,
+ * and after a dispose the controls, the reset and the update went on (the
+ * update's render ran), the play gave a playback that never settles, and
+ * the frame sent its 'frame' event.
  */
 const EXPECTED: Record<string, string[]> = {
   'cancel B, with a reset at 50': [
@@ -272,7 +281,6 @@ const EXPECTED: Record<string, string[]> = {
   ],
   'play D, with a dispose': [
     'dispose from the cancellation of the timer at 100',
-    'draw 150',
     'play D throws TempoError: play: the player is disposed',
     'A ended to 100, B cancelled to 1000, C cancelled to 2000',
     'B cancelled',
@@ -296,7 +304,6 @@ const EXPECTED: Record<string, string[]> = {
   ],
   'update, with a dispose': [
     'dispose from the cancellation of the timer at 100',
-    'draw 150',
     'update throws TempoError: update: the player is disposed',
     'A ended to 100, B cancelled to 1000, C cancelled to 2000',
     'B cancelled',
@@ -319,7 +326,6 @@ const EXPECTED: Record<string, string[]> = {
   ],
   'frame, with a dispose': [
     'dispose from the cancellation of the timer at 100',
-    'draw 150',
     'frame returns',
     'A ended to 100, B cancelled to 1000, C cancelled to 2000',
     'B cancelled',
@@ -599,10 +605,8 @@ describe('an after callback that user code before it stopped does not run', () =
       attempt(out, 'write', () => player.write());
       out.push(`after: ${String(await result)}`);
       expect(out).toEqual([
-        ...(by === 'a settlement in its write'
-          ? // The write goes on and draws (issue 1).
-            ['hook at 100', 'draw 150']
-          : ['hook at 150']),
+        // Nothing is drawn after the dispose (issue 1, item 199).
+        by === 'a settlement in its write' ? 'hook at 100' : 'hook at 150',
         'write throws TempoError: write: the player is disposed',
         ...(by === 'a settlement in its write' ? ['A ended'] : []),
         'after: undefined',
@@ -1443,6 +1447,139 @@ describe('a throw from user code after a command has acted cuts none of its step
       'A cancelled',
       'after 500 resolves undefined',
     ]);
+  });
+});
+
+describe('after a dispose from user code, nothing more is drawn (item 199)', () => {
+  // B plays 0→1000; a frame at 150 opens the window, and B.cancel() in it
+  // appends; the cancellation of B's timer disposes the player. The
+  // command neither puts back the painted frame nor draws it again.
+  test('a command in the frame window: no restore and no redraw of the painted frame', async () => {
+    await bothHeaps(async () => {
+      const { clock, player, hooks, out, play } = hookedPlayer();
+      const b = play('B', 'y', 1000);
+      await flush();
+      clock.moveTo(150);
+      clock.frameOnly(150);
+      await flush();
+      out.length = 0;
+      hooks.set(1000, () => player.dispose());
+      attempt(out, 'cancel B', () => b.cancel());
+      clock.paint();
+      await flush();
+      expect(out).toEqual(['hook at 1000', 'cancel B returns', 'B cancelled']);
+    });
+  });
+
+  test("a target's draw that disposes the player is the last draw of the write", async () => {
+    const out: string[] = [];
+    const clock = new FakeClock();
+    const player = createPlayer({ clock, draw: (t) => out.push(`draw ${t}`) });
+    let armed = false;
+    const target = (name: string) => ({
+      x: 0,
+      [drawTarget]() {
+        out.push(`${name} draws`);
+        if (armed && name === 'first') {
+          armed = false;
+          player.dispose();
+        }
+      },
+    });
+    const first = target('first');
+    const second = target('second');
+    player.play(to(first, { x: 1, duration: 1000 }));
+    player.play(to(second, { x: 1, duration: 1000 }));
+    clock.moveTo(150);
+    out.length = 0;
+    armed = true;
+    attempt(out, 'write', () => player.write());
+    expect(out).toEqual(['first draws', 'write returns']);
+  });
+
+  test("a command in the frame window whose own write's draw disposes: the page keeps the command's values", async () => {
+    // B plays y 0→1000 on a target that draws itself; a frame at 150 paints
+    // y 0.2775, and B.finish() in the window writes y 1, whose draw disposes
+    // the player. The painted frame is not put back.
+    await bothHeaps(async () => {
+      const out: string[] = [];
+      const clock = new FakeClock();
+      const player = createPlayer({
+        clock,
+        draw: (t) => out.push(`draw ${t}`),
+      });
+      let armed = false;
+      const box = {
+        y: 0,
+        [drawTarget]() {
+          out.push(`box draws y ${box.y}`);
+          if (armed) {
+            armed = false;
+            player.dispose();
+          }
+        },
+      };
+      const b = player.play(to(box, { y: 1, duration: 1000 }));
+      clock.moveTo(150);
+      clock.frameOnly(150);
+      out.length = 0;
+      armed = true;
+      attempt(out, 'finish B', () => b.finish());
+      clock.paint();
+      out.push(`y ${box.y}`);
+      expect(out).toEqual(['box draws y 1', 'finish B returns', 'y 1']);
+    });
+  });
+
+  test("a draw's read of a target's drawFailure that disposes the player: no target draws, nor is read, after it", async () => {
+    // Both targets' draws failed at 100. At 150 only the first one's value
+    // changes; the read of its drawFailure before its draw disposes the
+    // player. Neither it nor the second one draws, and the second one's
+    // drawFailure is not read.
+    const out: string[] = [];
+    const clock = new FakeClock();
+    const player = createPlayer({ clock, draw: () => out.push('host draws') });
+    player.on('error', () => {});
+    let failure: Error | undefined = new Error('from the draw');
+    let fail = true;
+    let armed = false;
+    const first = {
+      x: 0,
+      [drawTarget]() {
+        out.push('first draws');
+        if (fail) throw failure;
+        failure = undefined;
+      },
+      get [drawFailure]() {
+        if (armed) {
+          armed = false;
+          out.push('dispose');
+          player.dispose();
+        }
+        return failure;
+      },
+    };
+    const kept = new Error('kept');
+    const second = {
+      x: 0,
+      [drawTarget]() {
+        out.push('second draws');
+        throw kept;
+      },
+      get [drawFailure]() {
+        out.push('second read');
+        return kept;
+      },
+    };
+    player.play(to(first, { x: 1, duration: 1000 }));
+    player.play(to(second, { x: 1, duration: 100 }));
+    clock.advance(100);
+    out.length = 0;
+    fail = false;
+    armed = true;
+    clock.moveTo(150);
+    attempt(out, 'write', () => player.write());
+    expect(out).toEqual(['dispose', 'write returns']);
   });
 });
 

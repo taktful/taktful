@@ -436,8 +436,11 @@ const player = createPlayer();</code></pre>
     first write of <code>play()</code> or <code>update()</code> disposes the
     player, the command throws. An <code>after</code> callback that such code
     disposed the player before does not run; its promise resolves
-    <code>undefined</code>. Call <code>reset()</code> first if the page should
-    go back to its rest state.
+    <code>undefined</code>. Nothing is drawn after a dispose: a write whose
+    settlements or draws dispose the player draws nothing more, and a command in
+    the frame window whose user code disposes it leaves the page as the command
+    left it, without putting the painted frame back. Call
+    <code>reset()</code> first if the page should go back to its rest state.
   </p>
   <div data-demo="player-dispose"></div>
 </section>

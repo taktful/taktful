@@ -412,12 +412,14 @@ export class Player {
    * runs, and a draw error goes to `'error'`, never out of a command (§5.7).
    */
   #safeDraw(t: Ms): void {
+    // A draw that disposes the player is the last one.
     this.#core.drawTargets(
       { time: t, realTime: this.#realTime },
       (source, e, failed) => this.#drawn(source, e, failed),
-      (t) => this.#beforeDraw(t)
+      (t) => this.#beforeDraw(t),
+      () => this.#disposed
     );
-    if (!this.#draw) return;
+    if (!this.#draw || this.#disposed) return;
     try {
       this.#draw(t);
     } catch (e) {
@@ -502,6 +504,11 @@ export class Player {
     } catch (e) {
       failed = [e];
     }
+    // Disposed from a settlement's timer cancellation: nothing more is
+    // drawn, and the page is left as it is. The steps below would show
+    // nothing then either (the draws stop at a dispose, and nothing is left
+    // to report markers); this skips them.
+    if (this.#disposed) return throwFirst(failed);
     const due: Control[] = [];
     const reports = core.markers(prev, w, {
       placements: this.#reporting,
@@ -905,8 +912,11 @@ export class Player {
     try {
       return run();
     } finally {
-      this.#core.putBack(snapshot);
-      this.#safeDraw(win.F);
+      // Disposed from user code in the command: the page is left as it is.
+      if (!this.#disposed) {
+        this.#core.putBack(snapshot);
+        this.#safeDraw(win.F);
+      }
     }
   }
 
