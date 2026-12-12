@@ -2767,3 +2767,90 @@ describe("a setter that throws partway through a write: the write's time holds (
       expect(draws).toEqual([150]);
     });
 });
+
+describe('update(): a throw from a settlement in its first write cuts neither the render nor the second write short (item 205)', () => {
+  // A plays x 0→100 and B q 0→1000; the clock moves to 150 with no timer
+  // run, and the cancellation of A's timer throws. The first write has
+  // written the targets when A settles, so the render runs and the second
+  // write puts back what it changed; then the cancellation's error is
+  // thrown. On 1e1949c the update threw after the first write's draw, and
+  // the render never ran.
+  for (const renderThrows of [false, true])
+    test(
+      renderThrows ? 'a render that throws too' : 'a render that returns',
+      async () => {
+        await reporting(async (reported) => {
+          await bothHeaps(async () => {
+            reported.length = 0;
+            const { clock, player, hooks, out, play, states } = hookedPlayer();
+            const box = throwingBox('unused');
+            play('A', 'x', 100);
+            player.play(to(box, { q: 1, duration: 1000, ease: 'linear' }));
+            await flush();
+            clock.moveTo(150);
+            out.length = 0;
+            hooks.set(100, () => {
+              throw new Error('from the cancellation of A');
+            });
+            attempt(out, 'update', () =>
+              player.update(() => {
+                out.push('render');
+                box.v = 0.5;
+                if (renderThrows) throw new Error('from the render');
+              })
+            );
+            out.push(`q ${box.q}`, states());
+            await flush();
+            player.dispose();
+            expect(out).toEqual([
+              'hook at 100',
+              'draw 150',
+              'render',
+              'draw 150',
+              'update throws Error: from the cancellation of A',
+              'q 0.15',
+              'A ended to 100',
+              'A ended',
+            ]);
+            expect(reported.map(String)).toEqual(
+              renderThrows ? ['Error: from the render'] : []
+            );
+          });
+        });
+      }
+    );
+
+  // Nothing is reported: the update throws the settlement's error before
+  // its check that the player is disposed, which would throw there too and
+  // have its error reported.
+  test('a settlement that disposes the player and throws: the update throws its error, and the render does not run', async () => {
+    await reporting(async (reported) => {
+      await bothHeaps(async () => {
+        reported.length = 0;
+        const { clock, player, hooks, out, play } = hookedPlayer();
+        play('A', 'x', 100);
+        play('B', 'y', 1000);
+        await flush();
+        clock.moveTo(150);
+        out.length = 0;
+        hooks.set(100, () => {
+          player.dispose();
+          throw new Error('from the cancellation of A');
+        });
+        attempt(out, 'update', () =>
+          player.update(() => {
+            out.push('render');
+          })
+        );
+        await flush();
+        expect(out).toEqual([
+          'hook at 100',
+          'update throws Error: from the cancellation of A',
+          'B cancelled',
+          'A ended',
+        ]);
+        expect(reported).toEqual([]);
+      });
+    });
+  });
+});

@@ -369,7 +369,9 @@ const player = createPlayer();</code></pre>
     playbacks that ended, the <code>after</code> callbacks due, the write and
     its draw, a new playback's end timer, and the callbacks a reset drops. So a
     <code>play()</code> that throws there has placed its animation, and it plays
-    to its end. A timer or a frame still writes when user code in the
+    to its end, and an <code>update()</code> whose first write throws from a
+    settlement's timer cancellation still runs its render and its second write.
+    A timer or a frame still writes when user code in the
     <code>after</code> callbacks it runs first throws (a timer cancellation, a
     setter in a callback's write). <code>dispose()</code> likewise settles every
     playback and drops every callback before it throws. When more than one error
