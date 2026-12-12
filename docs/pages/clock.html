@@ -151,10 +151,10 @@ const player = createPlayer({ clock: defaultClock() }); // the same as createPla
 // play: at 2989.2 is not allowed; it must be at or after 3016.3 and at most the command time 3039.6
 // (the times are this page's; yours differ)</code></pre>
   <p>
-    The player's own time can only rise too: a frame writes the state at the
-    later of its stamp and the latest time written, so frames never go back
-    either. Nothing accumulates between frames; each one is computed from its
-    time alone.
+    The player's own time can only rise too: a frame, or a timer, writes the
+    state at the latest of its own time, the latest time written and the latest
+    entry's time, so frames never go back either. Nothing accumulates between
+    frames; each one is computed from its time alone.
   </p>
 </section>
 
