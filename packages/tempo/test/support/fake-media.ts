@@ -61,14 +61,22 @@ export class FakeMedia extends EventTarget {
   }
 
   set playbackRate(r: number) {
-    this.#reanchor();
+    // Where it is now (a stall still to run out stays), then the new rate.
+    if (!this.#paused) {
+      const at = Math.max(Date.now(), this.#anchor.at);
+      const time =
+        this.#anchor.time + ((at - this.#anchor.at) / 1000) * this.#rate;
+      this.#anchor = { time, at };
+    }
     this.#rate = r;
   }
 
   get currentTime(): number {
     if (this.#paused) return this.#time;
-    const t =
-      this.#anchor.time + ((Date.now() - this.#anchor.at) / 1000) * this.#rate;
+    const t = Math.max(
+      0,
+      this.#anchor.time + ((Date.now() - this.#anchor.at) / 1000) * this.#rate
+    );
     if (this.loop && Number.isFinite(this.duration)) return t % this.duration;
     return Number.isFinite(this.duration) ? Math.min(t, this.duration) : t;
   }
@@ -109,6 +117,39 @@ export class FakeMedia extends EventTarget {
     this.#fire('emptied');
   }
 
+  /**
+   * A native loop's wrap (§9 of the stage 2 design), fired by `checkWrap()`
+   * when a playing `loop` clip reaches its duration less `early` ms: as a
+   * browser's, `seeking` with `currentTime` 0, then `seeked` `seekMs` later;
+   * with `loss`, the wrap comes that many ms late, so the clip lands that
+   * far behind.
+   */
+  nativeWrap: { early?: number; loss?: number; seekMs?: number } | undefined;
+  wraps = 0;
+
+  /** Fires the native wrap when it is due. */
+  checkWrap(): void {
+    const w = this.nativeWrap;
+    if (!w || !this.loop || this.#paused) return;
+    const u =
+      this.#anchor.time + ((Date.now() - this.#anchor.at) / 1000) * this.#rate;
+    const late = (w.loss ?? 0) - (w.early ?? 0);
+    if (u >= this.duration + late / 1000) this.wrap(w);
+  }
+
+  /** A wrap now: `seeking` (currentTime 0), then `seeked`. */
+  wrap({ seekMs = 10 }: { seekMs?: number } = {}): void {
+    this.#time = 0;
+    this.#anchor = { time: 0, at: Date.now() };
+    this.wraps++;
+    this.#inFlight++;
+    this.#later(() => this.#fire('seeking'), 0);
+    this.#later(() => {
+      this.#inFlight--;
+      this.#fire('seeked');
+    }, seekMs);
+  }
+
   /** A seek made by someone else. */
   foreignSeek(t: number): void {
     this.#time = t;
@@ -145,6 +186,11 @@ export class FakeMedia extends EventTarget {
       this.#later(() => this.#fire('play'), 0);
     }
     return Promise.resolve();
+  }
+
+  /** The clip falls `ms` behind, as a decoder stall leaves it. */
+  stall(ms: number): void {
+    if (!this.#paused) this.#anchor.at += ms;
   }
 
   pause(): void {
