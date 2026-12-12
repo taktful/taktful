@@ -240,6 +240,21 @@ describe('the target', () => {
     );
     media.dispose();
   });
+
+  test("the target's drawVerdict is its element's own key while it owns the element: a host tells a disposed target by it", async () => {
+    const { el, media } = await loaded();
+    const key = (t: object) => (t as Record<symbol, unknown>)[drawVerdict];
+    expect(key(media)).toBe(key(el));
+    expect(key(media)).toBe(key(media));
+    media.dispose();
+    expect(key(el)).toBe(undefined);
+    const next = createMedia(el as unknown as HTMLMediaElement, {
+      frameRate: FPS,
+    });
+    expect(key(next)).toBe(key(el));
+    expect(key(media)).not.toBe(key(el));
+    next.dispose();
+  });
 });
 
 describe('seek mode: the frame', () => {

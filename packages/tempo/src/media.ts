@@ -174,6 +174,14 @@ function positive(v: unknown): v is number {
 /** The targets made with `frames`, whose duration `mediaTime()` may default to. */
 const withFrames = new WeakSet<object>();
 
+/**
+ * A registered brand every media target carries, `true`: a host tells a
+ * media target from an object of the same shape by it, across copies of the
+ * library (an export's checkpoints judge a media target by its element). It
+ * is not one of `keys.ts`' drawing keys: no write or draw reads it.
+ */
+const mediaBrand: unique symbol = Symbol.for('tempo.media');
+
 class MediaTarget implements Media {
   time = 0;
 
@@ -344,8 +352,17 @@ class MediaTarget implements Media {
     return true;
   }
 
-  [drawVerdict](): Promise<TempoError | undefined> {
-    return this.#capture();
+  get [mediaBrand](): true {
+    return true;
+  }
+
+  /**
+   * The same function as the element's own key while this target owns the
+   * element: a host tells the element's live target from a disposed one by
+   * `element[drawVerdict] === target[drawVerdict]` (an export's places).
+   */
+  get [drawVerdict](): () => Promise<TempoError | undefined> {
+    return this.#verdictKey;
   }
 
   [acceptsValue](prop: string, value: number | string | boolean): void {
