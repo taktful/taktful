@@ -903,6 +903,20 @@ describe('a lost context (§5.11)', () => {
 });
 
 describe('dispose() (§5.11)', () => {
+  test("the registered brand, Symbol.for('tempo.shader'), reads true until dispose() and false after it (issue 1, item 223)", () => {
+    const brand = Symbol.for('tempo.shader');
+    const fake = fakeCanvas();
+    const shader = createGlslShader({
+      canvas: fake.canvas,
+      width: 8,
+      height: 8,
+      fragment: 'void main() {}',
+    });
+    expect((shader as unknown as Record<symbol, unknown>)[brand]).toBe(true);
+    shader.dispose();
+    expect((shader as unknown as Record<symbol, unknown>)[brand]).toBe(false);
+  });
+
   test('after it a write draws nothing and reports nothing, set() throws, a pending load() rejects with state, and the canvas is refused by a new shader', async () => {
     const fake = fakeCanvas();
     const tex = countingTexture({ waiting: ['A'] });

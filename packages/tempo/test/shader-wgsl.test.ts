@@ -1007,6 +1007,19 @@ describe('scopes (§5.11.3, Drawing)', () => {
   });
 });
 
+describe("the registered brand, Symbol.for('tempo.shader') (issue 1, item 223)", () => {
+  test('reads true before the load and after it, and false after dispose()', async () => {
+    const brand = Symbol.for('tempo.shader');
+    const { shader } = make();
+    const read = () => (shader as unknown as Record<symbol, unknown>)[brand];
+    expect(read()).toBe(true);
+    await ready(shader);
+    expect(read()).toBe(true);
+    shader.dispose();
+    expect(read()).toBe(false);
+  });
+});
+
 describe('reports and verdicts (§5.11.3, Verdicts)', () => {
   test('a stalled draw that releases two failures in one step, whose first onError disposes the shader, gets no second onError call', async () => {
     const calls: TempoError[] = [];

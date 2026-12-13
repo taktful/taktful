@@ -316,8 +316,9 @@
     <li>
       when it animates plain objects (a canvas), or an element outside the stage
       that isn't one of its ancestors. A media target
-      (<code>createMedia()</code>) counts as its video: the checkpoints stay
-      while the video is in the page, and a disposed target doesn't cost them;
+      (<code>createMedia()</code>) counts as its video, and a shader as its
+      canvas: the checkpoints stay while the video or the canvas is in the page,
+      and a disposed target doesn't cost them;
     </li>
     <li>
       with a <code>rest()</code> or <code>reset()</code> hook, or
@@ -372,18 +373,19 @@
       is at the time sought, and at that time the loop is animating one of them
       (running, holding a value or filling). An element is shown while it is in
       the page; a media target (<code>createMedia()</code>) while it isn't
-      disposed and its video is in the page. The message names both times and
-      the targets. No values are compared: a loop that holds the value the new
+      disposed and its video is in the page; a shader while it isn't disposed
+      and its canvas is in the page. The message names both times and the
+      targets. No values are compared: a loop that holds the value the new
       element shows (an opacity of 1 to 1 over a rendered 1, red to red) is
       reported too, since it animates an element that isn't in the page. A loop
-      is reported only when every target is an element or a media target and
-      none is shown: a loop that also animates another object, or an element
-      still in the page (an ancestor of the stage, one beside it), isn't. The
-      frame at the update's own time isn't checked, so a loop that ends at the
-      update isn't reported. A render that takes the elements out and a later
-      render that puts the same elements back fails the seeks between, while the
-      loop runs: keep them in the page, hidden, or restart the loop. The check
-      isn't part of the stage watch, so
+      is reported only when every target is an element, a media target or a
+      shader and none is shown: a loop that also animates another object, or an
+      element still in the page (an ancestor of the stage, one beside it),
+      isn't. The frame at the update's own time isn't checked, so a loop that
+      ends at the update isn't reported. A render that takes the elements out
+      and a later render that puts the same elements back fails the seeks
+      between, while the loop runs: keep them in the page, hidden, or restart
+      the loop. The check isn't part of the stage watch, so
       <code>tempo: { stageWatch: false }</code>
       leaves it on.
     </li>
