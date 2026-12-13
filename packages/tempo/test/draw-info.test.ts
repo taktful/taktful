@@ -2,14 +2,18 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   createPlayer,
   createProgram,
+  delay,
   drawEachWrite,
+  drawFailure,
   drawTarget,
   fromTo,
+  nextUp,
   quantize,
   set,
   type Clock,
   type DrawInfo,
 } from '../src/index.ts';
+import { settleIndexSwitch } from '../src/player.ts';
 import { FakeClock } from './support/fake-clock.ts';
 
 // What a draw is told (`DrawInfo`), the targets drawn after every write
@@ -526,5 +530,120 @@ describe('Clock.realTime', () => {
     clock.tick();
     expect(r.seen.at(-1)?.[1]).toEqual({ time: 40, realTime: false });
     p.dispose();
+  });
+});
+
+describe("a program's draws are its written period's (item 221)", () => {
+  test('a write at a time in an earlier period draws that period’s drawEachWrite targets, unchanged', () => {
+    const prog = createProgram();
+    const each = recorder(true);
+    prog.place(set(each, { x: 5 }), { at: 0 });
+    prog.write(10);
+    prog.reset({ at: 100 });
+    prog.write(50);
+    each.seen.length = 0;
+    // Unchanged: drawn only as a drawEachWrite target of 50's period.
+    prog.write(60);
+    expect(each.seen).toEqual([[5, { time: 60, realTime: false }]]);
+    // In the reset's period it is not bound: not drawn.
+    prog.write(150);
+    prog.write(160);
+    expect(each.seen).toEqual([
+      [5, { time: 60, realTime: false }],
+      [0, { time: 150, realTime: false }],
+    ]);
+  });
+
+  test('a write at a time in an earlier period draws that period’s failing targets, unchanged', () => {
+    const prog = createProgram();
+    const seen: number[] = [];
+    const failing = {
+      x: 0,
+      [drawFailure]: new Error('no frame'),
+      [drawTarget](info?: DrawInfo) {
+        seen.push(info!.time);
+      },
+    };
+    prog.place(set(failing, { x: 5 }), { at: 0 });
+    prog.write(10);
+    prog.reset({ at: 100 });
+    prog.write(50);
+    seen.length = 0;
+    prog.write(60);
+    expect(seen).toEqual([60]);
+  });
+
+  test('a reset from a setter during a write: the old period’s drawEachWrite target is drawn by the reset’s write, not again at the outer write’s time', () => {
+    const prog = createProgram();
+    const each = recorder(true);
+    let resetFromSetter = false;
+    let ax = 0;
+    const a = {
+      get x() {
+        return ax;
+      },
+      set x(v: number) {
+        ax = v;
+        if (!resetFromSetter) return;
+        resetFromSetter = false;
+        prog.reset({ at: 120 });
+      },
+    };
+    prog.place(set(each, { x: 5 }), { at: 0 });
+    prog.place(fromTo(a, { x: 0 }, { x: 100, duration: 200, ...lin }), {
+      at: 0,
+    });
+    prog.write(10);
+    each.seen.length = 0;
+    resetFromSetter = true;
+    prog.write(150);
+    expect(resetFromSetter).toBe(false);
+    // The reset's write puts its baseline back and draws it at 120. At
+    // 150, the period in force is the reset's, where it is not bound.
+    expect(each.seen).toEqual([[0, { time: 120, realTime: false }]]);
+  });
+
+  test('a write before the first period a program kept, and a restore there: nothing is bound, nothing drawn', () => {
+    const prog = createProgram();
+    const each = recorder(true);
+    prog.place(set(each, { x: 5 }), { at: 0 });
+    prog.write(10);
+    const r = prog.reset({ at: 100 });
+    prog.write(150);
+    prog.dropBefore(r);
+    each.seen.length = 0;
+    prog.write(50);
+    prog.restore();
+    expect(each.seen).toEqual([]);
+  });
+
+  test('a player’s frame window, after a reset from the window: its redraw of the painted frame draws the reset period’s drawEachWrite targets', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        const clock = new FakeClock();
+        const p = createPlayer({ clock });
+        const first = recorder(true);
+        const second = recorder(true);
+        p.play(set(first, { x: 1 }));
+        clock.advance(20);
+        clock.frameOnly();
+        // In the frame window: the reset's period starts after the frame,
+        // and the earlier one is dropped.
+        p.reset();
+        // Bound in the reset's period from 100 on: no write in the window
+        // changes it, so only the drawEachWrite draws reach it, the play's
+        // write's and the window's redraw at the frame's time.
+        p.play(delay(set(second, { x: 1 }), 100));
+        expect(second.seen).toEqual([
+          [0, { time: nextUp(20), realTime: true }],
+          [0, { time: 20, realTime: true }],
+        ]);
+        p.dispose();
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
   });
 });

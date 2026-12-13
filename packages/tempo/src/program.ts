@@ -1296,11 +1296,15 @@ export class Core {
   /**
    * The draws that end a write (§5.7): each target that draws itself whose
    * properties the write changed, in the order first changed, then each one
-   * bound in the current period that asks to be drawn after every write
+   * bound in the written period that asks to be drawn after every write
    * (`drawEachWrite`) or whose `drawFailure` gives an error, in the order
-   * first bound. Each is told `info`. Every one runs, until `stop` says to
-   * (a draw, or a read of a `drawFailure`, disposed the player); `result`
-   * hears each outcome, an error included.
+   * first bound. For a program the written period is the one in force at
+   * `info.time`, which can be earlier than the last period (item 221). For
+   * a player it is the last period: its writes are in it, and its frame
+   * window's redraw at the painted frame's time comes after a reset from
+   * the window, whose period starts later. Each is told `info`. Every one
+   * runs, until `stop` says to (a draw, or a read of a `drawFailure`,
+   * disposed the player); `result` hears each outcome, an error included.
    *
    * With `player`, a player's pass (§5.7): a target with no binding in the
    * current period, the player's (a player never resets ahead of what it
@@ -1348,8 +1352,12 @@ export class Core {
     if (player && this.closedDrawers)
       for (const t of changed) this.closedDrawers.delete(t);
     for (const t of changed) draw(t);
-    // Read after the changed draws: one of them may have bound or reset.
-    const drawers = this.period.drawers;
+    // The written period's (item 221), read after the changed draws: one
+    // of them may have bound or reset. A program's write before the first
+    // period it kept (`dropBefore`) has none, and nothing bound.
+    const period = player ? this.period : this.periodAt(info.time);
+    if (!period) return;
+    const drawers = period.drawers;
     if (drawers.size === 0 && !(player && this.closedDrawers)) return;
     const drawn = changed.length ? new Set<object>(changed) : null;
     for (const t of drawers) {
