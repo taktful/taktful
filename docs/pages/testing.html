@@ -276,6 +276,22 @@
       with its hooks watched.
     </li>
     <li>
+      The check of overlapping calls reads a frame of each mount before its
+      calls, so each media target's first seek is shown by then, as on a graphic
+      loaded well before its take. A target whose element has no data at the
+      mount has no first seek queued yet, and the check doesn't wait for it:
+      load the element in <code>build()</code> with <code>loadMedia()</code>.
+      The calls one by one then run in one call into the page: the play, frames
+      until each clip a media target drives plays (at most 10), the stop, and
+      the frame, read as the stop answers. A stop that leaves a clip playing
+      fails the check, also when the graphic's next frame would pause the clip
+      again (a rest animation that binds it). A clip that doesn't play on air
+      makes the check wait the 10 frames. The overlapping calls stop before the
+      clip plays, and the calls one by one stop in the frame it starts: a stop
+      that shows the loop's last value matches only while that frame is still in
+      the clip's first frame, which a page whose frames come late can miss.
+    </li>
+    <li>
       The tests are grouped under the spec revision their expectations follow,
       such as <code>text-box: conformance to OGraf v1 at ebu/ograf@…</code>.
     </li>

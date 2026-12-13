@@ -1,7 +1,7 @@
 import { loadMedia } from '@taktful/core';
 import type { GraphicDescriptor } from '@taktful/schema';
 import { tempoElement } from '@taktful/tempo-adapter';
-import { drawVerdict, loop, set, timeline } from '@taktful/tempo';
+import { loop, set, timeline } from '@taktful/tempo';
 import { createMedia, mediaTime } from '@taktful/tempo/media';
 import clipUrl from '../flick/clip.webm?url';
 
@@ -11,7 +11,9 @@ import clipUrl from '../flick/clip.webm?url';
  * timed with `whileOnAir: () => loop(mediaTime(media))`. With `rest`, a
  * rest animation binds the clip to its first frame after every reset.
  * Nothing works around a reset: a play and a stop end with the clip paused
- * on that frame, as one by one.
+ * on that frame, as one by one. The build loads the clip and doesn't wait
+ * for the target's first seek: the conformance check of overlapping calls
+ * waits for it (item 225).
  */
 export function spool<D extends GraphicDescriptor>(
   descriptor: D,
@@ -32,11 +34,6 @@ export function spool<D extends GraphicDescriptor>(
       return {
         build: async (signal) => {
           await loadMedia(video, { signal, budget: graphic.loadBudget });
-          // The target's first seek shown, so a take plays the clip within
-          // a frame or two, as on a graphic loaded well before its take.
-          await (video as unknown as { [drawVerdict](): Promise<unknown> })[
-            drawVerdict
-          ]();
         },
         ...(rest ? { rest: () => set(media, { time: 0 }) } : {}),
         take: () => timeline().to(video, { opacity: 1, duration: 200 }),
