@@ -320,6 +320,14 @@
       export's <code>goToTime()</code> draws it.
     </li>
     <li>
+      After each action the clock stands still until the
+      <code>prepare()</code> calls it started are over, whatever they take (a
+      picture that loads slowly), then <code>settle</code> ms more (default
+      100), as export has them done before it draws. A prepare still running
+      after <code>prepareWait</code> ms (default 30 000) fails the test, naming
+      the action.
+    </li>
+    <li>
       Frames are compared as <code>frame()</code> gives them, so an empty
       <code>style</code> attribute counts as none: a render that sets an inline
       property and clears it leaves <code>style=""</code>, and export, which

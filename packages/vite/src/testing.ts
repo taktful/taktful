@@ -270,6 +270,8 @@ interface TestWindow {
   __graphics?: Record<string, (params: unknown) => Promise<unknown>>[];
   __clocks?: Record<number, import('./renderer.ts').ManualClock>;
   __begun?: Record<number, Promise<unknown>[]>;
+  /** A manual-clock mount's prepares running, from `v_prepareProbe`. */
+  __prepares?: Record<number, Set<Promise<unknown>>>;
 }
 
 /**
@@ -839,6 +841,20 @@ export async function mount(
           }
         };
       }
+      // On a manual clock, each wait for a prepare the graphic starts (core's
+      // `v_prepareProbe`, test only), kept while it runs, so
+      // ografLiveEqualsExport() moves the clock on once they are over. Every
+      // manual-clock mount sets it, so live's renderCharacteristics carries
+      // this key and export's doesn't: a graphic that reads them sees it
+      // live only.
+      const prepares = new Set<Promise<unknown>>();
+      if (clock) {
+        characteristics.v_prepareProbe = (waiting: Promise<unknown>) => {
+          prepares.add(waiting);
+          const done = () => void prepares.delete(waiting);
+          waiting.then(done, done);
+        };
+      }
       const mounted = await mountGraphic(module.default, {
         container: document.getElementById('renderer')!,
         ...rest,
@@ -894,6 +910,8 @@ export async function mount(
       if (clock) {
         win.__clocks ??= {};
         win.__clocks[win.__graphics.length - 1] = clock;
+        win.__prepares ??= {};
+        win.__prepares[win.__graphics.length - 1] = prepares;
       }
       return {
         index: win.__graphics.length - 1,
@@ -1619,11 +1637,19 @@ export interface LiveEqualsExportOptions {
   outDir?: string;
   data?: unknown;
   /**
-   * Real ms to wait after each action, with the clock standing still, so
-   * its `prepare` (an image, a font) is done before time moves on, as
-   * non-real time assumes. Default 100.
+   * Real ms to wait after each action, with the clock standing still, once
+   * the prepares it started are over, before time moves on. The prepares
+   * themselves (an image, a font) are waited for whatever they take, up to
+   * `prepareWait`, as non-real time has them done before it draws.
+   * Default 100.
    */
   settle?: number;
+  /**
+   * Real ms to wait for the prepares an action started, with the clock
+   * standing still. One still running then fails the test, naming the
+   * action. Default 30 000.
+   */
+  prepareWait?: number;
   /**
    * The status each action must answer live, in order. Default 200 for
    * each; give a refusal's status to compare a refused action live with
@@ -1655,6 +1681,51 @@ export interface LiveEqualsExportOptions {
    * default 30 s on a loaded machine. Default 120 000.
    */
   timeout?: number;
+}
+
+/**
+ * Whether the prepares running on mount `index` (a manual-clock mount) are
+ * over within `waitMs` real ms: first a task, so an action just begun has
+ * started its prepares, then each set running, and a task after each, for
+ * what follows a prepare, which can start another.
+ */
+async function preparesOver(
+  page: Page,
+  index: number,
+  waitMs: number
+): Promise<boolean> {
+  return page.evaluate(
+    async ([i, ms]) => {
+      const prepares = (window as TestWindow).__prepares?.[i];
+      const task = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const deadline = performance.now() + ms;
+      await task();
+      while (prepares && prepares.size > 0) {
+        const left = deadline - performance.now();
+        if (left <= 0) return false;
+        await Promise.race([
+          Promise.allSettled([...prepares]),
+          new Promise((resolve) => setTimeout(resolve, left)),
+        ]);
+        await task();
+      }
+      return true;
+    },
+    [index, waitMs] as const
+  );
+}
+
+/**
+ * Why `ografLiveEqualsExport` fails when an action's prepare is still
+ * running after `waitMs`, with the clock standing still.
+ */
+function prepareWaitMessage(
+  id: string,
+  at: number,
+  type: string,
+  waitMs: number
+): string {
+  return `ografLiveEqualsExport: "${id}": a prepare() started by the ${type} at ${at} ms was still running after ${waitMs} ms, with the clock standing still. Live, the action would start later than export draws it.`;
 }
 
 /**
@@ -1963,6 +2034,7 @@ export function ografLiveEqualsExport(
     outDir,
     data,
     settle = 100,
+    prepareWait = 30_000,
     statuses = actions.map(() => 200),
     firstSeeks = 24,
     timeout = 120_000,
@@ -1985,6 +2057,12 @@ export function ografLiveEqualsExport(
       // the action begins, as export's goToTime() applies it.
       frames.push(...(await live.advance(at, { holdFrame: true })));
       await live.begin(type, params);
+      // The prepares the action started, whatever they take: a picture
+      // that loads late live would put the action later than export
+      // does, which waits for it (issue 1, item 230).
+      if (!(await preparesOver(page, live.index, prepareWait))) {
+        throw new Error(prepareWaitMessage(id, at, type, prepareWait));
+      }
       await page.waitForTimeout(settle);
     }
     frames.push(...(await live.advance(until)));

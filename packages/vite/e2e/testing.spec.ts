@@ -1659,6 +1659,47 @@ test.describe("an action on the manual clock's frame grid in live-equals-export 
   });
 });
 
+test.describe("live-equals-export waits for an action's prepares (issue 1, item 230)", () => {
+  // The lag's update prepares for 1.5 s of real time live, with the clock
+  // standing still, while its takeout waits on the clock. Moved on after a
+  // fixed 100 ms, the clock passed the takeout's end before the text was
+  // prepared, so live took the new text in later than export.
+  ografLiveEqualsExport(test, expect, 'lag', {
+    title: 'a prepare of 1.5 s',
+    outDir,
+    actions: [
+      [1010, 'playAction'],
+      [1610, 'updateAction', { data: { text: 'Late', prepareMs: 1500 } }],
+      [3010, 'stopAction'],
+    ],
+    until: 3600,
+    firstSeeks: 4,
+  });
+  // A prepare that never ends: the test fails once `prepareWait` is over,
+  // naming the action. Its own test passes when that one fails so.
+  const failing = Object.assign(
+    (name: string, body: (args: { page: Page }) => Promise<void>) =>
+      test(name, async ({ page }) => {
+        await expect(body({ page })).rejects.toThrow(
+          'ografLiveEqualsExport: "lag": a prepare() started by the updateAction at 1610 ms was still running after 1000 ms, with the clock standing still.'
+        );
+      }),
+    { setTimeout: (ms: number) => test.setTimeout(ms) }
+  ) as unknown as typeof test;
+  ografLiveEqualsExport(failing, expect, 'lag', {
+    title: 'a prepare that never ends, which fails it',
+    outDir,
+    actions: [
+      [1010, 'playAction'],
+      [1610, 'updateAction', { data: { text: 'Late', prepareMs: -1 } }],
+      [3010, 'stopAction'],
+    ],
+    until: 3600,
+    prepareWait: 1000,
+    firstSeeks: 4,
+  });
+});
+
 test.describe('a refused action in live-equals-export (issue 1, item 82)', () => {
   // The ticket refuses to take the text Refused: live answers that play
   // 400, and export draws every frame past it as live does and answers the
