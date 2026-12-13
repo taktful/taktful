@@ -21,6 +21,7 @@ import {
   ownCopy,
   shownText,
 } from '../src/errors.ts';
+import { cpuMs } from './support/cpu-clock.ts';
 
 // §6.13: every invalid input throws, at build or at bind as §2 says, with a
 // message naming the target and the property.
@@ -888,9 +889,9 @@ describe('the brand checks of an ordinary object (issue 1, item 103)', () => {
       Array.from({ length: N }, (_, i) => ({ x: i, duration: 100 }));
     const time = (f: (o: object) => unknown): number => {
       const list = objects();
-      const t0 = performance.now();
+      const t0 = cpuMs();
       for (const o of list) f(o);
-      return performance.now() - t0;
+      return cpuMs() - t0;
     };
     const thrown = (o: object) => {
       for (const check of BRANDS) {
@@ -901,24 +902,36 @@ describe('the brand checks of an ordinary object (issue 1, item 103)', () => {
         }
       }
     };
-    // Interleaved, the best of each: the checks with their stacks took
-    // about 50 µs an object in Node, as long as `thrown`; without, about
-    // 18 µs. The reference with stacks of ten frames, whatever the
-    // process's limit (--stack-trace-limit=0).
-    const own: number[] = [];
-    const reference: number[] = [];
-    const limit = Error.stackTraceLimit;
-    Error.stackTraceLimit = 10;
-    try {
+    /** The best of seven interleaved rounds of each, as own / reference. */
+    const ratio = (): number => {
+      const own: number[] = [];
+      const reference: number[] = [];
       for (let round = 0; round < 7; round++) {
         own.push(time(notOrdinary));
         reference.push(time(thrown));
+      }
+      return Math.min(...own) / Math.min(...reference);
+    };
+    // By CPU time (`cpuMs()`), the best of each: the checks without stacks
+    // took 0.22 to 0.32 of the reference in Node, with them 0.98 to 1.06
+    // (the checks are the reference's work). A bound of 0.8 leaves room for
+    // a shared runner (issue 1, item 232: one read 0.62 against an earlier
+    // bound of 0.6), and it is measured at most three times in all, again
+    // only while over it: a cost put back stays over it every time. The
+    // reference with stacks of ten frames, whatever the process's limit
+    // (--stack-trace-limit=0).
+    let best = Infinity;
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 10;
+    try {
+      for (let run = 0; run < 3 && best >= 0.8; run++) {
+        best = Math.min(best, ratio());
       }
     } finally {
       Error.stackTraceLimit = limit;
     }
     expect(notOrdinary({ x: 1 })).toBeUndefined();
-    expect(Math.min(...own)).toBeLessThan(0.6 * Math.min(...reference));
+    expect(best).toBeLessThan(0.8);
   });
 
   test.each([
