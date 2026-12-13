@@ -15,6 +15,7 @@ import { rgbToOklab, parseColor } from '../src/color.ts';
 import { TempoError } from '../src/errors.ts';
 import { createPlayer } from '../src/player.ts';
 import { FakeClock } from './support/fake-clock.ts';
+import { leastMs } from './support/cpu-clock.ts';
 import { isPathData, parsePathData } from '../src/shader-path.ts';
 import { resolveCssValue } from '../src/channels.ts';
 import { formatInCalc, interpolate, parseString } from '../src/values.ts';
@@ -1699,11 +1700,9 @@ describe('channels (§5.3.1)', () => {
     });
 
     test('a url() that cannot match is read in linear time (Fable)', () => {
-      const time = (s: string) => {
-        const t0 = performance.now();
-        parseString(s);
-        return performance.now() - t0;
-      };
+      // The least CPU time of up to three parses (issue 1, item 218).
+      const time = (s: string, bound = 50) =>
+        leastMs(() => parseString(s), bound);
       const segs = 'dead beef cafe face fade bead deaf feed babe dada abba';
       // An unquoted URL with a space, and hex escapes before a quote:
       // neither names a URL, and a backtracking reader took 3.3 s and 96 s.
@@ -1714,10 +1713,10 @@ describe('channels (§5.3.1)', () => {
       // 200,000 characters of escapes and text, valid and not: a reader
       // that is not linear takes far longer.
       const body = '\\aaaaaa\\e9 x\\)y'.repeat(12500);
-      expect(time(`url(${body}) 0px`)).toBeLessThan(1000);
-      expect(time(`url("${body}") 0px`)).toBeLessThan(1000);
-      expect(time(`url(${body} x) 0px`)).toBeLessThan(1000);
-      expect(time(`url(${body}"x) 0px`)).toBeLessThan(1000);
+      expect(time(`url(${body}) 0px`, 1000)).toBeLessThan(1000);
+      expect(time(`url("${body}") 0px`, 1000)).toBeLessThan(1000);
+      expect(time(`url(${body} x) 0px`, 1000)).toBeLessThan(1000);
+      expect(time(`url(${body}"x) 0px`, 1000)).toBeLessThan(1000);
     });
 
     test('formatInCalc and a capture keep the url()', () => {

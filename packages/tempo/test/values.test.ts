@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { cpuClock, cpuMs } from './support/cpu-clock.ts';
+import { cpuClock, cpuMs, leastMs } from './support/cpu-clock.ts';
 import {
   addValue,
   arcFlagsWhose,
@@ -1345,11 +1345,12 @@ describe('path data matches by its commands, not its spelling (§5.3.3, #1, morp
     }
     // Linear in a run of digits, and in a run of spaces.
     for (const long of [`M${'1'.repeat(32000)}x`, `M1${' '.repeat(32000)}x`]) {
-      const t0 = performance.now();
-      expect(pathCommandsDiffer(parseString('M3 5'), parseString(long))).toBe(
-        null
-      );
-      expect(performance.now() - t0).toBeLessThan(200);
+      const ms = leastMs(() => {
+        expect(pathCommandsDiffer(parseString('M3 5'), parseString(long))).toBe(
+          null
+        );
+      }, 200);
+      expect(ms).toBeLessThan(200);
     }
   });
 
@@ -1449,7 +1450,9 @@ describe('path data matches by its commands, not its spelling (§5.3.3, #1, morp
     // Linear in a long or unclosed comment, and in many path()s each
     // followed by one left open (SLOW holds their parse times; these are
     // the reason's): path(/*) 4,000 times took 546 ms here, 2.3 s at
-    // 8,000.
+    // 8,000. Each timed as the least CPU time of up to three parses
+    // (`leastMs`): one parse read 281 ms in a full run on a loaded machine
+    // (issue 1, item 218).
     for (const long of [
       `path(/*${'*'.repeat(32000)}`,
       `path(/*${'a*'.repeat(16000)}`,
@@ -1459,19 +1462,21 @@ describe('path data matches by its commands, not its spelling (§5.3.3, #1, morp
       'path("a"/*)'.repeat(2900),
       'path(evenodd/*)'.repeat(2100),
     ]) {
-      const t0 = performance.now();
-      expect(pathCommandsDiffer(parseString('M0 0'), parseString(long))).toBe(
-        'the second is written like path data but does not parse as it'
-      );
-      expect(performance.now() - t0, long.slice(0, 20)).toBeLessThan(200);
+      const ms = leastMs(() => {
+        expect(pathCommandsDiffer(parseString('M0 0'), parseString(long))).toBe(
+          'the second is written like path data but does not parse as it'
+        );
+      }, 200);
+      expect(ms, long.slice(0, 20)).toBeLessThan(200);
     }
     // Sol's: valid clip-path in both browsers, path data.
-    const t0 = performance.now();
-    const sol = parseString('path(/*)'.repeat(4000) + '*/"M0 0")');
-    expect(pathCommandsDiffer(sol, parseString('path("M0 0L1 1")'))).toBe(
-      'their path data has 1 and 2 segments'
-    );
-    expect(performance.now() - t0).toBeLessThan(200);
+    const ms = leastMs(() => {
+      const sol = parseString('path(/*)'.repeat(4000) + '*/"M0 0")');
+      expect(pathCommandsDiffer(sol, parseString('path("M0 0L1 1")'))).toBe(
+        'their path data has 1 and 2 segments'
+      );
+    }, 200);
+    expect(ms).toBeLessThan(200);
   });
 
   test('a comment is opaque: nothing in it is read, and it matches any comment (Sol, Astra, Fable, moot round 3)', () => {

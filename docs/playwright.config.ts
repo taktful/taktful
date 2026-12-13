@@ -19,10 +19,13 @@ export default defineConfig({
   projects: [
     { name: 'chromium', testIgnore: /built\.spec/ },
     // The shader page again with WebGPU on SwiftShader, so its WGSL demo
-    // runs and is scrubbed, not only its no-WebGPU message.
+    // runs and is scrubbed, not only its no-WebGPU message. SwiftShader is
+    // slow: the page took 14 s alone and passed the 30 s default in a full
+    // run on a loaded machine (issue 1, item 218).
     {
       name: 'webgpu',
       grep: /(^| )shader$/,
+      timeout: 120_000,
       testIgnore: /built\.spec/,
       use: { launchOptions: { args: WEBGPU_FLAGS } },
     },

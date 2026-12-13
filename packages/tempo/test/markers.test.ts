@@ -639,6 +639,7 @@ describe('a marker is decided by its program time (§5.8, rounding)', () => {
   });
 
   test('fuzz: every marker once, live and in export', async () => {
+    // 5.8 s in a full run on a loaded machine (issue 1, item 218).
     let seed = 0x2545f491;
     const rnd = () => {
       seed ^= seed << 13;
@@ -783,7 +784,7 @@ describe('a marker is decided by its program time (§5.8, rounding)', () => {
       expect(byName(seen), ctx).toEqual(byName(whole));
       if (control?.kind !== 'cancel') expect(byName(whole), ctx).toEqual(want);
     }
-  });
+  }, 30_000);
 });
 
 // The counted walk: what it reports is what the walk of every copy reports,
@@ -2191,105 +2192,117 @@ describe('markers at extreme times (§5.8 "Several crossings.")', () => {
     30_000 * N
   );
 
-  test('past 2^53 copies over a child that is not summed: every copy that starts where a copy of the window starts, in every report', () => {
-    // Astra: a warp whose bound before its child is walked overflows
-    // (D + D - D) leaves the loop's child not summed, so the copies of the
-    // window are walked; their ends are doubles 4 apart at 2^54, and the
-    // copies 2^54 + 3, + 4 and + 5 all start at 2^54 + 4. The first report
-    // took the indexes of the window alone (2), and once the warp was
-    // walked the child was summed and the second took every copy (3).
-    const counts = (ms: MarkerReport[]) =>
-      ms.map((m) => [m.name, m.count, m.time]);
-    const D = 2 ** 1023;
-    const body = (a: number) =>
-      seq(hold(D * a), marker('m'), hold(D * (1 - a)));
-    // A marker a start cut drops, mapped to -Infinity: not summed for good.
-    const dropped = () =>
-      speed(at(-3, seq(hold(1), marker('x'), hold(2))), 1e-308);
-    const t = 2 ** 54;
-    const p = createProgram();
-    p.place(loop(speed(warp(body(1), D, 'linear'), D)), { at: 0 });
-    for (let i = 0; i < 3; i++)
-      expect(counts(p.markersBetween(t, nextUp(t)))).toEqual([['m', 3, t + 4]]);
-    const q = createProgram();
-    q.place(loop(speed(par(body(1), dropped()), D)), { at: 0 });
-    for (let i = 0; i < 3; i++)
-      expect(counts(q.markersBetween(t, nextUp(t)))).toEqual([['m', 3, t + 4]]);
-    // Whether the window or every copy is taken is decided by the tree: a
-    // marker 7e13 past its copy (a rounding past a start cut, taken far by
-    // a speed of 2^-100) is outside the window, and the warp over it, not
-    // summed for the dropped marker until walked, is walked in the first
-    // report; every copy would find it in the second.
-    const over = (name: string) => {
-      const c = repeat(seq(hold(0.1), marker(name)), {
-        iterations: 4,
-        gap: 0.3,
-      });
-      return at(-c.duration, c);
-    };
-    const r = createProgram();
-    const inner = par(
-      seq(hold(1), marker('m')),
-      speed(over('f'), 2 ** -100),
-      dropped()
-    );
-    r.place(loop(warp(inner, 1, 'linear')), { at: 0 });
-    for (let i = 0; i < 3; i++)
-      expect(counts(r.markersBetween(t, nextUp(t)))).toEqual([['m', 3, t + 4]]);
-    // Against copy i's time as §5.8 rounds it, fl(fl(i) * p + a), with the
-    // warp, with the dropped marker, with both and with neither, the first
-    // report of a new program and the ones after it, three ways each.
-    const rnd = rng(0x5eed53);
-    const pick = picker(rnd);
-    let crossed = 0;
-    for (let run = 0; run < 25 * N; run++) {
-      const a = pick([1, 0.5, 0.25, 0.75, 1 / 3, 0]);
-      const gap = pick([0, 0.5, 1 / 3, 2]);
-      const kind = pick(['warp', 'dropped', 'both', 'plain']);
-      const child = () =>
-        kind === 'warp'
-          ? warp(body(a), D, 'linear')
-          : kind === 'dropped'
-            ? par(body(a), dropped())
-            : kind === 'both'
-              ? par(warp(body(a), D, 'linear'), dropped())
-              : body(a);
-      const per = speed(child(), D).duration + gap;
-      const u = (D * a) / D;
-      let lo =
-        pick([2 ** 54, 2 ** 55, 3 * 2 ** 54, 2 ** 60, 2 ** 70]) *
-        pick([1, 1 + rnd()]);
-      // An interval that starts a few doubles lower takes copies that
-      // share the window's first start.
-      for (let k = pick([0, 0, 1, 2, 3]); k > 0; k--) lo = -nextUp(-lo);
-      let hi = lo;
-      for (let k = pick([1, 2, 3]); k > 0; k--) hi = nextUp(hi);
-      const ulp = nextUp(lo) - lo;
-      const mid = BigInt(Math.floor(lo / per));
-      const width = BigInt(Math.ceil((12 * ulp) / per) + 8);
-      let count = 0;
-      let first = Infinity;
-      for (let i = mid - width; i <= mid + width; i++) {
-        const time = Number(i) * per + u;
-        if (i >= 0n && time > lo && time <= hi) {
-          count++;
-          first = Math.min(first, time);
+  test(
+    'past 2^53 copies over a child that is not summed: every copy that starts where a copy of the window starts, in every report',
+    () => {
+      // 2.6 s alone, 5.2 s in a full run on a loaded machine (issue 1, item
+      // 218): the default 5 s is not enough.
+      // Astra: a warp whose bound before its child is walked overflows
+      // (D + D - D) leaves the loop's child not summed, so the copies of the
+      // window are walked; their ends are doubles 4 apart at 2^54, and the
+      // copies 2^54 + 3, + 4 and + 5 all start at 2^54 + 4. The first report
+      // took the indexes of the window alone (2), and once the warp was
+      // walked the child was summed and the second took every copy (3).
+      const counts = (ms: MarkerReport[]) =>
+        ms.map((m) => [m.name, m.count, m.time]);
+      const D = 2 ** 1023;
+      const body = (a: number) =>
+        seq(hold(D * a), marker('m'), hold(D * (1 - a)));
+      // A marker a start cut drops, mapped to -Infinity: not summed for good.
+      const dropped = () =>
+        speed(at(-3, seq(hold(1), marker('x'), hold(2))), 1e-308);
+      const t = 2 ** 54;
+      const p = createProgram();
+      p.place(loop(speed(warp(body(1), D, 'linear'), D)), { at: 0 });
+      for (let i = 0; i < 3; i++)
+        expect(counts(p.markersBetween(t, nextUp(t)))).toEqual([
+          ['m', 3, t + 4],
+        ]);
+      const q = createProgram();
+      q.place(loop(speed(par(body(1), dropped()), D)), { at: 0 });
+      for (let i = 0; i < 3; i++)
+        expect(counts(q.markersBetween(t, nextUp(t)))).toEqual([
+          ['m', 3, t + 4],
+        ]);
+      // Whether the window or every copy is taken is decided by the tree: a
+      // marker 7e13 past its copy (a rounding past a start cut, taken far by
+      // a speed of 2^-100) is outside the window, and the warp over it, not
+      // summed for the dropped marker until walked, is walked in the first
+      // report; every copy would find it in the second.
+      const over = (name: string) => {
+        const c = repeat(seq(hold(0.1), marker(name)), {
+          iterations: 4,
+          gap: 0.3,
+        });
+        return at(-c.duration, c);
+      };
+      const r = createProgram();
+      const inner = par(
+        seq(hold(1), marker('m')),
+        speed(over('f'), 2 ** -100),
+        dropped()
+      );
+      r.place(loop(warp(inner, 1, 'linear')), { at: 0 });
+      for (let i = 0; i < 3; i++)
+        expect(counts(r.markersBetween(t, nextUp(t)))).toEqual([
+          ['m', 3, t + 4],
+        ]);
+      // Against copy i's time as §5.8 rounds it, fl(fl(i) * p + a), with the
+      // warp, with the dropped marker, with both and with neither, the first
+      // report of a new program and the ones after it, three ways each.
+      const rnd = rng(0x5eed53);
+      const pick = picker(rnd);
+      let crossed = 0;
+      for (let run = 0; run < 25 * N; run++) {
+        const a = pick([1, 0.5, 0.25, 0.75, 1 / 3, 0]);
+        const gap = pick([0, 0.5, 1 / 3, 2]);
+        const kind = pick(['warp', 'dropped', 'both', 'plain']);
+        const child = () =>
+          kind === 'warp'
+            ? warp(body(a), D, 'linear')
+            : kind === 'dropped'
+              ? par(body(a), dropped())
+              : kind === 'both'
+                ? par(warp(body(a), D, 'linear'), dropped())
+                : body(a);
+        const per = speed(child(), D).duration + gap;
+        const u = (D * a) / D;
+        let lo =
+          pick([2 ** 54, 2 ** 55, 3 * 2 ** 54, 2 ** 60, 2 ** 70]) *
+          pick([1, 1 + rnd()]);
+        // An interval that starts a few doubles lower takes copies that
+        // share the window's first start.
+        for (let k = pick([0, 0, 1, 2, 3]); k > 0; k--) lo = -nextUp(-lo);
+        let hi = lo;
+        for (let k = pick([1, 2, 3]); k > 0; k--) hi = nextUp(hi);
+        const ulp = nextUp(lo) - lo;
+        const mid = BigInt(Math.floor(lo / per));
+        const width = BigInt(Math.ceil((12 * ulp) / per) + 8);
+        let count = 0;
+        let first = Infinity;
+        for (let i = mid - width; i <= mid + width; i++) {
+          const time = Number(i) * per + u;
+          if (i >= 0n && time > lo && time <= hi) {
+            count++;
+            first = Math.min(first, time);
+          }
         }
+        const want = count > 0 ? [['m', count, first]] : [];
+        crossed += count;
+        const z = createProgram();
+        z.place(loop(speed(child(), D), { gap }), { at: 0 });
+        const label = `${kind} a=${a} gap=${gap} (${lo}, ${hi}]`;
+        expect(counts(z.markersBetween(lo, hi)), label).toEqual(want);
+        for (const blockMin of [16, 0])
+          expect(
+            counts(counting(blockMin, () => z.markersBetween(lo, hi))),
+            label
+          ).toEqual(want);
       }
-      const want = count > 0 ? [['m', count, first]] : [];
-      crossed += count;
-      const z = createProgram();
-      z.place(loop(speed(child(), D), { gap }), { at: 0 });
-      const label = `${kind} a=${a} gap=${gap} (${lo}, ${hi}]`;
-      expect(counts(z.markersBetween(lo, hi)), label).toEqual(want);
-      for (const blockMin of [16, 0])
-        expect(
-          counts(counting(blockMin, () => z.markersBetween(lo, hi))),
-          label
-        ).toEqual(want);
-    }
-    expect(crossed).toBeGreaterThan(100 * N);
-  });
+      expect(crossed).toBeGreaterThan(100 * N);
+    },
+    30_000 * N
+  );
 
   test('past 2^53 over a child that is not summed: the window is found by the copies’ starts, never by a quotient', () => {
     // Astra, Sol: a marker beside one a start cut drops and a speed maps

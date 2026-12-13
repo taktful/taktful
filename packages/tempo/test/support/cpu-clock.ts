@@ -18,3 +18,20 @@ export const cpuMs = cpuClock
       return (user + system) / 1000;
     }
   : () => performance.now();
+
+/**
+ * The least time by `cpuMs()` of up to three runs of `run`, stopping at one
+ * under `bound`. On a loaded machine one run can wait, or be slowed, far
+ * past its own time, even on the CPU clock (issue 1, item 218: a parse of
+ * 200 ms read 281); work that is too slow stays over the bound every time.
+ * `run` must do the same work each time.
+ */
+export function leastMs(run: () => void, bound: number): number {
+  let best = Infinity;
+  for (let round = 0; round < 3 && best >= bound; round++) {
+    const t0 = cpuMs();
+    run();
+    best = Math.min(best, cpuMs() - t0);
+  }
+  return best;
+}

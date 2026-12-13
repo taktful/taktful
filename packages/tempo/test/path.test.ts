@@ -36,6 +36,7 @@ import { resolveEase } from '../src/ease.ts';
 import { numberOf } from '../src/values.ts';
 import { Reference } from './support/reference.ts';
 import { rng } from './support/helpers.ts';
+import { leastMs } from './support/cpu-clock.ts';
 import { collinear, stops } from './support/stops.ts';
 
 // §5.12: the normaliser, lengths and points, at(u), motionPath's tangents,
@@ -2403,16 +2404,20 @@ describe('paths and points at the edges', () => {
   });
 
   test('a length too large to measure fails at once, and reads well for points', () => {
-    const t0 = performance.now();
-    buildError(
+    // The least CPU time of up to three tries (issue 1, item 218).
+    const ms = leastMs(
       () =>
-        measurePath([
-          [0, 0],
-          [1e160, 0],
-        ]),
-      /the path through the points has a length too large to measure/
+        buildError(
+          () =>
+            measurePath([
+              [0, 0],
+              [1e160, 0],
+            ]),
+          /the path through the points has a length too large to measure/
+        ),
+      200
     );
-    expect(performance.now() - t0).toBeLessThan(200);
+    expect(ms).toBeLessThan(200);
     buildError(
       () =>
         measurePath([
