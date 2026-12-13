@@ -374,14 +374,12 @@ function canvasError(id: string, failure: unknown, el?: Element): Error {
   );
 }
 
-/** The key a target sets to be drawn after every write (a media target). */
-const DRAW_EACH_WRITE = Symbol.for('tempo.drawEachWrite');
-
 /**
  * A media element a bound target draws that is not on the graphic's stage:
  * the seek check could not wait for its frame, so the seek fails, naming it.
- * Found from the program's targets (a target drawn after every write whose
- * `element` carries a verdict), not from the page.
+ * Found from the program's targets, by the media target's brand
+ * (`mediaElementOf`), not from the page or a target's shape; a disposed
+ * media target draws nothing and is skipped (item 224).
  */
 function checkMediaOnStage(
   targets: readonly object[],
@@ -391,16 +389,8 @@ function checkMediaOnStage(
   const scope = scopeOf(stage) as unknown as Node;
   for (const t of targets) {
     if (t instanceof Node) continue;
-    if ((t as Record<symbol, unknown>)[DRAW_EACH_WRITE] !== true) continue;
-    const el = (t as { element?: unknown }).element;
-    if (
-      typeof Element === 'undefined' ||
-      !(el instanceof Element) ||
-      !(DRAW_VERDICT in el) ||
-      scope.contains(el)
-    ) {
-      continue;
-    }
+    const el = mediaElementOf(t);
+    if (!el || scope.contains(el)) continue;
     const where = el.isConnected ? 'outside the graphic' : 'not in the page';
     throw new Error(
       `tempo: a media target of "${id}" draws <${el.localName}${el.id ? `#${el.id}` : ''}>, which is ${where}: export waits only for elements on the graphic's stage. Put the element in the stage.`
@@ -430,6 +420,31 @@ function mediaElementOf(t: object): Element | null | undefined {
   return (el as unknown as Record<symbol, unknown>)[DRAW_VERDICT] === key
     ? el
     : null;
+}
+
+/**
+ * Whether a target a kept loop animates is not shown (item 150, item 224):
+ * an element out of the page, or a media target disposed or whose element
+ * is out of the page. Any other target is taken as shown.
+ */
+function notShown(t: object): boolean {
+  if (t instanceof Element) return !t.isConnected;
+  if (t instanceof Node) return false;
+  const el = mediaElementOf(t);
+  return el === null || (el !== undefined && !el.isConnected);
+}
+
+/** A kept loop's target, named in its error. */
+function keptName(t: object): string {
+  if (t instanceof Node) return nodeName(t);
+  const el = (t as { element?: unknown }).element;
+  const of =
+    typeof Element !== 'undefined' && el instanceof Element
+      ? ` of ${nodeName(el)}`
+      : '';
+  return mediaElementOf(t) === null
+    ? `the media target${of} (disposed)`
+    : `the media target${of}`;
 }
 
 /** The outstanding failure a canvas's getter gives, read once. */
@@ -1221,9 +1236,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     if (keptOut.some((r) => r.loop === kept)) return;
     const targets = programOf().targetsOf(kept);
     if (targets.length === 0) return;
-    if (targets.every((t) => t instanceof Element && !t.isConnected)) {
-      keptOut.push({ loop: kept, at: now() });
-    }
+    if (targets.every(notShown)) keptOut.push({ loop: kept, at: now() });
   };
   /** place(), with a throw in the step a rewind entered a miss. */
   const bindIn = (anim: Animation, rewound: boolean) => {
@@ -3670,16 +3683,31 @@ export function nonRealTime<D extends GraphicDescriptor>(
       const p = programOf();
       const on = p.presentOn(kept, ms);
       if (on.length === 0) continue;
-      if (p.targetsOf(kept).some((t) => (t as Node).isConnected)) continue;
-      const names = on.map((t) => nodeName(t as Node));
+      const targets = p.targetsOf(kept);
+      if (!targets.every(notShown)) continue;
+      const names = on.map(keptName);
       const list =
         names.length > 4
           ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more`
           : names.join(', ');
+      const id = graphic.descriptor.id;
+      const see =
+        'See https://taktful.github.io/taktful/#/tempo-graphics/stage-watch.';
+      // Its targets are elements and media targets (notShown).
+      const elements = targets.some((t) => t instanceof Element);
+      if (elements && targets.every((t) => t instanceof Element)) {
+        throw new KeptLoopError(
+          `tempo: at ${ms} ms the whileOnAir() loop of "${id}" is animating ${list}, and none of the elements it animates is in the page: the update in place at ${at} ms kept the loop (whileOnAir: 'keep'), and after its render() none of them was in the page. ` +
+            "Leave whileOnAir out (or 'restart') to build the loop again over the new elements, or have render() keep those elements. " +
+            see
+        );
+      }
+      const media =
+        'each media target it animates was disposed or its element out of the page';
       throw new KeptLoopError(
-        `tempo: at ${ms} ms the whileOnAir() loop of "${graphic.descriptor.id}" is animating ${list}, and none of the elements it animates is in the page: the update in place at ${at} ms kept the loop (whileOnAir: 'keep'), and after its render() none of them was in the page. ` +
-          "Leave whileOnAir out (or 'restart') to build the loop again over the new elements, or have render() keep those elements. " +
-          'See https://taktful.github.io/taktful/#/tempo-graphics/stage-watch.'
+        `tempo: at ${ms} ms the whileOnAir() loop of "${id}" is animating ${list}, and none of its targets is shown: the update in place at ${at} ms kept the loop (whileOnAir: 'keep'), and after its render() ${elements ? `each element it animates was out of the page, and ${media}` : media}. ` +
+          "Leave whileOnAir out (or 'restart') to build the loop again over the new targets, or have render() keep them. " +
+          see
       );
     }
   };
