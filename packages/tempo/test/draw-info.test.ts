@@ -1239,3 +1239,135 @@ describe("a write run from a draw: the host's draw(time) is not called again at 
     expect(hosted).toEqual([20, 40]);
   });
 });
+
+describe('the draw pass’s guards (item 229)', () => {
+  /**
+   * A plain object whose setter throws while `explode` is set, as a reset's
+   * write puts its value back: the reset appends its period, and its write
+   * throws before it draws, so no draw pass runs inside the outer one.
+   */
+  function bomb() {
+    let v = 0;
+    const b = {
+      explode: false,
+      get v() {
+        return v;
+      },
+      set v(x: number) {
+        if (b.explode) throw new Error('setter');
+        v = x;
+      },
+    };
+    return b;
+  }
+
+  test('the period half of the moved check: a drawEachWrite target bound after the resetting one is not drawn at the frame’s earlier time', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        const clock = new FakeClock();
+        const hosted: number[] = [];
+        const p = createPlayer({ clock, draw: (t) => void hosted.push(t) });
+        const b = bomb();
+        let resetFromDraw = false;
+        const first: Recorder & { [drawEachWrite]: true } = {
+          x: 0,
+          seen: [],
+          [drawEachWrite]: true,
+          [drawTarget](info?: DrawInfo) {
+            first.seen.push([first.x, info]);
+            if (!resetFromDraw) return;
+            resetFromDraw = false;
+            b.explode = true;
+            clock.moveTo(50);
+            p.reset();
+          },
+        };
+        const second = recorder(true);
+        p.play(set(b, { v: 1 }));
+        p.play(set(first, { x: 1 }));
+        p.play(set(second, { x: 2 }));
+        clock.advance(20);
+        clock.tick();
+        expect(b.v).toBe(1);
+        second.seen.length = 0;
+        hosted.length = 0;
+        resetFromDraw = true;
+        clock.advance(40);
+        clock.tick(40);
+        expect(resetFromDraw).toBe(false);
+        // Neither at 40, after the reset to 50 appended its period.
+        expect(second.seen).toEqual([]);
+        expect(hosted).toEqual([]);
+        // The next write draws it, unbound, as the reset's own would have.
+        b.explode = false;
+        clock.advance(60);
+        clock.tick();
+        expect(second.seen).toEqual([
+          [0, { time: 60, realTime: true, unbound: true }],
+        ]);
+        expect(hosted).toEqual([60]);
+        p.dispose();
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
+  });
+
+  test('the check at the top of the closed-drawer loop: after a closed drawer’s draw disposes the player, no later one’s drawEachWrite is read', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        const clock = new FakeClock();
+        const p = createPlayer({ clock });
+        let disposeFromDraw = false;
+        const first: Recorder & { [drawEachWrite]: true } = {
+          x: 0,
+          seen: [],
+          [drawEachWrite]: true,
+          [drawTarget](info?: DrawInfo) {
+            first.seen.push([first.x, info]);
+            if (!disposeFromDraw) return;
+            disposeFromDraw = false;
+            p.dispose();
+          },
+        };
+        let reads = 0;
+        const second: Recorder & { readonly [drawEachWrite]: true } = {
+          x: 0,
+          seen: [],
+          get [drawEachWrite]() {
+            reads++;
+            return true as const;
+          },
+          [drawTarget](info?: DrawInfo) {
+            second.seen.push([second.x, info]);
+          },
+        };
+        // Let go: their baselines are back and they stay bound, so the
+        // reset's write changes neither, and draws them as closed drawers.
+        const a = p.play(set(first, { x: 1 }));
+        const b = p.play(set(second, { x: 2 }));
+        clock.advance(20);
+        clock.tick();
+        a.release();
+        b.release();
+        clock.advance(40);
+        clock.tick();
+        first.seen.length = 0;
+        second.seen.length = 0;
+        reads = 0;
+        disposeFromDraw = true;
+        p.reset();
+        expect(disposeFromDraw).toBe(false);
+        expect(first.seen.map(([, info]) => info?.unbound)).toEqual([true]);
+        expect(second.seen).toEqual([]);
+        expect(reads).toBe(0);
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
+  });
+});
