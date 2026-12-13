@@ -7,7 +7,13 @@ import {
   type Clock,
   type Ms,
 } from './clock.ts';
-import { TempoError, drawError, messageOf, report } from './errors.ts';
+import {
+  TempoError,
+  drawError,
+  messageOf,
+  report,
+  throwFirst,
+} from './errors.ts';
 import { letGoSwitches, spentAt } from './evaluate.ts';
 import { Heap } from './heap.ts';
 import { drawFailure } from './keys.ts';
@@ -106,18 +112,14 @@ interface FrameWindow {
   }[];
 }
 
-/**
- * Throws the first of the errors user code threw while a loop went on past
- * them; the others are reported, as an error with no caller is.
- */
-function throwFirst(failed: unknown[]): void {
-  if (failed.length === 0) return;
-  for (const e of failed.slice(1)) report(e);
-  throw failed[0];
-}
-
 /** The host's `draw(time)`, as a source of draw errors (§5.7). */
 const HOST_DRAW = {};
+
+// An update reports both writes' errors in order, even on disposal.
+function finishWrite(failed: unknown[], acted?: unknown[]): void {
+  if (acted) acted.push(...failed);
+  else throwFirst(failed);
+}
 
 function windowError(what: string): TempoError {
   return new TempoError(
@@ -500,8 +502,8 @@ export class Player {
 
   /**
    * Writes sample(w), reports markers and settles what ended (§5.7, §5.8).
-   * With `acted`, a throw from user code once the targets are written (a
-   * settlement's timer cancellation) goes there instead of out of it.
+   * With `acted`, errors from setters and settlements go there so an
+   * update can finish. A throw while sampling still stops the write.
    */
   #write(w: Ms, frame: boolean, acted?: unknown[]): void {
     if (this.#disposed) return;
@@ -516,27 +518,14 @@ export class Player {
     if (allowed > this.#allowed) this.#allowed = allowed;
     const floor = frame ? nextUp(w) : w;
     if (floor > this.#floor) this.#floor = floor;
-    core.writeTargets(w);
+    const failed = core.writeTargets(w);
+    // Nothing more runs after a setter or timer cancellation disposes the
+    // player. Disposal in the first write stops update before its render.
+    if (this.#disposed) return finishWrite(failed, acted);
     core.deliverWarnings();
     const prev = this.#markerTime;
-    // Settlements first, then markers. The targets are written: a throw from
-    // a settlement's timer cancellation cuts none of the rest short, and is
-    // thrown at the end.
-    let failed: unknown[] = [];
-    try {
-      this.#settleEnded(w);
-    } catch (e) {
-      failed = [e];
-    }
-    // Disposed from a settlement's timer cancellation: nothing more is
-    // drawn, and the page is left as it is. The steps below would show
-    // nothing then either (the draws stop at a dispose, and nothing is left
-    // to report markers); this skips them.
-    const done = () => {
-      if (acted) acted.push(...failed);
-      else throwFirst(failed);
-    };
-    if (this.#disposed) return done();
+    this.#settleEnded(w, failed);
+    if (this.#disposed) return finishWrite(failed, acted);
     const due: Control[] = [];
     const reports = core.markers(prev, w, {
       placements: this.#reporting,
@@ -558,17 +547,17 @@ export class Player {
     this.#safeDraw(w);
     this.#compact();
     core.pruneStored(this.#floor);
-    done();
+    finishWrite(failed, acted);
   }
 
   /**
    * Settles 'ended' every running playback whose natural end is at or
    * before w, in the order they were played.
    */
-  #settleEnded(w: Ms): void {
+  #settleEnded(w: Ms, errors?: unknown[]): void {
     // A throw from a timer cancellation cuts none of the others short; the
     // first one is thrown once they have all settled.
-    const failed: unknown[] = [];
+    const failed = errors ?? [];
     const settle = (pb: Playback) => {
       // A playback that settles 'ended' at w closes the times before w, as a
       // write at w does before its settle step: an entry from its timer
@@ -589,7 +578,7 @@ export class Player {
         if (this.settleWork) this.settleWork.n++;
         if (this.#endedBy(pb, w)) settle(pb);
       }
-      throwFirst(failed);
+      if (!errors) throwFirst(failed);
       return;
     }
     const ends = this.#ends;
@@ -620,7 +609,7 @@ export class Player {
       this.#endsLeft--;
       e = ends.peek();
     }
-    throwFirst(failed);
+    if (!errors) throwFirst(failed);
   }
 
   /**
@@ -958,15 +947,20 @@ export class Player {
       throw windowError(`${what} reaching a pending after`);
     }
     const snapshot = (win.snapshot ??= this.#core.snapshot());
+    const failed: unknown[] = [];
+    let result: T;
     try {
-      return run();
-    } finally {
-      // Disposed from user code in the command: the page is left as it is.
-      if (!this.#disposed) {
-        this.#core.putBack(snapshot);
-        this.#safeDraw(win.F);
-      }
+      result = run();
+    } catch (e) {
+      failed.push(e);
     }
+    // Disposed from user code in the command: the page is left as it is.
+    if (!this.#disposed) {
+      this.#core.putBack(snapshot, failed);
+      if (!this.#disposed) this.#safeDraw(win.F);
+    }
+    throwFirst(failed);
+    return result!;
   }
 
   #closed(m: Ms): boolean {
@@ -1417,35 +1411,31 @@ export class Player {
     const t = this.#commandTime();
     this.#drain(t);
     this.#guard('update');
-    let first = true;
-    // Once the first write has written the targets, a throw from a
-    // settlement in it (the clock's timer cancellation) cuts none of the
-    // rest short: the render and the second write run, and it is thrown
-    // after them, as the first error (item 205).
     const acted: unknown[] = [];
-    let result: UpdateResult;
-    try {
-      result = this.#core.update(t, render, (time) => {
-        if (!first) return this.#write(time, false);
-        first = false;
-        this.#write(time, false, acted);
-        // A settlement in the first write calls the clock's timer
-        // cancellation: as after the drain, before the render. Disposed
-        // there, the update throws the settlement's error if there is one.
-        if (this.#disposed && acted.length > 0) throw acted.shift();
-        this.#guard('update');
-      });
-    } catch (e) {
-      if (acted.length === 0) throw e;
-      report(e);
-    }
+    let firstFailed: boolean | undefined;
+    const result = this.#core.update(
+      t,
+      render,
+      (time, errors) => {
+        this.#write(time, false, errors);
+        if (firstFailed === undefined) {
+          firstFailed = errors.length > 0;
+          // A draw may have disposed the player after a failure.
+          if (this.#disposed) throwFirst(errors);
+          this.#guard('update');
+        }
+      },
+      acted
+    );
+    // A first-write failure still leaves the update its idle work (item 205).
+    if (!firstFailed) throwFirst(acted);
     try {
       this.#requestIdle();
     } catch (e) {
       acted.push(e);
     }
     throwFirst(acted);
-    return result!;
+    return result;
   }
 
   /** Runs `fn` now, or at the end of the frame window; returns a promise of its result. */

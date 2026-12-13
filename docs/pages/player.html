@@ -243,9 +243,8 @@ const player = createPlayer();</code></pre>
     An explicit <code>at</code> is checked against the same rules: it must be
     after the last frame and not before any later write, not before the latest
     entry, and not after the command time. A time a frame has already drawn is
-    refused, and so is any time in the future. A write counts from its start:
-    one that a target's setter stops partway has still closed the times before
-    it.
+    refused, and so is any time in the future. A write counts from its start. It
+    closes the times before it even if a target's setter throws.
   </p>
   <div data-demo="player-command-time"></div>
   <p>
@@ -281,9 +280,10 @@ const player = createPlayer();</code></pre>
   <p>
     It returns <code>{ time, check }</code>. Play the update's animation at
     <code>time</code>, so it starts exactly when its render ran. If
-    <code>render()</code> throws, step 4 still runs and the error is rethrown. A
-    manual program runs the same transaction with an explicit time, so an export
-    replays each render at its time.
+    <code>render()</code> throws, step 4 still runs and the error is rethrown.
+    If a setter throws in step 1, steps 2 to 4 still run, and that error is
+    thrown after them. A manual program runs the same transaction with an
+    explicit time, so an export replays each render at its time.
   </p>
   <div data-demo="player-update"></div>
   <p>
@@ -365,13 +365,38 @@ const player = createPlayer();</code></pre>
   <p>
     An error from other user code the player calls, such as a clock's timer
     cancellation or a target's setter, is thrown out of the command, timer or
-    frame that called it. Once a command has appended its entry, or a write has
-    written its targets, the rest still runs first: the settlements of the
-    playbacks that ended, the <code>after</code> callbacks due, the write and
-    its draw, a new playback's end timer, and the callbacks a reset drops. So a
-    <code>play()</code> that throws there has placed its animation, and it plays
-    to its end, and an <code>update()</code> whose first write throws from a
-    settlement's timer cancellation still runs its render and its second write.
+    frame that called it. A setter that throws stops only that property. The
+    write goes on to the other properties and targets. If the target draws
+    itself, its draw method still runs. The next write rewrites the target in
+    full. While the setter keeps throwing, each write calls it once and throws
+    its error.
+  </p>
+  <p>
+    Settlements, markers and draws see the page as the setters left it. A
+    playback that settles <code>'ended'</code> reached its end, whether or not
+    every setter took its value. A setter can change other state or even assign
+    the expected value before it throws.
+  </p>
+  <p>
+    Once a command has appended its entry, or a write has written its targets,
+    the rest still runs before the error is thrown. This includes the
+    settlements, the <code>after</code> callbacks due, the markers, the draws, a
+    new playback's end timer and the callbacks a reset drops. A
+    <code>play()</code> that throws there has placed its animation but returns
+    no handle. If the preliminary write throws, <code>play()</code> has placed
+    nothing. If a setter or a settlement's timer cancellation throws in the
+    first write of <code>update()</code>, the render, check and second write
+    still run, unless the player was disposed.
+  </p>
+  <p>
+    If user code throws while a write works out its values (an element's
+    <code>isConnected</code> getter or an ease), the write stops. It writes none
+    of those values and runs no further steps. The next write tries again. An
+    element it already found out of the page may already have been put back. If
+    this happens in the first write of <code>update()</code>, the render does
+    not run.
+  </p>
+  <p>
     A timer or a frame still writes when user code in the
     <code>after</code> callbacks it runs first throws (a timer cancellation, a
     setter in a callback's write). <code>dispose()</code> likewise settles every
@@ -385,8 +410,10 @@ const player = createPlayer();</code></pre>
   <p>
     <code>createPlayer({ draw })</code> takes a function called synchronously
     after every write of targets, before the paint: each frame, each command, a
-    reset. It is for graphics that animate plain objects and render them to a
-    canvas or WebGL. It reads the targets and must not call the player. See also
+    reset. It still runs after a setter throws. A call to <code>check()</code>
+    there can tell you which properties differ from the values the player wrote.
+    It is for graphics that animate plain objects and render them to a canvas or
+    WebGL. It reads the targets and must not call the player. See also
     <a href="#/tweens/objects">plain objects</a>.
   </p>
   <div data-demo="player-draw"></div>
@@ -410,7 +437,10 @@ const player = createPlayer();</code></pre>
     <li>
       A command such as <code>play()</code> or <code>finish()</code> is allowed.
       It is appended just after the frame's time, and shows from the next frame;
-      the painted frame stays as it is.
+      the painted frame stays as it is. If a setter throws while the frame is
+      put back, the other properties are still put back and the frame is drawn.
+      That property may stay off until the next frame. The command throws its
+      own error if it has one, or else the setter's.
     </li>
     <li><code>player.write()</code> writes nothing.</li>
     <li>

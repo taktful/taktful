@@ -63,6 +63,30 @@
     write.
   </p>
   <p>
+    If a setter throws, <code>write()</code> leaves that property to the next
+    write. It writes the other properties and targets. If the target draws
+    itself, its draw method still runs. After the draws, <code>write()</code>
+    throws the first error and reports the others. The next write rewrites that
+    target in full. This also applies when putting back an element found out of
+    the page. A throw while working out the values stops the write before it
+    writes them, though it may already have put back such an element.
+  </p>
+  <p>
+    If the preliminary write in <code>place()</code> throws, nothing is placed.
+    If a setter throws in the first write of <code>update()</code>, the render
+    sees the page as the setters left it. The check and second write run before
+    the error is thrown. A throw while working out the values of the first write
+    stops the update before the render.
+  </p>
+  <p>
+    <code>restore()</code> puts back and forgets the other properties, wakes the
+    targets and draws before throwing a setter's error. The next
+    <code>restore()</code> or write tries the failed property again.
+    <code>rewind()</code> to a mark with entries truncates first, then restores.
+    With no entries it restores first, so a restore error stops it before it
+    truncates.
+  </p>
+  <p>
     The demo places one animation at 0 and draws a frame every 150 ms, from the
     last to the first, into a filmstrip. Each frame depends only on its time, so
     the order of the writes does not matter. Every scrubbed demo on this site

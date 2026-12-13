@@ -1241,11 +1241,23 @@ describe("a write run from a draw: the host's draw(time) is not called again at 
 });
 
 describe('the draw pass’s guards (item 229)', () => {
-  /**
-   * A plain object whose setter throws while `explode` is set, as a reset's
-   * write puts its value back: the reset appends its period, and its write
-   * throws before it draws, so no draw pass runs inside the outer one.
-   */
+  test('the period half of the moved check stops a program draw after truncate drops the last reset', () => {
+    const hosted: number[] = [];
+    const program = createProgram({ draw: (t) => hosted.push(t) });
+    const first = {
+      x: 0,
+      [drawTarget]() {
+        program.truncate();
+      },
+    };
+    program.reset({ at: 10 });
+    program.place(set(first, { x: 1 }), { at: 20 });
+    hosted.length = 0;
+    program.write(40);
+    expect(program.core.entries).toHaveLength(0);
+    expect(hosted).toEqual([]);
+  });
+
   function bomb() {
     let v = 0;
     const b = {
@@ -1261,7 +1273,7 @@ describe('the draw pass’s guards (item 229)', () => {
     return b;
   }
 
-  test('the period half of the moved check: a drawEachWrite target bound after the resetting one is not drawn at the frame’s earlier time', () => {
+  test('the reset’s write runs its own pass even when a setter throws', () => {
     for (const on of [true, false]) {
       const saved = settleIndexSwitch.on;
       settleIndexSwitch.on = on;
@@ -1297,17 +1309,15 @@ describe('the draw pass’s guards (item 229)', () => {
         clock.advance(40);
         clock.tick(40);
         expect(resetFromDraw).toBe(false);
-        // Neither at 40, after the reset to 50 appended its period.
-        expect(second.seen).toEqual([]);
-        expect(hosted).toEqual([]);
-        // The next write draws it, unbound, as the reset's own would have.
+        expect(second.seen).toEqual([
+          [0, { time: 50, realTime: true, unbound: true }],
+        ]);
+        expect(hosted).toEqual([50]);
         b.explode = false;
         clock.advance(60);
         clock.tick();
-        expect(second.seen).toEqual([
-          [0, { time: 60, realTime: true, unbound: true }],
-        ]);
-        expect(hosted).toEqual([60]);
+        expect(second.seen).toHaveLength(1);
+        expect(hosted).toEqual([50, 60]);
         p.dispose();
       } finally {
         settleIndexSwitch.on = saved;

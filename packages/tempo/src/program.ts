@@ -17,6 +17,7 @@ import {
   drawError,
   report,
   shownText,
+  throwFirst,
 } from './errors.ts';
 import {
   drawFailure,
@@ -78,6 +79,7 @@ import {
   shownValue,
   toDesired,
   Writer,
+  WriteFailures,
   type Violation,
   type WriterSnapshot,
 } from './writer.ts';
@@ -1334,10 +1336,8 @@ export class Core {
     const changed = this.writer.takeChanged();
     const pass = ++this.#passCount;
     const last = this.period;
-    // Whether a write ran from a draw of this pass, or a reset appended a
-    // period: what is left of this pass is then stale. The period half is
-    // for a reset whose write throws (a setter putting a value back) before
-    // it draws, so no pass of its own runs (item 229).
+    // A write from a draw starts its own pass. A program's truncate()
+    // can drop the last period without running a write (item 229).
     const moved = () => this.#passCount !== pass || this.period !== last;
     // The targets drawn by this pass and by any pass run from its draws.
     const drawn = new Set<object>();
@@ -1470,7 +1470,12 @@ export class Core {
    * Whether a write reaches the target. One that does not is put back once
    * and made dormant, so later writes do not visit it (§5.5 rule 4).
    */
-  #reaches(period: Period, target: object, T: number): boolean {
+  #reaches(
+    period: Period,
+    target: object,
+    T: number,
+    failed: WriteFailures
+  ): boolean {
     this.visited++;
     const inPage = this.#inPage;
     if (inPage ? inPage.has(target) : connected(period, target)) {
@@ -1484,7 +1489,7 @@ export class Core {
     const decls = new Map<string, Decl>();
     for (const chan of period.byTarget.get(target) ?? [])
       if (period.firstAt.get(chan)! <= T) decls.set(chan.decl.key, chan.decl);
-    this.writer.detach(target, decls);
+    this.writer.detach(target, decls, failed);
     this.#wentDormant?.add(target);
     return false;
   }
@@ -1565,11 +1570,13 @@ export class Core {
    * window's writes found detached is skipped and stays forgotten, and
    * writes visit it again, as they would have without the window.
    */
-  putBack(snap: CoreSnapshot): void {
-    for (const t of this.writer.putBack(snap.writer)) this.wake(t);
+  putBack(snap: CoreSnapshot, commandErrors?: unknown[]): void {
+    const errors = commandErrors ?? [];
+    for (const t of this.writer.putBack(snap.writer, errors)) this.wake(t);
     for (const t of snap.wentDormant) this.wake(t);
     snap.wentDormant.clear();
     this.#wentDormant = snap.wentDormant;
+    if (!commandErrors) throwFirst(errors);
   }
 
   /** The window is over: nothing more is put back. */
@@ -1582,7 +1589,7 @@ export class Core {
    * Writes sample(T), diffed (§5.5 rule 4). The caller delivers the
    * warnings found once its own bookkeeping is done.
    */
-  writeTargets(T: number): void {
+  writeTargets(T: number): unknown[] {
     // The same sample over an untouched record writes nothing (R1). Only
     // over a clean record: a write run from user code inside the last one
     // (a setter, a getter, isConnected) may have left a target at its own
@@ -1598,24 +1605,27 @@ export class Core {
       w.version === this.#version &&
       w.generation === writer.generation
     )
-      return;
-    // No record while it writes, and none after a throw: a setter that
-    // throws partway leaves the targets partly at T, and the next write, at
-    // any time, writes in full rather than skip as over the last write's
-    // record (item 207). The clear in the catch is a guard: a record a write
-    // run from a setter left is already stale, since the writer invalidates
-    // a target whose setter throws and so moves its generation on, and a
-    // throw from sampling comes before anything is written.
+      return [];
+    // The detachments while sampling and both loops of the writer share
+    // the failed keys. A nested write gets its own, even if sampling throws.
+    const failed = new WriteFailures();
     this.#lastWrite = null;
     try {
-      this.#writeTargets(T, w);
+      this.#writeTargets(T, w, failed);
     } catch (e) {
+      // Sampling stopped. A setter may already have thrown while putting
+      // back an element this write found out of the page.
+      failed.errors.push(e);
       this.#lastWrite = null;
-      throw e;
+      throwFirst(failed.errors);
     }
+    // A write run from a setter may have left a record of its own. After
+    // a failure the next write must sample in full (item 207).
+    if (failed.errors.length) this.#lastWrite = null;
+    return failed.errors;
   }
 
-  #writeTargets(T: number, w: LastWrite | null): void {
+  #writeTargets(T: number, w: LastWrite | null, failed: WriteFailures): void {
     const writer = this.writer;
     // Whether a command runs while this write samples or writes: a setter,
     // a draw or an element's reaction to a write may run one (item 183).
@@ -1632,7 +1642,8 @@ export class Core {
     let called = true;
     let period = this.periodAt(T);
     const touched = this.#touched;
-    const reaches = (t: object) => !!period && this.#reaches(period, t, T);
+    const reaches = (t: object) =>
+      !!period && this.#reaches(period, t, T, failed);
     // Over a clean write at T, when only entries at T were appended since,
     // the touched targets alone are sampled and written (item 215: not over
     // a record a write run from inside the last one left).
@@ -1651,7 +1662,7 @@ export class Core {
       // them: the write is then a full one, so it leaves every target at T
       // at once, not only at the next write (item 215).
       if (writer.changes === changes && this.#version === version) {
-        writer.write(toDesired(sample), touched, since);
+        writer.write(toDesired(sample), touched, since, failed);
         done = true;
       } else period = this.periodAt(T);
     }
@@ -1685,8 +1696,8 @@ export class Core {
       );
       if (held && writer.changes === changes && this.#version === version)
         called = false;
-      else writer.write(toDesired(sample), undefined, since);
-    } else if (!done) writer.write(new Map(), undefined, since);
+      else writer.write(toDesired(sample), undefined, since, failed);
+    } else if (!done) writer.write(new Map(), undefined, since, failed);
     this.#lastWrite = {
       T,
       version: this.#version,
@@ -1804,13 +1815,14 @@ export class Core {
 
   /**
    * The host-render transaction (§5.6): write, render, check, write again.
-   * `write` does the writes (and draws); the render's error is rethrown
-   * after the second write.
+   * The caller throws the first error in `acted` after both writes.
+   * A throw while sampling the first write stops the update here.
    */
   update(
     t: number,
     render: (() => void) | undefined,
-    write: (t: number) => void,
+    write: (t: number, errors: unknown[]) => void,
+    acted: unknown[],
     inPage?: ReadonlySet<object>
   ): UpdateResult {
     this.journal?.push({ kind: 'update', at: t, render });
@@ -1825,21 +1837,27 @@ export class Core {
       this.#inPage = inPage;
       this.writer.touch();
       try {
-        write(t);
+        write(t, acted);
       } finally {
         this.#inPage = null;
       }
-    } else write(t);
+    } else write(t, acted);
     const writer = this.writer;
     const owned = this.owned(t);
-    const before = writer.read(owned);
-    let error: unknown;
-    let failed = false;
+    // Keep errors from the render, reads and second write after any from
+    // the first write (items 205 and 216).
+    let before: ReturnType<Writer['read']>;
+    try {
+      before = writer.read(owned);
+    } catch (e) {
+      // No values to compare the render against. Stop here as before.
+      acted.push(e);
+      return { time: t, check: [] };
+    }
     try {
       render?.();
     } catch (e) {
-      error = e;
-      failed = true;
+      acted.push(e);
     }
     const check: Violation[] = [];
     // The second write puts back what the render changed: the targets of
@@ -1848,16 +1866,6 @@ export class Core {
     const moved = (decl: Decl, expected: unknown, actual: unknown) => {
       changed.add(decl.target);
       check.push({ target: decl.target, channel: decl.key, expected, actual });
-    };
-    // The first error from user code (the render, a getter read after it, a
-    // setter in the second write) is thrown once the second write is done;
-    // the others are reported.
-    const fail = (e: unknown) => {
-      if (failed) report(e);
-      else {
-        error = e;
-        failed = true;
-      }
     };
     // Dormant targets the render put back in the page: they show what the
     // writer left when it found them detached, and are rewritten whole. They
@@ -1892,7 +1900,7 @@ export class Core {
       // while the dormant targets were looked at leaves unknown which of
       // them the render put back: every one is woken, and the second write
       // makes those still detached dormant again.
-      fail(e);
+      acted.push(e);
       for (const decl of owned) changed.add(decl.target);
       if (waking) woke = this.#wakeAll();
     }
@@ -1900,11 +1908,10 @@ export class Core {
     for (const target of changed) writer.invalidate(target);
     writer.touch();
     try {
-      write(t);
+      write(t, acted);
     } catch (e) {
-      fail(e);
+      acted.push(e);
     }
-    if (failed) throw error;
     return { time: t, check };
   }
 
@@ -2170,9 +2177,18 @@ export class Program {
     options?: { inPage?: ReadonlySet<object> }
   ): UpdateResult {
     checkTimeArg(t, 'update');
-    return this.#command(() =>
-      this.#core.update(t, render, (time) => this.#write(time), options?.inPage)
-    );
+    return this.#command(() => {
+      const acted: unknown[] = [];
+      const result = this.#core.update(
+        t,
+        render,
+        (time, errors) => this.#write(time, errors),
+        acted,
+        options?.inPage
+      );
+      throwFirst(acted);
+      return result;
+    });
   }
 
   /** Drops every entry after r (all, when omitted). */
@@ -2278,14 +2294,15 @@ export class Program {
     this.#command(() => this.#write(T));
   }
 
-  #write(T: number): void {
+  #write(T: number, acted?: unknown[]): void {
     // Before the targets: a setter that throws partway leaves them partly
     // at T (item 207). Set again once they are written or a setter threw:
     // a write run from a setter sets its own time, and this write goes on
     // writing after it.
     this.#lastWritten = T;
+    let failed: unknown[];
     try {
-      this.#core.writeTargets(T);
+      failed = this.#core.writeTargets(T);
     } finally {
       this.#lastWritten = T;
     }
@@ -2294,6 +2311,8 @@ export class Program {
     } finally {
       this.#core.deliverWarnings();
     }
+    if (acted) acted.push(...failed);
+    else throwFirst(failed);
   }
 
   #lastWritten = -Infinity;
@@ -2304,9 +2323,10 @@ export class Program {
   }
 
   #restore(): void {
-    this.#core.writer.restoreAll();
+    const failed = this.#core.writer.restoreAll();
     this.#core.wake(null);
     this.#doDraw(this.#lastWritten);
+    throwFirst(failed);
   }
 
   /** Owned channels whose value is not what the writer last wrote (§5.5 rule 3). */
