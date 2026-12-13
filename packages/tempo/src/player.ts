@@ -424,14 +424,19 @@ export class Player {
    */
   #safeDraw(t: Ms): void {
     // A draw that disposes the player is the last one.
-    this.#core.drawTargets(
+    const moved = this.#core.drawTargets(
       { time: t, realTime: this.#realTime },
       (source, e, failed) => this.#drawn(source, e, failed),
       (t) => this.#beforeDraw(t),
       () => this.#disposed,
       true
     );
-    if (!this.#draw || this.#disposed) return;
+    // A write run from the pass called it at that write's time: not again
+    // at this one's (item 227). A reset from a draw whose own write throws
+    // (a setter putting a value back) runs no pass, so the host gets no draw
+    // for this frame at either time; as the rule stands, the next write
+    // draws it (item 217).
+    if (!this.#draw || this.#disposed || moved) return;
     try {
       this.#draw(t);
     } catch (e) {
