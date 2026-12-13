@@ -107,7 +107,10 @@
     <li>
       It reads the object's own properties, all of them, and what was fixed when
       it was made. It writes no target, itself included, and must not call the
-      player or the program.
+      player or the program. If it does, a write it runs draws at that write's
+      time, and the write it ran from draws only its changed objects that one
+      did not draw: no other object, and not the host's
+      <code>draw(time)</code>, at the outer write's time.
     </li>
     <li>
       A write that changed none of the object's properties does not call it. An

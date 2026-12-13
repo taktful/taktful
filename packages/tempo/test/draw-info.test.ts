@@ -1050,3 +1050,192 @@ describe('a write run from a draw ends the pass it ran from (item 222)', () => {
     ]);
   });
 });
+
+describe("a write run from a draw: the host's draw(time) is not called again at the earlier write's time (item 227)", () => {
+  test('a player: a write from a drawEachWrite target’s draw calls the host draw at its own time, once', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        const clock = new FakeClock();
+        const hosted: number[] = [];
+        let writeFromDraw = false;
+        const p = createPlayer({ clock, draw: (t) => void hosted.push(t) });
+        const first: Recorder & { [drawEachWrite]: true } = {
+          x: 0,
+          seen: [],
+          [drawEachWrite]: true,
+          [drawTarget](info?: DrawInfo) {
+            first.seen.push([first.x, info]);
+            if (!writeFromDraw) return;
+            writeFromDraw = false;
+            clock.moveTo(50);
+            p.write();
+          },
+        };
+        p.play(fromTo(first, { x: 0 }, { x: 100, duration: 100, ...lin }));
+        clock.advance(20);
+        clock.tick();
+        hosted.length = 0;
+        writeFromDraw = true;
+        clock.tick();
+        expect(writeFromDraw).toBe(false);
+        // The inner write's, at 50; not the frame's at 20 after it.
+        expect(hosted).toEqual([50]);
+        p.dispose();
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
+  });
+
+  test('a player: a reset from a changed target’s draw calls the host draw at the reset’s time, once', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        const clock = new FakeClock();
+        const hosted: number[] = [];
+        let resetFromDraw = false;
+        const p = createPlayer({ clock, draw: (t) => void hosted.push(t) });
+        const a = {
+          x: 0,
+          [drawTarget]() {
+            if (!resetFromDraw) return;
+            resetFromDraw = false;
+            clock.moveTo(50);
+            p.reset();
+          },
+        };
+        p.play(fromTo(a, { x: 0 }, { x: 100, duration: 100, ...lin }));
+        clock.advance(20);
+        clock.tick();
+        hosted.length = 0;
+        resetFromDraw = true;
+        clock.advance(40);
+        clock.tick();
+        expect(resetFromDraw).toBe(false);
+        expect(hosted).toEqual([50]);
+        p.dispose();
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
+  });
+
+  /**
+   * Two drawers, let go so that a reset's write changes neither and draws
+   * them as closed drawers; `hook` runs once, from the first's draw or the
+   * second's `drawEachWrite` read, during that reset's pass.
+   */
+  function closedDrawersReset(from: 'draw' | 'read') {
+    const clock = new FakeClock();
+    const hosted: number[] = [];
+    const p = createPlayer({ clock, draw: (t) => void hosted.push(t) });
+    let armed = false;
+    const hook = () => {
+      if (!armed) return;
+      armed = false;
+      p.write();
+    };
+    const first: Recorder & { [drawEachWrite]: true } = {
+      x: 0,
+      seen: [],
+      [drawEachWrite]: true,
+      [drawTarget](info?: DrawInfo) {
+        first.seen.push([first.x, info]);
+        if (from === 'draw') hook();
+      },
+    };
+    const second: Recorder & { readonly [drawEachWrite]: true } = {
+      x: 0,
+      seen: [],
+      get [drawEachWrite]() {
+        if (from === 'read') hook();
+        return true as const;
+      },
+      [drawTarget](info?: DrawInfo) {
+        second.seen.push([second.x, info]);
+      },
+    };
+    const a = p.play(set(first, { x: 1 }));
+    const b = p.play(set(second, { x: 2 }));
+    clock.advance(20);
+    clock.tick();
+    a.release();
+    b.release();
+    clock.advance(40);
+    clock.tick();
+    first.seen.length = 0;
+    second.seen.length = 0;
+    hosted.length = 0;
+    armed = true;
+    p.reset();
+    expect(armed).toBe(false);
+    // Each closed drawer once, unbound; the host once, at the reset's time.
+    expect(first.seen.map(([, info]) => info?.unbound)).toEqual([true]);
+    expect(second.seen.map(([, info]) => info?.unbound)).toEqual([true]);
+    expect(hosted).toHaveLength(1);
+    p.dispose();
+  }
+
+  test('a player: a write from a closed drawer’s draw in a reset’s pass calls the host draw once', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        closedDrawersReset('draw');
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
+  });
+
+  test('a player: a write from a closed drawer’s drawEachWrite read in a reset’s pass calls the host draw once', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        closedDrawersReset('read');
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
+  });
+
+  test('a program: a write at a later time from a draw calls the host draw at its time, not again at the earlier one', () => {
+    const hosted: number[] = [];
+    const prog = createProgram({ draw: (t) => void hosted.push(t) });
+    let writeFromDraw = false;
+    const first: Recorder & { [drawEachWrite]: true } = {
+      x: 0,
+      seen: [],
+      [drawEachWrite]: true,
+      [drawTarget](info?: DrawInfo) {
+        first.seen.push([first.x, info]);
+        if (!writeFromDraw) return;
+        writeFromDraw = false;
+        prog.write(80);
+      },
+    };
+    prog.place(set(first, { x: 1 }), { at: 0 });
+    prog.write(20);
+    hosted.length = 0;
+    writeFromDraw = true;
+    prog.write(40);
+    expect(hosted).toEqual([80]);
+  });
+
+  test('a program: a write with nothing to draw from it still calls the host draw', () => {
+    const hosted: number[] = [];
+    const prog = createProgram({ draw: (t) => void hosted.push(t) });
+    const a = recorder(false);
+    prog.place(fromTo(a, { x: 0 }, { x: 100, duration: 100, ...lin }), {
+      at: 0,
+    });
+    hosted.length = 0;
+    prog.write(20);
+    prog.write(40);
+    expect(hosted).toEqual([20, 40]);
+  });
+});

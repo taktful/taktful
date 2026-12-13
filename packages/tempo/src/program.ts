@@ -1330,7 +1330,7 @@ export class Core {
     before?: (target: DrawTarget) => void,
     stop?: () => boolean,
     player = false
-  ): void {
+  ): boolean {
     const changed = this.writer.takeChanged();
     const pass = ++this.#passCount;
     const last = this.period;
@@ -1374,17 +1374,17 @@ export class Core {
       if (player && this.closedDrawers)
         for (const t of changed) this.closedDrawers.delete(t);
       for (const t of changed) if (!drawn.has(t)) draw(t);
-      if (moved()) return;
+      if (moved()) return true;
       // The written period's (item 221), read after the changed draws: one
       // of them may have bound. A program's write before the first period
       // it kept (`dropBefore`) has none, and nothing bound.
       const period = player ? this.period : this.periodAt(info.time);
-      if (!period) return;
+      if (!period) return false;
       const bound = period.drawers;
-      if (bound.size === 0 && !(player && this.closedDrawers)) return;
+      if (bound.size === 0 && !(player && this.closedDrawers)) return false;
       drawers = true;
       for (const t of bound) {
-        if (stop?.() || moved()) return;
+        if (stop?.() || moved()) return moved();
         if (drawn.has(t)) continue;
         let wanted: unknown;
         try {
@@ -1397,9 +1397,9 @@ export class Core {
       // Read here: a reset from a draw before this pass began may have
       // added to it.
       const closed = player ? this.closedDrawers : null;
-      if (!closed) return;
+      if (!closed) return moved();
       for (const t of closed) {
-        if (stop?.() || moved()) return;
+        if (stop?.() || moved()) return moved();
         // `drawers` is read again: a draw may have bound.
         if (this.period.drawers.has(t)) {
           closed.delete(t);
@@ -1418,6 +1418,7 @@ export class Core {
       }
       if (this.closedDrawers === closed && closed.size === 0)
         this.closedDrawers = null;
+      return moved();
     } finally {
       this.#passes.pop();
     }
@@ -2026,10 +2027,14 @@ export class Program {
       if (this.#drawErrors) this.#drawErrors.push(error);
       else report(error);
     };
-    this.#core.drawTargets({ time, realTime: false }, (_, e, isError) => {
-      if (isError) failed(e);
-    });
-    if (!this.#draw) return;
+    const moved = this.#core.drawTargets(
+      { time, realTime: false },
+      (_, e, isError) => {
+        if (isError) failed(e);
+      }
+    );
+    // A write run from the pass called it at its own time (item 227).
+    if (!this.#draw || moved) return;
     try {
       this.#draw(time);
     } catch (e) {
