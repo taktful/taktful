@@ -7,14 +7,21 @@ export default function (stage: HTMLElement): Live {
   const ctx = stage.querySelector('canvas')!.getContext('2d')!;
   const ball = { x: 30, y: 60, r: 14 };
 
-  // Called after every write, before the paint: render from the object.
+  let last: typeof ball | undefined;
+
+  // The player calls draw after every frame's writes, also when nothing
+  // plays. Redraw the canvas only when the ball changes, so the page
+  // does no painting at rest.
   const player = createPlayer({
     draw: () => {
+      if (last && last.x === ball.x && last.y === ball.y && last.r === ball.r)
+        return;
       ctx.clearRect(0, 0, 560, 120);
       ctx.beginPath();
       ctx.arc(ball.x, ball.y, ball.r, 0, 2 * Math.PI);
       ctx.fillStyle = '#ffb000';
       ctx.fill();
+      last = { ...ball };
     },
   });
   player.write();
