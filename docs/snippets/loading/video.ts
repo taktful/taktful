@@ -4,6 +4,7 @@ import {
   mediaTime,
   tempoElement,
   timeline,
+  type Media,
 } from 'taktful';
 import { defineGraphic, gdd } from 'taktful/schema';
 import wipeUrl from './wipe.webm?url';
@@ -27,14 +28,22 @@ export default tempoElement(descriptor, {
     // Silent: muted, so the catch-up keeps it on time live.
     video.muted = true;
     graphic.stage.append(video);
-    const media = createMedia(video, { frameRate: 25, frames: 50 });
+    // Made once the wipe has loaded.
+    let media: Media | undefined;
     return {
       build: async (signal) => {
-        await loadMedia(video, { signal, budget: graphic.loadBudget });
+        if (await loadMedia(video, { signal, budget: graphic.loadBudget })) {
+          media = createMedia(video, { frameRate: 25, frames: 50 });
+          return;
+        }
+        // No wipe: no target, and the load stopped, so it can't show a
+        // frame later live that the export never shows.
+        video.removeAttribute('src');
+        video.load();
       },
-      take: () => timeline().add(mediaTime(media)),
+      take: () => media && timeline().add(mediaTime(media)),
       takeout: () => timeline().to(video, { opacity: 0, duration: 300 }),
-      teardown: () => media.dispose(),
+      teardown: () => media?.dispose(),
     };
   },
 });

@@ -525,7 +525,9 @@ function laterSource(source: Element): boolean {
  * - **Not ready (false):** an `error` on the element or on its last
  *   `<source>` (a `<source>` that fails with another still to try is not a
  *   failure), an element that had failed before the call, the timeout, the
- *   budget, or `signal` aborting.
+ *   budget, or `signal` aborting. Then make no `createMedia()` target on the
+ *   element, and stop its load: a target waits for data before every seek
+ *   (the docs' "Video" section).
  * - **The element itself:** pass the element the graphic shows. Another
  *   element with the same source being ready does not make it ready.
  * - **What it writes:** nothing. It sets no attribute, never sets `muted`

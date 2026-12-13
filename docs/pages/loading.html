@@ -134,6 +134,16 @@
       hasn't started loading, as <code>load()</code> starts a running one over.
       An element with <code>preload="none"</code> doesn't load until it plays.
     </li>
+    <li>
+      When it resolves <code>false</code>, make no
+      <code>createMedia()</code> target on the element, and stop its load
+      (remove its <code>src</code> and its <code>&lt;source&gt;</code> children,
+      then call <code>load()</code>). A target on an element with no data waits
+      for data before every seek: each export seek fails after the target's
+      <code>timeoutMs</code>, and live the element can still load later and show
+      a frame the export never shows. The example below makes its target only
+      once the clip has loaded.
+    </li>
   </ul>
   <h3>A video timed to the animation: createMedia()</h3>
   <p>

@@ -34,6 +34,7 @@ import {
   repoFile,
   repoRoot,
   shownImports,
+  unescapeHtml,
   workspacePackages,
 } from './lib.ts';
 
@@ -547,6 +548,20 @@ test("the WGSL examples are tests/examples' type-checked files, as written", () 
     ].map((m) => unescape(m[1]!).trim());
     expect(blocks, file).toContain(code);
   }
+});
+
+test('the Video section says what to do when loadMedia() resolves false, and its example makes its target only once the clip has loaded (issue 1, item 226)', () => {
+  const text = unescapeHtml(pageSource('loading').replace(/<[^>]+>/g, ''))
+    .replace(/\s+/g, ' ')
+    .trim();
+  expect(text).toContain(
+    'When it resolves false, make no createMedia() target on the element, and stop its load'
+  );
+  const code = repoFile('docs/snippets/loading/video.ts');
+  const loaded = code.indexOf('if (await loadMedia(video');
+  expect(loaded).toBeGreaterThan(-1);
+  expect(code.indexOf('createMedia(video')).toBeGreaterThan(loaded);
+  expect(code).toContain("video.removeAttribute('src');");
 });
 
 test('every demo is used by a page', () => {
