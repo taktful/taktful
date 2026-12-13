@@ -306,11 +306,11 @@ describe('DrawInfo.unbound and the reset’s extra draw (item 213)', () => {
     expect(bindFromDraw).toBe(false);
     // The nested play writes before it places: that pass is the first after
     // the reset, so it gives the extra draw, unbound. Then the play's write
-    // and the rest of the reset's draw it bound, and nothing draws it
+    // draws it bound. The reset's pass stops there: a write ran from its
+    // draw and drew its period's drawers (item 222). Nothing draws it
     // unbound again.
     expect(each.seen).toEqual([
       [0, { time: after(40), realTime: true, unbound: true }],
-      [0, { time: after(40), realTime: true }],
       [0, { time: after(40), realTime: true }],
     ]);
     p.dispose();
@@ -645,5 +645,408 @@ describe("a program's draws are its written period's (item 221)", () => {
         settleIndexSwitch.on = saved;
       }
     }
+  });
+});
+
+describe('a write run from a draw ends the pass it ran from (item 222)', () => {
+  test('a player reset from the draw of a drawEachWrite target: the old period’s next one is drawn once, by the reset’s write, not again at the earlier write’s time', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        const clock = new FakeClock();
+        const p = createPlayer({ clock });
+        let resetFromDraw = false;
+        const first: Recorder & { [drawEachWrite]: true } = {
+          x: 0,
+          seen: [],
+          [drawEachWrite]: true,
+          [drawTarget](info?: DrawInfo) {
+            first.seen.push([first.x, info]);
+            if (!resetFromDraw) return;
+            resetFromDraw = false;
+            p.reset();
+          },
+        };
+        const second = recorder(true);
+        p.play(set(first, { x: 1 }));
+        p.play(set(second, { x: 2 }));
+        clock.advance(20);
+        clock.tick();
+        second.seen.length = 0;
+        resetFromDraw = true;
+        clock.advance(20);
+        clock.tick();
+        expect(resetFromDraw).toBe(false);
+        // Once, by the reset's write, unbound; not again by the frame's
+        // pass, after it.
+        expect(second.seen).toEqual([
+          [0, { time: expect.any(Number), realTime: true, unbound: true }],
+        ]);
+        p.dispose();
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
+  });
+
+  test('a program reset from the draw of a drawEachWrite target: the old period’s next one is drawn once, by the reset’s write', () => {
+    const prog = createProgram();
+    let resetFromDraw = false;
+    const first: Recorder & { [drawEachWrite]: true } = {
+      x: 0,
+      seen: [],
+      [drawEachWrite]: true,
+      [drawTarget](info?: DrawInfo) {
+        first.seen.push([first.x, info]);
+        if (!resetFromDraw) return;
+        resetFromDraw = false;
+        prog.reset({ at: 50 });
+      },
+    };
+    const second = recorder(true);
+    prog.place(set(first, { x: 1 }), { at: 0 });
+    prog.place(set(second, { x: 2 }), { at: 0 });
+    prog.write(20);
+    second.seen.length = 0;
+    resetFromDraw = true;
+    prog.write(40);
+    // The reset's write puts its baseline back and draws it at 50.
+    expect(second.seen).toEqual([[0, { time: 50, realTime: false }]]);
+  });
+
+  test('a write at a later time from a draw: the drawEachWrite targets after it are drawn at its time, not again at the earlier one', () => {
+    const prog = createProgram();
+    let writeFromDraw = false;
+    const first: Recorder & { [drawEachWrite]: true } = {
+      x: 0,
+      seen: [],
+      [drawEachWrite]: true,
+      [drawTarget](info?: DrawInfo) {
+        first.seen.push([first.x, info]);
+        if (!writeFromDraw) return;
+        writeFromDraw = false;
+        prog.write(80);
+      },
+    };
+    const second = recorder(true);
+    prog.place(set(first, { x: 1 }), { at: 0 });
+    prog.place(set(second, { x: 2 }), { at: 0 });
+    prog.write(20);
+    second.seen.length = 0;
+    writeFromDraw = true;
+    prog.write(40);
+    expect(second.seen).toEqual([[2, { time: 80, realTime: false }]]);
+  });
+
+  test('a write from a changed draw: the changed targets after it that it did not draw are still drawn', () => {
+    const prog = createProgram();
+    let writeFromDraw = false;
+    const a = {
+      x: 0,
+      [drawTarget]() {
+        if (!writeFromDraw) return;
+        writeFromDraw = false;
+        prog.write(40);
+      },
+    };
+    const b = recorder(false);
+    prog.place(fromTo(a, { x: 0 }, { x: 100, duration: 100, ...lin }), {
+      at: 0,
+    });
+    // b holds from 10: the write at 40 from a's draw doesn't change it.
+    prog.place(fromTo(b, { x: 0 }, { x: 1, duration: 10, ...lin }), {
+      at: 0,
+    });
+    prog.write(0);
+    b.seen.length = 0;
+    writeFromDraw = true;
+    prog.write(20);
+    expect(b.seen).toEqual([[1, { time: 20, realTime: false }]]);
+  });
+
+  test('a program reset from a draw: an old period’s drawEachWrite target that write did not write, after the resetting one, is not drawn', () => {
+    const prog = createProgram();
+    let resetFromDraw = false;
+    const first: Recorder & { [drawEachWrite]: true } = {
+      x: 0,
+      seen: [],
+      [drawEachWrite]: true,
+      [drawTarget](info?: DrawInfo) {
+        first.seen.push([first.x, info]);
+        if (!resetFromDraw) return;
+        resetFromDraw = false;
+        prog.reset({ at: 50 });
+      },
+    };
+    // Bound in the first period from 45: no write before the reset
+    // writes it, and the reset's period doesn't bind it, so the reset's
+    // write draws it neither as changed nor as its period's.
+    let reads = 0;
+    const late: Recorder & { readonly [drawEachWrite]: true } = {
+      x: 0,
+      seen: [],
+      get [drawEachWrite]() {
+        reads++;
+        return true as const;
+      },
+      [drawTarget](info?: DrawInfo) {
+        late.seen.push([late.x, info]);
+      },
+    };
+    prog.place(set(first, { x: 1 }), { at: 0 });
+    prog.place(set(late, { x: 2 }), { at: 45 });
+    prog.write(20);
+    late.seen.length = 0;
+    reads = 0;
+    resetFromDraw = true;
+    prog.write(40);
+    expect(resetFromDraw).toBe(false);
+    // The pass stops at the reset: its keys aren't read either.
+    expect(late.seen).toEqual([]);
+    expect(reads).toBe(0);
+  });
+
+  for (const key of [drawEachWrite, drawFailure]) {
+    test(`a write from a target’s ${String(key)} getter, read for the pass’s drawers: the target is drawn by that write only`, () => {
+      const prog = createProgram();
+      const seen: number[] = [];
+      let writeFromGetter = false;
+      const t = {
+        x: 0,
+        get [key]() {
+          if (writeFromGetter) {
+            writeFromGetter = false;
+            prog.write(80);
+          }
+          return key === drawEachWrite ? true : new Error('no frame');
+        },
+        [drawTarget](info?: DrawInfo) {
+          seen.push(info!.time);
+        },
+      };
+      prog.place(set(t, { x: 1 }), { at: 0 });
+      prog.write(20);
+      seen.length = 0;
+      writeFromGetter = true;
+      prog.write(40);
+      expect(writeFromGetter).toBe(false);
+      expect(seen).toEqual([80]);
+    });
+  }
+
+  test('a program reset from the drawEachWrite getter of an old period’s target that write did not write: it is not drawn', () => {
+    const prog = createProgram();
+    let resetFromGetter = false;
+    const seen: number[] = [];
+    const t = {
+      x: 0,
+      get [drawEachWrite]() {
+        if (resetFromGetter) {
+          resetFromGetter = false;
+          prog.reset({ at: 50 });
+        }
+        return true as const;
+      },
+      [drawTarget](info?: DrawInfo) {
+        seen.push(info!.time);
+      },
+    };
+    // Bound from 45: the reset's write neither changes it nor binds it.
+    prog.place(set(t, { x: 1 }), { at: 45 });
+    prog.write(20);
+    seen.length = 0;
+    resetFromGetter = true;
+    prog.write(40);
+    expect(resetFromGetter).toBe(false);
+    expect(seen).toEqual([]);
+  });
+
+  test('a player reset from the drawFailure getter read before a changed target’s draw: the target is drawn by the reset’s write only', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        const clock = new FakeClock();
+        const p = createPlayer({ clock });
+        p.on('error', () => {});
+        let failing = true;
+        let resetFromGetter = false;
+        const seen: [number, DrawInfo][] = [];
+        const failure = new Error('no frame');
+        const t = {
+          x: 0,
+          // Read before a draw once the player reported its error.
+          get [drawFailure]() {
+            if (resetFromGetter) {
+              resetFromGetter = false;
+              p.reset();
+            }
+            return failing ? failure : undefined;
+          },
+          [drawTarget](info?: DrawInfo) {
+            if (failing) throw failure;
+            seen.push([t.x, info!]);
+          },
+        };
+        p.play(fromTo(t, { x: 0 }, { x: 100, duration: 100, ...lin }));
+        clock.advance(20);
+        clock.tick();
+        clock.advance(40);
+        clock.tick();
+        failing = false;
+        resetFromGetter = true;
+        // The frame's write changes it: its draw reads the getter first.
+        clock.advance(60);
+        clock.tick();
+        expect(resetFromGetter).toBe(false);
+        // Changed by the frame's write, then put back by the reset's: drawn
+        // once, by the reset's write, at its baseline.
+        expect(seen).toEqual([
+          [0, { time: expect.any(Number), realTime: true, unbound: true }],
+        ]);
+        p.dispose();
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
+  });
+
+  test('a player reset from the drawFailure getter read before an unchanged drawEachWrite target’s draw: the target is drawn by the reset’s write only', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        const clock = new FakeClock();
+        const p = createPlayer({ clock });
+        p.on('error', () => {});
+        let failing = true;
+        let resetFromGetter = false;
+        const seen: DrawInfo[] = [];
+        const failure = new Error('no frame');
+        const t = {
+          x: 0,
+          [drawEachWrite]: true as const,
+          // Read before a draw once the player reported its error.
+          get [drawFailure]() {
+            if (resetFromGetter) {
+              resetFromGetter = false;
+              p.reset();
+            }
+            return failing ? failure : undefined;
+          },
+          [drawTarget](info?: DrawInfo) {
+            if (failing) throw failure;
+            seen.push(info!);
+          },
+        };
+        p.play(set(t, { x: 1 }));
+        clock.advance(20);
+        clock.tick();
+        failing = false;
+        resetFromGetter = true;
+        clock.advance(20);
+        clock.tick();
+        expect(resetFromGetter).toBe(false);
+        // Once, by the reset's write, unbound; not again by the frame's
+        // pass, after it.
+        expect(seen).toEqual([
+          { time: expect.any(Number), realTime: true, unbound: true },
+        ]);
+        p.dispose();
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
+  });
+
+  test('a player reset from the drawEachWrite getter of a target a reset closed: the inner reset’s write draws it in its turn, before the next one', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        const clock = new FakeClock();
+        const p = createPlayer({ clock });
+        let resetFromGetter = false;
+        const seen: [string, DrawInfo][] = [];
+        const t = {
+          x: 0,
+          get [drawEachWrite]() {
+            if (resetFromGetter) {
+              resetFromGetter = false;
+              p.reset();
+            }
+            return true as const;
+          },
+          [drawTarget](info?: DrawInfo) {
+            seen.push(['t', info!]);
+          },
+        };
+        const u = {
+          x: 0,
+          [drawEachWrite]: true as const,
+          [drawTarget](info?: DrawInfo) {
+            seen.push(['u', info!]);
+          },
+        };
+        // Bound but not yet written: the reset's write doesn't change
+        // them, and reads their keys for the closed period's extra draw.
+        p.play(delay(set(t, { x: 1 }), 100));
+        p.play(delay(set(u, { x: 1 }), 100));
+        clock.advance(20);
+        clock.tick();
+        seen.length = 0;
+        // A second reset runs from t's key, read by the first reset's
+        // write's pass.
+        resetFromGetter = true;
+        p.reset();
+        expect(resetFromGetter).toBe(false);
+        const unbound = { time: nextUp(20), realTime: true, unbound: true };
+        expect(seen).toEqual([
+          ['t', unbound],
+          ['u', unbound],
+        ]);
+        p.dispose();
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
+  });
+
+  test('a program write from a draw at a time in an earlier period, with no reset: the pass it ran from stops by its count alone, so the later period’s next drawer is not drawn at the outer time', () => {
+    const prog = createProgram();
+    let writeFromDraw = false;
+    const seen: [string, number][] = [];
+    const first = {
+      x: 0,
+      [drawEachWrite]: true as const,
+      [drawTarget](info?: DrawInfo) {
+        seen.push(['first', info!.time]);
+        if (!writeFromDraw) return;
+        writeFromDraw = false;
+        prog.write(40);
+      },
+    };
+    const second = {
+      x: 0,
+      [drawEachWrite]: true as const,
+      [drawTarget](info?: DrawInfo) {
+        seen.push(['second', info!.time]);
+      },
+    };
+    prog.reset({ at: 100 });
+    prog.place(set(first, { x: 1 }), { at: 100 });
+    // Bound in the period in force at 150, and never written by a write at 150.
+    prog.place(set(second, { x: 2 }), { at: 200 });
+    prog.write(150);
+    seen.length = 0;
+    writeFromDraw = true;
+    prog.write(150);
+    // The inner write at 40 is in the period before the reset, which binds
+    // neither; the outer pass stops after first's draw.
+    expect(seen).toEqual([
+      ['first', 150],
+      ['first', 40],
+    ]);
   });
 });
