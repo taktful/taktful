@@ -428,7 +428,8 @@ export class Player {
       { time: t, realTime: this.#realTime },
       (source, e, failed) => this.#drawn(source, e, failed),
       (t) => this.#beforeDraw(t),
-      () => this.#disposed
+      () => this.#disposed,
+      true
     );
     if (!this.#draw || this.#disposed) return;
     try {
@@ -1273,7 +1274,11 @@ export class Player {
       this.#settleEnded(at);
       // A settlement calls the clock's timer cancellation: as after the drain.
       this.#guard('reset');
+      const closed = this.#core.period;
       const r = this.#core.reset(at);
+      // Its drawers are drawn once more, unbound, at the next draw pass
+      // (§5.7): a target that follows the writes learns the play ended.
+      this.#core.closeDrawers(closed);
       const cut = [...this.#playbacks].filter(
         (pb) => pb.placement.index < r.index
       );

@@ -12,6 +12,11 @@ ografConformance(test, expect, 'board', {
 // The banner is built from a nested folder, src/promo/banner.
 ografConformance(test, expect, 'banner', { outDir });
 ografConformance(test, expect, 'slate', { outDir });
+// A clip looped on air with whileOnAir(), with no workaround for a reset,
+// and the same with a rest animation that binds the clip (issue 1, item
+// 213): overlapping calls end with it paused on its first frame.
+ografConformance(test, expect, 'spool', { outDir });
+ografConformance(test, expect, 'bobbin', { outDir });
 
 /** The titles declared as expected to fail, as they were declared. */
 const declared: string[] = [];

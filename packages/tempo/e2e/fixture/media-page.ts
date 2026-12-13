@@ -308,6 +308,68 @@ async function loopPlay(opts: {
   return result;
 }
 
+/**
+ * A player's reset of a playing clip (§7's unbound turn): the clip (silent,
+ * or with a tone and not muted) played by a player on a real clock until it
+ * plays and two frames more, then reset. Its state in the reset's task, in
+ * the next task, once the verdict captured in the reset's task settles, and
+ * 500 ms later.
+ */
+async function resetPlay(opts: { audible?: boolean }): Promise<{
+  playing: boolean;
+  pausedInTask: boolean;
+  pausedNextTask: boolean;
+  failure?: string;
+  currentTime: number;
+  pausedAfter: boolean;
+  currentTimeAfter: number;
+}> {
+  media?.dispose();
+  box?.remove();
+  media = undefined;
+  box = document.createElement('div');
+  box.className = 'box';
+  video = document.createElement('video');
+  video.muted = !opts.audible;
+  video.preload = 'auto';
+  box.append(video);
+  document.body.append(box);
+  const data = loaded(video);
+  video.src = opts.audible ? audibleUrl : plainUrl;
+  await data;
+  const target = createMedia(video, { frameRate: 25, frames: 50 });
+  media = target;
+  const el = video;
+  const player = createPlayer();
+  player.play(mediaTime(target));
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
+  for (let i = 0; i < 300 && el.paused; i++) await frame();
+  const playing = !el.paused;
+  await frame();
+  await frame();
+  player.reset();
+  const verdict = capture();
+  // Acted on in the reset's turn: a microtask after the reset.
+  await Promise.resolve();
+  const pausedInTask = el.paused;
+  await new Promise((r) => setTimeout(r, 0));
+  const pausedNextTask = el.paused;
+  const failure = (await verdict)?.message;
+  const currentTime = el.currentTime;
+  await new Promise((r) => setTimeout(r, 500));
+  const result = {
+    playing,
+    pausedInTask,
+    pausedNextTask,
+    failure,
+    currentTime,
+    pausedAfter: el.paused,
+    currentTimeAfter: el.currentTime,
+  };
+  player.dispose();
+  return result;
+}
+
 /** Page work: `ms` of busy work in every animation frame, from now on. */
 function busy(ms: number): void {
   const step = () => {
@@ -320,6 +382,7 @@ function busy(ms: number): void {
 
 const lab = {
   loopPlay,
+  resetPlay,
   remakeWhileSeeking,
   kinds: () => Object.keys(KINDS),
   load,

@@ -220,16 +220,20 @@ describe('jumps', () => {
     sim.run(2000);
     expect(sim.paused).toBe(false);
     expect(Math.abs(lag(sim))).toBeLessThan(2 * sim.frameMs + 200);
+    const before = sim.events.length;
     sim.command((p) => p.reset());
-    sim.run(2500);
-    // The reset's put-back draw is a record like any other: the baseline
-    // (0) is a jump; after it the target has no draws until bound again.
+    // The reset's draw is unbound: its turn stops the clip at the baseline
+    // (0), paused at once; after it the target has no draws until bound
+    // again.
     expect(sim.paused).toBe(true);
-    expect(
-      sim.events.at(-1)?.kind === 'confirm' ||
-        sim.events.at(-1)?.kind === 'jump'
-    ).toBe(true);
-    expect(sim.events.filter((e) => e.kind === 'jump').at(-1)?.value).toBe(0);
+    sim.run(2500);
+    expect(sim.paused).toBe(true);
+    const after = sim.events.slice(before);
+    expect(after.filter((e) => e.kind !== 'confirm')).toEqual([
+      { t: expect.any(Number), kind: 'pause', value: undefined },
+      { t: expect.any(Number), kind: 'stop', value: 0 },
+    ]);
+    expect(sim.pos).toBe(10);
     expect(sim.count('watchdog')).toBe(0);
   });
 

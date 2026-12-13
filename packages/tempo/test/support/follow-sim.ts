@@ -19,7 +19,8 @@ import { FakeClock } from './fake-clock.ts';
  * moot measured it): a display that ticks at `display` Hz; a player on a
  * clock that writes at every display frame, every `writeEvery`-th one, or on
  * a quantized grid; a target that records each write, the turn's last acted
- * on (every frame, timer and command is a turn); and an element that plays
+ * on (every frame, timer and command is a turn), a turn with an unbound
+ * record ending in a stop; and an element that plays
  * at `clipRate` × its playbackRate, seeks one at a time with one queued,
  * each seek two display frames after the last delivery or pause, then
  * `seekMs`, then two display frames to confirm.
@@ -61,6 +62,8 @@ export class Sim {
   #frame = 0;
   #writeEvery: number;
   #pending: { v: number; t: number } | undefined;
+  /** The turn holds a player's unbound real-time record (§7). */
+  #unboundTurn = false;
   /** The model element. */
   paused = true;
   pos = 0;
@@ -116,6 +119,7 @@ export class Sim {
       time: 0,
       [drawEachWrite]: true as const,
       [drawTarget](info?: DrawInfo) {
+        if (info!.unbound === true && info!.realTime) sim.#unboundTurn = true;
         sim.#write(target.time, info!.time);
       },
     };
@@ -173,10 +177,13 @@ export class Sim {
   /** The end of a turn: the record acted on. */
   flush(): void {
     const p = this.#pending;
+    const unbound = this.#unboundTurn;
     this.#pending = undefined;
+    this.#unboundTurn = false;
     if (!p) return;
     this.records.push(p);
-    this.follower.record(p.v, p.t);
+    if (unbound) this.follower.end(p.v, p.t);
+    else this.follower.record(p.v, p.t);
   }
 
   #seek(frame: number, kind: SeekKind): void {

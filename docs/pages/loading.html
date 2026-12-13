@@ -168,6 +168,47 @@
       warning, until the timeline moves at 1× again.
     </li>
   </ul>
+  <h3>A reset, and a player's dispose()</h3>
+  <p>
+    A player's reset ends the play: its draw tells the target that nothing binds
+    it any more, and the target pauses the clip in the reset's turn and seeks
+    the exact frame of the value written, the baseline, however close the clip
+    is to it. A rest animation or a retake in the same task doesn't keep it
+    playing: a later interval at 1× plays it again, once the stop's seek is done
+    (see the limits below). A capture in the reset's turn gets the stop's seek's
+    verdict, not the play's.
+  </p>
+  <p>
+    A reset in a frame window pauses the clip in its turn. A capture in that
+    turn gets the stop's seek's verdict, which is pending. It settles with the
+    clip on the frame of the value the player wrote last: the baseline once the
+    next frame has written it, which is the usual case, or the painted frame if
+    the seek was sent before that frame came. In the second case the baseline's
+    seek follows with a verdict of its own.
+  </p>
+  <p>
+    A player's <code>dispose()</code> writes nothing, so a playing clip is
+    stopped by the target's watchdog:
+  </p>
+  <ul>
+    <li>
+      it acts after more than four of the target's own animation frames, and not
+      before twice the longest of the last eight real-time write intervals;
+    </li>
+    <li>
+      it runs only from the target's animation-frame callback, so a hidden page
+      delays it until frames come back;
+    </li>
+    <li>
+      its seek keeps the play's verdict, so a settled verdict after a player's
+      dispose doesn't mean the clip has stopped;
+    </li>
+    <li>the clip rests on the last value written.</li>
+  </ul>
+  <p>
+    To stop at once, dispose the media target, as the example's
+    <code>teardown</code> does.
+  </p>
   <p>The target refuses, as a build error:</p>
   <ul>
     <li><code>autoplay</code>, which plays the element on its own clock;</li>
@@ -249,6 +290,14 @@
     <li>
       On a clock that writes every second display frame, every start after a
       hold is more than two frames off and seeks.
+    </li>
+    <li>
+      A take in the same task as a reset of a playing clip restarts it: the
+      reset stops the clip, and the take plays it after the stop's seek. For a
+      retake 48 ms into a play, measured with a modelled element, a silent clip
+      is about 100 ms behind 400 ms in and within a frame from 800 ms, and an
+      audible clip stays about 160 ms behind, as an audible clip isn't caught
+      up.
     </li>
     <li>
       A one-frame step that equals the display interval reads as 1× and briefly

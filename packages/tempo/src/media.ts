@@ -226,6 +226,12 @@ class MediaTarget implements Media {
 
   /** The turn's last record, not yet acted on. */
   #pending: Record_ | undefined;
+  /**
+   * An unbound turn (§7): a record in it came from a player's draw with
+   * `unbound` on a real clock. The mark is the turn's, not a record's; it
+   * acts when the turn's last record follows, and seek mode ignores it.
+   */
+  #unboundTurn = false;
   #scheduled = false;
   /** The last record acted on (its value), for a re-queue. */
   #lastValue = 0;
@@ -386,6 +392,7 @@ class MediaTarget implements Media {
     if (typeof value !== 'number' || !Number.isFinite(value)) return;
     this.#pending = { value, info };
     if (info?.realTime === true) {
+      if (info.unbound === true) this.#unboundTurn = true;
       const t = now();
       if (this.#writeAt !== undefined) {
         this.#writeIntervals.push(t - this.#writeAt);
@@ -425,6 +432,7 @@ class MediaTarget implements Media {
     }
     this.#running = this.#queued = this.#reserved = undefined;
     this.#pending = undefined;
+    this.#unboundTurn = false;
     this.#wait = undefined;
     const el = this.#element as unknown as Record<symbol, unknown>;
     const v = Object.getOwnPropertyDescriptor(el, drawVerdict);
@@ -444,9 +452,11 @@ class MediaTarget implements Media {
     if (this.#disposed) return this.#disposedVerdict!;
     const r = this.#pending;
     if (r) {
-      return this.#follows(r)
-        ? this.#predictFollow(r.value, r.info!.time)
-        : this.#peek(r.value);
+      if (!this.#follows(r)) return this.#peek(r.value);
+      // An unbound turn ends in a stop: its seek's verdict.
+      return this.#unboundTurn
+        ? this.#peekFrame(this.#frameOf(r.value), r.value)
+        : this.#predictFollow(r.value, r.info!.time);
     }
     // Before any draw too: the initial seek's verdict once it is queued, else
     // the one made with the target.
@@ -499,17 +509,28 @@ class MediaTarget implements Media {
 
   #flush(): void {
     const r = this.#pending;
+    const unbound = this.#unboundTurn;
     this.#pending = undefined;
+    this.#unboundTurn = false;
     if (!r || this.#disposed) return;
-    this.#act(r);
+    this.#act(r, unbound);
   }
 
-  #act(r: Record_): void {
+  #act(r: Record_, unbound: boolean): void {
     // A seek failure stands until the next record.
     this.#failure = undefined;
     this.#lastValue = r.value;
     this.#askRendered(true);
     if (this.#follows(r)) {
+      if (unbound) {
+        // The play that bound the target ended (a player's reset): a stop
+        // at the last record's value, at any distance (§7).
+        this.#dropJudgement();
+        this.#follower.end(r.value, r.info!.time);
+        this.#unreserve();
+        this.#check();
+        return;
+      }
       // The first record after a judged seek's seeked judges it.
       const judge = this.#judgement?.seeked === true;
       if (judge) this.#dropJudgement();
@@ -1284,7 +1305,8 @@ class MediaTarget implements Media {
   /**
    * More than four of the target's own animation frames with no write, and
    * not before twice the longest recent write interval, while it plays:
-   * pause and seek (a player disposed, a reset, a bend with no record after).
+   * pause and seek (a bend with no record after, a stalled clock, a writer
+   * that doesn't flag `unbound`, a player's `dispose()`).
    */
   #watchdog(): void {
     this.#framesSinceWrite++;
