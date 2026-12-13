@@ -1299,10 +1299,28 @@ export class GraphicController<
    * settled in the abort itself (the hook's own abort listener runs before
    * the race's, so what it resolves or rejects there would win the race).
    */
-  async #prepareWith(
+  #prepareWith(
     data: DataOf<D>,
     signal: AbortSignal,
     settledFirst = false
+  ): Promise<{ prepared: unknown; aborted: boolean }> {
+    const waiting = this.#racePrepare(data, signal, settledFirst);
+    // Test only: `renderCharacteristics.v_prepareProbe` (a vendor key),
+    // called with each wait for a prepare as it starts, so
+    // `ografLiveEqualsExport` moves a manual clock on only once the prepares
+    // an action started are over, as non-real time draws them (issue 1,
+    // item 230). Nothing else reads it.
+    const probe = (this.#characteristics as { v_prepareProbe?: unknown })
+      .v_prepareProbe;
+    if (typeof probe === 'function') probe(waiting);
+    return waiting;
+  }
+
+  /** #prepareWith's race. */
+  async #racePrepare(
+    data: DataOf<D>,
+    signal: AbortSignal,
+    settledFirst: boolean
   ): Promise<{ prepared: unknown; aborted: boolean }> {
     const prepare = this.#hooks.prepare;
     if (!prepare) return { prepared: undefined, aborted: false };

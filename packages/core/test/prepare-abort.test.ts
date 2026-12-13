@@ -305,3 +305,43 @@ describe('prepare: what does not abort it', () => {
     expect(log).toEqual(['render slow img:slow', 'takeout']);
   });
 });
+
+describe('v_prepareProbe (test only, issue 1, item 230)', () => {
+  test("is handed each prepare's wait as it starts, settled once the controller stops waiting", async () => {
+    const g = slowPrepare();
+    const element = make(g.setup);
+    const waits: Promise<unknown>[] = [];
+    const over = new Set<Promise<unknown>>();
+    const v_prepareProbe = (waiting: Promise<unknown>) => {
+      waits.push(waiting);
+      void waiting.then(() => over.add(waiting));
+    };
+    await element.load({
+      renderType: 'realtime',
+      renderCharacteristics: { v_prepareProbe },
+    });
+    // The load's.
+    expect(waits).toHaveLength(1);
+    // The play keeps what the load prepared.
+    await element.playAction({ skipAnimation: true });
+    expect(waits).toHaveLength(1);
+    const slow = element.updateAction({ data: { text: 'slow' } });
+    await flush();
+    expect(waits).toHaveLength(2);
+    expect(over.has(waits[1]!)).toBe(false);
+    g.release('img:slow');
+    await slow;
+    expect(over.has(waits[1]!)).toBe(true);
+    // A prepare that never settles, superseded: its wait is over at the
+    // newer action, which no longer waits for it.
+    await element.updateAction({ data: { text: 'other' } });
+    const hung = element.updateAction({ data: { text: 'slow' } });
+    await flush();
+    expect(waits).toHaveLength(4);
+    expect(over.has(waits[3]!)).toBe(false);
+    await element.updateAction({ data: { text: 'next' } });
+    await hung;
+    expect(waits).toHaveLength(5);
+    expect(waits.every((w) => over.has(w))).toBe(true);
+  });
+});
