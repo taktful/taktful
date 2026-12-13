@@ -55,6 +55,7 @@ interface Lab {
     kind: string,
     f: number
   ): Promise<{ same: boolean; settled: boolean; failure?: string }>;
+  resetPlay(opts: { audible?: boolean }): Promise<ResetResult>;
   loopPlay(opts: {
     audible?: boolean;
     laps: number;
@@ -65,6 +66,16 @@ interface Lab {
     paused: boolean;
     backAfter?: number;
   }>;
+}
+
+interface ResetResult {
+  playing: boolean;
+  pausedInTask: boolean;
+  pausedNextTask: boolean;
+  failure?: string;
+  currentTime: number;
+  pausedAfter: boolean;
+  currentTimeAfter: number;
 }
 
 async function open(page: Page): Promise<void> {
@@ -256,6 +267,30 @@ async function earlyRequest(page: Page, clip: Clip): Promise<void> {
   await page.unroute(/\.webm(?:\?.*)?$/);
 }
 
+/**
+ * A player's reset two frames into a play (§7's unbound turn, issue 1 item
+ * 213), a silent clip and an audible one: paused in the next task, and on
+ * frame 0 (its centre, 0.02 s) once the verdict captured in the reset's task
+ * settles, and still there 500 ms later.
+ */
+async function resetOfAPlay(page: Page): Promise<void> {
+  await open(page);
+  for (const audible of [false, true]) {
+    const r = await lab<[{ audible: boolean }], ResetResult>(
+      page,
+      'resetPlay',
+      { audible }
+    );
+    const what = audible ? 'audible' : 'silent';
+    expect(r.playing, what).toBe(true);
+    expect(r.pausedNextTask, what).toBe(true);
+    expect(r.failure, what).toBe(undefined);
+    expect(r.currentTime, what).toBeCloseTo(0.02, 6);
+    expect(r.pausedAfter, what).toBe(true);
+    expect(r.currentTimeAfter, what).toBeCloseTo(0.02, 6);
+  }
+}
+
 type LoopResult = Awaited<ReturnType<Lab['loopPlay']>>;
 
 /**
@@ -389,6 +424,12 @@ test.describe('in Chromium', () => {
     await nativeLoop(page, 2);
   });
 
+  test("a player's reset two frames into a play: paused at once, on frame 0", async ({
+    page,
+  }) => {
+    await resetOfAPlay(page);
+  });
+
   test("a seek someone else makes is followed by the target's own, once", async ({
     page,
   }) => {
@@ -471,6 +512,15 @@ test.describe('in Chrome 115', () => {
     test.setTimeout(120_000);
     const page = await browser!.newPage({ baseURL });
     await nativeLoop(page, 4);
+    await page.close();
+  });
+
+  test("a player's reset two frames into a play: paused at once, on frame 0", async ({
+    baseURL,
+  }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    const page = await browser!.newPage({ baseURL });
+    await resetOfAPlay(page);
     await page.close();
   });
 });

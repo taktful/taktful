@@ -174,6 +174,331 @@ describe('drawEachWrite', () => {
   });
 });
 
+/**
+ * A clock whose timer cancellations run `hook` once, from inside the
+ * command that settles a playback (a reset's 'cancelled', before its write).
+ */
+class HookedClock extends FakeClock {
+  hook: (() => void) | undefined;
+  override timeout(at: number, cb: () => void): () => void {
+    const cancel = super.timeout(at, cb);
+    return () => {
+      cancel();
+      const h = this.hook;
+      this.hook = undefined;
+      h?.();
+    };
+  }
+}
+
+const unboundOf = (r: Recorder) => r.seen.map(([, i]) => i?.unbound === true);
+/** A frame's time after which a command writes (the next float up). */
+const after = (t: number) => expect.closeTo(t, 9);
+
+describe('DrawInfo.unbound and the reset’s extra draw (item 213)', () => {
+  test("a player's draw of a changed target with no binding in its current period carries unbound; a bound one doesn't", () => {
+    const clock = new FakeClock();
+    const p = createPlayer({ clock });
+    const a = recorder(false);
+    const b = recorder(false);
+    p.play(fromTo(a, { x: 0 }, { x: 100, duration: 100, ...lin }));
+    clock.advance(40);
+    clock.tick();
+    expect(unboundOf(a).every((u) => !u)).toBe(true);
+    a.seen.length = 0;
+    p.reset();
+    // The reset's write puts a's baseline back: a change, unbound.
+    expect(a.seen).toEqual([
+      [0, { time: after(40), realTime: true, unbound: true }],
+    ]);
+    p.play(set(b, { x: 5 }));
+    expect(b.seen.at(-1)).toEqual([5, { time: after(40), realTime: true }]);
+    p.dispose();
+  });
+
+  test('every player sets it, whatever its clock; a manual clock too', () => {
+    const clock = Object.assign(new FakeClock(), { realTime: false as const });
+    const p = createPlayer({ clock });
+    const a = recorder(false);
+    p.play(fromTo(a, { x: 0 }, { x: 100, duration: 100, ...lin }));
+    clock.advance(40);
+    clock.tick();
+    p.reset();
+    expect(a.seen.at(-1)).toEqual([
+      0,
+      { time: after(40), realTime: false, unbound: true },
+    ]);
+    p.dispose();
+  });
+
+  test('an unchanged drawEachWrite target of the closed period is drawn once, unbound, in the reset’s write, and not again', () => {
+    const clock = new FakeClock();
+    const p = createPlayer({ clock });
+    const each = recorder(true);
+    const pb = p.play(set(each, { x: 5 }));
+    clock.advance(20);
+    clock.tick();
+    // Let go: the baseline is back, and the target stays bound in the
+    // period, so the reset's write has nothing to put back.
+    pb.release();
+    clock.advance(40);
+    clock.tick();
+    expect(each.seen.at(-1)).toEqual([0, { time: 40, realTime: true }]);
+    each.seen.length = 0;
+    p.reset();
+    expect(each.seen).toEqual([
+      [0, { time: after(40), realTime: true, unbound: true }],
+    ]);
+    for (let t = 60; t <= 120; t += 20) {
+      clock.advance(t);
+      clock.tick();
+    }
+    expect(each.seen.length).toBe(1);
+    p.dispose();
+  });
+
+  test('a target without drawEachWrite gets no extra draw', () => {
+    const clock = new FakeClock();
+    const p = createPlayer({ clock });
+    const r = recorder(false);
+    const pb = p.play(set(r, { x: 5 }));
+    clock.advance(20);
+    clock.tick();
+    pb.release();
+    clock.advance(40);
+    clock.tick();
+    r.seen.length = 0;
+    p.reset();
+    clock.advance(60);
+    clock.tick();
+    expect(r.seen).toEqual([]);
+    p.dispose();
+  });
+
+  test('a target bound again from a draw in the reset’s write gets its extra draw from the bind’s first write, before the bind, then is drawn bound', () => {
+    const clock = new FakeClock();
+    const p = createPlayer({ clock });
+    const each = recorder(true);
+    // A target the reset's write changes, whose draw binds `each` again.
+    let bindFromDraw = false;
+    const x = {
+      x: 0,
+      [drawTarget]() {
+        if (!bindFromDraw) return;
+        bindFromDraw = false;
+        p.play(set(each, { x: 0 }));
+      },
+    };
+    const pb = p.play(set(each, { x: 5 }));
+    p.play(fromTo(x, { x: 0 }, { x: 100, duration: 1000, ...lin }));
+    clock.advance(20);
+    clock.tick();
+    pb.release();
+    clock.advance(40);
+    clock.tick();
+    each.seen.length = 0;
+    bindFromDraw = true;
+    p.reset();
+    expect(bindFromDraw).toBe(false);
+    // The nested play writes before it places: that pass is the first after
+    // the reset, so it gives the extra draw, unbound. Then the play's write
+    // and the rest of the reset's draw it bound, and nothing draws it
+    // unbound again.
+    expect(each.seen).toEqual([
+      [0, { time: after(40), realTime: true, unbound: true }],
+      [0, { time: after(40), realTime: true }],
+      [0, { time: after(40), realTime: true }],
+    ]);
+    p.dispose();
+  });
+
+  test('a player reset from a changed draw: an unchanged drawEachWrite target is drawn once, in the reset’s write, not again by the pass that drew the change', () => {
+    const clock = new FakeClock();
+    const p = createPlayer({ clock });
+    const each = recorder(true);
+    let resetFromDraw = false;
+    const a = {
+      x: 0,
+      [drawTarget]() {
+        if (!resetFromDraw) return;
+        resetFromDraw = false;
+        p.reset();
+      },
+    };
+    p.play(set(each, { x: 0 }));
+    p.play(fromTo(a, { x: 0 }, { x: 100, duration: 1000, ...lin }));
+    clock.advance(20);
+    clock.tick();
+    each.seen.length = 0;
+    resetFromDraw = true;
+    clock.advance(40);
+    clock.tick();
+    expect(each.seen).toEqual([
+      [0, { time: after(40), realTime: true, unbound: true }],
+    ]);
+    p.dispose();
+  });
+
+  test('a program reset from a changed draw: an unchanged drawEachWrite target is drawn once, by the reset’s write', () => {
+    const prog = createProgram();
+    const each = recorder(true);
+    let resetFromDraw = false;
+    const a = {
+      x: 0,
+      [drawTarget]() {
+        if (!resetFromDraw) return;
+        resetFromDraw = false;
+        prog.reset({ at: 40 });
+      },
+    };
+    prog.place(set(each, { x: 0 }), { at: 0 });
+    prog.place(fromTo(a, { x: 0 }, { x: 100, duration: 1000, ...lin }), {
+      at: 0,
+    });
+    prog.write(20);
+    each.seen.length = 0;
+    resetFromDraw = true;
+    prog.write(40);
+    expect(each.seen).toEqual([[0, { time: 40, realTime: false }]]);
+  });
+
+  test('two resets, the second from a draw in the first’s write that binds the target again: one unbound draw for each reset, in order, and none after', () => {
+    const clock = new FakeClock();
+    const p = createPlayer({ clock });
+    const each = recorder(true);
+    let fromDraw = false;
+    const x = {
+      x: 0,
+      [drawTarget]() {
+        if (!fromDraw) return;
+        fromDraw = false;
+        p.play(set(each, { x: 0 }));
+        p.reset();
+      },
+    };
+    const pb = p.play(set(each, { x: 5 }));
+    p.play(fromTo(x, { x: 0 }, { x: 100, duration: 1000, ...lin }));
+    clock.advance(20);
+    clock.tick();
+    pb.release();
+    clock.advance(40);
+    clock.tick();
+    each.seen.length = 0;
+    fromDraw = true;
+    p.reset();
+    expect(fromDraw).toBe(false);
+    // The first reset's extra draw, in the nested play's first write; the
+    // play's own draw, bound; the second reset's extra draw, in its write.
+    // The first reset's pass then has nothing left to draw.
+    expect(each.seen).toEqual([
+      [0, { time: after(40), realTime: true, unbound: true }],
+      [0, { time: after(40), realTime: true }],
+      [0, { time: after(40), realTime: true, unbound: true }],
+    ]);
+    clock.advance(60);
+    clock.tick();
+    expect(each.seen).toHaveLength(3);
+    p.dispose();
+  });
+
+  test('a reset from the draw of a target its write changed: a changed target that asks to be drawn after every write is drawn once', () => {
+    const clock = new FakeClock();
+    const p = createPlayer({ clock });
+    const each = recorder(true);
+    let fromDraw = false;
+    const a = {
+      x: 0,
+      [drawTarget]() {
+        if (!fromDraw) return;
+        fromDraw = false;
+        p.reset();
+      },
+    };
+    p.play(fromTo(a, { x: 0 }, { x: 100, duration: 1000, ...lin }));
+    p.play(fromTo(each, { x: 0 }, { x: 100, duration: 1000, ...lin }));
+    clock.advance(20);
+    clock.tick();
+    each.seen.length = 0;
+    fromDraw = true;
+    p.reset();
+    expect(fromDraw).toBe(false);
+    // The reset's put-back changes both; each is drawn once, unbound, as a
+    // change, and the second reset's write doesn't draw it again.
+    expect(each.seen).toHaveLength(1);
+    expect(each.seen[0]![1]).toMatchObject({ unbound: true });
+    clock.advance(20);
+    clock.tick();
+    expect(each.seen).toHaveLength(1);
+    p.dispose();
+  });
+
+  test('a reset from a timer cancellation inside a reset: the inner write drains both sets, each target drawn once', () => {
+    const clock = new HookedClock();
+    const p = createPlayer({ clock });
+    const each = recorder(true);
+    const other = recorder(false);
+    const pb = p.play(set(each, { x: 5 }));
+    p.play(fromTo(other, { x: 0 }, { x: 100, duration: 1000, ...lin }));
+    clock.advance(20);
+    clock.tick();
+    pb.release();
+    clock.advance(40);
+    clock.tick();
+    each.seen.length = 0;
+    clock.hook = () => p.reset();
+    p.reset();
+    expect(each.seen).toEqual([
+      [0, { time: after(40), realTime: true, unbound: true }],
+    ]);
+    clock.advance(60);
+    clock.tick();
+    expect(each.seen.length).toBe(1);
+    p.dispose();
+  });
+
+  test('in a frame window the put-back of the painted frame, drawn at the painted time, is unbound too', () => {
+    const clock = new FakeClock();
+    const p = createPlayer({ clock });
+    const a = recorder(false);
+    p.play(fromTo(a, { x: 0 }, { x: 100, duration: 100, ...lin }));
+    clock.advance(40);
+    // The frame callbacks ran, the paint not yet: the frame window.
+    clock.frameOnly();
+    a.seen.length = 0;
+    p.reset();
+    expect(a.seen).toEqual([
+      [0, { time: expect.any(Number), realTime: true, unbound: true }],
+      [40, { time: 40, realTime: true, unbound: true }],
+    ]);
+    clock.paint();
+    clock.advance(60);
+    clock.tick();
+    expect(a.seen.at(-1)).toEqual([
+      0,
+      { time: 60, realTime: true, unbound: true },
+    ]);
+    p.dispose();
+  });
+
+  test('a program writing across a reset sends no flag, and fills no extra draw', () => {
+    const prog = createProgram();
+    const each = recorder(true);
+    const r = recorder(false);
+    prog.place(set(each, { x: 0 }), { at: 0 });
+    prog.place(fromTo(r, { x: 0 }, { x: 100, duration: 100, ...lin }), {
+      at: 0,
+    });
+    prog.update(50);
+    prog.reset({ at: 60 });
+    // An earlier period's time: bound there, the last period is the reset's.
+    prog.update(50);
+    prog.update(70);
+    prog.update(40);
+    for (const rec of [each, r])
+      for (const [, i] of rec.seen) expect(i).not.toHaveProperty('unbound');
+  });
+});
+
 describe('Clock.realTime', () => {
   const base = (): Clock => ({
     now: () => 0,

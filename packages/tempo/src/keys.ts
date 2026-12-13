@@ -28,7 +28,10 @@ export const acceptsValue: unique symbol = Symbol.for('tempo.accepts');
  * `true` on a target that draws itself after every write, changed or not,
  * while it is bound in the current period (§5.7): a target that follows
  * the writes themselves, such as a media target, which tells a hold from
- * the values it is given.
+ * the values it is given. A player's reset draws it once more, at the next
+ * draw pass, with `DrawInfo.unbound`, when it was bound in the period the
+ * reset closed, that pass draws it no other way and it isn't bound again.
+ * Each reset draws it once, a reset from inside a draw included.
  */
 export const drawEachWrite: unique symbol = Symbol.for('tempo.drawEachWrite');
 
@@ -42,6 +45,16 @@ export interface DrawInfo {
    * quantized manual clock's are not.
    */
   readonly realTime: boolean;
+  /**
+   * `true` on a player's draw of a target that has no binding in the
+   * player's current period, the one its last reset began, whatever the
+   * time written: the reset's write and the draws after it, until the
+   * target is bound again, and in a frame window the put-back of the
+   * painted frame too. Every player sets it, whatever its clock; a program
+   * never does. A target that follows the writes (a media target) reads it
+   * as the end of the play that bound it (§5.7).
+   */
+  readonly unbound?: boolean;
 }
 
 /** A plain object that draws itself after each write that changed it (§5.3.1, §5.7). */

@@ -4,7 +4,8 @@
  * the element only through a `FollowPort`, so it runs on a modelled element
  * and a fake clock in a test. The media target wires it to the element.
  *
- * Each acted-on record (a turn's last write) is classified in order: the
+ * A turn a player marked unbound ends in a stop (`end()`). Each other
+ * acted-on record (a turn's last write) is classified in order: the
  * first record; a time that went back; an unchanged value (a stop); no time
  * between records; in the fallback; 1×; off-rate. The reference is the
  * previous record that carried information; `Δt` is the change in the
@@ -310,6 +311,18 @@ export class Follower {
       if (this.#offRate >= 3) this.#enterFallback(v, r);
       else if (this.#far(v, t)) this.#jumpTo(v, t);
     }
+    this.#ref = { t, v };
+  }
+
+  /**
+   * The play that bound the target ended (an unbound turn, §7): a stop at
+   * `v` at any distance and any `Δt`. A play or a pending start ends, the
+   * history is cleared, and the record is the reference: a later measured
+   * 1× interval starts the play again, after the stop's seek.
+   */
+  end(v: number, t: number): void {
+    this.#last = { t, v };
+    this.#stop(v);
     this.#ref = { t, v };
   }
 

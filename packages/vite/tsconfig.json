@@ -2,10 +2,12 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "types": ["node", "vite/client"],
-    // The e2e fixture's ticket graphic, as its vite config aliases them.
+    // The e2e fixture's tempo graphics (ticket, and spool and bobbin with
+    // the media target), as its vite config aliases them.
     "paths": {
       "@taktful/tempo-adapter": ["../tempo-adapter/src/index.ts"],
-      "@taktful/tempo": ["../tempo/src/index.ts"]
+      "@taktful/tempo": ["../tempo/src/index.ts"],
+      "@taktful/tempo/media": ["../tempo/src/media.ts"]
     }
   },
   "include": ["src", "test", "e2e", "playwright.config.ts", "vitest.config.ts"]

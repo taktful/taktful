@@ -132,6 +132,18 @@
     >), and <code>true</code> otherwise. A drawing that only depends on its
     values ignores both.
   </p>
+  <p>
+    A player's draw of an object that has no binding in the player's current
+    period, the one its last reset began, also carries
+    <code>unbound: true</code>: the reset's write, which puts the object's
+    values back, and every draw after it until the object is bound again. In a
+    frame window the put-back of the painted frame, drawn at the painted time,
+    carries it too. Every player sets it, whatever its clock; a program never
+    does, as a program can write an earlier period's time. An object that
+    follows the writes reads it as the end of the play that bound it: a
+    <a href="#/loading/video">media target</a> on a real clock stops the clip
+    there.
+  </p>
   <h3>drawEachWrite</h3>
   <p>
     An object with <code>[drawEachWrite]: true</code> is drawn after every write
@@ -141,6 +153,16 @@
     <a href="#/loading/video">media target</a>, which tells a hold from a value
     that keeps moving only by being drawn when nothing changed. Anything other
     than <code>true</code> opts nothing in.
+  </p>
+  <p>
+    A player's reset draws such an object once more, with
+    <code>unbound: true</code>, at the next draw pass, when it was bound in the
+    period the reset closed, that pass doesn't draw it anyway (a changed object
+    is drawn, with the flag, as a change) and it isn't bound again by then. So
+    an object whose values the reset had nothing to put back, such as one whose
+    animation had already let go, still learns that the play ended. Each reset
+    draws it once: a reset from inside a draw adds to what is still to be drawn,
+    and its own write draws all of it. A program's reset draws nothing extra.
   </p>
   <h3>drawFailure</h3>
   <p>
