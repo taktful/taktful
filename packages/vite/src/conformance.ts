@@ -6,6 +6,7 @@ import { payloadProblems } from './payload.ts';
 import { playDurations as declaredPlays } from './play-durations.ts';
 import {
   disposeDuringLoad,
+  frameOf,
   isRefusal,
   liveRefusal,
   mount,
@@ -463,12 +464,47 @@ export function ografConformance(
       spec(
         'overlapping calls all resolve and end where they would one by one',
         async ({ page }) => {
+          // A frame first: frame() waits for each media target's verdict,
+          // its first seek once its data is there, so each clip is ready to
+          // play at the take, as on a graphic loaded well before it (issue
+          // 1, item 225).
           const reference = await open(page);
-          await reference.play({ skipAnimation: true });
-          await reference.stop({ skipAnimation: true });
-          const expected = await reference.frame();
+          await reference.frame();
+          // Then, in one call into the page, so no round trip times it: the
+          // play; frames until each clip a media target drives plays, at
+          // most 10; the stop; and the frame, read as the stop answers. A
+          // stop that leaves a clip playing shows then, also on a graphic
+          // whose next frame pauses the clip again (a rest animation that
+          // binds it), which a frame read a round trip later can miss.
+          const expected = await page.evaluate(
+            async ([i, body]) => {
+              const graphic = (
+                window as unknown as {
+                  __graphics: Record<string, (p: unknown) => unknown>[];
+                }
+              ).__graphics[i]!;
+              await graphic.playAction!({ skipAnimation: true });
+              const root = (graphic as unknown as HTMLElement).shadowRoot;
+              const verdict = Symbol.for('tempo.drawVerdict');
+              const clips = [
+                ...(root?.querySelectorAll('video, audio') ?? []),
+              ].filter(
+                (el) =>
+                  typeof (el as unknown as Record<symbol, unknown>)[verdict] ===
+                  'function'
+              ) as HTMLMediaElement[];
+              for (let n = 0; n < 10 && clips.some((c) => c.paused); n++) {
+                await new Promise((resolve) => requestAnimationFrame(resolve));
+              }
+              await graphic.stopAction!({ skipAnimation: true });
+              return new Function('g', `return (${body})(g)`)(graphic) as
+                string | Promise<string>;
+            },
+            [reference.index, frameOf.toString()] as const
+          );
 
           const g = await open(page);
+          await g.frame();
           const results = await g.together([
             ['playAction'],
             ['updateAction', { data: {} }],
