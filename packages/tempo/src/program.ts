@@ -1306,6 +1306,14 @@ export class Core {
    * runs, until `stop` says to (a draw, or a read of a `drawFailure`,
    * disposed the player); `result` hears each outcome, an error included.
    *
+   * A write run from user code in the pass (a draw, a read of a drawer's
+   * `drawEachWrite` or `drawFailure`, `before`; a reset's write included)
+   * draws in its own pass, at its own time, what it changed and its
+   * period's drawers. This pass then draws only its changed targets that
+   * pass did not draw, and stops before the drawers, so none is drawn after
+   * it at this write's earlier time (item 222). The same when a reset from
+   * a draw appends a period with no write of its own yet.
+   *
    * With `player`, a player's pass (§5.7): a target with no binding in the
    * current period, the player's (a player never resets ahead of what it
    * writes), is told `info` with `unbound: true`; and then each target left
@@ -1313,9 +1321,8 @@ export class Core {
    * bound again is drawn once with it. Every draw of the pass takes its
    * target out of the set, so none is drawn twice for it. A reset from a
    * draw adds to the same set, and its own write, which runs inside this
-   * pass, draws what the set still holds: this pass then finds it empty. A
-   * program's pass does neither: its writes may be in an earlier period
-   * than the last one.
+   * pass, draws what the set still holds. A program's pass does neither:
+   * its writes may be in an earlier period than the last one.
    */
   drawTargets(
     info: DrawInfo,
@@ -1325,15 +1332,29 @@ export class Core {
     player = false
   ): void {
     const changed = this.writer.takeChanged();
+    const pass = ++this.#passCount;
+    const last = this.period;
+    // Whether a write ran from a draw of this pass, or a reset appended a
+    // period: what is left of this pass is then stale.
+    const moved = () => this.#passCount !== pass || this.period !== last;
+    // The targets drawn by this pass and by any pass run from its draws.
+    const drawn = new Set<object>();
+    this.#passes.push(drawn);
     let unboundInfo: DrawInfo | undefined;
+    // Set once the changed targets are drawn: a write from user code then
+    // ends the pass.
+    let drawers = false;
     const draw = (t: DrawTarget) => {
-      // `before` reads the target's `drawFailure`, user code that may stop
-      // the pass too.
       if (stop?.()) return;
       before?.(t);
-      if (stop?.()) return;
+      // User code ran since the pass last looked: `before`, which reads the
+      // target's `drawFailure`, and for a drawer the read of its keys. It
+      // may have stopped the pass, run a write whose pass drew the target,
+      // or, for a drawer, run a write that ends this pass.
+      if (stop?.() || drawn.has(t) || (drawers && moved())) return;
       // Drawn in this write: its extra draw, if a reset closed it, is done.
       if (player) this.closedDrawers?.delete(t);
+      for (const set of this.#passes) set.add(t);
       try {
         t[drawTarget](
           !player || this.period.drawers.has(t)
@@ -1346,50 +1367,66 @@ export class Core {
       }
       result(t, undefined, false);
     };
-    // A changed target is drawn here, flagged if unbound: its extra draw,
-    // if a reset closed it, is this one, also when a reset from an earlier
-    // changed draw would draw what the set still holds.
-    if (player && this.closedDrawers)
-      for (const t of changed) this.closedDrawers.delete(t);
-    for (const t of changed) draw(t);
-    // The written period's (item 221), read after the changed draws: one
-    // of them may have bound or reset. A program's write before the first
-    // period it kept (`dropBefore`) has none, and nothing bound.
-    const period = player ? this.period : this.periodAt(info.time);
-    if (!period) return;
-    const drawers = period.drawers;
-    if (drawers.size === 0 && !(player && this.closedDrawers)) return;
-    const drawn = changed.length ? new Set<object>(changed) : null;
-    for (const t of drawers) {
-      if (stop?.()) return;
-      if (drawn?.has(t)) continue;
-      let wanted: unknown;
-      try {
-        wanted = drawsEachWrite(t) || (t as DrawTarget)[drawFailure];
-      } catch (e) {
-        wanted = e;
+    try {
+      // A changed target is drawn here, flagged if unbound: its extra draw,
+      // if a reset closed it, is this one, also when a reset from an earlier
+      // changed draw would draw what the set still holds.
+      if (player && this.closedDrawers)
+        for (const t of changed) this.closedDrawers.delete(t);
+      for (const t of changed) if (!drawn.has(t)) draw(t);
+      if (moved()) return;
+      // The written period's (item 221), read after the changed draws: one
+      // of them may have bound. A program's write before the first period
+      // it kept (`dropBefore`) has none, and nothing bound.
+      const period = player ? this.period : this.periodAt(info.time);
+      if (!period) return;
+      const bound = period.drawers;
+      if (bound.size === 0 && !(player && this.closedDrawers)) return;
+      drawers = true;
+      for (const t of bound) {
+        if (stop?.() || moved()) return;
+        if (drawn.has(t)) continue;
+        let wanted: unknown;
+        try {
+          wanted = drawsEachWrite(t) || (t as DrawTarget)[drawFailure];
+        } catch (e) {
+          wanted = e;
+        }
+        if (wanted) draw(t as DrawTarget);
       }
-      if (wanted) draw(t as DrawTarget);
-    }
-    // Read again: a reset from a draw may have drained it, or added to it.
-    const closed = player ? this.closedDrawers : null;
-    if (!closed) return;
-    for (const t of closed) {
-      if (stop?.()) return;
-      closed.delete(t);
-      // `drawers` is read again: a draw may have bound or reset.
-      if (this.period.drawers.has(t)) continue;
-      let wanted: boolean;
-      try {
-        wanted = drawsEachWrite(t);
-      } catch {
-        wanted = false;
+      // Read here: a reset from a draw before this pass began may have
+      // added to it.
+      const closed = player ? this.closedDrawers : null;
+      if (!closed) return;
+      for (const t of closed) {
+        if (stop?.() || moved()) return;
+        // `drawers` is read again: a draw may have bound.
+        if (this.period.drawers.has(t)) {
+          closed.delete(t);
+          continue;
+        }
+        let wanted: boolean;
+        try {
+          wanted = drawsEachWrite(t);
+        } catch {
+          wanted = false;
+        }
+        // Out of the set only now: a write from the key draws what the set
+        // holds, this target too, in its own pass.
+        closed.delete(t);
+        if (wanted) draw(t as DrawTarget);
       }
-      if (wanted) draw(t as DrawTarget);
+      if (this.closedDrawers === closed && closed.size === 0)
+        this.closedDrawers = null;
+    } finally {
+      this.#passes.pop();
     }
-    if (this.closedDrawers === closed && closed.size === 0)
-      this.closedDrawers = null;
   }
+
+  /** The targets drawn by each draw pass running, outermost first. */
+  #passes: Set<object>[] = [];
+  /** Counts the draw passes begun: a pass knows when another ran inside it. */
+  #passCount = 0;
 
   /**
    * The drawers of the periods a player's resets closed, to be drawn once,
