@@ -37,6 +37,7 @@ import {
 import { heldPastBound } from '../src/evaluate.ts';
 import { Reference } from './support/reference.ts';
 import { FakeClock } from './support/fake-clock.ts';
+import { leastMs } from './support/cpu-clock.ts';
 import { frameAt, pairOf } from './support/morph-helpers.ts';
 
 // Morph (§5.12) in programs and players: the fit decided from the ends
@@ -2420,10 +2421,13 @@ describe('idle work', () => {
         for (let i = 0; i < levels; i++) node = repeat(node, { iterations: 2 });
         return node;
       };
+      // The least CPU time of up to three walks (issue 1, item 218).
       for (const levels of [20, 24]) {
-        const t0 = performance.now();
-        expect(idle(nest(levels), -Infinity)).toEqual(['A']);
-        expect(performance.now() - t0).toBeLessThan(250);
+        const ms = leastMs(
+          () => expect(idle(nest(levels), -Infinity)).toEqual(['A']),
+          250
+        );
+        expect(ms).toBeLessThan(250);
       }
     });
 

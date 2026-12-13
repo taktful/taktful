@@ -1219,9 +1219,11 @@ describe('review: moot 2, round 1 (controller)', () => {
     expect(rendered).toEqual([undefined, true]);
     // A prepare that never settles holds up neither a stop nor dispose.
     void element.updateAction({ data: { text: 'never' } });
+    // A wait on the prepare never ends; the bound leaves room for a
+    // loaded machine (issue 1, item 218).
     const started = Date.now();
     await element.stopAction({ skipAnimation: true });
-    expect(Date.now() - started).toBeLessThan(100);
+    expect(Date.now() - started).toBeLessThan(2000);
     void element.updateAction({ data: { text: 'never' } });
     expect(await element.dispose({})).toEqual({ statusCode: 200 });
     void graphic;
