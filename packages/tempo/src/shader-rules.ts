@@ -795,6 +795,10 @@ export class RuledShader<S> implements ShaderRules {
     return true;
   }
 
+  get disposed(): boolean {
+    return this.#disposed;
+  }
+
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;

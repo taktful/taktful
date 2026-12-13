@@ -45,6 +45,15 @@ export function buildError(message: string, cause?: unknown): TempoError {
 
 export type Pixels = HTMLCanvasElement | OffscreenCanvas | ImageData;
 
+/**
+ * A registered brand every shader carries: `true` while it is live, `false`
+ * once disposed. A host tells a shader from an object of the same shape by
+ * it, across copies of the library (an export's checkpoints judge a shader
+ * by its canvas, and a disposed one as gone). It is not one of `keys.ts`'
+ * drawing keys: no write or draw reads it.
+ */
+const shaderBrand: unique symbol = Symbol.for('tempo.shader');
+
 interface PendingLoad {
   reject(e: unknown): void;
 }
@@ -166,6 +175,8 @@ export interface ShaderRules {
   readonly discrete: ReadonlySet<string>;
   readonly stats: Readonly<ShaderStats>;
   readonly failure: TempoError | undefined;
+  /** Whether `dispose()` has run. */
+  readonly disposed: boolean;
   check(prop: string, value: unknown): void;
   draw(): void;
   set(values: Record<string, number | string>): void;
@@ -456,6 +467,10 @@ export class ShaderImpl implements DrawTarget, DiscreteProps, AcceptsValue {
 
   get canvas(): HTMLCanvasElement {
     return this.#canvas;
+  }
+
+  get [shaderBrand](): boolean {
+    return this.#r ? !this.#r.disposed : !this.#disposed;
   }
 
   get stats(): Readonly<ShaderStats> {

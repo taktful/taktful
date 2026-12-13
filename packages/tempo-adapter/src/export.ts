@@ -422,21 +422,60 @@ function mediaElementOf(t: object): Element | null | undefined {
     : null;
 }
 
+/** The brand every shader carries, across copies of tempo: `true` while live. */
+const SHADER = Symbol.for('tempo.shader');
+
 /**
- * Whether a target a kept loop animates is not shown (item 150, item 224):
- * an element out of the page, or a media target disposed or whose element
- * is out of the page. Any other target is taken as shown.
+ * A shader's canvas, which the checkpoints judge it by (§7, "Memory"), as
+ * a media target's element: a target with the shader's brand, `true` while
+ * it is live, `false` once disposed. `null` for a shader disposed (it never
+ * draws again), undefined for any other object, whatever its shape.
+ */
+function shaderCanvasOf(t: object): Element | null | undefined {
+  const brand = (t as Record<symbol, unknown>)[SHADER];
+  if (brand === false) return null;
+  if (brand !== true) return undefined;
+  const canvas = (t as { canvas?: unknown }).canvas;
+  return typeof Element !== 'undefined' && canvas instanceof Element
+    ? canvas
+    : undefined;
+}
+
+/**
+ * The element a target that is not a node is judged by: a media target's
+ * video, or a shader's canvas; `null` for either disposed, undefined for
+ * any other object.
+ */
+function elementOf(t: object): Element | null | undefined {
+  const media = mediaElementOf(t);
+  return media !== undefined ? media : shaderCanvasOf(t);
+}
+
+/**
+ * Whether a target a kept loop animates is not shown (item 150, item 224,
+ * item 223): an element out of the page, or a media target or a shader
+ * disposed or whose element is out of the page. Any other target is taken
+ * as shown.
  */
 function notShown(t: object): boolean {
   if (t instanceof Element) return !t.isConnected;
   if (t instanceof Node) return false;
-  const el = mediaElementOf(t);
+  const el = elementOf(t);
   return el === null || (el !== undefined && !el.isConnected);
 }
 
 /** A kept loop's target, named in its error. */
 function keptName(t: object): string {
   if (t instanceof Node) return nodeName(t);
+  const canvas = shaderCanvasOf(t);
+  if (canvas !== undefined) {
+    const c = (t as { canvas?: unknown }).canvas;
+    const of =
+      typeof Element !== 'undefined' && c instanceof Element
+        ? ` of ${nodeName(c)}`
+        : '';
+    return canvas === null ? `the shader${of} (disposed)` : `the shader${of}`;
+  }
   const el = (t as { element?: unknown }).element;
   const of =
     typeof Element !== 'undefined' && el instanceof Element
@@ -680,9 +719,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
      */
     /**
      * On-air candidates whose step the walk performed without a usable
-     * mark (a target that is neither a node nor a media target, a bound
-     * target out of the page after the step, a media target whose element
-     * is, a step that threw or was refused): they do not count
+     * mark (a target that is neither a node, a media target nor a shader, a
+     * bound target out of the page after the step, a media target or a
+     * shader whose element is, a step that threw or was refused): they do not count
      * for where planning stops, or for a rewind. Emptied when a
      * miss turns the plan's on-air candidates off: nothing reads it then.
      */
@@ -1505,16 +1544,17 @@ export function nonRealTime<D extends GraphicDescriptor>(
   /**
    * Where a target stands: its path of child positions from the stage,
    * crossing from a shadow root to its host (`s`), or `-` out of the page.
-   * A media target stands where its element does, or at `x` once disposed.
-   * Undefined for any other target that is not a node, or a node in the
-   * page that no path joins to the stage: the rewind cannot check it.
+   * A media target stands where its element does, a shader where its
+   * canvas does, either at `x` once disposed. Undefined for any other
+   * target that is not a node, or a node in the page that no path joins to
+   * the stage: the rewind cannot check it.
    */
   const placeOf = (
     target: object,
     positions: Positions
   ): string | undefined => {
     if (!(target instanceof Node)) {
-      const el = mediaElementOf(target);
+      const el = elementOf(target);
       if (el === undefined) return undefined;
       return el === null ? 'x' : placeOf(el, positions);
     }
@@ -1592,16 +1632,17 @@ export function nonRealTime<D extends GraphicDescriptor>(
   };
   /**
    * The positions (in targets()) of the bound targets out of the page;
-   * undefined when one is neither a node nor a media target. A media target
-   * is never among them: a write reaches every target that is not a node,
-   * so the rewind's first write reaches it as the marking history's did.
+   * undefined when one is neither a node, a media target nor a shader. A
+   * media target or a shader is never among them: a write reaches every
+   * target that is not a node, so the rewind's first write reaches it as
+   * the marking history's did.
    */
   const outOfPage = (targets: readonly object[]): number[] | undefined => {
     const out: number[] = [];
     for (let i = 0; i < targets.length; i++) {
       const t = targets[i]!;
       if (!(t instanceof Node)) {
-        if (mediaElementOf(t) === undefined) return undefined;
+        if (elementOf(t) === undefined) return undefined;
         continue;
       }
       if (!t.isConnected) out.push(i);
@@ -1609,15 +1650,16 @@ export function nonRealTime<D extends GraphicDescriptor>(
     return out;
   };
   /**
-   * Right after a step: whether a bound target is neither a node nor a media
-   * target, or is out of the page (a media target: its element, while it
-   * is not disposed), so the step's mark goes; the first one found decides,
-   * so a dead candidate pays for no target's place (§7, "Memory").
+   * Right after a step: whether a bound target is neither a node, a media
+   * target nor a shader, or is out of the page (a media target or a
+   * shader: its element, while it is not disposed), so the step's mark
+   * goes; the first one found decides, so a dead candidate pays for no
+   * target's place (§7, "Memory").
    */
   const someOut = (targets: readonly object[]): 'none' | 'out' | undefined => {
     for (const t of targets) {
       if (!(t instanceof Node)) {
-        const el = mediaElementOf(t);
+        const el = elementOf(t);
         if (el === undefined) return 'none';
         if (el !== null && !el.isConnected) return 'out';
         continue;
@@ -1682,7 +1724,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     const p = programOf();
     const out = outOfPage(p.targets());
-    // A target that is neither a node nor a media target: no mark.
+    // A target that is neither a node, a media target nor a shader: no mark.
     if (out === undefined) {
       return;
     }
@@ -3693,7 +3735,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       const id = graphic.descriptor.id;
       const see =
         'See https://taktful.github.io/taktful/#/tempo-graphics/stage-watch.';
-      // Its targets are elements and media targets (notShown).
+      // Its targets are elements, media targets and shaders (notShown).
       const elements = targets.some((t) => t instanceof Element);
       if (elements && targets.every((t) => t instanceof Element)) {
         throw new KeptLoopError(
@@ -3702,10 +3744,15 @@ export function nonRealTime<D extends GraphicDescriptor>(
             see
         );
       }
-      const media =
-        'each media target it animates was disposed or its element out of the page';
+      const parts = [
+        elements && 'each element it animates was out of the page',
+        targets.some((t) => mediaElementOf(t) !== undefined) &&
+          'each media target it animates was disposed or its element out of the page',
+        targets.some((t) => shaderCanvasOf(t) !== undefined) &&
+          'each shader it animates was disposed or its canvas out of the page',
+      ].filter(Boolean);
       throw new KeptLoopError(
-        `tempo: at ${ms} ms the whileOnAir() loop of "${id}" is animating ${list}, and none of its targets is shown: the update in place at ${at} ms kept the loop (whileOnAir: 'keep'), and after its render() ${elements ? `each element it animates was out of the page, and ${media}` : media}. ` +
+        `tempo: at ${ms} ms the whileOnAir() loop of "${id}" is animating ${list}, and none of its targets is shown: the update in place at ${at} ms kept the loop (whileOnAir: 'keep'), and after its render() ${parts.join(', and ')}. ` +
           "Leave whileOnAir out (or 'restart') to build the loop again over the new targets, or have render() keep them. " +
           see
       );
