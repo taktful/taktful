@@ -9,6 +9,8 @@ import {
   drawVerdict,
   fromTo,
   loop,
+  par,
+  set,
 } from '@taktful/tempo';
 import { createMedia, mediaTime, type Media } from '@taktful/tempo/media';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -112,7 +114,9 @@ async function frames(hooks: O['hooks'], mode: 'watch' | 'load' | 'check') {
  * One target, made with the graphic, timed by a loop every update keeps;
  * the render for 'C' disposes it and makes a new one, which no loop times.
  * A history from after 'C' rewound to an update before it holds the old
- * target disposed, where the history that took the mark had it live.
+ * target disposed, where the history that took the mark had it live. The
+ * loop also holds an attribute on the box, which stays in the page, so the
+ * kept-loop check doesn't report it (item 224).
  */
 const keptOverDisposed: O['hooks'] = (box) => {
   const el = video();
@@ -125,7 +129,8 @@ const keptOverDisposed: O['hooks'] = (box) => {
       media.dispose();
       media = createMedia(el, { frameRate: 25, frames: 100 });
     },
-    whileOnAir: () => loop(mediaTime(media)),
+    whileOnAir: () =>
+      loop(par(mediaTime(media), set(box, { 'attr:data-loop': 'on' }))),
     update: () => ({ whileOnAir: 'keep' as const }),
   };
 };
