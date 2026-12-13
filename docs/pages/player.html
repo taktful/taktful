@@ -44,8 +44,9 @@
         <td><code>draw</code></td>
         <td>none</td>
         <td>
-          <code>draw(time)</code>, called after every write, before the paint,
-          for graphics that render plain objects themselves (see
+          <code>draw(time)</code> runs after every completed write, before the
+          paint. It runs every frame, even at rest. Redraw only what changed, or
+          use a target's <code>drawTarget</code> (see
           <a href="#/player/draw">draw</a> below).
         </td>
       </tr>
@@ -408,13 +409,19 @@ const player = createPlayer();</code></pre>
 <section id="draw">
   <h2>draw</h2>
   <p>
-    <code>createPlayer({ draw })</code> takes a function called synchronously
-    after every write of targets, before the paint: each frame, each command, a
-    reset. It still runs after a setter throws. A call to <code>check()</code>
+    <code>createPlayer({ draw })</code> calls
+    <code>draw(time)</code> synchronously after every completed write, before
+    the paint. That includes commands, resets and every frame, even at rest when
+    nothing is playing. It still runs after a setter throws. A call to
+    <code>check()</code>
     there can tell you which properties differ from the values the player wrote.
-    It is for graphics that animate plain objects and render them to a canvas or
-    WebGL. It reads the targets and must not call the player. See also
-    <a href="#/tweens/objects">plain objects</a>.
+  </p>
+  <p>
+    Use it to draw <a href="#/tweens/objects">plain objects</a> on a canvas or
+    with WebGL. Read the targets without issuing player commands. To avoid work
+    at rest, redraw only what changed since the last draw, as the demo does. A
+    target's <a href="#/utilities/draw-target"><code>drawTarget</code></a>
+    method runs only after a write that changed one of its properties.
   </p>
   <div data-demo="player-draw"></div>
 </section>

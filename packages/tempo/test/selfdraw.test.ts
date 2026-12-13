@@ -12,6 +12,7 @@ import {
   to,
   type TweenVars,
 } from '../src/index.ts';
+import { settleIndexSwitch } from '../src/player.ts';
 import { FakeClock } from './support/fake-clock.ts';
 
 // §6.21: targets that draw themselves, draw errors, discrete properties and
@@ -100,6 +101,27 @@ describe('drawing (§5.7)', () => {
     log.length = 0;
     program.write(50);
     expect(log).toEqual(['host 50']);
+  });
+
+  test('a frame at rest calls the host draw once with the frame time (item 180)', () => {
+    for (const on of [true, false]) {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      try {
+        const clock = new FakeClock();
+        const draws: number[] = [];
+        const player = createPlayer({ clock, draw: (t) => draws.push(t) });
+        const pb = player.play(to({ x: 0 }, { x: 1, duration: 100 }));
+        clock.advance(150);
+        expect(pb.state).toBe('ended');
+        draws.length = 0;
+        clock.tick();
+        expect(draws).toEqual([150]);
+        player.dispose();
+      } finally {
+        settleIndexSwitch.on = saved;
+      }
+    }
   });
 
   test("after a placement's preliminary write, a reset, restore(), rewind() and a rewrite after invalidate(); its draw sees every channel of the write", () => {
