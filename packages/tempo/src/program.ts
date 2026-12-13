@@ -1335,7 +1335,9 @@ export class Core {
     const pass = ++this.#passCount;
     const last = this.period;
     // Whether a write ran from a draw of this pass, or a reset appended a
-    // period: what is left of this pass is then stale.
+    // period: what is left of this pass is then stale. The period half is
+    // for a reset whose write throws (a setter putting a value back) before
+    // it draws, so no pass of its own runs (item 229).
     const moved = () => this.#passCount !== pass || this.period !== last;
     // The targets drawn by this pass and by any pass run from its draws.
     const drawn = new Set<object>();
@@ -1399,6 +1401,9 @@ export class Core {
       const closed = player ? this.closedDrawers : null;
       if (!closed) return moved();
       for (const t of closed) {
+        // Disposed by a draw: no drawer's key is read after it (item 229).
+        // A write from a draw here draws what the set still holds in its
+        // own pass, which empties it unless that pass stops too.
         if (stop?.() || moved()) return moved();
         // `drawers` is read again: a draw may have bound.
         if (this.period.drawers.has(t)) {
