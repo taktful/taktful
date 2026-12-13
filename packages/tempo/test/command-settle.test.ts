@@ -1426,6 +1426,7 @@ describe('a timer or a frame writes no earlier than the last entry (item 202)', 
         out.push(entries());
         player.dispose();
         expect(out).toEqual([
+          'draw 120',
           'cancel B throws Error: from the write',
           'draw 150',
           'after runs at 150',
@@ -1505,6 +1506,7 @@ describe('a throw from user code after a command has acted cuts none of its step
       player.dispose();
       expect(out).toEqual([
         'draw 150',
+        'draw 150',
         'play D throws Error: from the write',
         'entries 150',
         'draw 250',
@@ -1573,6 +1575,7 @@ describe('a throw from user code after a command has acted cuts none of its step
       await flush();
       player.dispose();
       expect(out).toEqual([
+        'draw 150',
         'reset throws Error: from the write',
         'entries reset@150',
         'B cancelled',
@@ -1605,6 +1608,7 @@ describe('a throw from user code after a command has acted cuts none of its step
         player.dispose();
         expect(out).toEqual([
           'draw 150',
+          'draw 150',
           'play D throws Error: from the write',
         ]);
         expect(reported.map(String)).toEqual(['Error: from the timeout']);
@@ -1635,6 +1639,7 @@ describe('a throw from user code after a command has acted cuts none of its step
         expect(out).toEqual([
           'draw 150',
           'render',
+          'draw 150',
           'update throws Error: from the render',
           'q 0.5',
         ]);
@@ -1664,6 +1669,7 @@ describe('a throw from user code after a command has acted cuts none of its step
       attempt(out, 'write', () => player.write());
       player.dispose();
       expect(out).toEqual([
+        'draw 150',
         'draw 150',
         'cancel B throws Error: from the write',
         'q 0.2775000000000001',

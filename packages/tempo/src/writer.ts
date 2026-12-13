@@ -141,6 +141,22 @@ export function shownValue(
     : shownAfterWrite(decl, value);
 }
 
+/** One write, including any detachments it makes while sampling. */
+export class WriteFailures {
+  readonly errors: unknown[];
+  readonly byTarget = new Map<object, Set<string>>();
+
+  constructor(errors: unknown[] = []) {
+    this.errors = errors;
+  }
+
+  skip(target: object, key: string): void {
+    let keys = this.byTarget.get(target);
+    if (!keys) this.byTarget.set(target, (keys = new Set()));
+    keys.add(key);
+  }
+}
+
 export class Writer {
   /** What the writer has written and still counts as written. */
   #record = new Map<object, Map<string, Written>>();
@@ -195,19 +211,32 @@ export class Writer {
   }
 
   /**
-   * Runs a write to a target, which may run user code (a setter). One that
-   * throws may have changed the target or not: the target is invalidated,
-   * so the next write rewrites it whole, and the throw goes on. The record
-   * keeps the declaration, so a restore still puts its baseline back
-   * (issue 1, item 207).
+   * A setter can throw before or after assigning. Keep the declaration
+   * recorded and mark its target for a full rewrite (item 207). The other
+   * declarations still run, and the caller throws after the draws.
    */
-  #writing(target: object, write: () => void): void {
+  #writing(failed: WriteFailures, decl: Decl, write: () => void): boolean {
+    const { target, key } = decl;
+    const before = failed.errors.length;
     try {
       write();
     } catch (e) {
-      this.invalidate(target);
-      throw e;
+      failed.errors.push(e);
+    } finally {
+      // Mark after the setter so a nested write cannot take the mark.
+      // Reading drawTarget can itself throw, after the setter's error.
+      if (decl.restore.kind === 'prop') {
+        try {
+          if (drawsItself(target)) this.#changed.add(target);
+        } catch (e) {
+          failed.errors.push(e);
+        }
+      }
     }
+    if (failed.errors.length === before) return true;
+    failed.skip(target, key);
+    this.invalidate(target);
+    return false;
   }
 
   #apply(decl: Decl, value: Scalar | typeof REMOVED): void {
@@ -250,7 +279,6 @@ export class Writer {
         break;
       case 'prop':
         (t as Record<string, unknown>)[decl.prop] = value;
-        if (drawsItself(t)) this.#changed.add(t);
         break;
     }
   }
@@ -323,7 +351,6 @@ export class Writer {
       case 'prop':
         if (r.has) (t as Record<string, unknown>)[decl.prop] = r.value;
         else delete (t as Record<string, unknown>)[decl.prop];
-        if (drawsItself(t)) this.#changed.add(t);
         break;
     }
   }
@@ -354,7 +381,8 @@ export class Writer {
   write(
     desired: Map<object, Map<string, { decl: Decl; value: Writable }>>,
     only?: ReadonlySet<object>,
-    since = this.#invalidations
+    since = this.#invalidations,
+    failed = new WriteFailures()
   ): void {
     this.changes++;
     const before = since;
@@ -364,16 +392,19 @@ export class Writer {
       const want = desired.get(target);
       for (const [key, w] of [...m]) {
         if (!want?.has(key)) {
-          this.#writing(target, () => this.#restore(w.decl));
-          this.#forget(target, key);
+          // A detach can already have tried this key while sampling.
+          if (failed.byTarget.get(target)?.has(key)) continue;
+          if (this.#writing(failed, w.decl, () => this.#restore(w.decl)))
+            this.#forget(target, key);
         }
       }
     }
     for (const [target, m] of desired) {
-      // Taken as the write reaches it: a write run from a setter that
-      // invalidates it again (a setter of its own that throws) is kept.
+      // Take the mark before a setter can run a write of the same value.
       const invalid = this.#invalid.delete(target);
       for (const [key, { decl, value }] of m) {
+        // A nested write may have put the target back in the page.
+        if (failed.byTarget.get(target)?.has(key)) continue;
         const written = this.#record.get(target)?.get(key);
         // REMOVED is written and counted as written even where the page had
         // nothing, so a value the page sets meanwhile is put back (§4.3).
@@ -382,10 +413,10 @@ export class Writer {
           // page shows: recorded when the value was written, or put back
           // by a write in another period.
           if (written) {
-            this.#writing(target, () => this.#restore(decl));
-            this.#forget(target, key);
+            if (this.#writing(failed, decl, () => this.#restore(decl)))
+              this.#forget(target, key);
           } else if (invalid || this.#shownBase(decl) !== decl) {
-            this.#writing(target, () => this.#restore(decl));
+            this.#writing(failed, decl, () => this.#restore(decl));
           }
           continue;
         }
@@ -402,11 +433,8 @@ export class Writer {
         // throws may have assigned, and again after, whether it throws or
         // not, over what a write or a restore run from the setter recorded.
         this.#count(decl, value);
-        try {
-          this.#writing(target, () => this.#apply(decl, value));
-        } finally {
-          this.#count(decl, value);
-        }
+        this.#writing(failed, decl, () => this.#apply(decl, value));
+        this.#count(decl, value);
       }
     }
     // Marks made before the write began go, as before: the sample reached
@@ -417,6 +445,10 @@ export class Writer {
     // kept.
     for (const [target, at] of [...this.#invalid])
       if (at <= before) this.#invalid.delete(target);
+    // This write or a nested one may have taken a failed target's mark.
+    // Keep it even when a healthy sibling was in the desired sample.
+    for (const target of failed.byTarget.keys())
+      if (!this.#invalid.has(target)) this.invalidate(target);
   }
 
   /**
@@ -425,32 +457,45 @@ export class Writer {
    * longer counted as written, so a target that comes back later shows its
    * baseline until a write reaches it.
    */
-  detach(target: object, sampled: ReadonlyMap<string, Decl>): void {
+  detach(
+    target: object,
+    sampled: ReadonlyMap<string, Decl>,
+    failed: WriteFailures
+  ): void {
     const rec = this.#record.get(target);
     if (!rec) return;
     this.changes++;
     for (const [key, w] of [...rec]) {
-      this.#writing(target, () => this.#restore(sampled.get(key) ?? w.decl));
-      this.#forget(target, key);
+      if (failed.byTarget.get(target)?.has(key)) continue;
+      const decl = sampled.get(key) ?? w.decl;
+      if (this.#writing(failed, decl, () => this.#restore(decl)))
+        this.#forget(target, key);
     }
   }
 
   /** Puts back every written declaration's baseline and forgets them (§5.7 `restore`). */
-  restoreAll(): void {
+  restoreAll(): unknown[] {
+    const failed = new WriteFailures();
     // Connected or not: a target that comes back shows its baseline. Each
     // declaration is forgotten once put back, so after a setter throws the
     // record holds what is still written.
     for (const [target, m] of [...this.#record]) {
       for (const [key, w] of [...m]) {
-        this.#writing(target, () => this.#restore(w.decl));
-        this.#forget(target, key);
+        if (this.#writing(failed, w.decl, () => this.#restore(w.decl)))
+          this.#forget(target, key);
       }
     }
-    this.#record.clear();
-    this.#styleAbsent.clear();
+    // As before, forget any writes a setter ran during the restore.
+    for (const [target, m] of this.#record) {
+      const keep = failed.byTarget.get(target);
+      for (const key of m.keys())
+        if (!keep?.has(key)) this.#forget(target, key);
+    }
     this.#invalid.clear();
+    for (const target of failed.byTarget.keys()) this.invalidate(target);
     this.generation++;
     this.changes++;
+    return failed.errors;
   }
 
   /** The next write rewrites every channel of the target (§5.5 rule 3). */
@@ -482,17 +527,24 @@ export class Writer {
    * target's other declarations, a plain object's that a build gave it
    * (§4.3), are put back. Returns the targets with a declaration skipped.
    */
-  putBack(snap: WriterSnapshot): Set<object> {
+  putBack(snap: WriterSnapshot, errors: unknown[]): Set<object> {
     // Each target's skipped declarations, by key.
-    const skipped = new Map<object, Set<string>>();
-    // Whether a declaration's element is out of the page: decided by the
-    // declaration (declOnElement), whose bind kept its build's answer.
-    const gone = (t: object, key: string, decl: Decl) => {
-      if (!declOnElement(decl) || (t as Element).isConnected) return false;
-      let keys = skipped.get(t);
-      if (!keys) skipped.set(t, (keys = new Set()));
-      keys.add(key);
-      return true;
+    const failed = new WriteFailures(errors);
+    const skipped = failed.byTarget;
+    // A getter or setter that throws leaves this declaration as it is
+    // now, just like an element out of the page. Retry it next write.
+    const put = (decl: Decl, write: () => void) => {
+      const { target, key } = decl;
+      try {
+        if (!declOnElement(decl) || (target as Element).isConnected) {
+          this.#writing(failed, decl, write);
+          return;
+        }
+      } catch (e) {
+        errors.push(e);
+        this.invalidate(target);
+      }
+      failed.skip(target, key);
     };
     // The baseline each declaration showed at the snapshot, when it changed.
     const undo = snap.baseUndo;
@@ -500,45 +552,36 @@ export class Writer {
       undo.get(t)?.has(key)
         ? undo.get(t)!.get(key)
         : this.#base.get(t)?.get(key);
-    try {
-      for (const [target, m] of this.#record) {
-        const old = snap.record.get(target);
-        for (const [key, w] of m) {
-          const o = old?.get(key);
-          if (o && o.value === w.value && o.decl === w.decl) continue;
-          if (gone(target, key, w.decl)) continue;
+    for (const [target, m] of this.#record) {
+      const old = snap.record.get(target);
+      for (const [key, w] of m) {
+        const o = old?.get(key);
+        if (o && o.value === w.value && o.decl === w.decl) continue;
+        put(w.decl, () => {
           if (o) this.#apply(o.decl, o.value);
           else this.#putBase(baseThen(target, key) ?? w.decl);
-        }
+        });
       }
-      for (const [target, m] of snap.record) {
-        const now = this.#record.get(target);
-        for (const [key, o] of m) {
-          if (now?.has(key)) continue;
-          if (gone(target, key, o.decl)) continue;
+    }
+    for (const [target, m] of snap.record) {
+      const now = this.#record.get(target);
+      for (const [key, o] of m) {
+        if (now?.has(key)) continue;
+        put(o.decl, () => {
           // Counted first, so a restore reaches it if a setter throws.
           this.#count(o.decl, o.value);
           this.#apply(o.decl, o.value);
-        }
+        });
       }
-      // Baselines put back since the snapshot over a baseline it showed.
-      for (const [target, u] of undo) {
-        for (const [key, then] of u) {
-          if (snap.record.get(target)?.has(key)) continue;
-          if (this.#record.get(target)?.has(key)) continue;
-          if (!then || then === this.#base.get(target)?.get(key)) continue;
-          if (gone(target, key, then)) continue;
-          this.#putBase(then);
-        }
+    }
+    // Baselines put back since the snapshot over a baseline it showed.
+    for (const [target, u] of undo) {
+      for (const [key, then] of u) {
+        if (snap.record.get(target)?.has(key)) continue;
+        if (this.#record.get(target)?.has(key)) continue;
+        if (!then || then === this.#base.get(target)?.get(key)) continue;
+        put(then, () => this.#putBase(then));
       }
-    } catch (e) {
-      // A setter or a getter threw partway: which declarations show the
-      // snapshot is unknown, so the next write rewrites whole every target
-      // either side has written or put back (issue 1, item 207).
-      for (const t of [...this.#record.keys(), ...snap.record.keys()])
-        this.invalidate(t);
-      for (const t of undo.keys()) this.invalidate(t);
-      throw e;
     }
     // The record and the baselines shown, as at the snapshot, except for
     // the skipped declarations, which keep what they have now.
@@ -565,8 +608,7 @@ export class Writer {
       }
     }
     const styleAbsent = new Map(snap.styleAbsent);
-    // Only an element's declaration is skipped (gone); its style
-    // attribute is as now.
+    // Keep the current style attribute for elements with a skipped key.
     for (const t of skipped.keys() as Iterable<Element>) {
       const now = this.#styleAbsent.get(t);
       if (now === undefined) styleAbsent.delete(t);

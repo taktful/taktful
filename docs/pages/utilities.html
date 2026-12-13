@@ -305,6 +305,11 @@ const failure = await verdict; // undefined, or the draw's TempoError</code></pr
     <code>'TempoWindowError'</code> for the <code>'window'</code> code.
   </p>
   <p>
+    If a setter throws, the write finishes its draws before throwing the
+    setter's own error. If several setters throw, the first error is thrown and
+    the others are reported.
+  </p>
+  <p>
     Two helpers that run outside any animation check their input with a native
     error instead: <code>measurePath(…).at(u)</code> throws a
     <code>RangeError</code> for a <code>u</code> that is not a finite number,

@@ -192,6 +192,16 @@ export function report(error: unknown): void {
 }
 
 /**
+ * Throws the first of the errors user code threw while a loop went on past
+ * them; the others are reported, as an error with no caller is.
+ */
+export function throwFirst(failed: unknown[]): void {
+  if (failed.length === 0) return;
+  for (const e of failed.slice(1)) report(e);
+  throw failed[0];
+}
+
+/**
  * A short description of a target for error messages. `element` is the
  * answer of the build that gave the target (`toTargetList`), so the
  * prototype is not read here; an object that answered as an element but
