@@ -485,7 +485,9 @@ export class Core {
   /**
    * The last write, to skip writing the same sample again. `clean`: no
    * command ran during it (none changed the writer or the version), so the
-   * record it left is the one its sample makes (issue 1, item 183).
+   * record it left is the one its sample makes (issue 1, item 183). A
+   * write skips, or writes the touched targets only, only over a clean
+   * record (item 215).
    */
   #lastWrite: LastWrite | null = null;
   /**
@@ -1530,12 +1532,17 @@ export class Core {
    * warnings found once its own bookkeeping is done.
    */
   writeTargets(T: number): void {
-    // The same sample over an untouched record writes nothing (R1).
+    // The same sample over an untouched record writes nothing (R1). Only
+    // over a clean record: a write run from user code inside the last one
+    // (a setter, a getter, isConnected) may have left a target at its own
+    // time, or a place() from it an entry unwritten, with the version and
+    // generation the last write records (item 215).
     const w = this.#lastWrite;
     const writer = this.writer;
     this.visited = 0;
     if (
       w &&
+      w.clean &&
       w.T === T &&
       w.version === this.#version &&
       w.generation === writer.generation
@@ -1572,15 +1579,32 @@ export class Core {
     const since = writer.invalidations;
     const version = this.#version;
     let called = true;
-    const period = this.periodAt(T);
+    let period = this.periodAt(T);
     const touched = this.#touched;
     const reaches = (t: object) => !!period && this.#reaches(period, t, T);
-    if (w && w.T === T && w.generation === writer.generation && touched) {
-      // Only entries at T were appended since the last write at T.
+    // Over a clean write at T, when only entries at T were appended since,
+    // the touched targets alone are sampled and written (item 215: not over
+    // a record a write run from inside the last one left).
+    let done = false;
+    if (
+      w &&
+      w.clean &&
+      w.T === T &&
+      w.generation === writer.generation &&
+      touched
+    ) {
       const sample = new Map<Channel, Sampled>();
       this.#sample(T, touched, reaches, null, version, sample);
-      writer.write(toDesired(sample), touched, since);
-    } else if (period) {
+      // A command run while they were sampled (a getter or isConnected that
+      // writes, places or invalidates) may have changed targets outside
+      // them: the write is then a full one, so it leaves every target at T
+      // at once, not only at the next write (item 215).
+      if (writer.changes === changes && this.#version === version) {
+        writer.write(toDesired(sample), touched, since);
+        done = true;
+      } else period = this.periodAt(T);
+    }
+    if (!done && period) {
       // The awake targets of T's period; the dormant ones are skipped. Over
       // the record a clean write left, in the same period, when every
       // target's every channel holds the value it had then, and no command
@@ -1611,7 +1635,7 @@ export class Core {
       if (held && writer.changes === changes && this.#version === version)
         called = false;
       else writer.write(toDesired(sample), undefined, since);
-    } else writer.write(new Map(), undefined, since);
+    } else if (!done) writer.write(new Map(), undefined, since);
     this.#lastWrite = {
       T,
       version: this.#version,
