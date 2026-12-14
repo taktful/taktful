@@ -507,6 +507,28 @@ describe('the classification, record by record, at exact rates', () => {
     for (const [v, t] of records) f.record(v, t);
   };
 
+  test('a refusal seeks the latest frame and every change until a stop, then retries', () => {
+    const { f, log } = follower();
+    feed(f, [
+      [0, 0],
+      [20, 20],
+      [40, 40],
+    ]);
+    f.playRefused();
+    feed(f, [
+      [60, 60],
+      [80, 80],
+      [100, 100],
+    ]);
+    expect(log.seeks).toEqual([2, 3, 4, 5]);
+    expect(log.plays).toBe(1);
+    feed(f, [
+      [100, 120],
+      [120, 140],
+    ]);
+    expect(log.plays).toBe(2);
+  });
+
   test('two off-rate intervals and then 1×: no fallback; the third off-rate interval: the fallback, one warning', () => {
     const two = follower();
     feed(two.f, [

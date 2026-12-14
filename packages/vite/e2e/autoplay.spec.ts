@@ -371,5 +371,53 @@ for (const [browser, test] of [
         expect(await activated()).toBe(gesture);
       }
     });
+
+    test('an unmuted clip reports one refusal per start', async ({ page }) => {
+      const warnings: string[] = [];
+      page.on('console', (message) => {
+        if (message.type() === 'warning' && message.text().includes('play()')) {
+          warnings.push(message.text());
+        }
+      });
+      const g = await mount(page, 'spool', { userGesture: false });
+      await g.eval('video', (el) => {
+        (el as HTMLVideoElement).muted = false;
+      });
+      for (const count of [1, 2]) {
+        expect(await g.play()).toMatchObject({ statusCode: 200 });
+        await expect.poll(() => warnings.length).toBe(count);
+        expect(warnings.at(-1)).toMatch(
+          /play\(\) was refused: NotAllowedError/
+        );
+        await g.stop();
+        expect(warnings).toHaveLength(count);
+      }
+    });
+
+    test('a refused play keeps seeking the picture along the timeline', async ({
+      page,
+    }) => {
+      const g = await mount(page, 'spool', { userGesture: false });
+      await g.eval('video', (el) => {
+        (el as HTMLVideoElement).muted = false;
+      });
+      await g.play();
+      // A loop takes one second. Look for delivered frames across a lap,
+      // without relying on how long a particular seek takes.
+      const frames = await g.eval('video', async (el) => {
+        const video = el as HTMLVideoElement;
+        const seen: number[] = [];
+        video.addEventListener('seeked', () => seen.push(video.currentTime));
+        await new Promise((resolve) => setTimeout(resolve, 1600));
+        return { seen, paused: video.paused };
+      });
+      expect(frames.paused).toBe(true);
+      for (const start of [0, 0.25, 0.5, 0.75]) {
+        expect(
+          frames.seen.some((t) => t >= start && t < start + 0.25),
+          JSON.stringify(frames.seen)
+        ).toBe(true);
+      }
+    });
   });
 }
