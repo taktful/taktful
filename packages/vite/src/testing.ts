@@ -5,6 +5,7 @@ import type { GraphicsManifest } from 'ograf';
 import { GRAPHIC_LIST, type GraphicList } from './graphic-list.ts';
 import { outputName } from './output-name.ts';
 import { configuredRoot, ROOT_METADATA } from './playwright-config.ts';
+import { beginAndWait, type PrepareWindow } from './prepare-wait.ts';
 import type { RenderType, Resolution, ShadowMode } from './renderer.ts';
 
 export { chunkName } from './chunk-name.ts';
@@ -296,13 +297,11 @@ export interface MountedGraphic {
   tempoProbe(): Promise<TempoProbeRecord | undefined>;
 }
 
-interface TestWindow {
+interface TestWindow extends PrepareWindow {
   __tempoProbes?: Record<number, TempoProbeRecord>;
   __graphics?: Record<string, (params: unknown) => Promise<unknown>>[];
   __clocks?: Record<number, import('./renderer.ts').ManualClock>;
   __begun?: Record<number, Promise<unknown>[]>;
-  /** A manual-clock mount's prepares running, from `v_prepareProbe`. */
-  __prepares?: Record<number, Set<Promise<unknown>>>;
 }
 
 /**
@@ -1048,7 +1047,7 @@ export async function mount(
       }
       // On a manual clock, each wait for a prepare the graphic starts (core's
       // `v_prepareProbe`, test only), kept while it runs, so
-      // ografLiveEqualsExport() moves the clock on once they are over. Every
+      // the suites move the clock on once they are over. Every
       // manual-clock mount sets it, so live's renderCharacteristics carries
       // this key and export's doesn't: a graphic that reads them sees it
       // live only.
@@ -1890,51 +1889,6 @@ export interface LiveEqualsExportOptions {
 }
 
 /**
- * Whether the prepares running on mount `index` (a manual-clock mount) are
- * over within `waitMs` real ms: first a task, so an action just begun has
- * started its prepares, then each set running, and a task after each, for
- * what follows a prepare, which can start another.
- */
-async function preparesOver(
-  page: Page,
-  index: number,
-  waitMs: number
-): Promise<boolean> {
-  return page.evaluate(
-    async ([i, ms]) => {
-      const prepares = (window as TestWindow).__prepares?.[i];
-      const task = () => new Promise((resolve) => setTimeout(resolve, 0));
-      const deadline = performance.now() + ms;
-      await task();
-      while (prepares && prepares.size > 0) {
-        const left = deadline - performance.now();
-        if (left <= 0) return false;
-        await Promise.race([
-          Promise.allSettled([...prepares]),
-          new Promise((resolve) => setTimeout(resolve, left)),
-        ]);
-        await task();
-      }
-      return true;
-    },
-    [index, waitMs] as const
-  );
-}
-
-/**
- * Why `ografLiveEqualsExport` fails when an action's prepare is still
- * running after `waitMs`, with the clock standing still.
- */
-function prepareWaitMessage(
-  id: string,
-  at: number,
-  type: string,
-  waitMs: number
-): string {
-  return `ografLiveEqualsExport: "${id}": a prepare() started by the ${type} at ${at} ms was still running after ${waitMs} ms, with the clock standing still. Live, the action would start later than export draws it.`;
-}
-
-/**
  * Why `ografLiveEqualsExport` fails when actions are still running live at
  * `until`: the manual clock stops there, so they would never answer and the
  * test would wait for its timeout.
@@ -2262,13 +2216,15 @@ export function ografLiveEqualsExport(
       // The frame at the action's time, when it is on the grid, drawn after
       // the action begins, as export's goToTime() applies it.
       frames.push(...(await live.advance(at, { holdFrame: true })));
-      await live.begin(type, params);
-      // The prepares the action started, whatever they take: a picture
-      // that loads late live would put the action later than export
-      // does, which waits for it (issue 1, item 230).
-      if (!(await preparesOver(page, live.index, prepareWait))) {
-        throw new Error(prepareWaitMessage(id, at, type, prepareWait));
-      }
+      await beginAndWait(
+        page,
+        live,
+        'ografLiveEqualsExport',
+        at,
+        type,
+        params,
+        prepareWait
+      );
       await page.waitForTimeout(settle);
     }
     frames.push(...(await live.advance(until)));

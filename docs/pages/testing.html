@@ -254,6 +254,11 @@
   </table>
   <ul>
     <li>
+      <code>timeout</code> sets the timeout in ms for each test in this call,
+      for example <code>timeout: 120_000</code> for slow export seeks. The
+      default is the timeout configured in Playwright.
+    </li>
+    <li>
       All three run by default; <code>profiles</code> picks some. The tags are
       <code>@spec</code>, <code>@devtool</code> and <code>@library</code>, so
       <code>--grep @spec</code> selects a profile across files.
@@ -270,13 +275,21 @@
       the update at their times, then the update at 1000 ms: on a manual clock
       for a graphic that runs on the clock the renderer gives (tempo's), so the
       update meets the state at exactly 1000 ms, and in real time otherwise, as
-      close to that state as real time allows. A graphic without real time has
-      no live answer, so all its seeks must succeed, unless
-      <code>updateRefusal</code> declares the refusal it gives the update, such
-      as <code>{ statusCode: 400, statusMessage: 'No new count' }</code>: a seek
-      at or after 1000 ms may then answer exactly that, compared whole, so a
-      field left out must be missing from the answer too. A graphic with real
-      time can't take <code>updateRefusal</code>, since live's answer is the one
+      close to that state as real time allows. The manual clock stands still
+      after each action starts, including the update, until the
+      <code>prepare()</code> calls it started finish. A prepare still running
+      after <code>prepareWait</code> real ms fails the test and names the
+      action. The default wait is half the test timeout, up to 30 000 ms, or 30
+      000 ms if the test has no timeout. With Playwright's 30 000 ms timeout,
+      that gives each action 15 000 ms. All waits count toward the same test
+      timeout. If it expires first, Playwright reports a test timeout instead. A
+      graphic without real time has no live answer, so all its seeks must
+      succeed, unless <code>updateRefusal</code> declares the refusal it gives
+      the update, such as
+      <code>{ statusCode: 400, statusMessage: 'No new count' }</code>: a seek at
+      or after 1000 ms may then answer exactly that, compared whole, so a field
+      left out must be missing from the answer too. A graphic with real time
+      can't take <code>updateRefusal</code>, since live's answer is the one
       taken. <code>customPayloads</code> are for custom actions the manifest's
       defaults can't measure. <code>durationTolerance</code> is 250 ms by
       default.
