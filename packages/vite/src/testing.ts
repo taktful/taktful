@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
-import type { Page, TestInfo, TestType } from '@playwright/test';
+import type { CDPSession, Page, TestInfo, TestType } from '@playwright/test';
 import type { GraphicsManifest } from 'ograf';
 import { GRAPHIC_LIST, type GraphicList } from './graphic-list.ts';
 import { outputName } from './output-name.ts';
@@ -38,6 +38,18 @@ export interface MountOptions {
   resolution?: Resolution;
   /** Mount next to the graphics already on the page instead of a new page. */
   append?: boolean;
+  /**
+   * With false, neither mounting nor any MountedGraphic call gives the
+   * page a user gesture. Unless you append, mount opens a new document.
+   * Clicks, page.evaluate() and Playwright screenshots activate it. Test
+   * autoplay before those calls, or capture with g.screenshot(). Check
+   * activation with g.host(() => navigator.userActivation.hasBeenActive).
+   * Chromium only. Use JSON arguments and results. An omitted argument
+   * stays undefined. NaN and infinities become null in arguments and
+   * undefined when returned on their own, as does a returned -0.
+   * Default true.
+   */
+  userGesture?: boolean;
   /**
    * `'manual'`: the graphic gets a clock the test moves with `advance()`
    * (renderer.ts manualClock(), as `renderCharacteristics.v_clock`), for
@@ -204,6 +216,22 @@ export interface MountedGraphic {
    */
   frame(): Promise<string>;
   /**
+   * A PNG of the viewport at the page's scale. By default this calls
+   * page.screenshot(). With userGesture: false it waits for fonts and
+   * captures through DevTools without activating the page. The font
+   * wait rejects after 30 seconds or the page's default timeout, whichever
+   * comes first. A timeout of zero leaves the 30-second limit.
+   * A gesture-free capture keeps its own copy of the emulated viewport.
+   * It follows page.setViewportSize() on that page by wrapping the method
+   * at the first capture, so call it on the page: a reference taken before
+   * then isn't followed. Playwright's report then places that step in this
+   * file. It does not track other changes to device metrics, such as
+   * emulation in another DevTools session.
+   * Await a screenshot or page.setViewportSize() before starting the other.
+   * If they overlap, the screenshot can leave the page at the old size.
+   */
+  screenshot(): Promise<Buffer>;
+  /**
    * Start a call without waiting for it, for a graphic on a manual clock,
    * whose animations end only as the clock moves; `settled()` gives what
    * each call started this way resolved to, in order.
@@ -237,8 +265,10 @@ export interface MountedGraphic {
    * root, and give what it returns (awaited when a promise). `fn` is sent
    * as its source text, so the variables it closes over do not reach it:
    * pass what it needs as `arg`, its second argument. `arg` and the result
-   * go between Node and the page as Playwright's `page.evaluate(fn, arg)`
-   * sends them, with the same serialisable types.
+   * use Playwright's `page.evaluate(fn, arg)` types by default. With
+   * `userGesture: false` use JSON values. An omitted or undefined `arg`
+   * still takes the callback's default. NaN and infinities arrive as
+   * null in arguments and give undefined as the whole result.
    *
    *   const width = 200;
    *   await g.eval('.bar', (el, w) => el.offsetWidth === w, width);
@@ -252,7 +282,8 @@ export interface MountedGraphic {
   /**
    * Run `fn` in the page on the graphic's element itself, as `eval()` runs
    * it on an element in the shadow root: sent as source text, with `arg`
-   * as its second argument.
+   * as its second argument. The same JSON limits as for `eval()` apply
+   * with `userGesture: false`.
    */
   host<T>(fn: (el: HTMLElement) => T): Promise<Awaited<T>>;
   host<T, Arg>(
@@ -732,11 +763,181 @@ type TempoHanded = Omit<NonNullable<MountOptions['tempo']>, 'stageWatch'> & {
   keptLoops?: true;
 };
 
+type Evaluate = <A, R>(fn: (arg: A) => R | Promise<R>, arg: A) => Promise<R>;
+
+// Playwright gives even a read a user gesture. Use one DevTools session
+// per page for the mount and all its calls. It closes with the page.
+const sessions = new WeakMap<Page, Promise<CDPSession>>();
+
+function sessionFor(page: Page): Promise<CDPSession> {
+  let session = sessions.get(page);
+  if (!session) {
+    session = page.context().newCDPSession(page);
+    sessions.set(page, session);
+  }
+  return session;
+}
+
+function withoutGesture(
+  cdp: CDPSession,
+  options?: { timeout: number; signal: AbortSignal }
+): Evaluate {
+  return async (fn, arg) => {
+    // Parse the argument as JSON, so even "__proto__" is an ordinary key.
+    const json = JSON.stringify(JSON.stringify(arg));
+    const { result, exceptionDetails } = await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(${fn})(JSON.parse(${json}))`,
+        awaitPromise: true,
+        returnByValue: true,
+        userGesture: false,
+      },
+      options
+    );
+    if (exceptionDetails) {
+      const { exception, text } = exceptionDetails;
+      throw new Error(
+        exception?.description ?? String(exception?.value ?? text)
+      );
+    }
+    return result.value;
+  };
+}
+
+async function waitForFonts(page: Page, cdp: CDPSession): Promise<void> {
+  // Playwright's screenshot preparation activates the page. Wait for fonts
+  // over DevTools instead. A CDP command has no page timeout, so also wait
+  // for the page to close (which observes that timeout). Cancel the other
+  // wait whichever finishes first.
+  const controller = new AbortController();
+  const { signal } = controller;
+  try {
+    const evaluate = withoutGesture(cdp, { timeout: 30_000, signal });
+    await Promise.race([
+      evaluate(async () => {
+        await document.fonts.ready;
+      }, null),
+      page.waitForEvent('close', { signal }).then(() => {
+        throw new Error('screenshot: the page closed while waiting for fonts');
+      }),
+    ]);
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new Error(
+        "screenshot: timed out before the page's fonts had loaded",
+        { cause: error }
+      );
+    }
+    throw error;
+  } finally {
+    controller.abort();
+  }
+}
+
+async function viewportScreenshot(
+  page: Page,
+  cdp: CDPSession
+): Promise<Buffer> {
+  await waitForFonts(page, cdp);
+
+  const viewport = page.viewportSize();
+  if (viewport) await mirrorViewport(page, cdp, viewport);
+  // With a native window there are no device metrics to emulate. A clip
+  // would clear the page's pinch zoom when Chromium restores the window.
+  const { data } = await cdp.send('Page.captureScreenshot', {
+    clip: viewport ? await viewportClip(cdp, viewport) : undefined,
+  });
+  return Buffer.from(data, 'base64');
+}
+
+const watchingViewport = new WeakSet<CDPSession>();
+
+async function mirrorViewport(
+  page: Page,
+  cdp: CDPSession,
+  viewport: { width: number; height: number }
+) {
+  // Chromium restores the capturing session's device metrics after a
+  // clipped screenshot. This session starts without Playwright's overrides,
+  // so give it the same viewport, screen and device scale before capturing.
+  const evaluate = withoutGesture(cdp);
+  const metrics = await evaluate(
+    () => ({
+      mobile: 'orientation' in window,
+      deviceScaleFactor: devicePixelRatio,
+      screenWidth: screen.width,
+      screenHeight: screen.height,
+      screenOrientation: {
+        angle: screen.orientation.angle,
+        type: screen.orientation.type.replace(/-./, (s) =>
+          s[1]!.toUpperCase()
+        ) as `${'portrait' | 'landscape'}${'Primary' | 'Secondary'}`,
+      },
+    }),
+    null
+  );
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    ...viewport,
+    ...metrics,
+  });
+
+  // Chromium replays each session's override on a new renderer. Clearing
+  // ours would also turn off Playwright's emulation on the current page.
+  // Update our copy before setViewportSize() returns, even when only
+  // the screen changes. A new document can read it on its first line.
+  if (watchingViewport.has(cdp)) return;
+  watchingViewport.add(cdp);
+  const { mobile, deviceScaleFactor } = metrics;
+  const setViewportSize = page.setViewportSize;
+  page.setViewportSize = async function (this: Page, size) {
+    const { width, height } = size;
+    const result = await setViewportSize.call(this, size);
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      mobile,
+      deviceScaleFactor,
+      screenWidth: width,
+      screenHeight: height,
+      screenOrientation: {
+        angle: mobile && width > height ? 90 : 0,
+        type:
+          mobile && width <= height ? 'portraitPrimary' : 'landscapePrimary',
+      },
+    });
+    return result;
+  };
+}
+
+async function viewportClip(
+  cdp: CDPSession,
+  viewport: { width: number; height: number }
+) {
+  // As in Playwright, clip to whole pixels in the visual viewport and
+  // scale back up by the pinch zoom. Chromium applies the device scale.
+  const { width, height } = viewport;
+  const { visualViewport: view } = await cdp.send('Page.getLayoutMetrics');
+  return {
+    x: view.pageX,
+    y: view.pageY,
+    width: Math.floor(width / view.scale + 1e-3),
+    height: Math.floor(height / view.scale + 1e-3),
+    scale: view.scale,
+  };
+}
+
 /** Load a built graphic into the renderer page and return a handle to it. */
 export async function mount(
   page: Page,
   id: string,
-  { outDir, append = false, mediaGuard, ...options }: MountOptions = {}
+  {
+    outDir,
+    append = false,
+    userGesture = true,
+    mediaGuard,
+    ...options
+  }: MountOptions = {}
 ): Promise<MountedGraphic> {
   if (options.frameMs !== undefined) {
     if (options.clock !== 'manual') {
@@ -790,7 +991,11 @@ export async function mount(
       : null;
   const { main } = readManifest(id, outDir);
   if (!append) await page.goto('/');
-  const { index, loadResult, selfDefined } = await page.evaluate(
+  const cdp = userGesture ? undefined : await sessionFor(page);
+  const evaluate: Evaluate = cdp
+    ? withoutGesture(cdp)
+    : page.evaluate.bind(page);
+  const { index, loadResult, selfDefined } = await evaluate(
     async ({ main, clock: clockMode, frameMs, tempo, guard, ...rest }) => {
       // Not import(): emitting the published package, tsc wraps an import()
       // of a computed specifier in a helper of this module's, which the
@@ -925,7 +1130,7 @@ export async function mount(
   /** answerForm()'s source, for the page: each answer taken there. */
   const formBody = answerForm.toString();
   const call = (method: string, params: unknown = {}) =>
-    page.evaluate(
+    evaluate(
       ([i, m, p, body]) => {
         const graphic = (window as TestWindow).__graphics![i]!;
         const form = new Function('a', `return (${body})(a)`) as (
@@ -941,8 +1146,8 @@ export async function mount(
     fn: (el: HTMLElement, arg: Arg) => T,
     arg?: Arg
   ) =>
-    page.evaluate(
-      ([i, sel, body, a]) => {
+    evaluate(
+      ({ index: i, selector: sel, body, arg: a }) => {
         const graphic = (window as TestWindow).__graphics![
           i
         ] as unknown as HTMLElement;
@@ -953,7 +1158,7 @@ export async function mount(
           a
         ) as T;
       },
-      [index, selector, fn.toString(), arg] as const
+      { index, selector, body: fn.toString(), arg }
     ) as Promise<Awaited<T>>;
 
   return {
@@ -961,6 +1166,7 @@ export async function mount(
     index,
     loadResult,
     selfDefined,
+    screenshot: () => (cdp ? viewportScreenshot(page, cdp) : page.screenshot()),
     play: (params = {}) => call('playAction', params),
     stop: (params = {}) => call('stopAction', params),
     update: (data, params = {}) => call('updateAction', { ...params, data }),
@@ -972,7 +1178,7 @@ export async function mount(
     dispose: () => call('dispose', {}),
     call,
     keys: (method, params = {}) =>
-      page.evaluate(
+      evaluate(
         async ([i, m, p, body]) => {
           const graphic = (window as TestWindow).__graphics![i]!;
           const form = new Function('a', `return (${body})(a)`) as (
@@ -986,7 +1192,7 @@ export async function mount(
         [index, method, params, formBody] as const
       ),
     timed: (method, params = {}) =>
-      page.evaluate(
+      evaluate(
         async ([i, m, p, body]) => {
           const graphic = (window as TestWindow).__graphics![i]!;
           const form = new Function('a', `return (${body})(a)`) as (
@@ -1020,7 +1226,7 @@ export async function mount(
         [index, method, params, formBody] as const
       ),
     together: (calls) =>
-      page.evaluate(
+      evaluate(
         ([i, list, body]) => {
           const graphic = (window as TestWindow).__graphics![i]!;
           const form = new Function('a', `return (${body})(a)`) as (
@@ -1035,7 +1241,7 @@ export async function mount(
         [index, calls, formBody] as const
       ),
     frame: () =>
-      page.evaluate(
+      evaluate(
         ([i, body]) => {
           const graphic = (window as TestWindow).__graphics![i];
           return new Function('g', `return (${body})(g)`)(graphic) as
@@ -1044,7 +1250,7 @@ export async function mount(
         [index, frameOf.toString()] as const
       ),
     begin: (method, params = {}) =>
-      page.evaluate(
+      evaluate(
         ([i, m, p, body]) => {
           const win = window as TestWindow;
           const graphic = win.__graphics![i]!;
@@ -1059,7 +1265,7 @@ export async function mount(
         [index, method, params, formBody] as const
       ),
     pending: (waitMs = 500) =>
-      page.evaluate(
+      evaluate(
         ([i, ms]) => {
           const begun = (window as TestWindow).__begun?.[i] ?? [];
           const late = Symbol('late');
@@ -1080,12 +1286,12 @@ export async function mount(
         [index, waitMs] as const
       ),
     settled: () =>
-      page.evaluate(
+      evaluate(
         (i) => Promise.all((window as TestWindow).__begun?.[i] ?? []),
         index
       ),
     advance: (to, { holdFrame = false } = {}) =>
-      page.evaluate(
+      evaluate(
         async ([i, t, body, hold, guard]) => {
           const win = window as TestWindow;
           const clock = win.__clocks?.[i];
@@ -1137,21 +1343,21 @@ export async function mount(
       ),
     eval: evalIn,
     host: <T, Arg>(fn: (el: HTMLElement, arg: Arg) => T, arg?: Arg) =>
-      page.evaluate(
-        ([i, body, a]) => {
+      evaluate(
+        ({ index: i, body, arg: a }) => {
           const graphic = (window as TestWindow).__graphics![i];
           return new Function('el', 'arg', `return (${body})(el, arg)`)(
             graphic,
             a
           );
         },
-        [index, fn.toString(), arg] as const
+        { index, body: fn.toString(), arg }
       ) as Promise<Awaited<T>>,
     opacity: (selector) =>
       evalIn(selector, (el) => Number(getComputedStyle(el).opacity)),
     text: (selector) => evalIn(selector, (el) => el.textContent?.trim()),
     tempoProbe: () =>
-      page.evaluate((i) => (window as TestWindow).__tempoProbes?.[i], index),
+      evaluate((i) => (window as TestWindow).__tempoProbes?.[i], index),
   };
 }
 
