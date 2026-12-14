@@ -279,6 +279,13 @@ export class Follower {
       }
       return;
     }
+    // A refused play stays silent until the next start. Seek even a
+    // change too small to count as a jump, keeping the refusal's verdict.
+    if (this.#refused) {
+      this.#port.seek(this.#port.frameOf(v), 'fallback');
+      this.#ref = { t, v };
+      return;
+    }
     const dv = this.#wrap(raw);
     // 3. No time between them: no rate. Before point 4, so in the fallback
     // too: a jump only when more than two frames off.
@@ -356,6 +363,11 @@ export class Follower {
     this.#mode = 'paused';
     this.#refused = true;
     this.#line = undefined;
+    this.#endCatchUp();
+    // The promise can settle after the last draw.
+    if (this.#last) {
+      this.#port.seek(this.#port.frameOf(this.#last.v), 'fallback');
+    }
   }
 
   /** No write for a while: pause and seek the last record's frame. */
@@ -448,7 +460,6 @@ export class Follower {
 
   /** A 1× record starts the play, now or when the running seek confirms. */
   #start(t: number): void {
-    if (this.#refused) return;
     this.#catchUp = this.#port.catchUpAllowed();
     this.#catching = undefined;
     this.#gaveUp = false;

@@ -669,6 +669,9 @@ class MediaTarget implements Media {
       this.#playFailure = failure;
       this.#standing = Promise.resolve(failure);
       this.#follower.playRefused();
+      warn(
+        `${failure.message}. Seeking each frame without sound until the next start.`
+      );
     });
     this.#startFrames();
   }

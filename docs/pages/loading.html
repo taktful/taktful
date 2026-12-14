@@ -287,6 +287,14 @@
   </p>
   <h3>sync and sound</h3>
   <p>
+    For a clip to play with sound, the host must allow unmuted autoplay or give
+    the page a user gesture. If the browser refuses
+    <code>play()</code>, the take continues. The target warns once in the
+    console for that start and seeks the picture to each frame without sound.
+    Slow seeks can skip frames. It tries <code>play()</code> again at the next
+    start. Export always seeks.
+  </p>
+  <p>
     A clip that plays live starts a little behind the timeline (the time a seek
     takes) and can fall further behind when the decoder stalls.
     <code>sync: 'auto'</code>, the default, catches up at 1.25× while the
