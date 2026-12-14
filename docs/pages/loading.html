@@ -29,8 +29,10 @@
     </li>
     <li>
       <code>prepare</code>'s: a newer action comes, its action fails, or the
-      graphic is disposed. In <code>load()</code> it is <code>build</code>'s.
-      Once it aborts, the prepare is not waited for, and its result is not used.
+      graphic is disposed. Each call gets its own signal. In
+      <code>load()</code> it aborts when the signal given to
+      <code>build</code> aborts. Once it aborts, the controller stops waiting
+      for the prepare and discards its result.
     </li>
   </ul>
 </section>
@@ -59,36 +61,75 @@
 <section id="images">
   <h2>Images</h2>
   <p>
-    <code>preloadImage(url, { signal, budget })</code> loads and decodes one
-    image, so a take never shows half of it. It never rejects: it waits 3 s,
-    then resolves <code>false</code>, and <code>render</code> can leave the
-    image out.
+    <code>preloadImage(url, { signal, budget })</code> loads and decodes a copy
+    of the image. It resolves <code>true</code> if the copy decoded in time and
+    <code>false</code> on failure, timeout or abort. It never rejects. The
+    default wait is 3 s. During <code>load()</code>, pass
+    <code>graphic.loadBudget</code> to use the time left in the load budget.
+  </p>
+  <p>
+    Pass the signal from <code>prepare()</code> so taktful keeps the decoded
+    copy until the action answers, fails or is superseded. A schedule keeps the
+    copy as long as it keeps that prepare's result. Set <code>src</code> in
+    <code>render()</code>. If you first set it in a later action, such as the
+    take after <code>load()</code>, taktful has already let the copy go.
+  </p>
+  <p>
+    The browser can reuse the copy for the same URL and request. Chrome 115
+    fetches the image again with <code>Cache-Control: no-store</code> or when
+    the cache is disabled, as it is with Playwright routing. While the request
+    is pending, an existing <code>&lt;img&gt;</code> shows its previous picture
+    and a new one shows nothing.
+  </p>
+  <h3>When the answer waits for the images on screen</h3>
+  <p>
+    After rendering, taktful waits for the stage's images to decode or fail
+    before answering these calls.
   </p>
   <ul>
     <li>
-      In non-real time, a seek answers only once every
-      <code>&lt;img&gt;</code> in the stage that has a source (its own
-      <code>src</code> or <code>srcset</code>, or a
-      <code>&lt;source&gt;</code> in its <code>&lt;picture&gt;</code>), in open
-      shadow roots inside it too, has loaded and decoded, or failed.
-      <code>preloadImage()</code> decodes an image of its own, not the element
-      <code>render()</code> makes, so the seek waits for that element: a graphic
-      doesn't need to decode its own elements. The wait follows the stage: an
-      image removed is no longer waited for, and one given another source is
-      waited for again.
+      In real time, <code>load()</code> waits at most as long as the time left
+      in the load budget. With <code>loadBudgetMs: Infinity</code> the deadline
+      is 3 s after <code>prepare()</code> started.
     </li>
     <li>
-      A broken image doesn't hold the seek. One still not decoded after 3 s
-      doesn't either: the seek answers without it and warns once, and later
-      seeks don't wait for that source until it has loaded or failed. An image
-      with <code>loading="lazy"</code> is waited for only while it is on screen:
-      off screen, or under <code>display: none</code>, the browser doesn't load
-      it. One hidden by an ancestor's <code>overflow</code> may hold one seek up
-      to the 3 s; a lazy image given up on isn't waited for again.
+      An off-air update has the same 3 s deadline from the start of its own
+      <code>prepare()</code>. An update on air answers without this wait.
+    </li>
+    <li>In non-real time, a seek waits up to 3 s after drawing the frame.</li>
+  </ul>
+  <p>
+    The wait protects every host at <code>load()</code>, since a play before the
+    answer is refused, and hosts that await an off-air update before playing. A
+    play sent sooner ends the update's wait. These limits never cut short
+    <code>prepare()</code> itself. If no time remains after render, the
+    controller skips the wait without a warning.
+  </p>
+  <p>
+    A 200 answer does not guarantee every image is ready. A broken image counts
+    as settled. If a wait runs out, the call answers without the image and warns
+    once per source. Later calls skip that source until a copy outside the page
+    has loaded or failed.
+  </p>
+  <ul>
+    <li>
+      The wait covers every <code>&lt;img&gt;</code> with a source in the stage
+      and its open shadow roots. The source can be <code>src</code>,
+      <code>srcset</code> or a <code>&lt;source&gt;</code> in a
+      <code>&lt;picture&gt;</code>. The wait follows changes to the stage. It
+      drops images removed and includes new images and changed sources.
     </li>
     <li>
-      Not waited for: CSS background images, SVG <code>&lt;image&gt;</code>, and
-      images in closed shadow roots. Preload those in <code>prepare()</code>.
+      A <code>loading="lazy"</code> image is waited for only while on screen.
+      The browser doesn't load it off screen or under
+      <code>display: none</code>. One clipped by an ancestor's
+      <code>overflow</code> may still hold up the answer. Once given up on, a
+      lazy image stays skipped because its copy doesn't load outside the page.
+    </li>
+    <li>
+      Preload CSS background images, SVG <code>&lt;image&gt;</code> and images
+      in closed shadow roots in <code>prepare()</code>. The wait doesn't cover
+      them.
     </li>
     <li>
       A path in the data, such as a GDD <code>imagePath</code>, goes through

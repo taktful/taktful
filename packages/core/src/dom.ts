@@ -201,9 +201,16 @@ export async function loadWithin<T>(
 export const preloadedImages = new WeakMap<AbortSignal, HTMLImageElement[]>();
 
 /**
- * Load and decode one image, at most `timeoutMs` (default 3000) and no longer
- * than `signal` allows. Resolves to whether it is ready to show; never
- * rejects. Useful in `prepare()`, so a take never shows a half-loaded image.
+ * Load and decode a copy of the image. Resolves to whether the copy
+ * decoded within `timeoutMs` (default 3000) and before `signal` aborted.
+ * Never rejects.
+ *
+ * Pass the signal from `prepare()` so taktful keeps the decoded copy until
+ * the action ends, or as long as a schedule keeps the result. Set `src` in
+ * `render()`. The browser can reuse the copy for the same URL and request,
+ * but Chrome 115 fetches again with `no-store` or the cache disabled (as
+ * by Playwright routing). Meanwhile an existing `<img>` shows its previous
+ * picture and a new one shows nothing.
  *
  * Given an open `budget`, it waits until the budget is spent instead (or
  * `timeoutMs`, if given and sooner), and warns if the budget gives it up.
