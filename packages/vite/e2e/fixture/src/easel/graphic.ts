@@ -22,6 +22,8 @@ export default tempoElement(descriptor, {
       [data.image, data.code].filter((path): path is string => Boolean(path));
     return {
       prepare: async (data, signal) => {
+        // With preload off, only the image in the stage loads the URL.
+        if (!data.preload) return;
         await Promise.all(
           paths(data).map((path) =>
             preloadImage(graphic.assetUrl(path), {
