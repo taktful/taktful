@@ -96,9 +96,30 @@
       <code>advance(to, { holdFrame: true })</code> stops before the frame at
       <code>to</code>, which the next <code>advance()</code> paints first, so a
       call begun in between is drawn in it, as export draws an action at its
-      time.
+      time;
+    </li>
+    <li>
+      <code>screenshot()</code>: a PNG of the viewport, Playwright's
+      <code>page.screenshot()</code> on a default mount.
     </li>
   </ul>
+  <p>
+    To test autoplay without user activation in Chromium, call
+    <code>mount(page, id, { userGesture: false })</code>. Even after a default
+    mount, this opens a new document. With <code>append: true</code> the
+    document keeps any earlier activation. The mount and all calls on the
+    graphic use the Chrome DevTools Protocol without a user gesture. Use JSON
+    values for arguments and results. An omitted argument still takes the
+    callback's default. <code>NaN</code> and infinities become
+    <code>null</code> in arguments and <code>undefined</code> when returned on
+    their own, as does a returned <code>-0</code>.
+  </p>
+  <p>
+    Check autoplay before a click, <code>page.evaluate()</code> or a Playwright
+    screenshot activates the page. To check activation without changing it, read
+    <code>await g.host(() =&gt; navigator.userActivation.hasBeenActive)</code>.
+    To capture the viewport without a gesture, use <code>g.screenshot()</code>.
+  </p>
   <p>
     <code>goToTime()</code> answers what the graphic answers, a failed seek
     included, in its JSON form, as the actions do: a value's
@@ -361,6 +382,32 @@
 
 <section id="screenshots">
   <h2>Screenshots</h2>
+  <p>
+    In Chromium, <code>page.screenshot()</code> and
+    <code>toHaveScreenshot()</code> run scripts that activate the page. Test
+    autoplay first. On a <code>userGesture: false</code> mount,
+    <code>await g.screenshot()</code> gives a PNG of the viewport, at the page's
+    scale once fonts have loaded, without activating the page. If the fonts
+    haven't loaded within 30 seconds, the call rejects. A shorter timeout set
+    with <code>page.setDefaultTimeout()</code> or on the browser context applies
+    to the wait. A timeout of zero leaves the 30-second limit. Check activation
+    with
+    <code>await g.host(() =&gt; navigator.userActivation.hasBeenActive)</code>.
+  </p>
+  <p>
+    A gesture-free capture keeps its own copy of the emulated viewport. It
+    follows <code>page.setViewportSize()</code> on that page by wrapping the
+    method at the first capture, so call it on the page: a reference to the
+    method taken before then isn't followed. Playwright's report then places
+    that step in taktful's testing code rather than the test. The capture
+    doesn't track other changes to device metrics, such as emulation in another
+    DevTools session.
+  </p>
+  <p>
+    Await each screenshot or <code>page.setViewportSize()</code> before starting
+    the other. If they overlap, the screenshot can leave the page at the old
+    size.
+  </p>
   <p>
     Mount, bring the graphic to the frame to compare with
     <code>skipAnimation</code>, and use Playwright's
