@@ -195,6 +195,12 @@ export async function loadWithin<T>(
 }
 
 /**
+ * Only signals given to prepare() have an entry. Look it up after decode:
+ * the action may have ended while the image loaded.
+ */
+export const preloadedImages = new WeakMap<AbortSignal, HTMLImageElement[]>();
+
+/**
  * Load and decode one image, at most `timeoutMs` (default 3000) and no longer
  * than `signal` allows. Resolves to whether it is ready to show; never
  * rejects. Useful in `prepare()`, so a take never shows a half-loaded image.
@@ -220,6 +226,7 @@ export async function preloadImage(
     signal,
     budget,
   });
+  if (result.ok && signal) preloadedImages.get(signal)?.push(image);
   return result.ok;
 }
 

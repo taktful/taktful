@@ -9,6 +9,7 @@ import {
   detachedCopy,
   imagesDecoded,
   loadBudget,
+  preloadedImages,
   type ImageGivenUp,
   type LoadBudget,
   type LoadBudgetControl,
@@ -49,6 +50,7 @@ import {
 import type {
   FrameState,
   PlanningPass,
+  Prepared,
   Schedule,
   StretchPlanning,
 } from './schedule.ts';
@@ -551,6 +553,12 @@ interface Leaves<D> {
 /** The signal of a slot nothing aborts. */
 const neverAborted = new AbortController().signal;
 
+interface PrepareSignals {
+  signal: AbortSignal;
+  /** A second prepare for data left unprepared by a superseded action. */
+  retry?: AbortSignal;
+}
+
 /** What #prepare's race resolves to when the action is superseded. */
 const SUPERSEDED = Symbol('superseded');
 
@@ -661,7 +669,7 @@ export class GraphicController<
    * Per action, the signal its prepares get: aborted when a newer action
    * comes, as the action's own, and when the action fails.
    */
-  readonly #prepareSignals = new WeakMap<ActionContext, AbortSignal>();
+  readonly #prepareSignals = new WeakMap<ActionContext, PrepareSignals>();
   /** The plans `planned()` gives a graphic, without the `again` changes. */
   readonly #plansRead = new WeakMap<Plan<DataOf<D>>, Plan<DataOf<D>>>();
   /** The data on screen was rendered without what `prepare` makes. */
@@ -1281,7 +1289,7 @@ export class GraphicController<
    * failure.
    */
   async #prepare(data: DataOf<D>, ctx: ActionContext): Promise<unknown> {
-    const signal = this.#prepareSignals.get(ctx) ?? ctx.signal;
+    const signal = this.#prepareSignals.get(ctx)!.signal;
     const { prepared, aborted } = await this.#prepareWith(data, signal);
     // Rendered without what prepare makes: the next action prepares it. Only
     // while this action runs: one that already failed has set the flag in
@@ -1325,6 +1333,7 @@ export class GraphicController<
     const prepare = this.#hooks.prepare;
     if (!prepare) return { prepared: undefined, aborted: false };
     if (signal.aborted) return { prepared: undefined, aborted: true };
+    preloadedImages.set(signal, []);
     let returned: unknown;
     this.#hookCalls++;
     try {
@@ -1355,7 +1364,6 @@ export class GraphicController<
       if (unused()) return { prepared: undefined, aborted: true };
       throw error;
     } finally {
-      // The lifetime signal serves every prepare of a long session.
       signal.removeEventListener('abort', onAbort);
     }
   }
@@ -1593,7 +1601,9 @@ export class GraphicController<
     // its own while it runs: the data is an earlier action's, so a result
     // set from this prepare, with its signal or without, goes nowhere.
     const own = new AbortController();
-    const action = this.#prepareSignals.get(ctx) ?? ctx.signal;
+    const signals = this.#prepareSignals.get(ctx)!;
+    signals.retry = own.signal;
+    const action = signals.signal;
     if (action.aborted) own.abort();
     action.addEventListener('abort', () => own.abort(), { once: true });
     const slot = this.#slot;
@@ -2029,7 +2039,7 @@ export class GraphicController<
   async #schedulePrepare(
     data: DataOf<D>,
     signal: AbortSignal | undefined
-  ): Promise<unknown> {
+  ): Promise<Prepared> {
     const shared = (this.#preparing ??= {
       count: 0,
       before: { data: this.#data, onAir: this.#onAir, step: this.#step },
@@ -2067,8 +2077,12 @@ export class GraphicController<
           this.#lifetime.signal.aborted ? 'Disposed' : 'Another prepare failed'
         );
       }
-      return prepared;
+      return {
+        value: prepared,
+        images: preloadedImages.get(either.signal) ?? [],
+      };
     } finally {
+      preloadedImages.delete(either.signal);
       for (const s of signals) s.removeEventListener('abort', abort);
       if (shared.last === token) shared.last = undefined;
       if (--shared.count === 0) {
@@ -2286,7 +2300,7 @@ export class GraphicController<
   #showFrame(data: DataOf<D>, resetFollows = false): void {
     if (this.#type !== 'non-realtime') return;
     this.#data = data;
-    this.#render(data, this.#scheduleSet.prepared(data));
+    this.#render(data, this.#scheduleSet.prepared(data)?.value);
     // Off air in the frame state, as real time rests after an update off
     // air. (Where a reset follows, as after the load data, it draws the
     // same; a cut's, as #offAir, has none.)
@@ -2422,7 +2436,15 @@ export class GraphicController<
           ctx.signal.addEventListener('abort', () => preparing.abort(), {
             once: true,
           });
-          this.#prepareSignals.set(ctx, preparing.signal);
+          const signals: PrepareSignals = {
+            signal: preparing.signal,
+          };
+          this.#prepareSignals.set(ctx, signals);
+          const release = () => {
+            preloadedImages.delete(signals.signal);
+            if (signals.retry) preloadedImages.delete(signals.retry);
+          };
+          preparing.signal.addEventListener('abort', release, { once: true });
           const slot = {
             value: undefined as unknown,
             signal: preparing.signal,
@@ -2432,6 +2454,8 @@ export class GraphicController<
           try {
             return await this.#settle(action, ctx, slot, preparing);
           } finally {
+            preparing.signal.removeEventListener('abort', release);
+            release();
             this.#slot = undefined;
             this.#leaves = undefined;
             if (this.#chained) this.#autoOutCatchUp();
@@ -2587,6 +2611,7 @@ export class GraphicController<
 
   async #loadOnce(params: LoadParams): Promise<ReturnPayload> {
     let setupRan = false;
+    const preparing = new AbortController();
     try {
       const ms = this.#loadBudgetMs;
       if (typeof ms !== 'number' || !(ms >= 0)) {
@@ -2647,7 +2672,16 @@ export class GraphicController<
       if (this.#chained) await this.#now(() => this.#rest());
       else this.#rest();
       await this.#hooks.build?.(this.#lifetime.signal);
-      const { prepared } = await this.#prepareWith(data, this.#lifetime.signal);
+      // The signal of build() lasts for the graphic. Only prepare()'s
+      // signal holds decoded images, and only until the load answers.
+      if (this.#lifetime.signal.aborted) preparing.abort();
+      else
+        this.#lifetime.signal.addEventListener(
+          'abort',
+          () => preparing.abort(),
+          { once: true }
+        );
+      const { prepared } = await this.#prepareWith(data, preparing.signal);
       // Disposed meanwhile (in build() or prepare()): nothing more is drawn.
       if (this.#lifetime.signal.aborted) {
         return { statusCode: 409, statusMessage: 'Disposed during load()' };
@@ -2665,7 +2699,10 @@ export class GraphicController<
         this.#hooks = this.#animator.wrapHooks(this.#hooks);
       }
       this.#initialData = data;
-      this.#schedule?.loaded(data, prepared);
+      this.#schedule?.loaded(data, {
+        value: prepared,
+        images: preloadedImages.get(preparing.signal) ?? [],
+      });
       // dispose() may have been called meanwhile. It waits for this load and
       // then tears down what was built.
       if (this.#state === 'disposed') {
@@ -2697,6 +2734,7 @@ export class GraphicController<
       // the abort cut short.
       return { statusCode: 409, statusMessage: 'Disposed during load()' };
     } finally {
+      preloadedImages.delete(preparing.signal);
       // load() is over, however it ended: a load given the budget from now
       // on, such as an update's prepare(), waits its own timeout.
       this.#budget.end();
