@@ -4,6 +4,7 @@ import { OGRAF_SPEC_NAME } from '@taktful/schema/spec-revision';
 import { validateManifest } from '@taktful/schema/validate';
 import { payloadProblems } from './payload.ts';
 import { playDurations as declaredPlays } from './play-durations.ts';
+import { beginAndWait } from './prepare-wait.ts';
 import {
   disposeDuringLoad,
   frameOf,
@@ -22,6 +23,14 @@ export interface ConformanceOptions {
    * working directory without one.
    */
   outDir?: string;
+  /** Timeout per test in ms. By default Playwright's configured timeout. */
+  timeout?: number;
+  /**
+   * Real ms to wait for each action's prepares before moving the manual
+   * clock in the scheduled update checks. Defaults to half the test
+   * timeout, up to 30 000 ms, or 30 000 ms with no test timeout.
+   */
+  prepareWait?: number;
   /** Data for `load()`. Defaults to the schema defaults. */
   data?: unknown;
   /**
@@ -172,6 +181,8 @@ export function ografConformance(
   {
     outDir,
     data,
+    timeout,
+    prepareWait,
     durationTolerance = 250,
     updateData,
     updateRefusal,
@@ -341,6 +352,7 @@ export function ografConformance(
 
   // Named with the spec revision its expectations follow.
   test.describe(`${id}: conformance to ${OGRAF_SPEC_NAME}`, () => {
+    if (timeout !== undefined) test.describe.configure({ timeout });
     // As built, or as edited by hand since: the build validates its own.
     spec(
       'the manifest in the folder is valid against the official schema',
@@ -767,9 +779,17 @@ export function ografConformance(
             };
           }
         }, live.index);
+        // Leave time for the other actions and for reporting a stuck prepare.
+        // Playwright's effective timeout includes this suite's override.
+        const budget = test.info().timeout;
+        const wait =
+          prepareWait ??
+          (budget ? Math.min(30_000, Math.floor(budget / 2)) : 30_000);
+        const begin = (at: number, type: string, params: unknown) =>
+          beginAndWait(page, live, 'ografConformance', at, type, params, wait);
         for (const { timestamp, action } of beforeUpdate) {
           await live.advance(timestamp, { holdFrame: true });
-          await live.begin(action.type, action.params);
+          await begin(timestamp, action.type, action.params);
         }
         await live.advance(updateAt, { holdFrame: true });
         const touched = await page.evaluate(
@@ -779,7 +799,7 @@ export function ografConformance(
           live.index
         );
         if (!touched) return undefined;
-        await live.begin('updateAction', { data: updateData });
+        await begin(updateAt, 'updateAction', { data: updateData });
         // The update answers once the clock has moved past its animations;
         // the calls before it may still be running.
         const update = beforeUpdate.length;

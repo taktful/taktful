@@ -29,7 +29,7 @@ type Lie = [title: RegExp, reason: RegExp];
  * fail, for that reason only: the run goes red if one passes (it stopped
  * catching its lie), or fails for another reason (another lie hides it).
  */
-const failing = (lies: Lie[]): typeof test =>
+const failing = (lies: Lie[], titles = declared): typeof test =>
   new Proxy(test, {
     apply(target, self, args: Parameters<typeof test>) {
       // The suite declares each check with its profile's tag.
@@ -40,7 +40,7 @@ const failing = (lies: Lie[]): typeof test =>
       ];
       const lie = lies.find(([pattern]) => pattern.test(title));
       if (!lie) return Reflect.apply(target, self, args);
-      declared.push(title);
+      titles.push(title);
       return target.fail(title, details, async ({ page }, info) => {
         try {
           await body({ page }, info);
@@ -93,6 +93,30 @@ ografConformance(test, expect, 'veto', { outDir, updateData: { count: 1 } });
 // as it is at 1000 ms in the schedule (a take at 200 ms, 2000 ms long):
 // live's answer is learned in that state, on a manual clock.
 ografConformance(test, expect, 'drift', { outDir, updateData: { count: 1 } });
+// Only the frame check, which asks live and seeks in three orders.
+const framesOnly = new Proxy(test, {
+  apply(target, self, args: Parameters<typeof test>) {
+    if (String(args[0]).startsWith('non-real-time frames depend')) {
+      return Reflect.apply(target, self, args);
+    }
+  },
+});
+
+test.describe('slow export seeks', () => {
+  // The clip's seeks and paint waits together exceed this suite's budget.
+  test.describe.configure({ timeout: 500 });
+  ografConformance(framesOnly, expect, 'spool', { outDir, timeout: 30_000 });
+});
+
+test.describe('slow prepare on the manual clock', () => {
+  // The refusal names how far the manual clock moved during prepare().
+  // The answer learned live must match export's zero.
+  ografConformance(framesOnly, expect, 'lag', {
+    outDir,
+    updateData: { text: 'Refused', prepareMs: 500 },
+  });
+});
+
 // With a take that runs past the walk's 60 s on the clock: live's answer is
 // the update's own, without waiting for the take. Only the two checks that
 // ask live, since the others play the take in real time.
@@ -117,8 +141,8 @@ test.describe('a take longer than the walk on the clock', () => {
 });
 
 /** `failing(lies)`, declaring only the checks the lies name. */
-const only = (lies: Lie[]): typeof test =>
-  new Proxy(failing(lies), {
+const only = (lies: Lie[], titles = declared): typeof test =>
+  new Proxy(failing(lies, titles), {
     apply(target, self, args: Parameters<typeof test>) {
       const title = args[0] as unknown as string;
       if (lies.some(([pattern]) => pattern.test(title))) {
@@ -126,6 +150,49 @@ const only = (lies: Lie[]): typeof test =>
       }
     },
   });
+
+test.describe('a prepare that never ends with the default timeouts', () => {
+  const titles: string[] = [];
+  ografConformance(
+    only(
+      [
+        [
+          /non-real-time frames depend/,
+          /ografConformance: "lag": a prepare\(\) started by the updateAction at 1000 ms was still running after \d+ ms/,
+        ],
+      ],
+      titles
+    ),
+    expect,
+    'lag',
+    { outDir, updateData: { text: 'Later', prepareMs: -1 } }
+  );
+  expect(titles).toHaveLength(1);
+});
+
+test.describe('a prepare past the manual clock wait', () => {
+  // A shorter wait than the prepare: fail with the action and its time.
+  const titles: string[] = [];
+  ografConformance(
+    only(
+      [
+        [
+          /non-real-time frames depend/,
+          /ografConformance: "lag": a prepare\(\) started by the updateAction at 1000 ms was still running after 50 ms/,
+        ],
+      ],
+      titles
+    ),
+    expect,
+    'lag',
+    {
+      outDir,
+      updateData: { text: 'Later', prepareMs: 500 },
+      prepareWait: 50,
+    }
+  );
+  expect(titles).toHaveLength(1);
+});
 
 // The count 2 is refused with the render type in the message, so export's
 // refusal is not live's: the seeks after it fail, naming the time live
