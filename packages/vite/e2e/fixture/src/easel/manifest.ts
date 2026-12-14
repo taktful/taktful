@@ -8,7 +8,11 @@ export default defineGraphic({
   stepCount: 1,
   supportsRealTime: true,
   supportsNonRealTime: true,
-  schema: gdd.object({ image: gdd.imagePath(), code: gdd.imagePath() }),
+  schema: gdd.object({
+    image: gdd.imagePath(),
+    code: gdd.imagePath(),
+    preload: gdd.boolean({ default: true }),
+  }),
   actionDurations: [
     { type: 'playAction', duration: 500 },
     { type: 'stopAction', duration: 400 },

@@ -734,8 +734,8 @@ export class GraphicController<
   /** The animator's seek runs (reads of the plan are noted, §7). */
   #seeking = false;
   /**
-   * Image sources a seek gave up waiting for, not waited for again until
-   * a load of their own has loaded or failed (#imagesTimedOut).
+   * Image sources a seek, load or update gave up on, skipped until a copy
+   * has loaded or failed (#imagesTimedOut).
    */
   #timedOutImages = new Set<string>();
   /** Image sources warned of as given up on: once each. */
@@ -1313,15 +1313,16 @@ export class GraphicController<
     settledFirst = false
   ): Promise<{ prepared: unknown; aborted: boolean }> {
     const waiting = this.#racePrepare(data, signal, settledFirst);
-    // Test only: `renderCharacteristics.v_prepareProbe` (a vendor key),
-    // called with each wait for a prepare as it starts, so
-    // `ografLiveEqualsExport` moves a manual clock on only once the prepares
-    // an action started are over, as non-real time draws them (issue 1,
-    // item 230). Nothing else reads it.
+    this.#probePrepare(waiting);
+    return waiting;
+  }
+
+  // Test only. ografLiveEqualsExport moves its manual clock on once the
+  // action's prepares and the wait for the rendered images are over.
+  #probePrepare(waiting: Promise<unknown>): void {
     const probe = (this.#characteristics as { v_prepareProbe?: unknown })
       .v_prepareProbe;
     if (typeof probe === 'function') probe(waiting);
-    return waiting;
   }
 
   /** #prepareWith's race. */
@@ -1763,14 +1764,24 @@ export class GraphicController<
 
   /** Show new data: rendered off air, in place or by a retake on air. */
   async #change(prev: DataOf<D>, next: DataOf<D>, ctx: ActionContext) {
-    if (this.#chained) return this.#changeChained(prev, next, ctx);
-    const hooks = this.#hooks;
     if (!this.#onAir) {
-      // Prepared even without a render hook, as on air and at load.
+      // Only the image wait is bounded. A prepare can take longer.
+      const deadline = performance.now() + 3000;
       const prepared = await this.#prepare(next, ctx);
-      this.#renderOffAir(prev, next, prepared);
+      const render = () => this.#renderOffAir(prev, next, prepared);
+      if (this.#chained) await this.#now(render);
+      else render();
+      // Outside the player's command, so a play can supersede the wait.
+      const waiting = this.#liveImages(
+        'the off-air update',
+        deadline - performance.now(),
+        ctx.signal
+      );
+      if (waiting) await waiting;
       return;
     }
+    if (this.#chained) return this.#changeChained(prev, next, ctx);
+    const hooks = this.#hooks;
     // Once something on screen has changed, a refusal (from prepare,
     // render, in or take) cannot leave things as they were: the graphic
     // then goes off air, with the old data rendered.
@@ -1823,18 +1834,12 @@ export class GraphicController<
   }
 
   /**
-   * #change, chained: the second half (the render, the loop, `in` or the
+   * #change on air, chained: the second half (the render, the loop, `in` or the
    * retake's take) built at the first half's end, inside `after`. A
    * refusal there, or by `prepare` once the first half has animated, takes
    * the graphic off air at that time, as the planner's cut has it.
    */
   async #changeChained(prev: DataOf<D>, next: DataOf<D>, ctx: ActionContext) {
-    if (!this.#onAir) {
-      // Prepared even without a render hook, as on air and at load.
-      const prepared = await this.#prepare(next, ctx);
-      await this.#now(() => this.#renderOffAir(prev, next, prepared));
-      return;
-    }
     let changed = false;
     /** The update's onAir(), built with the second half. */
     let onAir: AnimationHandle | undefined;
@@ -2316,8 +2321,8 @@ export class GraphicController<
    * element. The wait follows the stage (dom.ts imagesDecoded()), and ends
    * at `dispose()`. A broken image doesn't hold the seek (it draws as broken
    * at any time); one still not decoded after 3 s doesn't either: it is
-   * warned of once, and later seeks don't wait for its source. With every
-   * image ready, the seek answers without another await.
+   * warned of once, and skipped while its detached copy loads. With
+   * every image ready, the seek answers without another await.
    */
   async #seek(ms: number): Promise<UnsupportedError | undefined> {
     // load() made sure there is one: #check() for the graphic, and no
@@ -2349,9 +2354,29 @@ export class GraphicController<
     return refusalAt(plans, ms);
   }
 
+  /** After render, before the answer. No extra await with the images ready. */
+  #liveImages(
+    action: 'load()' | 'the off-air update',
+    timeoutMs: number,
+    signal: AbortSignal
+  ): Promise<void> | undefined {
+    // With no time left there is nothing to wait for, and no warning:
+    // either the load budget ran out, and preloadImage() warned of any
+    // image it gave up on, or prepare() took the whole 3 s.
+    if (timeoutMs <= 0) return;
+    const waiting = imagesDecoded(this.stage, {
+      skip: this.#timedOutImages,
+      signal,
+      timeoutMs,
+    });
+    if (!waiting) return;
+    this.#probePrepare(waiting);
+    return waiting.then((images) => this.#imagesTimedOut(images, action));
+  }
+
   /**
-   * Note and warn of the images a seek to `ms` gave up on. Later seeks
-   * don't wait for such a source while a load of its own runs: a copy of
+   * Pay the wait once per load attempt and warn once per source. Later
+   * calls skip the source while a load of its own runs: a copy of
    * the element out of the page (dom.ts detachedCopy()), so the browser
    * picks the same candidate of a `srcset` or `<picture>`. Once that load
    * has loaded or failed, they wait for the source again: Chrome 115 gives
@@ -2360,7 +2385,10 @@ export class GraphicController<
    * of a `loading="lazy"` image doesn't load out of the page, so a lazy
    * image given up on stays skipped. `dispose()` stops the loads.
    */
-  #imagesTimedOut(givenUp: ImageGivenUp[], ms: number): void {
+  #imagesTimedOut(
+    givenUp: ImageGivenUp[],
+    action: number | 'load()' | 'the off-air update'
+  ): void {
     const { signal } = this.#lifetime;
     if (signal.aborted) return;
     for (const { source, image } of givenUp) {
@@ -2381,12 +2409,17 @@ export class GraphicController<
       load.decode().then(done, done);
       if (this.#warnedImages.has(source)) continue;
       this.#warnedImages.add(source);
+      const seek = typeof action === 'number';
+      const when = seek
+        ? `3 s after the seek to ${action} ms; the seek`
+        : `in time for ${action}; ${action === 'load()' ? 'load()' : 'the update'}`;
+      const calls = seek ? 'later seeks' : 'later off-air updates';
       const later =
         image.loading === 'lazy'
-          ? 'later seeks don\'t wait for it (a loading="lazy" image doesn\'t load out of the page)'
-          : "later seeks don't wait for it until it has loaded or failed";
+          ? `${calls} don't wait for it (a loading="lazy" image doesn't load out of the page)`
+          : `${calls} don't wait for it until it has loaded or failed`;
       console.warn(
-        `"${this.descriptor.id}": the image ${source} was not decoded 3 s after the seek to ${ms} ms; the seek answered without it, and ${later}`
+        `"${this.descriptor.id}": the image ${source} was not decoded ${when} answered without it, and ${later}`
       );
     }
   }
@@ -2681,6 +2714,7 @@ export class GraphicController<
           () => preparing.abort(),
           { once: true }
         );
+      const deadline = performance.now() + 3000;
       const { prepared } = await this.#prepareWith(data, preparing.signal);
       // Disposed meanwhile (in build() or prepare()): nothing more is drawn.
       if (this.#lifetime.signal.aborted) {
@@ -2703,6 +2737,15 @@ export class GraphicController<
         value: prepared,
         images: preloadedImages.get(preparing.signal) ?? [],
       });
+      if (this.#type === 'realtime') {
+        const left = this.#budget.remaining();
+        const waiting = this.#liveImages(
+          'load()',
+          left === Infinity ? deadline - performance.now() : left,
+          this.#lifetime.signal
+        );
+        if (waiting) await waiting;
+      }
       // dispose() may have been called meanwhile. It waits for this load and
       // then tears down what was built.
       if (this.#state === 'disposed') {

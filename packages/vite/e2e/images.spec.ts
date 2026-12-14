@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { mount } from '@taktful/vite/testing';
+import { mount, ografLiveEqualsExport } from '@taktful/vite/testing';
 import { chromium, expect, test, type Page } from '@playwright/test';
 
 const outDir = 'e2e/fixture/dist';
@@ -639,3 +639,84 @@ for (const [name, executablePath] of [
     }
   });
 }
+
+// With no preload the browser has to wait for the response for the shown
+// element in both browsers. Read its pixels on the first frame of the take.
+for (const [name, executablePath] of [
+  ['Chromium', undefined],
+  ['Chrome 115', CHROME_115],
+] as const) {
+  for (const action of ['load', 'off-air update']) {
+    test(`${name}: a take after the ${action} shows the image on its first frame`, async ({
+      page,
+      baseURL,
+    }) => {
+      test.skip(
+        executablePath !== undefined && !existsSync(executablePath),
+        `${name} not installed`
+      );
+      const browser = executablePath
+        ? await chromium.launch({ executablePath })
+        : undefined;
+      try {
+        const own = browser ? await browser.newPage({ baseURL }) : page;
+        await serve(own, 600);
+        const g = await mount(own, 'easel', {
+          outDir,
+          clock: 'manual',
+          data: { preload: false, ...(action === 'load' && { image }) },
+        });
+        expect(g.loadResult).toMatchObject({ statusCode: 200 });
+        if (action !== 'load')
+          expect(await g.update({ image })).toMatchObject({ statusCode: 200 });
+        await g.begin('playAction');
+        await g.advance(20);
+        expect(await g.opacity('.frame')).toBeGreaterThan(0);
+        expect(
+          await g.eval('img', (el) => {
+            const ctx = document.createElement('canvas').getContext('2d')!;
+            ctx.drawImage(el as HTMLImageElement, 0, 0);
+            return [...ctx.getImageData(0, 0, 1, 1).data];
+          })
+        ).toEqual([255, 0, 0, 255]);
+      } finally {
+        await browser?.close();
+      }
+    });
+  }
+}
+
+test.describe('the manual clock waits for the stage after a tempo prepare', () => {
+  test.beforeEach(async ({ page }) => {
+    let first = true;
+    await page.route('**/__easel/**', async (route) => {
+      if (first) {
+        first = false;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      await route.fulfill({ body: PNG, contentType: 'image/png' });
+    });
+  });
+  // With a short prepareWait the manual clock must still be at the update
+  // when it expires. Without the probe the play supersedes the wait.
+  const shortWait = Object.assign(
+    (name: string, body: (args: { page: Page }) => Promise<void>) =>
+      test(name, async ({ page }) => {
+        await expect(body({ page })).rejects.toThrow(
+          'a prepare() started by the updateAction at 10 ms was still running after 250 ms'
+        );
+      }),
+    { setTimeout: (ms: number) => test.setTimeout(ms), info: () => test.info() }
+  ) as unknown as typeof test;
+  ografLiveEqualsExport(shortWait, expect, 'easel', {
+    outDir,
+    data: { preload: false },
+    actions: [
+      [10, 'updateAction', { data: { image } }],
+      [50, 'playAction'],
+    ],
+    until: 620,
+    prepareWait: 250,
+    firstSeeks: 2,
+  });
+});
