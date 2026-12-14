@@ -51,6 +51,16 @@ export type PlanningPass<T> = (
   ) => Plan<T>
 ) => Plan<T>;
 
+/**
+ * Keep the decoded copies with the result, even when the hook returns
+ * undefined. Carrying, restoring or dropping a result does the same to
+ * its images, including on a rollback of a planning pass.
+ */
+export interface Prepared {
+  value: unknown;
+  images: HTMLImageElement[];
+}
+
 /** What a Schedule needs of the graphic it plans for. */
 export interface ScheduleHost<T> {
   readonly stepCount: number;
@@ -82,7 +92,7 @@ export interface ScheduleHost<T> {
    * may run at once (`Schedule.set()`). Once `signal` aborts (another of
    * them failed), it throws and is not waited for.
    */
-  prepare(data: T, signal?: AbortSignal): Promise<unknown>;
+  prepare(data: T, signal?: AbortSignal): Promise<Prepared>;
   /** `render()` in `state`; throws an UnsupportedError to refuse. */
   render(data: T, prepared: unknown, state: FrameState<T>): void;
   /** A custom action's payload checked, or an UnsupportedError. */
@@ -108,7 +118,7 @@ export interface ScheduleHost<T> {
  * state the plan first shows it in (or a prepare refusal decided it).
  */
 interface Known {
-  prepared?: unknown;
+  prepared?: Prepared;
   refusal?: {
     by: 'prepare' | 'render';
     message: string;
@@ -331,7 +341,7 @@ export class Schedule<T> {
    * What `prepare` made for the load data, so the first frame needs none.
    * A load starts the knowledge over.
    */
-  loaded(data: T, prepared: unknown): void {
+  loaded(data: T, prepared: Prepared): void {
     this.clear();
     this.#known.set(JSON.stringify(data), { prepared, checked: false });
   }
@@ -435,7 +445,7 @@ export class Schedule<T> {
   }
 
   /** What `prepare` made for `data`, if anything. */
-  prepared(data: T): unknown {
+  prepared(data: T): Prepared | undefined {
     return this.#known.get(JSON.stringify(data))?.prepared;
   }
 
@@ -1126,7 +1136,7 @@ export class Schedule<T> {
         continue;
       }
       try {
-        this.#host.render(state.data, this.prepared(state.data), state);
+        this.#host.render(state.data, this.prepared(state.data)?.value, state);
         this.#touch(key);
         this.#known.get(key)!.checked = true;
       } catch (error) {
