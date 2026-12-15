@@ -761,6 +761,56 @@ describe('a detach while sampling', () => {
     }
   );
 
+  test.each(['write', 'restore'])(
+    'check names what threw on the latest attempt to put the baseline back (%s)',
+    (retry) => {
+      const target = box();
+      let broken = false;
+      Object.defineProperty(target, drawTarget, {
+        get() {
+          if (broken) throw new Error('draw key');
+          return undefined;
+        },
+      });
+      const other = box();
+      const program = createProgram();
+      program.place(to([target, other], { x: 1, ...linear }), { at: 0 });
+      program.write(50);
+      target.broken = broken = true;
+      const messages: (string | undefined)[] = [];
+      const check = () => {
+        messages.push(program.check().find((v) => v.message)?.message);
+      };
+      const render = () => {
+        check();
+        target.broken = false;
+        // restore wakes every target after the setters, so check from
+        // the next setter while the target is still dormant.
+        if (retry === 'restore') other.before = check;
+        try {
+          if (retry === 'restore') program.restore();
+          else program.write(150);
+        } finally {
+          if (retry === 'write') check();
+          other.before = undefined;
+          broken = false;
+        }
+      };
+      expect(() =>
+        program.update(150, render, { inPage: new Set([other]) })
+      ).toThrow('setter');
+      expect(reported.map(String)).toEqual([
+        'Error: draw key',
+        'Error: draw key',
+      ]);
+      expect(messages).toEqual([
+        expect.stringContaining('a setter threw'),
+        expect.stringContaining('the drawTarget getter threw'),
+      ]);
+      expect(program.check()).toEqual([]);
+    }
+  );
+
   test('a failed detach keeps the value a write from the setter recorded', () => {
     const e = element();
     const program = createProgram();
@@ -777,6 +827,41 @@ describe('a detach while sampling', () => {
     expect(e.values()[0]).toBe('0.08');
     expect(program.check()).toEqual([]);
   });
+
+  test.each(['write', 'restore'])(
+    'a retry that fails keeps the value a write from the setter recorded (%s)',
+    (retry) => {
+      const target = box();
+      const program = createProgram();
+      program.place(to(target, { x: 1, ...linear }), { at: 0 });
+      program.write(50);
+      target.broken = true;
+      let after: unknown;
+      const render = () => {
+        // The retry's setter wakes the target and writes it, then throws.
+        target.before = () => {
+          target.before = undefined;
+          target.broken = false;
+          program.invalidate(target);
+          program.write(150);
+          target.broken = true;
+        };
+        try {
+          if (retry === 'restore') program.restore();
+          else program.write(150);
+        } catch {
+          // The setter's error; what it left is checked below.
+        }
+        target.broken = false;
+        after = { x: target.x, check: program.check() };
+      };
+      // The detach fails first, with the setter broken.
+      expect(() => program.update(150, render, { inPage: new Set() })).toThrow(
+        'setter'
+      );
+      expect(after).toEqual({ x: 0.15, check: [] });
+    }
+  );
 
   test('a failed detach retries the baseline of the period it sampled', () => {
     const e = element();
