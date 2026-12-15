@@ -694,6 +694,73 @@ describe('a detach while sampling', () => {
     ]);
   });
 
+  test('check names a drawTarget getter that threw after the baseline was put back', () => {
+    let broken = false;
+    const target = {
+      x: 0,
+      get [drawTarget]() {
+        if (broken) throw new Error('draw key');
+        return undefined;
+      },
+    };
+    const program = createProgram();
+    program.place(to(target, { x: 1, ...linear }), { at: 0 });
+    program.write(50);
+    broken = true;
+    let message: string | undefined;
+    const render = () => {
+      message = program.check().find((v) => v.message)?.message;
+      broken = false;
+    };
+    expect(() => program.update(150, render, { inPage: new Set() })).toThrow(
+      'draw key'
+    );
+    expect(message).toContain('drawTarget getter threw');
+    expect(target.x).toBe(0.15);
+    expect(reported).toEqual([]);
+  });
+
+  test.each(['yx', 'xy'])(
+    'check names a setter that threw when the drawTarget getter threw too (keys %s)',
+    (order) => {
+      let x = 0;
+      let broken = false;
+      const target: Record<string | symbol, unknown> = {};
+      for (const k of order)
+        if (k === 'y') target.y = 0;
+        else
+          Object.defineProperty(target, 'x', {
+            get: () => x,
+            set: (v: number) => {
+              if (broken) throw new Error('setter');
+              x = v;
+            },
+            enumerable: true,
+          });
+      Object.defineProperty(target, drawTarget, {
+        get: () => {
+          if (broken) throw new Error('draw key');
+          return undefined;
+        },
+      });
+      const program = createProgram();
+      const values = order === 'yx' ? { y: 1, x: 1 } : { x: 1, y: 1 };
+      program.place(to(target, { ...values, ...linear }), { at: 0 });
+      program.write(50);
+      broken = true;
+      let messages: string[] = [];
+      const render = () => {
+        messages = program.check().flatMap((v) => v.message ?? []);
+        broken = false;
+      };
+      expect(() =>
+        program.update(150, render, { inPage: new Set() })
+      ).toThrow();
+      expect(messages).toHaveLength(2);
+      for (const m of messages) expect(m).toContain('a setter threw');
+    }
+  );
+
   test('a failed detach keeps the value a write from the setter recorded', () => {
     const e = element();
     const program = createProgram();

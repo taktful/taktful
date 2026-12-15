@@ -40,11 +40,13 @@ export const REMOVED: unique symbol = Symbol('removed');
 
 export type Writable = Scalar | typeof BASELINE | typeof REMOVED;
 
+type WriteFailure = 'setter' | 'getter';
+
 interface Written {
   readonly decl: Decl;
   readonly value: Scalar | typeof REMOVED;
-  /** The baseline a detach tried to put back when its setter threw. */
-  readonly failedDetach?: Decl;
+  /** The baseline a detach tried to put back and what threw. */
+  readonly failedDetach?: { readonly decl: Decl; readonly cause: WriteFailure };
 }
 
 export interface Violation {
@@ -217,12 +219,17 @@ export class Writer {
    * recorded and mark its target for a full rewrite (item 207). The other
    * declarations still run, and the caller throws after the draws.
    */
-  #writing(failed: WriteFailures, decl: Decl, write: () => void): boolean {
+  #writing(
+    failed: WriteFailures,
+    decl: Decl,
+    write: () => void
+  ): WriteFailure | undefined {
     const { target, key } = decl;
-    const before = failed.errors.length;
+    let cause: WriteFailure | undefined;
     try {
       write();
     } catch (e) {
+      cause = 'setter';
       failed.errors.push(e);
     } finally {
       // Mark after the setter so a nested write cannot take the mark.
@@ -231,14 +238,16 @@ export class Writer {
         try {
           if (drawsItself(target)) this.#changed.add(target);
         } catch (e) {
+          cause ??= 'getter';
           failed.errors.push(e);
         }
       }
     }
-    if (failed.errors.length === before) return true;
-    failed.skip(target, key);
-    this.invalidate(target);
-    return false;
+    if (cause) {
+      failed.skip(target, key);
+      this.invalidate(target);
+    }
+    return cause;
   }
 
   #apply(decl: Decl, value: Scalar | typeof REMOVED): void {
@@ -398,8 +407,8 @@ export class Writer {
           if (failed.byTarget.get(target)?.has(key)) continue;
           // A dormant target has no sample. Retry the baseline the detach
           // chose, even if another period wrote the recorded value.
-          const decl = w.failedDetach ?? w.decl;
-          if (this.#writing(failed, decl, () => this.#restore(decl)))
+          const decl = w.failedDetach?.decl ?? w.decl;
+          if (!this.#writing(failed, decl, () => this.#restore(decl)))
             this.#forget(target, key);
         }
       }
@@ -418,7 +427,7 @@ export class Writer {
           // page shows: recorded when the value was written, or put back
           // by a write in another period.
           if (written) {
-            if (this.#writing(failed, decl, () => this.#restore(decl)))
+            if (!this.#writing(failed, decl, () => this.#restore(decl)))
               this.#forget(target, key);
           } else if (invalid || this.#shownBase(decl) !== decl) {
             this.#writing(failed, decl, () => this.#restore(decl));
@@ -474,19 +483,26 @@ export class Writer {
       if (failed.byTarget.get(target)?.has(key)) continue;
       // Retry a failed detach's baseline whatever period this write is in,
       // as a detach that worked would have forgotten the key.
-      const decl = w.failedDetach ?? sampled.get(key) ?? w.decl;
-      if (this.#writing(failed, decl, () => this.#restore(decl)))
-        this.#forget(target, key);
+      const decl = w.failedDetach?.decl ?? sampled.get(key) ?? w.decl;
+      const cause = this.#writing(failed, decl, () => this.#restore(decl));
+      if (!cause) this.#forget(target, key);
       // A write run by the setter may have replaced this record.
-      else if (rec.get(key) === w) rec.set(key, { ...w, failedDetach: decl });
+      else if (rec.get(key) === w)
+        rec.set(key, { ...w, failedDetach: { decl, cause } });
     }
   }
 
-  /** A setter threw while putting back the baseline of a detached target. */
-  hasFailedDetach(target: object): boolean {
-    for (const w of this.#record.get(target)?.values() ?? [])
-      if (w.failedDetach) return true;
-    return false;
+  /**
+   * What threw while putting back a detached target's baseline. One
+   * message covers the target, so a setter that threw on any key wins.
+   */
+  detachFailure(target: object): WriteFailure | undefined {
+    let cause: WriteFailure | undefined;
+    for (const w of this.#record.get(target)?.values() ?? []) {
+      if (w.failedDetach?.cause === 'setter') return 'setter';
+      cause ??= w.failedDetach?.cause;
+    }
+    return cause;
   }
 
   /** Puts back every written declaration's baseline and forgets them (§5.7 `restore`). */
@@ -497,7 +513,7 @@ export class Writer {
     // record holds what is still written.
     for (const [target, m] of [...this.#record]) {
       for (const [key, w] of [...m]) {
-        if (this.#writing(failed, w.decl, () => this.#restore(w.decl)))
+        if (!this.#writing(failed, w.decl, () => this.#restore(w.decl)))
           this.#forget(target, key);
       }
     }

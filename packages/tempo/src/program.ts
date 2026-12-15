@@ -1934,8 +1934,9 @@ export class Core {
     );
     for (const target of back) {
       const name = describeTarget(target, onElement(period, target));
-      const message = this.writer.hasFailedDetach(target)
-        ? `${name} is in the page again. A write found it out of the page and a setter threw while putting back the baseline. Call invalidate(target) to have writes visit it again.`
+      const cause = this.writer.detachFailure(target);
+      const message = cause
+        ? `${name} is in the page again. A write found it out of the page and ${cause === 'getter' ? 'the drawTarget getter' : 'a setter'} threw while putting back the baseline. Call invalidate(target) to have writes visit it again.`
         : `${name} is in the page again, but writes no longer visit it: it was put back outside update(). A host render goes through update() (§5.6); otherwise call invalidate(target).`;
       for (const [key, { decl, value }] of desired.get(target) ?? []) {
         out.push({
