@@ -1240,22 +1240,46 @@ describe("a write run from a draw: the host's draw(time) is not called again at 
   });
 });
 
+test('a program still calls the host draw when a changed target truncates the program (item 235)', () => {
+  const hosted: number[] = [];
+  const program = createProgram({ draw: (t) => hosted.push(t) });
+  const target = {
+    x: 0,
+    [drawTarget]() {
+      program.truncate();
+    },
+  };
+  program.reset({ at: 10 });
+  program.place(set(target, { x: 1 }), { at: 20 });
+  hosted.length = 0;
+  program.write(40);
+  expect(program.core.entries).toHaveLength(0);
+  expect(hosted).toEqual([40]);
+});
+
 describe('the draw pass’s guards (item 229)', () => {
-  test('the period half of the moved check stops a program draw after truncate drops the last reset', () => {
+  test('the drawers’ period check stops the next drawer after truncate drops the last reset', () => {
     const hosted: number[] = [];
     const program = createProgram({ draw: (t) => hosted.push(t) });
     const first = {
       x: 0,
-      [drawTarget]() {
-        program.truncate();
+      [drawEachWrite]: true as const,
+      [drawTarget](info?: DrawInfo) {
+        if (info?.time === 40) program.truncate();
       },
     };
+    const second = recorder(true);
     program.reset({ at: 10 });
     program.place(set(first, { x: 1 }), { at: 20 });
+    program.place(set(second, { x: 2 }), { at: 20 });
+    // At 40 neither target changes. Both draw only through drawEachWrite.
+    program.write(30);
+    second.seen.length = 0;
     hosted.length = 0;
     program.write(40);
     expect(program.core.entries).toHaveLength(0);
-    expect(hosted).toEqual([]);
+    expect(second.seen).toEqual([]);
+    expect(hosted).toEqual([40]);
   });
 
   function bomb() {

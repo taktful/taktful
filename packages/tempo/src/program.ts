@@ -1313,8 +1313,9 @@ export class Core {
    * draws in its own pass, at its own time, what it changed and its
    * period's drawers. This pass then draws only its changed targets that
    * pass did not draw, and stops before the drawers, so none is drawn after
-   * it at this write's earlier time (item 222). The same when a reset from
-   * a draw appends a period with no write of its own yet.
+   * it at this write's earlier time (item 222). A change of the last period
+   * also stops the drawers. Return true only when another pass ran and
+   * took care of the host draw (item 235).
    *
    * With `player`, a player's pass (§5.7): a target with no binding in the
    * current period, the player's (a player never resets ahead of what it
@@ -1338,7 +1339,8 @@ export class Core {
     const last = this.period;
     // A write from a draw starts its own pass. A program's truncate()
     // can drop the last period without running a write (item 229).
-    const moved = () => this.#passCount !== pass || this.period !== last;
+    const nested = () => this.#passCount !== pass;
+    const moved = () => nested() || this.period !== last;
     // The targets drawn by this pass and by any pass run from its draws.
     const drawn = new Set<object>();
     this.#passes.push(drawn);
@@ -1376,7 +1378,8 @@ export class Core {
       if (player && this.closedDrawers)
         for (const t of changed) this.closedDrawers.delete(t);
       for (const t of changed) if (!drawn.has(t)) draw(t);
-      if (moved()) return true;
+      // The drawer checks below stop the drawers if the last period changed.
+      if (nested()) return true;
       // The written period's (item 221), read after the changed draws: one
       // of them may have bound. A program's write before the first period
       // it kept (`dropBefore`) has none, and nothing bound.
@@ -1386,7 +1389,7 @@ export class Core {
       if (bound.size === 0 && !(player && this.closedDrawers)) return false;
       drawers = true;
       for (const t of bound) {
-        if (stop?.() || moved()) return moved();
+        if (stop?.() || moved()) return nested();
         if (drawn.has(t)) continue;
         let wanted: unknown;
         try {
@@ -1399,12 +1402,12 @@ export class Core {
       // Read here: a reset from a draw before this pass began may have
       // added to it.
       const closed = player ? this.closedDrawers : null;
-      if (!closed) return moved();
+      if (!closed) return nested();
       for (const t of closed) {
         // Disposed by a draw: no drawer's key is read after it (item 229).
         // A write from a draw here draws what the set still holds in its
         // own pass, which empties it unless that pass stops too.
-        if (stop?.() || moved()) return moved();
+        if (stop?.() || moved()) return nested();
         // `drawers` is read again: a draw may have bound.
         if (this.period.drawers.has(t)) {
           closed.delete(t);
@@ -1423,7 +1426,7 @@ export class Core {
       }
       if (this.closedDrawers === closed && closed.size === 0)
         this.closedDrawers = null;
-      return moved();
+      return nested();
     } finally {
       this.#passes.pop();
     }
@@ -2039,14 +2042,14 @@ export class Program {
       if (this.#drawErrors) this.#drawErrors.push(error);
       else report(error);
     };
-    const moved = this.#core.drawTargets(
+    const nested = this.#core.drawTargets(
       { time, realTime: false },
       (_, e, isError) => {
         if (isError) failed(e);
       }
     );
     // A write run from the pass called it at its own time (item 227).
-    if (!this.#draw || moved) return;
+    if (!this.#draw || nested) return;
     try {
       this.#draw(time);
     } catch (e) {
