@@ -1921,8 +1921,7 @@ export class Core {
   /**
    * Owned channels whose value is not what the writer last wrote (§5.5
    * rule 3), and the channels of targets back in the page that writes no
-   * longer visit: put back outside a render (§5.6). A development call: it
-   * looks at every dormant target.
+   * longer visit (§5.6). A development call: it looks at every dormant target.
    */
   check(T: number): Violation[] {
     const out = this.writer.check(this.owned(T));
@@ -1934,7 +1933,10 @@ export class Core {
       this.evaluator.sampleTargets(T, back, () => true)
     );
     for (const target of back) {
-      const message = `${describeTarget(target, onElement(period, target))} is in the page again, but writes no longer visit it: it was put back outside update(). A host render goes through update() (§5.6); otherwise call invalidate(target).`;
+      const name = describeTarget(target, onElement(period, target));
+      const message = this.writer.hasFailedDetach(target)
+        ? `${name} is in the page again. A write found it out of the page and a setter threw while putting back the baseline. Call invalidate(target) to have writes visit it again.`
+        : `${name} is in the page again, but writes no longer visit it: it was put back outside update(). A host render goes through update() (§5.6); otherwise call invalidate(target).`;
       for (const [key, { decl, value }] of desired.get(target) ?? []) {
         out.push({
           target,
