@@ -70,8 +70,14 @@
     write. It writes the other properties and targets. If the target draws
     itself, its draw method still runs. After the draws, <code>write()</code>
     throws the first error and reports the others. The next write rewrites that
-    target in full. This also applies when putting back an element found out of
-    the page. A throw while working out the values stops the write before it
+    target in full.
+  </p>
+  <p>
+    When a write finds an element out of the page, it puts back the baselines
+    for the time it is writing. After a seek across a reset, these can differ
+    from the baselines at the previous time. If a setter throws and writes still
+    skip that element, the next write retries that property with the same
+    baseline. A throw while working out the values stops the write before it
     writes them, though it may already have put back such an element.
   </p>
   <p>

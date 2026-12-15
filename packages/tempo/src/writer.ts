@@ -396,7 +396,10 @@ export class Writer {
         if (!want?.has(key)) {
           // A detach can already have tried this key while sampling.
           if (failed.byTarget.get(target)?.has(key)) continue;
-          if (this.#writing(failed, w.decl, () => this.#restore(w.decl)))
+          // A dormant target has no sample. Retry the baseline the detach
+          // chose, even if another period wrote the recorded value.
+          const decl = w.failedDetach ?? w.decl;
+          if (this.#writing(failed, decl, () => this.#restore(decl)))
             this.#forget(target, key);
         }
       }
@@ -469,7 +472,9 @@ export class Writer {
     this.changes++;
     for (const [key, w] of [...rec]) {
       if (failed.byTarget.get(target)?.has(key)) continue;
-      const decl = sampled.get(key) ?? w.decl;
+      // Retry a failed detach's baseline whatever period this write is in,
+      // as a detach that worked would have forgotten the key.
+      const decl = w.failedDetach ?? sampled.get(key) ?? w.decl;
       if (this.#writing(failed, decl, () => this.#restore(decl)))
         this.#forget(target, key);
       // A write run by the setter may have replaced this record.

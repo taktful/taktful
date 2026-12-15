@@ -711,6 +711,88 @@ describe('a detach while sampling', () => {
     expect(program.check()).toEqual([]);
   });
 
+  test('a failed detach retries the baseline of the period it sampled', () => {
+    const e = element();
+    const program = createProgram();
+    program.place(e.tween, { at: 0 });
+    program.reset({ at: 100 });
+    e.el.setAttribute('data-x', '2');
+    program.place(e.tween, { at: 100 });
+    program.write(150);
+    e.el.remove();
+    e.broken = true;
+    e.calls.length = 0;
+    // Seek back to the period whose baseline was 0. The first write
+    // makes the element dormant, so the retries have no sample for it.
+    expect(() => program.write(50)).toThrow('detach');
+    expect(() => program.write(50)).toThrow('detach');
+    e.broken = false;
+    program.write(50);
+    expect(e.calls).toEqual(['data-x=0', 'data-y=0', 'data-x=0', 'data-x=0']);
+    expect(e.values()).toEqual(['0', '0']);
+  });
+
+  function failedSeek(sibling = false) {
+    const e = element();
+    const program = createProgram();
+    program.place(e.tween, { at: 0 });
+    program.reset({ at: 100 });
+    e.el.setAttribute('data-x', '2');
+    program.place(e.tween, { at: 100 });
+    program.reset({ at: 200 });
+    if (sibling)
+      program.place(to(e.el, { 'attr:data-y': 1, ...linear }), { at: 200 });
+    program.write(150);
+    e.el.remove();
+    e.broken = true;
+    expect(() => program.write(50)).toThrow('detach');
+    e.broken = false;
+    e.calls.length = 0;
+    return { e, program };
+  }
+
+  test.each([false, true])(
+    'a period without the failed key retries its baseline (sibling bound: %s)',
+    (sibling) => {
+      const { e, program } = failedSeek(sibling);
+      program.write(250);
+      expect(e.calls).toEqual(['data-x=0']);
+      expect(e.values()[0]).toBe('0');
+    }
+  );
+
+  test('a period that binds the failed key retries the failed baseline', () => {
+    const { e, program } = failedSeek();
+    program.write(150);
+    expect(e.calls).toEqual(['data-x=0']);
+    expect(e.values()[0]).toBe('0');
+    // As after a detach that worked: the key is forgotten.
+    e.calls.length = 0;
+    program.write(150);
+    expect(e.calls).toEqual([]);
+  });
+
+  test('a retry that throws again in a period that binds the key keeps the failed baseline', () => {
+    const { e, program } = failedSeek();
+    e.broken = true;
+    expect(() => program.write(150)).toThrow('detach');
+    expect(e.calls).toEqual(['data-x=0']);
+    e.broken = false;
+    e.calls.length = 0;
+    program.write(250);
+    expect(e.calls).toEqual(['data-x=0']);
+    expect(e.values()[0]).toBe('0');
+  });
+
+  test('a new write replaces the baseline left by a failed detach', () => {
+    const { e, program } = failedSeek();
+    document.body.append(e.el);
+    program.invalidate(e.el);
+    program.write(150);
+    program.write(250);
+    expect(e.values()[0]).toBe('2');
+  });
+
   test('the detach throws first and the other setter is reported, both retry once', () => {
     const { e, b, program } = setup();
     b.broken = true;
