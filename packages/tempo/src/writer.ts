@@ -407,9 +407,7 @@ export class Writer {
           if (failed.byTarget.get(target)?.has(key)) continue;
           // A dormant target has no sample. Retry the baseline the detach
           // chose, even if another period wrote the recorded value.
-          const decl = w.failedDetach?.decl ?? w.decl;
-          if (!this.#writing(failed, decl, () => this.#restore(decl)))
-            this.#forget(target, key);
+          this.#restoreWritten(failed, w);
         }
       }
     }
@@ -481,13 +479,25 @@ export class Writer {
     this.changes++;
     for (const [key, w] of [...rec]) {
       if (failed.byTarget.get(target)?.has(key)) continue;
-      // Retry a failed detach's baseline whatever period this write is in,
-      // as a detach that worked would have forgotten the key.
-      const decl = w.failedDetach?.decl ?? sampled.get(key) ?? w.decl;
-      const cause = this.#writing(failed, decl, () => this.#restore(decl));
-      if (!cause) this.#forget(target, key);
+      this.#restoreWritten(failed, w, sampled);
+    }
+  }
+
+  // Retry the baseline the detach chose, whatever period this write is
+  // in. If it fails again, keep what threw on this attempt for check().
+  #restoreWritten(
+    failed: WriteFailures,
+    w: Written,
+    sampled?: ReadonlyMap<string, Decl>
+  ): void {
+    const { target, key } = w.decl;
+    const decl = w.failedDetach?.decl ?? sampled?.get(key) ?? w.decl;
+    const cause = this.#writing(failed, decl, () => this.#restore(decl));
+    if (!cause) this.#forget(target, key);
+    else if (sampled || w.failedDetach) {
       // A write run by the setter may have replaced this record.
-      else if (rec.get(key) === w)
+      const rec = this.#record.get(target);
+      if (rec?.get(key) === w)
         rec.set(key, { ...w, failedDetach: { decl, cause } });
     }
   }
@@ -511,13 +521,8 @@ export class Writer {
     // Connected or not: a target that comes back shows its baseline. Each
     // declaration is forgotten once put back, so after a setter throws the
     // record holds what is still written.
-    for (const [target, m] of [...this.#record]) {
-      for (const [key, w] of [...m]) {
-        const decl = w.failedDetach?.decl ?? w.decl;
-        if (!this.#writing(failed, decl, () => this.#restore(decl)))
-          this.#forget(target, key);
-      }
-    }
+    for (const m of [...this.#record.values()])
+      for (const w of [...m.values()]) this.#restoreWritten(failed, w);
     // As before, forget any writes a setter ran during the restore.
     for (const [target, m] of this.#record) {
       const keep = failed.byTarget.get(target);

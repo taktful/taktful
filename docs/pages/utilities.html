@@ -439,11 +439,10 @@ const failure = await verdict; // undefined, or the draw's TempoError</code></pr
     <code>program.check()</code> and <code>player.check()</code> report, for
     development, every owned channel whose value is not what the writer last
     wrote, and every owned channel of a target that came back into the page
-    outside <code>update()</code>. If a setter or the <code>drawTarget</code>
-    getter threw while putting back the target's baseline, the message says
-    which one threw, a setter when both did, until the retry succeeds. Each
-    report is a
-    <code>Violation</code>:
+    outside <code>update()</code>. If a setter or the
+    <code>drawTarget</code> getter threw while putting back the target's
+    baseline, the message says which one threw on the last attempt. If both
+    threw, it names the setter. Each report is a <code>Violation</code>:
   </p>
   <pre><code>interface Violation {
   readonly target: object;
