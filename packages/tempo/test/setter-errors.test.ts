@@ -851,6 +851,24 @@ describe('a detach while sampling', () => {
     expect(e.values()[0]).toBe('0');
   });
 
+  test('restore retries the baseline the failed detach chose', () => {
+    const { e, program } = failedSeek();
+    program.restore();
+    expect(e.values()[0]).toBe('0');
+    program.restore();
+    expect(e.calls).toEqual(['data-x=0']);
+  });
+
+  test('a restore that throws again keeps the baseline the failed detach chose', () => {
+    const { e, program } = failedSeek();
+    e.broken = true;
+    expect(() => program.restore()).toThrow('detach');
+    e.broken = false;
+    program.restore();
+    expect(e.calls).toEqual(['data-x=0', 'data-x=0']);
+    expect(e.values()[0]).toBe('0');
+  });
+
   test('a new write replaces the baseline left by a failed detach', () => {
     const { e, program } = failedSeek();
     document.body.append(e.el);

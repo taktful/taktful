@@ -513,7 +513,8 @@ export class Writer {
     // record holds what is still written.
     for (const [target, m] of [...this.#record]) {
       for (const [key, w] of [...m]) {
-        if (!this.#writing(failed, w.decl, () => this.#restore(w.decl)))
+        const decl = w.failedDetach?.decl ?? w.decl;
+        if (!this.#writing(failed, decl, () => this.#restore(decl)))
           this.#forget(target, key);
       }
     }
