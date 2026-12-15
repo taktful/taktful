@@ -35,8 +35,11 @@
         <td><code>draw</code></td>
         <td>none</td>
         <td>
-          <code>draw(time)</code>, called after every write of targets, as on
-          the <a href="#/player/draw">player</a>.
+          <code>draw(time)</code> runs after every completed write, as on the
+          <a href="#/player/draw">player</a>. If a target calls
+          <code>truncate()</code> while drawing, the host still draws at that
+          write's time. If the target runs another write, the host draws once at
+          the new write's time.
         </td>
       </tr>
       <tr>
