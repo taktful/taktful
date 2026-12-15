@@ -1282,6 +1282,40 @@ describe('the draw pass’s guards (item 229)', () => {
     expect(hosted).toEqual([40]);
   });
 
+  test('after a drawer drops the last reset, the next drawer’s key is not read', () => {
+    const program = createProgram();
+    const first = recorder(true);
+    const second = recorder(true);
+    program.reset({ at: 10 });
+    program.place(set(first, { x: 1 }), { at: 20 });
+    program.place(set(second, { x: 2 }), { at: 20 });
+    program.write(30);
+    first[drawTarget] = () => program.truncate();
+    const read = vi.fn(() => true);
+    Object.defineProperty(second, drawEachWrite, { get: read });
+    program.write(40);
+    expect(program.core.entries).toHaveLength(0);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test('a drawer whose drawEachWrite getter drops the last reset is not drawn', () => {
+    const program = createProgram();
+    const target = recorder(true);
+    program.reset({ at: 10 });
+    program.place(set(target, { x: 1 }), { at: 20 });
+    program.write(30);
+    target.seen.length = 0;
+    Object.defineProperty(target, drawEachWrite, {
+      get() {
+        program.truncate();
+        return true;
+      },
+    });
+    program.write(40);
+    expect(program.core.entries).toHaveLength(0);
+    expect(target.seen).toEqual([]);
+  });
+
   function bomb() {
     let v = 0;
     const b = {
