@@ -77,8 +77,9 @@
     for the time it is writing. After a seek across a reset, these can differ
     from the baselines at the previous time. If a setter throws and writes still
     skip that element, the next write retries that property with the same
-    baseline. A throw while working out the values stops the write before it
-    writes them, though it may already have put back such an element.
+    baseline. If you call <code>restore()</code> before the retry, it puts back
+    that same baseline. A throw while working out the values stops the write
+    before it writes them, though it may already have put back such an element.
   </p>
   <p>
     If the preliminary write in <code>place()</code> throws, nothing is placed.
