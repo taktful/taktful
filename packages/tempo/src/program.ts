@@ -1405,9 +1405,10 @@ export class Core {
       if (!closed) return nested();
       for (const t of closed) {
         // Disposed by a draw: no drawer's key is read after it (item 229).
-        // A write from a draw here draws what the set still holds in its
-        // own pass, which empties it unless that pass stops too.
-        if (stop?.() || moved()) return nested();
+        // Only a player's pass gets here, and only a reset changes its
+        // period. The reset's write runs a draw pass even when a setter
+        // throws, so a changed period always comes with a nested pass.
+        if (stop?.() || nested()) return nested();
         // `drawers` is read again: a draw may have bound.
         if (this.period.drawers.has(t)) {
           closed.delete(t);

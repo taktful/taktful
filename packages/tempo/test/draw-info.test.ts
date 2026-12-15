@@ -1383,6 +1383,46 @@ describe('the draw pass’s guards (item 229)', () => {
     }
   });
 
+  test.each([true, false])(
+    'a closed drawer’s nested write stops the outer pass even if the inner pass was interrupted (heap %s)',
+    (on) => {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      const p = createPlayer({ clock: new FakeClock() });
+      try {
+        const first = recorder(true);
+        const second = recorder(true);
+        const last = recorder(true);
+        // Bound but not yet written, so the reset draws all three as closed.
+        p.play(delay(set([first, second, last], { x: 1 }), 100));
+        const read = vi.fn(() => true);
+        Object.defineProperty(last, drawEachWrite, { get: read });
+        first[drawTarget] = () => {
+          try {
+            p.write();
+          } finally {
+            // Only count reads by the outer pass.
+            read.mockClear();
+          }
+        };
+        // Reading the thrown value's message throws, which ends the nested
+        // pass before it reaches the last drawer. That is a bug (issue 1,
+        // item 248): once a draw's error can no longer leave the pass,
+        // this test needs another way to cut a nested pass short.
+        const interrupt = vi.fn(() => {
+          throw Object.create(null);
+        });
+        second[drawTarget] = interrupt;
+        p.reset();
+        expect(interrupt).toHaveBeenCalledOnce();
+        expect(read).not.toHaveBeenCalled();
+      } finally {
+        p.dispose();
+        settleIndexSwitch.on = saved;
+      }
+    }
+  );
+
   test('the check at the top of the closed-drawer loop: after a closed drawer’s draw disposes the player, no later one’s drawEachWrite is read', () => {
     for (const on of [true, false]) {
       const saved = settleIndexSwitch.on;
