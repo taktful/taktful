@@ -43,6 +43,8 @@ export type Writable = Scalar | typeof BASELINE | typeof REMOVED;
 interface Written {
   readonly decl: Decl;
   readonly value: Scalar | typeof REMOVED;
+  /** The baseline a detach tried to put back when its setter threw. */
+  readonly failedDetach?: Decl;
 }
 
 export interface Violation {
@@ -470,7 +472,16 @@ export class Writer {
       const decl = sampled.get(key) ?? w.decl;
       if (this.#writing(failed, decl, () => this.#restore(decl)))
         this.#forget(target, key);
+      // A write run by the setter may have replaced this record.
+      else if (rec.get(key) === w) rec.set(key, { ...w, failedDetach: decl });
     }
+  }
+
+  /** A setter threw while putting back the baseline of a detached target. */
+  hasFailedDetach(target: object): boolean {
+    for (const w of this.#record.get(target)?.values() ?? [])
+      if (w.failedDetach) return true;
+    return false;
   }
 
   /** Puts back every written declaration's baseline and forgets them (§5.7 `restore`). */

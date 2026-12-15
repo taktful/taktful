@@ -676,6 +676,41 @@ describe('a detach while sampling', () => {
     }
   );
 
+  test('check names the failed put-back until the retry succeeds', () => {
+    const { e, program } = setup();
+    expect(() => program.write(150)).toThrow('detach');
+    document.body.append(e.el);
+    const messages = () => program.check().map((v) => v.message);
+    // The target is dormant, including the property that was put back.
+    expect(messages()).toEqual([
+      expect.stringContaining('a setter threw while putting back the baseline'),
+      expect.stringContaining('a setter threw while putting back the baseline'),
+    ]);
+    e.broken = false;
+    program.write(150);
+    expect(messages()).toEqual([
+      expect.stringContaining('put back outside update()'),
+      expect.stringContaining('put back outside update()'),
+    ]);
+  });
+
+  test('a failed detach keeps the value a write from the setter recorded', () => {
+    const e = element();
+    const program = createProgram();
+    program.place(to(e.el, { 'attr:data-x': 1, ...linear }), { at: 0 });
+    program.write(50);
+    e.el.remove();
+    vi.spyOn(e.el, 'setAttribute').mockImplementationOnce(() => {
+      document.body.append(e.el);
+      program.invalidate(e.el);
+      program.write(80);
+      throw new Error('detach');
+    });
+    expect(() => program.write(150)).toThrow('detach');
+    expect(e.values()[0]).toBe('0.08');
+    expect(program.check()).toEqual([]);
+  });
+
   test('the detach throws first and the other setter is reported, both retry once', () => {
     const { e, b, program } = setup();
     b.broken = true;
