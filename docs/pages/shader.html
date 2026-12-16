@@ -788,7 +788,11 @@ uniform vec2 resolution;  // the canvas size in px, set at every draw
       <code>load()</code>, which gets the device, compiles the module, makes the
       pipeline and draws the first frame. A compile error rejects
       <code>load()</code> with a <code>'build'</code> error that gives each
-      message as <code>line:column message</code>, the module's own lines.
+      message as <code>line:column message</code>, the module's own lines. If
+      the browser rejects the render pipeline or a call to
+      <code>popErrorScope()</code> during setup, <code>load()</code> rejects
+      with a <code>'build'</code> error. Its <code>cause</code> is the rejection
+      reason, even when that is <code>undefined</code>.
     </li>
     <li>
       <strong>It needs a secure context.</strong> <code>navigator.gpu</code> is
