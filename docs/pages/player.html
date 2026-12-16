@@ -385,10 +385,17 @@ const player = createPlayer();</code></pre>
     settlements, the <code>after</code> callbacks due, the markers, the draws, a
     new playback's end timer and the callbacks a reset drops. A
     <code>play()</code> that throws there has placed its animation but returns
-    no handle. If the preliminary write throws, <code>play()</code> has placed
-    nothing. If working out a value, setting it or cancelling a settlement's
+    no handle. If working out a value, setting it or cancelling a settlement's
     timer throws in the first write of <code>update()</code>, the render, check
     and second write still run, unless the player was disposed.
+  </p>
+  <p>
+    If the preliminary write throws, <code>play()</code> places nothing. While
+    working out or setting a value keeps throwing, every
+    <code>play()</code> throws, even for another target. Repair the fault and
+    the next <code>play()</code> can place its animation.
+    <code>cancel()</code> and <code>reset()</code> take effect before they throw
+    a write error.
   </p>
   <p>
     If an element's <code>isConnected</code> getter, an ease or a text formatter

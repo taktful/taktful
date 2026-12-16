@@ -680,6 +680,28 @@ describe('program', () => {
     }
   );
 
+  test('place retries a failed reset before it reads the new baseline', () => {
+    const program = createProgram();
+    const b = box();
+    program.place(set(b, { x: 9 }), { at: 0 });
+    program.write(0);
+    b.broken = true;
+    expect(() => program.reset({ at: 100 })).toThrow('setter');
+    const anim = to(b, { x: 10, duration: 100, ease: 'linear' });
+    expect(() => program.place(anim, { at: 100 })).toThrow('setter');
+    expect(program.core.entries.map((e) => e.kind)).toEqual(['place', 'reset']);
+    expect(b.x).toBe(9);
+
+    // Binding against the 9 still on the page would restore 9 and start
+    // the tween there too (item 236).
+    b.broken = false;
+    program.place(anim, { at: 110 });
+    program.write(160);
+    expect(b.x).toBe(5);
+    program.restore();
+    expect(b.x).toBe(0);
+  });
+
   test('a failed place before the append draws but adds no entry', () => {
     const b = box();
     const draws: number[] = [];

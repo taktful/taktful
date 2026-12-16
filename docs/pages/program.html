@@ -103,6 +103,13 @@
   </p>
   <p>
     If the preliminary write in <code>place()</code> throws, nothing is placed.
+    While working out or setting a value keeps throwing, every
+    <code>place()</code> throws, even for another target. After a failed reset,
+    binding against a value still on the page could make it the new baseline.
+    Repair the fault and the next <code>place()</code> can put the baseline back
+    before it binds.
+  </p>
+  <p>
     If working out or setting a value throws in the first write of
     <code>update()</code>, the render sees the page as that write left it. The
     check and second write run before the error is thrown.
@@ -175,7 +182,9 @@
     <code>program.restore()</code> puts every property the program has written
     back to its baseline and forgets what was written; the entries stay, and the
     next write draws again. <code>reset()</code> writes the state at its time
-    when it is appended, so a host renders onto the rest state.
+    when it is appended, so a host renders onto the rest state. The reset stays
+    in the program even if that write throws. <code>cancel()</code>
+    records the cancellation without writing.
   </p>
 </section>
 
