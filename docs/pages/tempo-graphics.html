@@ -326,6 +326,18 @@
     </li>
   </ul>
   <p>
+    A <code>rest()</code> or <code>reset()</code> hook turns off export
+    checkpoints after the load, so a seek back builds from the load. For a
+    schedule of minutes that takes milliseconds. With a retake every 10 to 30
+    seconds, it took about 1 s after 3 hours on air and 8 s after 24 hours.
+  </p>
+  <p>
+    A retake with unchanged data can skip <code>render()</code>. If you make
+    fresh image elements in <code>reset()</code> so the last take's picture
+    never shows while a new one loads, allow for that cost even when the hook
+    does nothing else.
+  </p>
+  <p>
     Hidden elements are page: rows parked in a <code>&lt;div hidden&gt;</code>
     in the stage break what every export needs. Keep a cache out of the page.
   </p>
