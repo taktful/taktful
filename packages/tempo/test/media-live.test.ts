@@ -193,7 +193,7 @@ describe('follow mode on the element', () => {
     l.el.refusePlay = true;
     l.player.play(mediaTime(l.media, { to: 4000 }));
     await l.run(32);
-    l.player.dispose();
+    // Let the refusal arrive without ticking the player's clock again.
     await settle();
     const failure = l.media.failure;
     expect(failure?.message).toMatch(
@@ -206,14 +206,15 @@ describe('follow mode on the element', () => {
     l.media.dispose();
   });
 
-  test("a player's dispose(): the watchdog pauses and seeks the last record", async () => {
+  test("a player's dispose(): its draw pauses the clip and seeks the last record", async () => {
     const l = await live();
     l.player.play(mediaTime(l.media, { to: 4000 }));
     await l.run(600);
     expect(l.el.paused).toBe(false);
     l.player.dispose();
-    await l.run(200);
+    await Promise.resolve();
     expect(l.el.paused).toBe(true);
+    await l.run(200);
     expect(l.el.seeks.length).toBe(1);
     l.media.dispose();
   });

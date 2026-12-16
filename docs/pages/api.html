@@ -496,8 +496,8 @@
         <td>
           The symbol key a self-drawing object sets to <code>true</code> to be
           drawn after every write while it is bound, changed or not, and once
-          more, with <code>unbound</code>, after a player's reset that unbinds
-          it.
+          more, with <code>unbound</code>, when a player unbinds it on reset or
+          disposal.
         </td>
         <td>
           <a href="#/utilities/draw-target"
@@ -587,7 +587,8 @@
         <td>
           What a draw is told about its write: <code>time</code>,
           <code>realTime</code>, and, on a player's draw of an object with no
-          binding in its current period, <code>unbound: true</code>.
+          binding in its current period, <code>unbound: true</code>. A player's
+          final draws at disposal carry the flag and the last time written.
         </td>
         <td>
           <a href="#/utilities/draw-target"

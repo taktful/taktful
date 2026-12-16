@@ -238,26 +238,25 @@
     seek follows with a verdict of its own.
   </p>
   <p>
-    A player's <code>dispose()</code> writes nothing, so a playing clip is
-    stopped by the target's watchdog:
+    A player's <code>dispose()</code> ends the play too. It writes nothing and
+    draws the target once more at the last time written. The target pauses the
+    clip in that turn, even on a hidden page, and seeks the frame of the last
+    value written. A capture gets the stop's seek verdict. If the page is hidden
+    and the seek needs an animation frame, the verdict reports that failure. The
+    clip stays paused.
   </p>
-  <ul>
-    <li>
-      it acts after more than four of the target's own animation frames, and not
-      before twice the longest of the last eight real-time write intervals;
-    </li>
-    <li>
-      it runs only from the target's animation-frame callback, so a hidden page
-      delays it until frames come back;
-    </li>
-    <li>
-      its seek keeps the play's verdict, so a settled verdict after a player's
-      dispose doesn't mean the clip has stopped;
-    </li>
-    <li>the clip rests on the last value written.</li>
-  </ul>
   <p>
-    To stop at once, dispose the media target, as the example's
+    Give each clip one player. If two players drive the same target, a reset or
+    <code>dispose()</code> of either stops the clip. The other player's next
+    interval at 1× starts it again once the stop's seek is done.
+  </p>
+  <p>
+    If the writer stops writing without a reset or <code>dispose()</code>, the
+    target's watchdog pauses the clip and seeks the last value written. It acts
+    after more than four of the target's own animation frames and no sooner than
+    twice the longest of the last eight real-time write intervals. A hidden page
+    delays it until frames return. That seek keeps the play's verdict. When
+    you're done with the target, dispose it as the example's
     <code>teardown</code> does.
   </p>
   <p>The target refuses, as a build error:</p>

@@ -523,8 +523,8 @@ class MediaTarget implements Media {
     this.#askRendered(true);
     if (this.#follows(r)) {
       if (unbound) {
-        // The play that bound the target ended (a player's reset): a stop
-        // at the last record's value, at any distance (§7).
+        // The player reset or was disposed. Stop at the last record's
+        // value, at any distance (§7).
         this.#dropJudgement();
         this.#follower.end(r.value, r.info!.time);
         this.#unreserve();
@@ -1315,7 +1315,7 @@ class MediaTarget implements Media {
    * More than four of the target's own animation frames with no write, and
    * not before twice the longest recent write interval, while it plays:
    * pause and seek (a bend with no record after, a stalled clock, a writer
-   * that doesn't flag `unbound`, a player's `dispose()`).
+   * that doesn't flag `unbound`).
    */
   #watchdog(): void {
     this.#framesSinceWrite++;
