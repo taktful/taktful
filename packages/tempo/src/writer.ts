@@ -154,6 +154,14 @@ export class WriteFailures {
     this.errors = errors;
   }
 
+  /** A sampling error leaves the whole target as it is (item 234). */
+  held?: Set<object>;
+
+  hold(target: object, error: unknown): void {
+    this.errors.push(error);
+    (this.held ??= new Set()).add(target);
+  }
+
   skip(target: object, key: string): void {
     let keys = this.byTarget.get(target);
     if (!keys) this.byTarget.set(target, (keys = new Set()));
@@ -402,7 +410,8 @@ export class Writer {
     // With refresh the channels are exactly those of the last clean
     // write. Every recorded declaration is still covered (item 188).
     for (const [target, m] of refresh ? [] : [...this.#record]) {
-      if (only && !only.has(target)) continue;
+      // A held target still owns its recorded values.
+      if ((only && !only.has(target)) || failed.held?.has(target)) continue;
       const want = desired.get(target);
       for (const [key, w] of [...m]) {
         if (!want?.has(key)) {
@@ -415,6 +424,7 @@ export class Writer {
       }
     }
     for (const target of desired.keys()) {
+      if (failed.held?.has(target)) continue;
       // After a nested write, restore or invalidation, even a resting
       // target may need its turn. Earlier targets have had theirs.
       if (refresh && this.changes === changes && !refresh.has(target)) continue;
@@ -468,6 +478,9 @@ export class Writer {
     // Keep it even when a healthy sibling was in the desired sample.
     for (const target of failed.byTarget.keys())
       if (!this.#invalid.has(target)) this.invalidate(target);
+    if (failed.held)
+      for (const target of failed.held)
+        if (!this.#invalid.has(target)) this.invalidate(target);
   }
 
   /**
@@ -805,6 +818,7 @@ export function objectWritten(chan: Channel, v: Value): Scalar {
 /** Turns a sample into declaration values, composing transforms (§5.3.2). */
 export function toDesired(
   sample: Map<Channel, Sampled>,
+  failed?: WriteFailures,
   out = new Map<object, Map<string, { decl: Decl; value: Writable }>>(),
   refresh?: ReadonlySet<object>
 ) {
@@ -837,7 +851,14 @@ export function toDesired(
       // frame before it.
       put(chan.decl, cssValue(chan.name, v) ?? BASELINE);
     } else {
-      put(chan.decl, fv(v));
+      // A text counter calls its formatter here. During a write its
+      // error holds even the declarations already composed for the target.
+      try {
+        put(chan.decl, fv(v));
+      } catch (e) {
+        if (!failed) throw e;
+        failed.hold(chan.target, e);
+      }
     }
   }
   for (const [decl, group] of transforms) {
