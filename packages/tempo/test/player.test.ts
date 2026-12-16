@@ -1282,6 +1282,23 @@ describe('a frame at rest (issue 1, item 183)', () => {
     expect(els[2]!.style.opacity).toBe('0.5');
   });
 
+  test('resting frames reuse the sample map (item 189)', () => {
+    const { player, frame } = resting();
+    frame(20);
+    const first = player.core.period.byChan.keys().next().value!;
+    const set = vi.spyOn(Map.prototype, 'set');
+    try {
+      frame(3);
+      const samples = set.mock.contexts.filter(
+        (_, i) => set.mock.calls[i]![0] === first
+      );
+      expect(samples).toHaveLength(3);
+      expect(new Set(samples).size).toBe(1);
+    } finally {
+      set.mockRestore();
+    }
+  });
+
   test('one tween played among them: the frames sample and write only its target, and at its end none again', () => {
     const { player, objs, frame, sampled, written, assigned, clear } =
       resting();

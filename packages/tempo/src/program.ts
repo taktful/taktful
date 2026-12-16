@@ -407,6 +407,8 @@ interface LastWrite {
   readonly version: number;
   readonly generation: number;
   readonly clean: boolean;
+  /** Only after a write at rest, until an entry changes (item 189). */
+  sample: Map<Channel, Sampled> | undefined;
 }
 
 /**
@@ -523,6 +525,7 @@ export class Core {
    */
   #changed(targets: Iterable<object> | null): void {
     this.#version++;
+    if (this.#lastWrite) this.#lastWrite.sample = undefined;
     if (this.#steady.size > 0) this.#steady = new Map();
     if (!targets) this.#touched = null;
     else if (this.#touched) for (const t of targets) this.#touched.add(t);
@@ -1611,6 +1614,8 @@ export class Core {
     // The detachments while sampling and both loops of the writer share
     // the failed keys. A nested write gets its own, even if sampling throws.
     const failed = new WriteFailures();
+    // The sample in w belongs to this write alone. A write run from a
+    // getter while it samples starts with no previous write (item 189).
     this.#lastWrite = null;
     try {
       this.#writeTargets(T, w, failed);
@@ -1641,7 +1646,7 @@ export class Core {
     // mark it leaves is kept.
     const since = writer.invalidations;
     const version = this.#version;
-    let called = true;
+    let resting: Map<Channel, Sampled> | undefined;
     let period = this.periodAt(T);
     const touched = this.#touched;
     const reaches = (t: object) =>
@@ -1687,7 +1692,7 @@ export class Core {
         this.periodAt(w.T) === period
           ? w.T
           : null;
-      const sample = new Map<Channel, Sampled>();
+      const sample = w?.sample ?? new Map<Channel, Sampled>();
       const held = this.#sample(
         T,
         period.awake,
@@ -1697,15 +1702,16 @@ export class Core {
         sample
       );
       if (held && writer.changes === changes && this.#version === version)
-        called = false;
+        resting = sample;
       else writer.write(toDesired(sample), undefined, since, failed);
     } else if (!done) writer.write(new Map(), undefined, since, failed);
     this.#lastWrite = {
       T,
+      sample: resting,
       version: this.#version,
       generation,
       clean:
-        writer.changes === changes + (called ? 1 : 0) &&
+        writer.changes === changes + (resting ? 0 : 1) &&
         this.#version === version,
     };
     this.#touched = new Set();
@@ -1730,6 +1736,10 @@ export class Core {
     const period = this.periodAt(T);
     if (!period) return held;
     const firstAt = period.firstAt;
+    // Reuse the map while its keys match in order. At the first difference
+    // (a detach, a channel starting), drop the rest before adding any key:
+    // setting an existing key would leave it in its old place (item 189).
+    let rest = out.size ? out.keys() : null;
     for (const target of targets) {
       const chans = period.byTarget.get(target);
       if (!chans || !keep(target)) continue;
@@ -1737,6 +1747,14 @@ export class Core {
         // Not `> T`: a command run while sampling can drop the channel,
         // and a full write leaves out a channel with no first time.
         if (!(firstAt.get(chan)! <= T)) continue;
+        if (rest) {
+          const next = rest.next().value;
+          if (next !== chan) {
+            if (next) out.delete(next);
+            for (const key of rest) out.delete(key);
+            rest = null;
+          }
+        }
         // Read now: a command run while sampling replaces the map.
         const e = held ? this.#steady.get(chan) : undefined;
         if (e && e.v !== UNSTEADY && e.from <= prev! && T < e.until)
@@ -1747,6 +1765,7 @@ export class Core {
         }
       }
     }
+    if (rest) for (const key of rest) out.delete(key);
     return held;
   }
 
