@@ -802,6 +802,45 @@ describe('outstanding failures on a static shader (§5.11)', () => {
 });
 
 describe('failure identity (§5.11)', () => {
+  test('set() wraps a texture refusal with no string form', () => {
+    const { shader, tex } = make();
+    const cause = Object.create(null);
+    tex.check = () => {
+      throw cause;
+    };
+    const error = thrown(() => shader.set({ texName: 'Bo' })) as TempoError;
+    expect(error.code).toBe('bind');
+    expect(error.cause).toBe(cause);
+    expect(error.message).toContain(
+      'a thrown object whose message cannot be read'
+    );
+  });
+
+  test('a texture that throws a Proxy with an unreadable prototype keeps one draw failure', () => {
+    const { shader, tex } = make();
+    const cause = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error('prototype');
+        },
+      }
+    );
+    tex.rasterize = () => {
+      throw cause;
+    };
+    shader.set({ texName: 'Bo' });
+    const error = shader.failure!;
+    expect(error.code).toBe('draw');
+    expect(error.cause).toBe(cause);
+    expect(error.message).toBe(
+      'shader: a thrown object whose message cannot be read'
+    );
+    shader.set({ texName: 'Bo' });
+    expect(shader.failure).toBe(error);
+    expect(reported).toEqual([error, error]);
+  });
+
   test("two reads give one object, after a failed draw and on a lost context; a write's 'draw' error has it as cause and holds its message", () => {
     const { shader, fake } = make();
     const program = createProgram();
@@ -1964,25 +2003,27 @@ describe('the waiting failure at creation, as on main (§5.11)', () => {
     expect(shader.failure?.cause).toBe(err);
   });
 
-  test('a check() that throws Object.create(null): the factory throws a TypeError after the canvas has its drawFailure (an issue #1 follow-up)', () => {
+  test('a check() that throws Object.create(null): the shader waits, with the thrown value as its cause', () => {
+    const err = Object.create(null);
     const tex: ShaderTexture = {
       check() {
-        throw Object.create(null);
+        throw err;
       },
       rasterize: () => document.createElement('canvas'),
     };
     const fake = fakeCanvas();
-    const e = thrown(() =>
-      createGlslShader({
-        canvas: fake.canvas,
-        width: 4,
-        height: 4,
-        fragment:
-          'uniform sampler2D t; void main() { fragColor = texture(t, uv); }',
-        textures: { t: { texture: tex, source: 'A' } },
-      })
+    const shader = createGlslShader({
+      canvas: fake.canvas,
+      width: 4,
+      height: 4,
+      fragment:
+        'uniform sampler2D t; void main() { fragColor = texture(t, uv); }',
+      textures: { t: { texture: tex, source: 'A' } },
+    });
+    expect(shader.failure?.message).toBe(
+      'shader: texture t is waiting for its source: a thrown object whose message cannot be read'
     );
-    expect(e).toBeInstanceOf(TypeError);
+    expect(shader.failure?.cause).toBe(err);
     expect(drawFailure in fake.canvas).toBe(true);
   });
 });

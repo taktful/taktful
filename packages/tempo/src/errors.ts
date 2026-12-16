@@ -142,6 +142,15 @@ export function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** A draw failure's name for comparing errors. Even its prototype may throw. */
+export function thrownName(e: unknown): string {
+  try {
+    return e instanceof Error ? String(e.name) : typeof e;
+  } catch {
+    return typeof e;
+  }
+}
+
 /**
  * A thrown value's message that never throws (§5.11.3, A thrown value's
  * message): an `Error`'s `message`, converted (`5` gives `"5"`), and
@@ -162,8 +171,11 @@ export function thrownMessage(e: unknown): string {
  * A draw error (§5.7): the thrown error as `cause`, its message in this
  * one's, so a host that shows only the message shows the cause's.
  */
-export function drawError(cause: unknown): TempoError {
-  return new TempoError('draw', `draw: ${messageOf(cause)}`, { cause });
+export function drawError(
+  cause: unknown,
+  message = thrownMessage(cause)
+): TempoError {
+  return new TempoError('draw', `draw: ${message}`, { cause });
 }
 
 export function buildError(

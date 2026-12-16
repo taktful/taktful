@@ -1384,7 +1384,7 @@ describe('the draw pass’s guards (item 229)', () => {
   });
 
   test.each([true, false])(
-    'a closed drawer’s nested write stops the outer pass even if the inner pass was interrupted (heap %s)',
+    'a closed drawer’s nested write draws the rest once even after an unreadable error (heap %s)',
     (on) => {
       const saved = settleIndexSwitch.on;
       settleIndexSwitch.on = on;
@@ -1395,6 +1395,7 @@ describe('the draw pass’s guards (item 229)', () => {
         const last = recorder(true);
         // Bound but not yet written, so the reset draws all three as closed.
         p.play(delay(set([first, second, last], { x: 1 }), 100));
+        last.seen.length = 0;
         const read = vi.fn(() => true);
         Object.defineProperty(last, drawEachWrite, { get: read });
         first[drawTarget] = () => {
@@ -1405,16 +1406,13 @@ describe('the draw pass’s guards (item 229)', () => {
             read.mockClear();
           }
         };
-        // Reading the thrown value's message throws, which ends the nested
-        // pass before it reaches the last drawer. That is a bug (issue 1,
-        // item 248): once a draw's error can no longer leave the pass,
-        // this test needs another way to cut a nested pass short.
-        const interrupt = vi.fn(() => {
+        const fail = vi.fn(() => {
           throw Object.create(null);
         });
-        second[drawTarget] = interrupt;
+        second[drawTarget] = fail;
         p.reset();
-        expect(interrupt).toHaveBeenCalledOnce();
+        expect(fail).toHaveBeenCalledOnce();
+        expect(last.seen).toHaveLength(1);
         expect(read).not.toHaveBeenCalled();
       } finally {
         p.dispose();

@@ -417,6 +417,11 @@ const failure = await verdict; // undefined, or the draw's TempoError</code></pr
   </p>
   <h3>Draw errors</h3>
   <p>
+    The draw error keeps the thrown value as <code>cause</code>. If its message
+    cannot be read or converted to text, the error says so and the other draws
+    still run.
+  </p>
+  <p>
     A draw error never changes what a command does: the command finishes every
     step first (a <code>place()</code> binds and appends, a write finishes its
     writes), and then the first draw error is thrown. One from
