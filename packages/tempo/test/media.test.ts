@@ -927,9 +927,16 @@ describe('seek mode: deadlines', () => {
 });
 
 describe('seek mode: failures', () => {
-  test.each([Object.create(null), undefined])(
+  test.each([
+    [Object.create(null), 'a thrown object whose message cannot be read'],
+    [undefined, 'undefined'],
+    [new DOMException('busy', 'InvalidStateError'), 'InvalidStateError: busy'],
+    [new Error(), 'Error'],
+    [Object.assign(new Error('busy'), { name: '' }), 'busy'],
+    [Object.assign(new Error('busy'), { toString: () => 'custom' }), 'custom'],
+  ])(
     'a seek that throws keeps the thrown value as the cause (case %#)',
-    async (cause) => {
+    async (cause, message) => {
       const { el, media } = await loaded();
       vi.spyOn(el, 'currentTime', 'set').mockImplementation(() => {
         throw cause;
@@ -940,10 +947,6 @@ describe('seek mode: failures', () => {
       await run(100);
       const failure = media.failure;
       expect(failure?.code).toBe('draw');
-      const message =
-        cause === undefined
-          ? 'undefined'
-          : 'a thrown object whose message cannot be read';
       expect(failure?.message).toBe(
         `media: the seek to frame 10 threw: ${message}`
       );
