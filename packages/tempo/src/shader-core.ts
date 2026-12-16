@@ -4,6 +4,8 @@ import {
   report,
   shownValue,
   TempoError,
+  thrownMessage,
+  thrownName,
 } from './errors.ts';
 import {
   acceptsValue,
@@ -452,7 +454,7 @@ export class ShaderImpl implements DrawTarget, DiscreteProps, AcceptsValue {
     if (waiting) {
       this.#waiting = new TempoError(
         'draw',
-        `shader: texture ${waiting.name} is waiting for its source: ${messageOf(waiting.error)}`,
+        `shader: texture ${waiting.name} is waiting for its source: ${thrownMessage(waiting.error)}`,
         { cause: waiting.error }
       );
     } else {
@@ -537,14 +539,11 @@ export class ShaderImpl implements DrawTarget, DiscreteProps, AcceptsValue {
   #failed(cause: unknown): TempoError {
     if (this.#backend.lost) return this.failure!;
     const prev = this.#drawnFailure;
-    const name = cause instanceof Error ? cause.name : typeof cause;
-    const message = messageOf(cause);
+    const name = thrownName(cause);
+    const message = thrownMessage(cause);
     if (prev) {
       const c = prev.cause;
-      if (
-        (c instanceof Error ? c.name : typeof c) === name &&
-        messageOf(c) === message
-      ) {
+      if (thrownName(c) === name && thrownMessage(c) === message) {
         return prev;
       }
     }
@@ -622,7 +621,7 @@ export class ShaderImpl implements DrawTarget, DiscreteProps, AcceptsValue {
       try {
         this.#check(k, v);
       } catch (e) {
-        throw new TempoError('bind', `shader.set: ${k}: ${messageOf(e)}`, {
+        throw new TempoError('bind', `shader.set: ${k}: ${thrownMessage(e)}`, {
           cause: e,
         });
       }

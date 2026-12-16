@@ -1,4 +1,4 @@
-import { shownValue, TempoError, thrownMessage } from './errors.ts';
+import { shownValue, TempoError, thrownMessage, thrownName } from './errors.ts';
 import type { WgslShader, WgslShaderOptions } from './shader.ts';
 import { ShaderImpl, type BackendKind } from './shader-core.ts';
 import {
@@ -696,12 +696,7 @@ export class WgslBackend implements RulesBackend {
   #make(e: unknown): TempoError {
     if (this.#own.has(e as object)) return e as TempoError;
     const message = thrownMessage(e);
-    let name: string;
-    try {
-      name = e instanceof Error ? String(e.name) : typeof e;
-    } catch {
-      name = typeof e;
-    }
+    const name = thrownName(e);
     return this.#mine(
       new TempoError('draw', `shader: ${message.replace(/^shader: /, '')}`, {
         cause: e,

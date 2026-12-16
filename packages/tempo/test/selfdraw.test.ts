@@ -272,6 +272,125 @@ describe('drawing (§5.7)', () => {
 });
 
 describe('draw errors (§5.7)', () => {
+  test('a program wraps a draw error with no string form and goes on drawing', () => {
+    const cause = Object.create(null);
+    const host = vi.fn();
+    const program = createProgram({ draw: host });
+    const target = drawer('a', []);
+    program.place(set(target, { x: 1 }), { at: 0 });
+    host.mockClear();
+    target[drawTarget] = () => {
+      throw cause;
+    };
+    const error = thrown(() => program.write(1)) as TempoError;
+    expect(error.code).toBe('draw');
+    expect(error.cause).toBe(cause);
+    expect(error.message).toBe(
+      'draw: a thrown object whose message cannot be read'
+    );
+    expect(host).toHaveBeenCalledWith(1);
+  });
+
+  test('the player reports the message it read to compare errors', async () => {
+    const cause = new Error();
+    let reads = 0;
+    Object.defineProperty(cause, 'message', {
+      get: () => String(++reads),
+    });
+    const player = createPlayer({
+      clock: new FakeClock(),
+      draw() {
+        throw cause;
+      },
+    });
+    player.write();
+    await flush();
+    expect((reported[0] as TempoError).message).toBe('draw: 1');
+    player.dispose();
+  });
+
+  test.each(['string', 'name', 'prototype', 'has'] as const)(
+    'an unreadable %s on a draw failure leaves later draws and the error report intact',
+    async (key) => {
+      const player = createPlayer({ clock: new FakeClock() });
+      const log: string[] = [];
+      let drawing = false;
+      const first = new Proxy(drawer('a', log), {
+        getPrototypeOf(t) {
+          if (drawing && key === 'prototype') throw new Error('prototype');
+          return Reflect.getPrototypeOf(t);
+        },
+        has(t, k) {
+          if (key === 'has' && k === drawFailure) throw new Error('has');
+          return Reflect.has(t, k);
+        },
+      });
+      const second = drawer('b', log);
+      player.play(to([first, second], { x: 1, duration: 100, ...lin }));
+      drawing = true;
+      const cause =
+        key === 'string'
+          ? Object.create(null)
+          : key === 'prototype'
+            ? first
+            : new Error('failed');
+      if (key === 'name')
+        Object.defineProperty(cause, 'name', {
+          get() {
+            throw new Error('name');
+          },
+        });
+      first[drawTarget] = () => {
+        throw cause;
+      };
+      log.length = 0;
+      for (let i = 0; i < 2; i++) {
+        player.invalidate(first);
+        player.invalidate(second);
+        player.write();
+      }
+      await flush();
+      expect(log).toHaveLength(2);
+      expect(reported).toHaveLength(1);
+      const error = reported[0] as TempoError;
+      expect(error.code).toBe('draw');
+      expect(error.cause).toBe(cause);
+      expect(error.message).toBe(
+        key === 'string' || key === 'prototype'
+          ? 'draw: a thrown object whose message cannot be read'
+          : 'draw: failed'
+      );
+      player.dispose();
+    }
+  );
+
+  test('a target that drops its drawFailure key keeps the error it reported', async () => {
+    const player = createPlayer({ clock: new FakeClock() });
+    const log: string[] = [];
+    const target = drawer('a', log);
+    const failure = new Error('stands');
+    Object.defineProperty(target, drawFailure, {
+      get: () => failure,
+      configurable: true,
+    });
+    player.play(to(target, { x: 1, duration: 100, ...lin }));
+    const cause = new Error('failed');
+    target[drawTarget] = () => {
+      throw cause;
+    };
+    player.invalidate(target);
+    player.write();
+    // No key: nothing shows a draw outside the player, so the same
+    // error is not reported again.
+    delete (target as { [drawFailure]?: unknown })[drawFailure];
+    player.invalidate(target);
+    player.write();
+    await flush();
+    expect(reported).toHaveLength(1);
+    expect((reported[0] as TempoError).cause).toBe(cause);
+    player.dispose();
+  });
+
   test("place() appends, then throws 'draw' with the placement as placed, which release() accepts", () => {
     const log: string[] = [];
     const a = drawer('a', log);

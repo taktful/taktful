@@ -10,9 +10,10 @@ import {
 import {
   TempoError,
   drawError,
-  messageOf,
   report,
   throwFirst,
+  thrownMessage,
+  thrownName,
 } from './errors.ts';
 import { letGoSwitches, spentAt } from './evaluate.ts';
 import { Heap } from './heap.ts';
@@ -464,14 +465,15 @@ export class Player {
    */
   #beforeDraw(t: object): void {
     const last = this.#reported.get(t);
-    if (last === undefined || !(drawFailure in t)) return;
-    const failure = this.#failureOf(t);
+    if (last === undefined) return;
+    const failure = this.#failureOf(t, last.failure);
     if (failure !== last.failure) this.#reported.delete(t);
   }
 
-  #failureOf(t: object): unknown {
-    if (!(drawFailure in t)) return undefined;
+  #failureOf(t: object, absent?: unknown): unknown {
     try {
+      // Without the key there is no evidence of a draw outside the player.
+      if (!(drawFailure in t)) return absent;
       return (t as { [drawFailure]?: unknown })[drawFailure];
     } catch {
       return undefined;
@@ -483,8 +485,8 @@ export class Player {
       this.#reported.delete(source);
       return;
     }
-    const name = e instanceof Error ? e.name : typeof e;
-    const message = messageOf(e);
+    const name = thrownName(e);
+    const message = thrownMessage(e);
     const last = this.#reported.get(source);
     if (last && last.name === name && last.message === message) return;
     this.#reported.set(source, {
@@ -492,7 +494,7 @@ export class Player {
       message,
       failure: this.#failureOf(source),
     });
-    const error = drawError(e);
+    const error = drawError(e, message);
     this.deliver('error', () => this.#emit('error', error));
   }
 
