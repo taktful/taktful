@@ -66,6 +66,17 @@
     write.
   </p>
   <p>
+    A <code>write()</code> or command that writes from a setter or getter during
+    a write runs in full at its own time. The outer write then goes on from
+    where it was. Targets it already wrote can still show the inner write's
+    values when the outer <code>draw(time)</code> runs.
+    <code>check()</code> sees those values as written, but it can name the
+    property of the setter that ran the inner write until the next write. The
+    next write puts the targets at its time, even if that time is unchanged. A
+    setter that assigns and then writes at another time on every call never
+    settles. <code>check()</code> reports the difference.
+  </p>
+  <p>
     If a setter throws, <code>write()</code> leaves that property to the next
     write. It writes the other properties and targets. If the target draws
     itself, its draw method still runs. After the draws, <code>write()</code>
