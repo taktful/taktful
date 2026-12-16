@@ -493,7 +493,7 @@ const player = createPlayer();</code></pre>
     <code>player.dispose()</code> stops the frame loop, settles every running
     playback <code>'cancelled'</code>, drops pending
     <code>after</code> callbacks (their promises resolve
-    <code>undefined</code>), and leaves the page as it is. After it,
+    <code>undefined</code>), and leaves the last values in place. After it,
     <code>play()</code>, the controls, <code>reset()</code>,
     <code>update()</code> and <code>write()</code> throw, and
     <code>after()</code> resolves <code>undefined</code>. That holds for a
@@ -503,11 +503,22 @@ const player = createPlayer();</code></pre>
     first write of <code>play()</code> or <code>update()</code> disposes the
     player, the command throws. An <code>after</code> callback that such code
     disposed the player before does not run; its promise resolves
-    <code>undefined</code>. Nothing is drawn after a dispose: a write whose
-    settlements or draws dispose the player draws nothing more, and a command in
-    the frame window whose user code disposes it leaves the page as the command
-    left it, without putting the painted frame back. Call
-    <code>reset()</code> first if the page should go back to its rest state.
+    <code>undefined</code>. A write whose settlements or draws dispose the
+    player ends its draw pass there. A command in the frame window whose user
+    code disposes it leaves the page as the command left it, without putting the
+    painted frame back. Call <code>reset()</code> first if the page should go
+    back to its rest state.
+  </p>
+  <p>
+    If the player has written anything, <code>dispose()</code> draws each
+    <a href="#/utilities/draw-target"><code>drawEachWrite</code> target</a>
+    still bound or waiting for a reset's draw once more, with
+    <code>unbound: true</code> at the last time written. The player is already
+    disposed when these draws run. If a write is in progress, the draws wait for
+    it to finish, including any setters still to run. A draw error goes to
+    <code>'error'</code>. There is no write or host <code>draw(time)</code>. A
+    <a href="#/loading/video">media target</a> pauses a playing clip in that
+    turn.
   </p>
   <div data-demo="player-dispose"></div>
 </section>

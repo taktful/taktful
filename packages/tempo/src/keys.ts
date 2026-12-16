@@ -31,7 +31,9 @@ export const acceptsValue: unique symbol = Symbol.for('tempo.accepts');
  * the values it is given. A player's reset draws it once more, at the next
  * draw pass, with `DrawInfo.unbound`, when it was bound in the period the
  * reset closed, that pass draws it no other way and it isn't bound again.
- * Each reset draws it once, a reset from inside a draw included.
+ * Each reset draws it once, a reset from inside a draw included. If the
+ * player has written anything, dispose draws it once, unbound, at the last
+ * time written if still bound or waiting for that extra draw.
  */
 export const drawEachWrite: unique symbol = Symbol.for('tempo.drawEachWrite');
 
@@ -50,9 +52,9 @@ export interface DrawInfo {
    * player's current period, the one its last reset began, whatever the
    * time written: the reset's write and the draws after it, until the
    * target is bound again, and in a frame window the put-back of the
-   * painted frame too. Every player sets it, whatever its clock; a program
-   * never does. A target that follows the writes (a media target) reads it
-   * as the end of the play that bound it (§5.7).
+   * painted frame. It also marks the final draws at dispose. Every player
+   * sets it, whatever its clock. A program never does. A target that follows
+   * the writes (a media target) reads it as the end of the play (§5.7).
    */
   readonly unbound?: boolean;
 }

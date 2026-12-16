@@ -141,11 +141,11 @@
     <code>unbound: true</code>: the reset's write, which puts the object's
     values back, and every draw after it until the object is bound again. In a
     frame window the put-back of the painted frame, drawn at the painted time,
-    carries it too. Every player sets it, whatever its clock; a program never
-    does, as a program can write an earlier period's time. An object that
-    follows the writes reads it as the end of the play that bound it: a
-    <a href="#/loading/video">media target</a> on a real clock stops the clip
-    there.
+    carries it too, as do the player's final draws at disposal. Every player
+    sets it, whatever its clock. A program never does, as a program can write an
+    earlier period's time. An object that follows the writes reads it as the end
+    of the play that bound it: a <a href="#/loading/video">media target</a> on a
+    real clock stops the clip there.
   </p>
   <h3>drawEachWrite</h3>
   <p>
@@ -166,6 +166,14 @@
     animation had already let go, still learns that the play ended. Each reset
     draws it once: a reset from inside a draw adds to what is still to be drawn,
     and its own write draws all of it. A program's reset draws nothing extra.
+  </p>
+  <p>
+    If the player has written anything,
+    <a href="#/player/dispose"><code>dispose()</code></a> draws each such object
+    still bound or waiting for a reset's draw once, with
+    <code>unbound: true</code> at the last time written. If a setter or a draw
+    disposes the player during a write, the final draws run after that write
+    finishes.
   </p>
   <h3>drawFailure</h3>
   <p>

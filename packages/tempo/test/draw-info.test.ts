@@ -1421,7 +1421,7 @@ describe('the draw pass’s guards (item 229)', () => {
     }
   );
 
-  test('the check at the top of the closed-drawer loop: after a closed drawer’s draw disposes the player, no later one’s drawEachWrite is read', () => {
+  test('a closed draw disposes the player: only dispose reads and draws the next drawer', () => {
     for (const on of [true, false]) {
       const saved = settleIndexSwitch.on;
       settleIndexSwitch.on = on;
@@ -1469,11 +1469,279 @@ describe('the draw pass’s guards (item 229)', () => {
         p.reset();
         expect(disposeFromDraw).toBe(false);
         expect(first.seen.map(([, info]) => info?.unbound)).toEqual([true]);
-        expect(second.seen).toEqual([]);
-        expect(reads).toBe(0);
+        expect(second.seen).toEqual([
+          [0, { time: after(40), realTime: true, unbound: true }],
+        ]);
+        expect(reads).toBe(1);
       } finally {
         settleIndexSwitch.on = saved;
       }
     }
   });
 });
+
+describe.each([true, false])(
+  'dispose draws once more (item 220, heap %s)',
+  (on) => {
+    beforeEach(() => {
+      const saved = settleIndexSwitch.on;
+      settleIndexSwitch.on = on;
+      return () => {
+        settleIndexSwitch.on = saved;
+      };
+    });
+
+    test('the last time written, once per current or waiting drawer, without a write or a host draw', () => {
+      const clock = Object.assign(new FakeClock(), { realTime: false });
+      const draw = vi.fn();
+      const p = createPlayer({ clock, draw });
+      const current = recorder(true);
+      const closed = recorder(true);
+      const both = recorder(true);
+      const changedOnly = recorder(false);
+      p.play(set([current, both, changedOnly], { x: 5 }));
+      clock.advance(20);
+      clock.tick();
+      clock.advance(30);
+      // Put a target in both sets to check that it gets just one draw.
+      p.core.closedDrawers = new Set([closed, both]);
+      for (const r of [current, both, changedOnly]) r.seen.length = 0;
+      draw.mockClear();
+      p.dispose();
+      p.dispose();
+      const info = { time: 20, realTime: false, unbound: true };
+      expect(current.seen).toEqual([[5, info]]);
+      expect(both.seen).toEqual([[5, info]]);
+      expect(closed.seen).toEqual([[0, info]]);
+      expect(changedOnly.seen).toEqual([]);
+      expect(p.core.closedDrawers).toBeNull();
+      expect(draw).not.toHaveBeenCalled();
+    });
+
+    test('before the first write there is no final draw', () => {
+      const p = createPlayer({ clock: new FakeClock() });
+      // A public play writes before binding, so plant a drawer directly.
+      const r = recorder(true);
+      p.core.period.drawers.add(r);
+      p.dispose();
+      expect(r.seen).toEqual([]);
+    });
+
+    test.each(['draw', 'timer cancellation'])(
+      'disposal in a nested write’s %s waits for the outer setter',
+      (source) => {
+        const clock = new HookedClock();
+        const p = createPlayer({ clock });
+        const r = recorder(true);
+        let x = 0;
+        let nested = false;
+        const trigger = {
+          get x() {
+            return x;
+          },
+          set x(value: number) {
+            if (value === 40 && !nested) {
+              nested = true;
+              clock.moveTo(60);
+              p.write();
+            }
+            x = value;
+          },
+        };
+        p.play(fromTo(trigger, { x: 0 }, { x: 100, duration: 100, ...lin }));
+        p.play(fromTo(r, { x: 0 }, { x: 60, duration: 60, ...lin }));
+        const final: number[] = [];
+        r[drawTarget] = (info) => {
+          if (info?.unbound) final.push(trigger.x);
+          else if (source === 'draw') p.dispose();
+        };
+        if (source === 'timer cancellation') clock.hook = () => p.dispose();
+        clock.moveTo(40);
+        p.write();
+        expect(final).toEqual([40]);
+      }
+    );
+
+    test.each(['draw', 'key'])(
+      'a reset interrupted by disposal from a %s still draws the waiting target once',
+      (source) => {
+        const p = createPlayer({ clock: new FakeClock() });
+        const first = recorder(true);
+        const last = recorder(true);
+        if (source === 'draw') {
+          // Both targets change when the reset restores their baselines.
+          p.play(set([first, last], { x: 1 }));
+          first[drawTarget] = () => p.dispose();
+        } else {
+          // No change, so the reset reads the key in its closed drawer loop.
+          p.play(delay(set(last, { x: 1 }), 100));
+          Object.defineProperty(last, drawEachWrite, {
+            get() {
+              p.dispose();
+              return true;
+            },
+          });
+        }
+        last.seen.length = 0;
+        p.reset();
+        expect(last.seen).toEqual([
+          [0, { time: 0, realTime: true, unbound: true }],
+        ]);
+      }
+    );
+
+    test('disposal in a frame put-back draws the restored value', () => {
+      const clock = new FakeClock();
+      const p = createPlayer({ clock });
+      const r = recorder(true);
+      let x = 0;
+      Object.defineProperty(r, 'x', {
+        get: () => x,
+        set(value: number) {
+          if (value === 0) p.dispose();
+          x = value;
+        },
+      });
+      clock.advance(40);
+      clock.frameOnly();
+      p.play(set(r, { x: 1 }));
+      clock.paint();
+      expect(r.seen.filter(([, info]) => info?.unbound)).toEqual([
+        [0, { time: nextUp(40), realTime: true, unbound: true }],
+      ]);
+    });
+
+    test('a throwing drawEachWrite getter skips the final draw silently', async () => {
+      const p = createPlayer({ clock: new FakeClock() });
+      const errors = vi.fn();
+      p.on('error', errors);
+      const r = recorder(true);
+      p.play(set(r, { x: 1 }));
+      r.seen.length = 0;
+      Object.defineProperty(r, drawEachWrite, {
+        get() {
+          throw new Error('unreadable key');
+        },
+      });
+      p.dispose();
+      await Promise.resolve();
+      expect(r.seen).toEqual([]);
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    test('a final draw error survives disposal inside a frame window', async () => {
+      const clock = new FakeClock();
+      const p = createPlayer({ clock });
+      const errors = vi.fn();
+      p.on('error', errors);
+      const a = recorder(true);
+      p.play(fromTo(a, { x: 0 }, { x: 100, duration: 100, ...lin }));
+      clock.advance(40);
+      clock.frameOnly();
+      const cause = new Error('final draw');
+      a[drawTarget] = () => {
+        throw cause;
+      };
+      p.dispose();
+      clock.paint();
+      await Promise.resolve();
+      expect(errors).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: 'draw', cause })
+      );
+    });
+
+    test('an error in the final draw is reported, later draws run and only the first disposal error escapes', async () => {
+      const clock = new HookedClock();
+      const p = createPlayer({ clock });
+      const errors = vi.fn();
+      p.on('error', errors);
+      const first = recorder(true);
+      const last = recorder(true);
+      p.play(delay(set([first, last], { x: 1 }), 100));
+      last.seen.length = 0;
+      const cancellation = new Error('timer cancellation');
+      clock.hook = () => {
+        throw cancellation;
+      };
+      // The player is already disposed when the draw calls write().
+      first[drawTarget] = () => p.write();
+      expect(() => p.dispose()).toThrow(cancellation);
+      await Promise.resolve();
+      expect(errors).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          code: 'draw',
+          cause: expect.objectContaining({
+            message: 'write: the player is disposed',
+          }),
+        })
+      );
+      expect(last.seen).toEqual([
+        [0, { time: 0, realTime: true, unbound: true }],
+      ]);
+    });
+
+    test('after a write whose setter threw, a later dispose still draws once', () => {
+      const clock = new FakeClock();
+      const p = createPlayer({ clock });
+      let armed = false;
+      let x = 0;
+      const trigger = {
+        get x() {
+          return x;
+        },
+        set x(v: number) {
+          x = v;
+          if (armed) {
+            armed = false;
+            throw new Error('setter');
+          }
+        },
+      };
+      const r = recorder(true);
+      p.play(fromTo(trigger, { x: 0 }, { x: 100, duration: 100, ...lin }));
+      p.play(fromTo(r, { x: 0 }, { x: 100, duration: 100, ...lin }));
+      armed = true;
+      clock.advance(20);
+      // The write that throws must not leave the player marked as writing.
+      expect(() => p.write()).toThrow('setter');
+      r.seen.length = 0;
+      p.dispose();
+      expect(r.seen.filter(([, i]) => i?.unbound === true)).toHaveLength(1);
+    });
+
+    test('a setter disposes and a later setter throws: one final draw, after the write', () => {
+      const clock = new FakeClock();
+      const p = createPlayer({ clock });
+      let armed = false;
+      const make = (fn: () => void) => {
+        let x = 0;
+        return {
+          get x() {
+            return x;
+          },
+          set x(v: number) {
+            x = v;
+            if (armed) fn();
+          },
+        };
+      };
+      const first = make(() => p.dispose());
+      const second = make(() => {
+        throw new Error('later setter');
+      });
+      const r = recorder(true);
+      p.play(fromTo(first, { x: 0 }, { x: 100, duration: 100, ...lin }));
+      p.play(fromTo(second, { x: 0 }, { x: 100, duration: 100, ...lin }));
+      p.play(fromTo(r, { x: 0 }, { x: 100, duration: 100, ...lin }));
+      clock.advance(20);
+      p.write();
+      r.seen.length = 0;
+      armed = true;
+      clock.advance(40);
+      expect(() => p.write()).toThrow('later setter');
+      expect(r.seen).toEqual([
+        [40, { time: 40, realTime: true, unbound: true }],
+      ]);
+    });
+  }
+);

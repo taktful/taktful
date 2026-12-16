@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   createPlayer,
   createProgram,
+  drawTarget,
   drawVerdict,
   fromTo,
   repeat,
   set,
+  type DrawTarget,
   type Player,
 } from '../src/index.ts';
 import { createMedia, mediaTime, type Media } from '../src/media.ts';
+import { settleIndexSwitch } from '../src/player.ts';
 import { FakeClock } from './support/fake-clock.ts';
 import { FakeMedia, Frames, settle } from './support/fake-media.ts';
 
@@ -490,4 +493,133 @@ describe('writers that are not a player on a real clock', () => {
     expect(l.el.seeks).toEqual([at(25)]);
     l.media.dispose();
   });
+});
+
+describe.each([true, false])('disposing a player (item 220, heap %s)', (on) => {
+  beforeEach(() => {
+    const saved = settleIndexSwitch.on;
+    settleIndexSwitch.on = on;
+    return () => {
+      settleIndexSwitch.on = saved;
+    };
+  });
+
+  async function playing() {
+    const l = await live({ audible: true });
+    l.player.play(mediaTime(l.media, { to: 4000 }));
+    await l.run(500);
+    expect(l.el.paused).toBe(false);
+    return l;
+  }
+
+  test('an audible clip pauses in one microtask and the capture waits for one seek to the last value', async () => {
+    const l = await playing();
+    const last = l.media.time;
+    const play = verdict(l.el);
+    l.player.dispose();
+    const stop = verdict(l.el);
+    await Promise.resolve();
+    expect(l.el.paused).toBe(true);
+    expect(l.media.time).toBe(last);
+    expect(stop).not.toBe(play);
+    // The clock can stall here. The pause needs no frame, the seek does.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(l.el.seeks).toEqual([]);
+    expect(await settled(stop)).toBe(false);
+    await until(l, stop);
+    expect(await stop).toBeUndefined();
+    expect(l.el.seeks).toEqual([at(Math.floor((last * FPS) / 1000))]);
+    expect(l.el.currentTime).toBe(l.el.seeks[0]);
+    l.media.dispose();
+  });
+
+  test('disposal from an earlier setter seeks the media value left by that write', async () => {
+    const l = await live({ audible: true });
+    let x = 0;
+    let armed = false;
+    const trigger = {
+      get x() {
+        return x;
+      },
+      set x(value: number) {
+        x = value;
+        if (armed) l.player.dispose();
+      },
+    };
+    l.player.play(
+      fromTo(trigger, { x: 0 }, { x: 4000, duration: 4000, ease: 'linear' })
+    );
+    l.player.play(mediaTime(l.media, { to: 4000 }));
+    await l.run(500);
+    expect(l.el.paused).toBe(false);
+    const before = l.media.time;
+    armed = true;
+    l.clock.moveTo(l.clock.t + 160);
+    l.player.write();
+    const last = l.media.time;
+    expect(last).toBeCloseTo(before + 160);
+    const stop = verdict(l.el);
+    await Promise.resolve();
+    expect(l.el.paused).toBe(true);
+    await until(l, stop);
+    expect(await stop).toBeUndefined();
+    expect(l.el.currentTime).toBe(at(Math.floor((last * FPS) / 1000)));
+    l.media.dispose();
+  });
+
+  test('on a hidden page the clip pauses without a frame and the capture reports the failed wait', async () => {
+    const l = await playing();
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    l.player.dispose();
+    await Promise.resolve();
+    expect(l.el.paused).toBe(true);
+    expect(await verdict(l.el)).toMatchObject({
+      message: expect.stringContaining('the page is hidden'),
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(l.el.paused).toBe(true);
+    expect(l.el.seeks).toEqual([]);
+    l.media.dispose();
+  });
+
+  test('a target disposed first ignores the final draw', async () => {
+    const l = await playing();
+    l.media.dispose();
+    const draw = vi.spyOn(l.media as Media & DrawTarget, drawTarget);
+    l.player.dispose();
+    await l.run(300);
+    expect(draw).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ unbound: true })
+    );
+    expect(l.el.paused).toBe(true);
+    expect(l.el.plays).toBe(1);
+    expect(l.el.seeks).toEqual([]);
+  });
+
+  test.each(['reset', 'dispose'] as const)(
+    'one player’s %s stops a shared clip and the other plays it again at 1×',
+    async (command) => {
+      const l = await live({ audible: true });
+      const second = createPlayer({ clock: l.clock });
+      const first = l.player.play(mediaTime(l.media, { to: 1000 }));
+      await l.run(1200);
+      expect(first.state).toBe('ended');
+      second.play(mediaTime(l.media, { from: 1000, to: 6000 }));
+      await l.run(1000);
+      expect(l.el.paused).toBe(false);
+      const plays = l.el.plays;
+      l.player[command]();
+      const stop = verdict(l.el);
+      await Promise.resolve();
+      expect(l.el.paused).toBe(true);
+      expect(await settled(stop)).toBe(false);
+      await l.run(800);
+      expect(await stop).toBeUndefined();
+      expect(l.el.paused).toBe(false);
+      expect(l.el.plays).toBe(plays + 1);
+      l.media.dispose();
+      second.dispose();
+      l.player.dispose();
+    }
+  );
 });

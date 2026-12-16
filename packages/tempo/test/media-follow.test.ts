@@ -434,19 +434,21 @@ describe('the watchdog', () => {
   test("a player's dispose(): the clip pauses and seeks the last record", () => {
     const sim = take({}, (s) => clip(s, 0, 4000));
     sim.run(1000);
-    sim.player.dispose();
-    sim.run(1300);
+    const last = sim.value;
+    sim.command((p) => p.dispose());
     expect(sim.paused).toBe(true);
-    expect(sim.count('watchdog')).toBe(1);
+    expect(sim.count('stop')).toBe(1);
+    sim.run(1300);
+    expect(sim.count('watchdog')).toBe(0);
+    expect(Math.abs(sim.pos - last)).toBeLessThanOrEqual(sim.frameMs / 2);
   });
 
   test('a bend with no record after it: the watchdog', () => {
     const sim = take({}, (s) => clip(s, 0, 4000));
     sim.run(1000);
     // The writes stop (a stalled clock): no record at all.
-    const freeze = sim.player as unknown as { dispose(): void };
     sim.follower.record(sim.value + 10, sim.t);
-    freeze.dispose();
+    sim.clock.tick = () => {};
     sim.run(1300);
     expect(sim.count('watchdog')).toBe(1);
   });

@@ -249,6 +249,7 @@ export class Player {
     warning: new Set(),
   };
   #disposed = false;
+  #writing = false;
   #latestWritten = -Infinity;
   #lastFrame = -Infinity;
   /**
@@ -426,7 +427,7 @@ export class Player {
    * runs, and a draw error goes to `'error'`, never out of a command (§5.7).
    */
   #safeDraw(t: Ms): void {
-    // A draw that disposes the player is the last one.
+    // A draw that disposes the player ends this pass. Dispose draws separately.
     const nested = this.#core.drawTargets(
       { time: t, realTime: this.#realTime },
       (source, e, failed) => this.#drawn(source, e, failed),
@@ -498,6 +499,20 @@ export class Player {
     this.deliver('error', () => this.#emit('error', error));
   }
 
+  // A setter may dispose the player or start another write. The outer
+  // write still assigns the remaining targets, even after a setter throws.
+  // Draw their final values once, when the outermost write returns.
+  #duringWrite(run: () => void): void {
+    const outer = this.#writing;
+    this.#writing = true;
+    try {
+      run();
+    } finally {
+      this.#writing = outer;
+      if (!outer && this.#disposed) this.#drawEnd();
+    }
+  }
+
   /**
    * Writes sample(w), reports markers and settles what ended (§5.7, §5.8).
    * With `acted`, errors from sampling, setters and settlements go there
@@ -505,6 +520,10 @@ export class Player {
    */
   #write(w: Ms, frame: boolean, acted?: unknown[]): void {
     if (this.#disposed) return;
+    this.#duringWrite(() => this.#writeAt(w, frame, acted));
+  }
+
+  #writeAt(w: Ms, frame: boolean, acted?: unknown[]): void {
     const core = this.#core;
     // The time is recorded before any target is written: a setter that
     // throws partway leaves the page partly at w, so no later entry may go
@@ -954,8 +973,10 @@ export class Player {
     }
     // Disposed from user code in the command: the page is left as it is.
     if (!this.#disposed) {
-      this.#core.putBack(snapshot, failed);
-      if (!this.#disposed) this.#safeDraw(win.F);
+      this.#duringWrite(() => {
+        this.#core.putBack(snapshot, failed);
+        if (!this.#disposed) this.#safeDraw(win.F);
+      });
     }
     throwFirst(failed);
     return result!;
@@ -1473,7 +1494,10 @@ export class Player {
     this.#core.invalidate(target);
   }
 
-  /** Settles every playback as cancelled, drops pending callbacks, stops writing. */
+  /**
+   * Cancels playbacks, drops pending callbacks and stops writing. Targets
+   * drawn after every write get one last draw with `unbound: true`.
+   */
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
@@ -1531,7 +1555,16 @@ export class Player {
       this.#window = null;
       for (const o of win.outside) o.resolve(undefined);
     }
+    if (!this.#writing) this.#drawEnd();
     throwFirst(failed);
+  }
+
+  #drawEnd(): void {
+    if (this.#latestWritten > -Infinity)
+      this.#core.drawEnd(
+        { time: this.#latestWritten, realTime: this.#realTime },
+        (target, e) => this.#drawn(target, e, true)
+      );
   }
 }
 

@@ -402,6 +402,15 @@ function targetsOf(P: Placement): Set<object> {
   return out;
 }
 
+/** A reset or disposal needs an explicit opt-in for its extra draw. */
+function wantsUnboundDraw(t: object): boolean {
+  try {
+    return drawsEachWrite(t);
+  } catch {
+    return false;
+  }
+}
+
 /** The core's record of its last write. */
 interface LastWrite {
   readonly T: number;
@@ -1380,12 +1389,15 @@ export class Core {
       result(t, undefined, false);
     };
     try {
-      // A changed target is drawn here, flagged if unbound: its extra draw,
-      // if a reset closed it, is this one, also when a reset from an earlier
-      // changed draw would draw what the set still holds.
-      if (player && this.closedDrawers)
-        for (const t of changed) this.closedDrawers.delete(t);
+      // Reserve the changed targets for this pass so a nested reset
+      // doesn't draw them twice. If disposal cuts the pass short, leave
+      // the ones still waiting for the final draw.
+      const waiting = player && this.closedDrawers;
+      const reserved = waiting && changed.filter((t) => waiting.delete(t));
       for (const t of changed) if (!drawn.has(t)) draw(t);
+      if (reserved && stop?.())
+        for (const t of reserved)
+          if (!drawn.has(t)) (this.closedDrawers ??= new Set()).add(t);
       // The drawer checks below stop the drawers if the last period changed.
       if (nested()) return true;
       // The written period's (item 221), read after the changed draws: one
@@ -1412,24 +1424,18 @@ export class Core {
       const closed = player ? this.closedDrawers : null;
       if (!closed) return nested();
       for (const t of closed) {
-        // Disposed by a draw: no drawer's key is read after it (item 229).
-        // A nested pass drains this same set unless the player is disposed.
+        // After a draw disposes the player, only dispose reads the
+        // remaining drawers' keys (items 229, 220).
         if (stop?.()) return nested();
         // `drawers` is read again: a draw may have bound.
         if (this.period.drawers.has(t)) {
           closed.delete(t);
           continue;
         }
-        let wanted: boolean;
-        try {
-          wanted = drawsEachWrite(t);
-        } catch {
-          wanted = false;
-        }
-        // Out of the set only now: a write from the key draws what the set
-        // holds, this target too, in its own pass.
-        closed.delete(t);
-        if (wanted) draw(t as DrawTarget);
+        // A write or disposal from a key must still find this target.
+        // draw() takes it out of the set just before calling its draw.
+        if (wantsUnboundDraw(t)) draw(t as DrawTarget);
+        else if (!stop?.()) closed.delete(t);
       }
       if (this.closedDrawers === closed && closed.size === 0)
         this.closedDrawers = null;
@@ -1450,6 +1456,25 @@ export class Core {
    * a player fills it (`closeDrawers`).
    */
   closedDrawers: Set<object> | null = null;
+
+  /** A player's dispose draws each remaining drawEachWrite target once. */
+  drawEnd(
+    info: DrawInfo,
+    failed: (target: object, error: unknown) => void
+  ): void {
+    const drawers = new Set(this.period.drawers);
+    if (this.closedDrawers) for (const t of this.closedDrawers) drawers.add(t);
+    const end = { ...info, unbound: true };
+    for (const t of drawers) {
+      if (!wantsUnboundDraw(t)) continue;
+      try {
+        (t as DrawTarget)[drawTarget](end);
+      } catch (e) {
+        failed(t, e);
+      }
+    }
+    this.closedDrawers = null;
+  }
 
   /** A player's reset: keeps `period`'s drawers for the next draw pass. */
   closeDrawers(period: Period): void {
