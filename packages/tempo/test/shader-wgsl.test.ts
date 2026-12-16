@@ -1006,6 +1006,24 @@ describe('scopes (§5.11.3, Drawing)', () => {
     expect(f?.message).toBe('shader: popErrorScope() rejected: no scope left');
     expect(f?.cause).toBe(rejection);
   });
+
+  test.each([Object.create(null), undefined])(
+    'a rejected draw pop keeps the rejection as its own cause (case %#)',
+    async (cause) => {
+      const { shader } = make();
+      await ready(shader);
+      env.fake.hold = (p) => p.label === 'draw';
+      shader.set({ glow: 0.6 });
+      const verdict = verdictOf(shader);
+      env.fake.pending('draw')[0]!.reject(cause);
+      await flush();
+      const failure = await verdict;
+      expect(failure?.code).toBe('draw');
+      expect(failure?.message).toMatch(/^shader: popErrorScope\(\) rejected: /);
+      expect(Object.hasOwn(failure!, 'cause')).toBe(true);
+      expect(failure?.cause).toBe(cause);
+    }
+  );
 });
 
 describe("the registered brand, Symbol.for('tempo.shader') (issue 1, item 223)", () => {
