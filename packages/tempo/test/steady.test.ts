@@ -864,6 +864,84 @@ describe('commands run during a write: the skip leaves what a full write leaves 
     return res;
   }
 
+  test('a write inside a resting frame leaves the outer sample intact (item 189)', () => {
+    // At 290 the write has already sampled the first object at rest. A
+    // shared map would replace its 10 with the value from the nested write.
+    const out = getterRun((program, held) => {
+      program.write(50);
+      expect(held.x).toBeLessThan(10);
+    }, 290);
+    expect(out[9]).toBe('290 10 100 5 []');
+  });
+
+  test('after a resting frame, a write writes the targets in the order a fresh sample does (item 189)', () => {
+    const order = (rest: boolean) => {
+      const all = ['A', 'B', 'C', 'D'].map((id) => {
+        const el = document.createElement('div');
+        el.id = id;
+        el.setAttribute('data-v', '0');
+        document.body.append(el);
+        return el;
+      });
+      const [a, b, c, d] = all as [
+        HTMLElement,
+        HTMLElement,
+        HTMLElement,
+        HTMLElement,
+      ];
+      const program = createProgram();
+      for (const t of [a, b, c])
+        program.place(to(t, { 'attr:data-v': 5, duration: 100 }), { at: 0 });
+      program.place(to(d, { 'attr:data-v': 5, duration: 100 }), { at: 300 });
+      program.place(to(b, { 'attr:data-v': 9, duration: 100 }), { at: 300 });
+      program.place(to(c, { 'attr:data-v': 9, duration: 100 }), { at: 300 });
+      program.write(100);
+      // B and C go dormant, then wake at the end of the awake targets,
+      // after D, whose channel starts only at 300. Two old keys follow
+      // the first mismatch, so all of them must go, not only the first.
+      b.remove();
+      c.remove();
+      program.write(110);
+      document.body.append(b, c);
+      program.invalidate(b);
+      program.invalidate(c);
+      program.write(200);
+      if (rest) program.write(210);
+      const observer = new MutationObserver(() => {});
+      observer.observe(document.body, { attributes: true, subtree: true });
+      program.write(350);
+      const written = observer
+        .takeRecords()
+        .map((r) => (r.target as HTMLElement).id);
+      observer.disconnect();
+      for (const el of all) el.remove();
+      return written;
+    };
+    expect(order(false)).toEqual(['D', 'B', 'C']);
+    expect(order(true)).toEqual(['D', 'B', 'C']);
+  });
+
+  for (const remove of [[0, 2], [2]]) {
+    test(`the resting sample drops detached elements at ${remove.join(' and ')} (item 189)`, () => {
+      const program = createProgram();
+      const els = Array.from({ length: 3 }, () => {
+        const el = document.createElement('div');
+        el.setAttribute('data-v', '0');
+        document.body.append(el);
+        return el;
+      });
+      program.place(to(els, { 'attr:data-v': 5, duration: 100 }), { at: 0 });
+      program.write(200);
+      program.write(210);
+      for (const i of remove) els[i]!.remove();
+      program.write(220);
+      expect(els.map((el) => el.getAttribute('data-v'))).toEqual(
+        els.map((_, i) => (remove.includes(i) ? '0' : '5'))
+      );
+      for (const el of els) el.remove();
+    });
+  }
+
   // 220: the mover still moves; 260: every target at rest.
   for (const T0 of [220, 260]) {
     test(`an isConnected getter at ${T0} writes the program at another time while the write samples`, () => {
