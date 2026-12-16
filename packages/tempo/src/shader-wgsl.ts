@@ -1914,7 +1914,7 @@ export class WgslBackend implements RulesBackend {
         err: TempoError | null;
         ci: Attempt['info'];
       };
-      if (r.pl.e !== undefined) {
+      if ('e' in r.pl) {
         throw this.#build(
           `shader: the render pipeline was refused: ${this.#domMessage(r.pl.e)}`,
           r.pl.e

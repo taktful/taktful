@@ -1379,6 +1379,31 @@ describe('the setup (§5.11.3, load(); An attempt that is not current)', () => {
     });
   });
 
+  test.each([
+    ['pipeline', 'the render pipeline was refused'],
+    ['setup pop', 'popErrorScope() rejected'],
+  ])(
+    'a %s that rejects with undefined keeps it as the cause',
+    async (which, message) => {
+      if (which === 'pipeline') env.fake.holdPipeline = true;
+      else env.fake.hold = (p) => p.label === 'setup';
+      const { shader } = make();
+      const load = shader.load();
+      await flush();
+      if (which === 'pipeline') env.fake.heldPipelines[0]!.reject(undefined);
+      else {
+        env.fake.pending('setup')[0]!.reject(undefined);
+        release('setup');
+      }
+      const error = (await load.catch((e: unknown) => e)) as TempoError;
+      expect(error).toBeInstanceOf(TempoError);
+      expect(error.code).toBe('build');
+      expect(error.message).toBe(`shader: ${message}: undefined`);
+      expect(Object.hasOwn(error, 'cause')).toBe(true);
+      expect(error.cause).toBe(undefined);
+    }
+  );
+
   test.each([Object.create(null), undefined])(
     'a requestDevice() that rejects with a value that has no message keeps it as the cause (case %#)',
     async (cause) => {
