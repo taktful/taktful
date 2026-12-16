@@ -68,7 +68,14 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return e;
 }
 
-const messageOf = (e: unknown) => String((e as Error)?.message ?? e);
+// As in tempo's thrownMessage, the getter and string conversion can both throw.
+function messageOf(e: unknown): string {
+  try {
+    return String((e as Error)?.message ?? e);
+  } catch {
+    return `a thrown ${typeof e} whose message cannot be read`;
+  }
+}
 
 /**
  * Mounts the graphic and builds its controls. `data-state` is set once the
