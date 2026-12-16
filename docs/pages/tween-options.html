@@ -350,9 +350,19 @@ to(el, {
     names where it was given,
     <code
       >to clipPath: precision must be a whole number from 0 to 10, got 2.5</code
-    >. A timeline's <code>defaults</code> may hold it. A value given as text,
-    such as an end or a captured value, is written as it is; the frames between
-    are rounded. A value map's number is rounded after the map runs (see
+    >. A timeline's <code>defaults</code> may hold it.
+  </p>
+  <p>
+    An end given as text is written as given. For
+    <code>left: { to: '100px', precision: 0 }</code>, the start frame depends on
+    where <code>to()</code> captures the start. If the page gives
+    <code>3.37px</code>, tempo writes <code>3.37px</code> on that frame. If
+    another tween is passing through <code>16.85px</code>, tempo writes
+    <code>17px</code> with the new tween's precision. In both cases the frames
+    between the start and end round to whole pixels.
+  </p>
+  <p>
+    A value map's number is rounded after the map runs (see
     <a href="#/value-maps/unit">Value maps: unit</a>). A
     <code>text</code> counter writes its number with its <code>format</code>, a
     plain object's number property gets the number itself, and a shader's number

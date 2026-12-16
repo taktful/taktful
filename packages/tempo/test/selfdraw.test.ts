@@ -103,6 +103,33 @@ describe('drawing (§5.7)', () => {
     expect(log).toEqual(['host 50']);
   });
 
+  test('a draw sees the mapped tick and the elapsed time even between ticks', () => {
+    const log: string[] = [];
+    const clock = drawer('clock', log);
+    const p = createProgram();
+    p.place(
+      to(clock, {
+        x: {
+          from: 0,
+          to: 4000,
+          map: (ms: number) => Math.floor(ms / 1000) * 1000,
+        },
+        y: { from: 0, to: 4000 },
+        duration: 4000,
+        ...lin,
+      }),
+      { at: 100 }
+    );
+    p.write(1125);
+    p.write(1350);
+    p.write(2225);
+    expect(log).toEqual([
+      'clock 1000 1025',
+      'clock 1000 1250',
+      'clock 2000 2125',
+    ]);
+  });
+
   test('a frame at rest calls the host draw once with the frame time (item 180)', () => {
     for (const on of [true, false]) {
       const saved = settleIndexSwitch.on;

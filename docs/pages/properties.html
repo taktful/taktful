@@ -178,6 +178,15 @@ to be none or inline, but a stylesheet sets matrix(…)</code></pre>
     <code>switch</code>.
   </p>
   <p>
+    <code>'attr:class'</code> writes the whole class list. If
+    <code>render()</code> changes an attribute an animation holds, tempo writes
+    the animated value back after the render. A stop's reset puts back the value
+    from before the take. To switch one state, leave <code>class</code> to
+    <code>render()</code> and give the animation its own attribute. For example,
+    <code>set(el, { 'attr:data-size': 'full' })</code> switches on a rule for
+    <code>[data-size="full"]</code> in the stylesheet.
+  </p>
+  <p>
     A <code>to</code> on an attribute the element does not have has nothing to
     start from, and is a bind error:
     <code
