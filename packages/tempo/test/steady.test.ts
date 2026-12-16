@@ -876,7 +876,7 @@ describe('commands run during a write: the skip leaves what a full write leaves 
 
   test('after a resting frame, a write writes the targets in the order a fresh sample does (item 189)', () => {
     const order = (rest: boolean) => {
-      const all = ['A', 'B', 'C', 'D'].map((id) => {
+      const all = ['A', 'B', 'C', 'D'].map<HTMLElement>((id) => {
         const el = document.createElement('div');
         el.id = id;
         el.setAttribute('data-v', '0');
