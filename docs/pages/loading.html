@@ -288,8 +288,10 @@
   <p>
     If setting <code>currentTime</code> throws, or <code>play()</code> throws or
     rejects, <code>media.failure</code> keeps the value as its
-    <code>cause</code>, even when the value is <code>undefined</code>. If the
-    message cannot be read or converted to text, the error says so.
+    <code>cause</code>, even when the value is <code>undefined</code>. When
+    setting <code>currentTime</code> throws, the message includes the string
+    form of the thrown value. If the message cannot be read or converted to
+    text, the error says so.
   </p>
   <h3>sync and sound</h3>
   <p>

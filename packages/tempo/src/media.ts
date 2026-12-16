@@ -848,7 +848,7 @@ class MediaTarget implements Media {
       this.#fail(
         w,
         mediaError(
-          `the seek to frame ${w.frame} threw: ${thrownMessage(e, 'withName')}`,
+          `the seek to frame ${w.frame} threw: ${thrownMessage(e, 'string')}`,
           { cause: e }
         )
       );
