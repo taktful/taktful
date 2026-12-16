@@ -1617,7 +1617,7 @@ export class Core {
     )
       return [];
     // The detachments while sampling and both loops of the writer share
-    // the failed keys. A nested write gets its own, even if sampling throws.
+    // failed keys and targets. A nested write gets its own (item 234).
     const failed = new WriteFailures();
     // The sample in w belongs to this write alone. A write run from a
     // getter while it samples starts with no previous write (item 189).
@@ -1625,8 +1625,8 @@ export class Core {
     try {
       this.#writeTargets(T, w, failed);
     } catch (e) {
-      // Sampling stopped. A setter may already have thrown while putting
-      // back an element this write found out of the page.
+      // An error outside a target can still stop the write. Deliver any
+      // errors already collected first.
       failed.errors.push(e);
       this.#lastWrite = null;
       throwFirst(failed.errors);
@@ -1670,13 +1670,13 @@ export class Core {
       touched
     ) {
       const sample = new Map<Channel, Sampled>();
-      this.#sample(T, touched, reaches, null, version, sample);
+      this.#sample(T, touched, reaches, null, version, sample, failed);
       // A command run while they were sampled (a getter or isConnected that
       // writes, places or invalidates) may have changed targets outside
       // them: the write is then a full one, so it leaves every target at T
       // at once, not only at the next write (item 215).
       if (writer.changes === changes && this.#version === version) {
-        writer.write(toDesired(sample), touched, since, failed);
+        writer.write(toDesired(sample, failed), touched, since, failed);
         done = true;
       } else period = this.periodAt(T);
     }
@@ -1705,14 +1705,15 @@ export class Core {
         reaches,
         prev,
         version,
-        sample
+        sample,
+        failed
       );
       const unchanged = writer.changes === changes && this.#version === version;
       if (unchanged && refresh) desired = w?.desired;
       resting = held && unchanged;
       if (!resting) {
         const partial = desired && refresh;
-        desired = toDesired(sample, desired, partial);
+        desired = toDesired(sample, failed, desired, partial);
         // A text formatter can itself run a write.
         writer.write(
           desired,
@@ -1751,7 +1752,8 @@ export class Core {
     keep: (target: object) => boolean,
     prev: number | null,
     version: number,
-    out: Map<Channel, Sampled>
+    out: Map<Channel, Sampled>,
+    failed: WriteFailures
   ): { held: boolean; refresh?: Set<object> } {
     let held = prev !== null;
     const period = this.periodAt(T);
@@ -1765,35 +1767,47 @@ export class Core {
     let rest = out.size ? out.keys() : null;
     for (const target of targets) {
       const chans = period.byTarget.get(target);
-      if (!chans || !keep(target)) continue;
-      for (const chan of chans) {
-        // Not `> T`: a command run while sampling can drop the channel,
-        // and a full write leaves out a channel with no first time.
-        if (!(firstAt.get(chan)! <= T)) continue;
-        if (rest) {
-          const next = rest.next().value;
-          if (next !== chan) {
-            if (next) out.delete(next);
-            for (const key of rest) out.delete(key);
-            rest = null;
+      // A touched-only pass may already have tried this target.
+      if (!chans || failed.held?.has(target)) continue;
+      try {
+        if (!keep(target)) continue;
+        for (const chan of chans) {
+          // Not `> T`: a command run while sampling can drop the channel,
+          // and a full write leaves out a channel with no first time.
+          if (!(firstAt.get(chan)! <= T)) continue;
+          if (rest) {
+            const next = rest.next().value;
+            if (next !== chan) {
+              if (next) out.delete(next);
+              for (const key of rest) out.delete(key);
+              rest = null;
+            }
+          }
+          // Read now: a command run while sampling replaces the map.
+          const e = prev !== null ? this.#steady.get(chan) : undefined;
+          if (e && e.v !== UNSTEADY && e.from <= prev! && T < e.until) {
+            out.set(chan, e.v);
+            // A counter runs its formatter, and a CSS value outside its
+            // range may ask the page which form it accepts.
+            if (
+              chan.kind === 'text' ||
+              (chan.kind === 'css' && e.v !== BASELINE && isBeyond(e.v))
+            )
+              refresh?.add(target);
+          } else {
+            held = false;
+            refresh?.add(target);
+            out.set(chan, this.#valueAt(chan, T, period, version));
           }
         }
-        // Read now: a command run while sampling replaces the map.
-        const e = prev !== null ? this.#steady.get(chan) : undefined;
-        if (e && e.v !== UNSTEADY && e.from <= prev! && T < e.until) {
-          out.set(chan, e.v);
-          // A counter runs its formatter, and a CSS value outside its
-          // range may ask the page which form it accepts.
-          if (
-            chan.kind === 'text' ||
-            (chan.kind === 'css' && e.v !== BASELINE && isBeyond(e.v))
-          )
-            refresh?.add(target);
-        } else {
-          held = false;
-          refresh?.add(target);
-          out.set(chan, this.#valueAt(chan, T, period, version));
-        }
+      } catch (e) {
+        // Drop even the channels already sampled for this target, and
+        // stop reusing the map's remaining keys (item 234).
+        failed.hold(target, e);
+        held = false;
+        for (const chan of chans) out.delete(chan);
+        if (rest) for (const key of rest) out.delete(key);
+        rest = null;
       }
     }
     if (rest) for (const key of rest) out.delete(key);
@@ -1868,7 +1882,6 @@ export class Core {
   /**
    * The host-render transaction (§5.6): write, render, check, write again.
    * The caller throws the first error in `acted` after both writes.
-   * A throw while sampling the first write stops the update here.
    */
   update(
     t: number,

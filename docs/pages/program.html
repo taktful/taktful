@@ -78,15 +78,23 @@
     from the baselines at the previous time. If a setter throws and writes still
     skip that element, the next write retries that property with the same
     baseline. If you call <code>restore()</code> before the retry, it puts back
-    that same baseline. A throw while working out the values stops the write
-    before it writes them, though it may already have put back such an element.
+    that same baseline.
+  </p>
+  <p>
+    If an element's <code>isConnected</code> getter, an ease or a text formatter
+    throws while <code>write()</code> works out a target's values, the target
+    keeps what it shows. The write sets none of its properties. It writes the
+    other targets and draws, then throws the first error and reports the others
+    in order. The next write tries the target again.
+    <code>check()</code> compares it with what was last written to it, so
+    keeping those values gives no violation. The thrown error tells you the
+    target was skipped.
   </p>
   <p>
     If the preliminary write in <code>place()</code> throws, nothing is placed.
-    If a setter throws in the first write of <code>update()</code>, the render
-    sees the page as the setters left it. The check and second write run before
-    the error is thrown. A throw while working out the values of the first write
-    stops the update before the render.
+    If working out or setting a value throws in the first write of
+    <code>update()</code>, the render sees the page as that write left it. The
+    check and second write run before the error is thrown.
   </p>
   <p>
     <code>restore()</code> puts back and forgets the other properties, wakes the

@@ -3,6 +3,8 @@ import {
   createPlayer,
   createProgram,
   delay,
+  drawEachWrite,
+  drawFailure,
   drawTarget,
   fromTo,
   set,
@@ -74,6 +76,17 @@ function element() {
     setAttribute(key, v);
   };
   return state;
+}
+
+function faultyEase() {
+  const f = {
+    broken: false,
+    ease: vi.fn((t: number) => {
+      if (f.broken) throw new Error('ease');
+      return t;
+    }),
+  };
+  return f;
 }
 
 function live() {
@@ -417,30 +430,83 @@ describe.each([true, false])('player, natural end heap %s', (on) => {
     player.dispose();
   });
 
-  test('a sampling throw stops update before writing, settling, drawing or rendering', () => {
+  test('a sampling throw in update leaves the render, settlement, draws and second write to run', () => {
     const { player, clock, draws } = live();
     const other = { y: 0 };
     const pb = player.play(to(other, { y: 1, duration: 100 }));
     const e = element();
     player.play(e.tween);
-    const getter = vi
-      .spyOn(e.el, 'isConnected', 'get')
-      .mockImplementationOnce(() => {
-        throw new Error('sampling');
-      });
+    vi.spyOn(e.el, 'isConnected', 'get').mockImplementationOnce(() => {
+      throw new Error('sampling');
+    });
     clock.moveTo(150);
     draws.length = 0;
-    const render = vi.fn();
-    expect(() => player.update(render)).toThrow('sampling');
-    expect(render).not.toHaveBeenCalled();
-    expect(draws).toEqual([]);
-    expect(other.y).toBe(0);
-    expect(pb.state).toBe('running');
-    getter.mockRestore();
+    const seen: unknown[] = [];
+    expect(() =>
+      player.update(() => seen.push(e.values(), other.y, pb.state))
+    ).toThrow('sampling');
+    expect(seen).toEqual([['0', '0'], 1, 'ended']);
+    expect(draws).toEqual([150, 150]);
+    expect(e.values()).toEqual(['0.15', '0.15']);
+    expect(player.check()).toEqual([]);
+    player.dispose();
+  });
+
+  test('a standing ease fault leaves the other playback its frames, marker and end', async () => {
+    const { player, draws, frame } = live();
+    const a = { x: 0 };
+    const b = { y: 0 };
+    const markers: number[] = [];
+    player.on('marker', (m) => markers.push(m.time));
+    const f = faultyEase();
+    const faulty = player.play(to(a, { x: 1, duration: 200, ease: f.ease }));
+    const other = player.play(
+      timeline().to(b, { y: 1, duration: 100, ease: 'linear' }).marker('end')
+    );
+    f.ease.mockClear();
+    f.broken = true;
+    draws.length = 0;
+    for (const t of [50, 100, 150]) {
+      expect(() => frame(t)).toThrow('ease');
+      expect([a.x, b.y]).toEqual([0, Math.min(1, t / 100)]);
+      expect(player.check()).toEqual([]);
+    }
+    expect(draws).toEqual([50, 100, 150]);
+    expect(await other.finished).toEqual({ outcome: 'ended' });
+    expect(markers).toEqual([100]);
+    // The end value needs no ease.
+    frame(200);
+    expect(faulty.state).toBe('ended');
+    expect(a.x).toBe(1);
+    expect(f.ease).toHaveBeenCalledTimes(3);
+    expect(reported).toEqual([]);
+    player.dispose();
+  });
+
+  test('update tries a standing sampling fault twice and play waits for a clean write', () => {
+    const { player, clock, draws } = live();
+    const a = { x: 0 };
+    const b = { y: 0 };
+    const f = faultyEase();
+    player.play(to(a, { x: 1, ...linear, ease: f.ease }));
+    player.play(to(b, { y: 1, ...linear }));
+    clock.moveTo(100);
     player.write();
-    expect(other.y).toBe(1);
-    expect(pb.state).toBe('ended');
-    expect(draws).toEqual([150]);
+    f.broken = true;
+    clock.moveTo(200);
+    draws.length = 0;
+    const seen: number[][] = [];
+    expect(() => player.update(() => seen.push([a.x, b.y]))).toThrow('ease');
+    expect(seen).toEqual([[0.1, 0.2]]);
+    expect(draws).toEqual([200, 200]);
+    expect(reported.map(String)).toEqual(['Error: ease']);
+    const anim = set({ z: 0 }, { z: 1 });
+    expect(() => player.play(anim)).toThrow('ease');
+    expect(player.core.entries).toHaveLength(2);
+    f.broken = false;
+    player.play(anim);
+    expect(a.x).toBe(0.2);
+    expect(player.core.entries).toHaveLength(3);
     player.dispose();
   });
 
@@ -976,7 +1042,7 @@ describe('a detach while sampling', () => {
   });
 
   test.each([false, true])(
-    'a later sampling error stops the write but leaves the earlier detach in place, failed detach %s',
+    'a later sampling error leaves the earlier detach in place and the write goes on, failed detach %s',
     (broken) => {
       const { e, b, program, draws } = setup();
       const gate = element();
@@ -994,13 +1060,16 @@ describe('a detach while sampling', () => {
       expect(() => program.write(150)).toThrow(broken ? 'detach' : 'sample');
       expect(reported.map(String)).toEqual(broken ? ['Error: sample'] : []);
       expect(e.values()).toEqual([broken ? '0.05' : '0', '0']);
-      expect(b.x).toBe(0.05);
-      expect(draws).toEqual([]);
+      expect(gate.values()).toEqual(['0', '0']);
+      expect(b.x).toBe(0.15);
+      expect(draws).toEqual([150]);
+      draws.length = 0;
       getter.mockRestore();
       e.broken = false;
       e.calls.length = 0;
       program.write(150);
       expect(e.calls).toEqual(broken ? ['data-x=0'] : []);
+      expect(gate.values()).toEqual(['0.1', '0.1']);
       expect(b.x).toBe(0.15);
       expect(draws).toEqual([150]);
     }
@@ -1065,5 +1134,349 @@ describe('a detach while sampling', () => {
     program.write(100);
     expect(e.calls).toEqual(['data-x=0.1', 'data-y=0.1']);
     expect(reported).toEqual([]);
+  });
+});
+
+// A sampling error holds every property of its target for this write (item 234).
+describe('sampling errors on a program', () => {
+  test('the first write keeps the page values and the next write uses the captured start', () => {
+    const program = createProgram();
+    const a = { x: 5, y: 7 };
+    const b = { x: 0 };
+    const f = faultyEase();
+    program.place(to(b, { x: 1, ...linear }), { at: 0 });
+    program.place(to(a, { x: 10, y: 9, ...linear, ease: f.ease }), { at: 0 });
+    f.broken = true;
+    expect(() => program.write(300)).toThrow('ease');
+    expect([a.x, a.y, b.x]).toEqual([5, 7, 0.3]);
+    expect(program.check()).toEqual([]);
+    program.restore();
+    expect(a).toEqual({ x: 5, y: 7 });
+    f.broken = false;
+    program.write(300);
+    expect([a.x, a.y, b.x]).toEqual([6.5, 7.6, 0.3]);
+    program.restore();
+    expect(a).toEqual({ x: 5, y: 7 });
+  });
+
+  test('an ease throws after a sibling sampled in a reused map, between two healthy targets', () => {
+    const program = createProgram();
+    const a = { x: 0, y: 0 };
+    const b = { x: 0 };
+    const c = { x: 0 };
+    const f = faultyEase();
+    program.place(to(b, { x: 1, ...linear }), { at: 0 });
+    program.place(to(a, { x: 1, ...linear }), { at: 0 });
+    program.place(to(a, { y: 1, ...linear, ease: f.ease }), { at: 0 });
+    program.place(to(c, { x: 1, ...linear }), { at: 0 });
+    program.write(100);
+    program.write(200);
+    f.broken = true;
+    for (const t of [300, 400, 400]) {
+      f.ease.mockClear();
+      expect(() => program.write(t)).toThrow('ease');
+      expect(f.ease).toHaveBeenCalledTimes(1);
+      expect([b.x, a.x, a.y, c.x]).toEqual([t / 1000, 0.2, 0.2, t / 1000]);
+      expect(program.check()).toEqual([]);
+    }
+    a.x = 42;
+    expect(program.check()).toEqual([
+      { target: a, channel: 'prop:x', expected: 0.2, actual: 42 },
+    ]);
+    f.broken = false;
+    program.write(400);
+    expect([a.x, a.y]).toEqual([0.4, 0.4]);
+    expect(program.check()).toEqual([]);
+    f.ease.mockClear();
+    program.write(400);
+    expect(f.ease).not.toHaveBeenCalled();
+  });
+
+  test('a held target retries even an unchanged property after a frame at rest', () => {
+    const e = element();
+    const draws: number[] = [];
+    const program = createProgram({ draw: (t) => draws.push(t) });
+    program.place(e.tween, { at: 0 });
+    program.write(1000);
+    program.write(1100);
+    draws.length = e.calls.length = 0;
+    vi.spyOn(e.el, 'isConnected', 'get').mockImplementationOnce(() => {
+      throw new Error('sample');
+    });
+    expect(() => program.write(1200)).toThrow('sample');
+    expect(draws).toEqual([1200]);
+    expect(e.calls).toEqual([]);
+    program.write(1200);
+    expect(e.calls).toEqual(['data-x=1', 'data-y=1']);
+  });
+
+  test('a held element keeps a failed detach and its baseline', () => {
+    const e = element();
+    const b = { x: 0 };
+    const program = createProgram();
+    program.place(e.tween, { at: 0 });
+    program.place(to(b, { x: 1, ...linear }), { at: 0 });
+    program.write(100);
+    e.el.remove();
+    e.broken = true;
+    expect(() => program.write(200)).toThrow('detach');
+    document.body.append(e.el);
+    program.invalidate(e.el);
+    e.broken = false;
+    e.calls.length = 0;
+    const getter = vi
+      .spyOn(e.el, 'isConnected', 'get')
+      .mockImplementation(() => {
+        throw new Error('sample');
+      });
+    expect(() => program.write(300)).toThrow('sample');
+    expect(b.x).toBe(0.3);
+    expect(e.calls).toEqual([]);
+    expect(e.values()).toEqual(['0.1', '0']);
+    expect(program.core.writer.detachFailure(e.el)).toBe('setter');
+    expect(() => program.check()).toThrow('sample');
+    getter.mockRestore();
+    expect(program.check()).toEqual([]);
+    program.restore();
+    expect(e.values()).toEqual(['0', '0']);
+    expect(program.core.writer.detachFailure(e.el)).toBeUndefined();
+  });
+
+  test('a held target draws only if it draws every write or has a draw failure', () => {
+    const plain = box();
+    const each = Object.assign(box(), { [drawEachWrite]: true });
+    const failing = Object.assign(box(), { [drawFailure]: new Error('stale') });
+    const healthy = box();
+    const program = createProgram();
+    const f = faultyEase();
+    for (const b of [plain, each, failing])
+      program.place(to(b, { x: 1, ...linear, ease: f.ease }), { at: 0 });
+    program.place(to(healthy, { x: 1, ...linear }), { at: 0 });
+    program.write(100);
+    for (const b of [plain, each, failing, healthy]) b.drawn.length = 0;
+    f.broken = true;
+    expect(() => program.write(300)).toThrow('ease');
+    expect(reported.map(String)).toEqual(['Error: ease', 'Error: ease']);
+    expect(plain.drawn).toEqual([]);
+    expect(each.drawn).toEqual([0.1]);
+    expect(failing.drawn).toEqual([0.1]);
+    expect(healthy.drawn).toEqual([0.3]);
+  });
+
+  test('a failed second component holds the whole transform and its sibling', () => {
+    const program = createProgram();
+    const el = document.createElement('div');
+    el.style.opacity = '1';
+    document.body.append(el);
+    const f = faultyEase();
+    const b = { x: 0 };
+    el.textContent = '0';
+    const format = vi.fn(String);
+    program.place(
+      to(el, { text: { to: 10, format }, x: 100, opacity: 0.5, ...linear }),
+      { at: 0 }
+    );
+    program.place(to(el, { y: 100, ...linear, ease: f.ease }), { at: 0 });
+    program.place(to(b, { x: 1, ...linear }), { at: 0 });
+    program.write(100);
+    f.broken = true;
+    format.mockClear();
+    expect(() => program.write(500)).toThrow('ease');
+    expect(format).not.toHaveBeenCalled();
+    expect([el.style.translate, el.style.opacity, b.x]).toEqual([
+      '10px 10px',
+      '0.95',
+      0.5,
+    ]);
+    expect(program.check()).toEqual([]);
+    f.broken = false;
+    program.write(500);
+    expect([el.style.translate, el.style.opacity]).toEqual([
+      '50px 50px',
+      '0.75',
+    ]);
+  });
+
+  test('a text format holds the text, opacity and queued transform, between ease and setter errors', () => {
+    const program = createProgram();
+    const b = box();
+    const f = faultyEase();
+    const el = document.createElement('span');
+    el.textContent = '0';
+    el.style.opacity = '0';
+    document.body.append(el);
+    const format = (n: number) => {
+      if (f.broken) throw new Error('format');
+      return String(n);
+    };
+    const other = { x: 0 };
+    program.place(to(b, { x: 1, ...linear }), { at: 0 });
+    program.place(to({ x: 0 }, { x: 1, ...linear, ease: f.ease }), { at: 0 });
+    program.place(
+      to(el, { x: 100, opacity: 1, text: { to: 10, format }, ...linear }),
+      { at: 0 }
+    );
+    program.place(to(other, { x: 1, ...linear }), { at: 0 });
+    program.write(100);
+    b.broken = f.broken = true;
+    expect(() => program.write(200)).toThrow('ease');
+    expect(reported.map(String)).toEqual(['Error: format', 'Error: setter']);
+    const values = () => [
+      el.style.translate,
+      el.style.opacity,
+      el.textContent,
+      other.x,
+    ];
+    expect(values()).toEqual(['10px 0px', '0.1', '1', 0.2]);
+    expect(program.check().map((v) => v.target)).toEqual([b]);
+    b.broken = f.broken = false;
+    program.write(200);
+    expect(values()).toEqual(['20px 0px', '0.2', '2', 0.2]);
+    expect(program.check()).toEqual([]);
+  });
+
+  test('a write from another setter gets its own attempt at a failed ease', () => {
+    const draws: number[] = [];
+    const program = createProgram({ draw: (t) => draws.push(t) });
+    const a = { x: 0 };
+    const b = box();
+    const f = faultyEase();
+    program.place(to(a, { x: 1, ...linear, ease: f.ease }), { at: 0 });
+    program.place(to(b, { x: 1, ...linear }), { at: 0 });
+    program.write(100);
+    b.before = () => {
+      b.before = undefined;
+      expect(() => program.write(250)).toThrow('ease');
+    };
+    f.broken = true;
+    f.ease.mockClear();
+    draws.length = 0;
+    expect(() => program.write(300)).toThrow('ease');
+    expect(f.ease).toHaveBeenCalledTimes(2);
+    expect(draws).toEqual([250, 300]);
+    expect([a.x, b.x]).toEqual([0.1, 0.3]);
+    expect(reported).toEqual([]);
+    expect(program.check()).toEqual([]);
+  });
+
+  test('a getter that writes and then throws leaves its element at the inner time', () => {
+    const program = createProgram();
+    const e = element();
+    const b = { x: 0 };
+    program.place(e.tween, { at: 0 });
+    program.place(to(b, { x: 1, ...linear }), { at: 0 });
+    program.write(100);
+    vi.spyOn(e.el, 'isConnected', 'get').mockImplementationOnce(() => {
+      program.write(250);
+      throw new Error('sample');
+    });
+    expect(() => program.write(300)).toThrow('sample');
+    expect([e.values(), b.x]).toEqual([['0.25', '0.25'], 0.3]);
+    expect(program.check()).toEqual([]);
+    program.write(300);
+    expect(e.values()).toEqual(['0.3', '0.3']);
+  });
+
+  test.each([false, true])(
+    'a write of the touched targets tries a faulty getter once, turns full %s',
+    (full) => {
+      const program = createProgram();
+      const b = box();
+      program.place(to(b, { x: 1, ...linear }), { at: 0 });
+      program.write(150);
+      const a = element();
+      const gate = element();
+      program.place(
+        to([a.el, gate.el], { 'attr:data-x': { from: 5, to: 6 }, ...linear }),
+        { at: 150 }
+      );
+      const getter = vi
+        .spyOn(a.el, 'isConnected', 'get')
+        .mockImplementation(() => {
+          throw new Error('sample');
+        });
+      if (full)
+        vi.spyOn(gate.el, 'isConnected', 'get').mockImplementationOnce(() => {
+          program.restore();
+          return true;
+        });
+      b.calls.length = 0;
+      expect(() => program.write(150)).toThrow('sample');
+      expect(getter).toHaveBeenCalledTimes(1);
+      expect(reported).toEqual([]);
+      expect(b.calls).toEqual(full ? [0, 0.15] : []);
+      expect([a.values()[0], gate.values()[0]]).toEqual(['0', '5']);
+      getter.mockRestore();
+      program.write(150);
+      expect(a.values()[0]).toBe('5');
+    }
+  );
+
+  test.each([false, true])(
+    'update renders the held value and retries after the render, inPage %s',
+    (inPage) => {
+      const program = createProgram();
+      const e = element();
+      const b = { x: 0 };
+      const f = faultyEase();
+      program.place(to(e.el, { 'attr:data-x': 1, ...linear, ease: f.ease }), {
+        at: 0,
+      });
+      program.place(to(b, { x: 1, ...linear }), { at: 0 });
+      program.write(100);
+      f.broken = true;
+      const seen: unknown[] = [];
+      expect(() =>
+        program.update(
+          200,
+          () => {
+            seen.push(e.values()[0], b.x);
+            b.x = 42;
+          },
+          inPage ? { inPage: new Set([e.el, b]) } : undefined
+        )
+      ).toThrow('ease');
+      expect(seen).toEqual(['0.1', 0.2]);
+      expect([e.values()[0], b.x]).toEqual(['0.1', 0.2]);
+      expect(reported.map(String)).toEqual(['Error: ease']);
+      const anim = set({ z: 0 }, { z: 1 });
+      expect(() => program.place(anim, { at: 200 })).toThrow('ease');
+      expect(program.core.entries).toHaveLength(2);
+      f.broken = false;
+      program.place(anim, { at: 200 });
+      expect(e.values()[0]).toBe('0.2');
+      expect(program.core.entries).toHaveLength(3);
+    }
+  );
+
+  test('a text format that throws in a write over the newly placed targets only holds only its target', () => {
+    const program = createProgram();
+    const b = { x: 0 };
+    program.place(to(b, { x: 1, ...linear }), { at: 0 });
+    program.write(150);
+    const els = [0, 1].map(() => {
+      const el = document.createElement('span');
+      el.textContent = 'start';
+      document.body.append(el);
+      return el;
+    });
+    let broken = false;
+    const format = (n: number) => {
+      if (broken) {
+        broken = false;
+        throw new Error('format');
+      }
+      return 'n' + n;
+    };
+    // Placed at the time written: the next write at 150 writes these
+    // targets only, and the first one's format throws.
+    program.place(to(els, { text: { from: 0, to: 10, format }, ...linear }), {
+      at: 150,
+    });
+    broken = true;
+    expect(() => program.write(150)).toThrow('format');
+    expect(els.map((e) => e.textContent)).toEqual(['start', 'n0']);
+    program.write(150);
+    expect(els.map((e) => e.textContent)).toEqual(['n0', 'n0']);
   });
 });

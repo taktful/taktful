@@ -282,9 +282,10 @@ const player = createPlayer();</code></pre>
     It returns <code>{ time, check }</code>. Play the update's animation at
     <code>time</code>, so it starts exactly when its render ran. If
     <code>render()</code> throws, step 4 still runs and the error is rethrown.
-    If a setter throws in step 1, steps 2 to 4 still run, and that error is
-    thrown after them. A manual program runs the same transaction with an
-    explicit time, so an export replays each render at its time.
+    If working out or setting a value throws in step 1, steps 2 to 4 still run,
+    and that error is thrown after them. A manual program runs the same
+    transaction with an explicit time, so an export replays each render at its
+    time.
   </p>
   <div data-demo="player-update"></div>
   <p>
@@ -385,17 +386,18 @@ const player = createPlayer();</code></pre>
     new playback's end timer and the callbacks a reset drops. A
     <code>play()</code> that throws there has placed its animation but returns
     no handle. If the preliminary write throws, <code>play()</code> has placed
-    nothing. If a setter or a settlement's timer cancellation throws in the
-    first write of <code>update()</code>, the render, check and second write
-    still run, unless the player was disposed.
+    nothing. If working out a value, setting it or cancelling a settlement's
+    timer throws in the first write of <code>update()</code>, the render, check
+    and second write still run, unless the player was disposed.
   </p>
   <p>
-    If user code throws while a write works out its values (an element's
-    <code>isConnected</code> getter or an ease), the write stops. It writes none
-    of those values and runs no further steps. The next write tries again. An
-    element it already found out of the page may already have been put back. If
-    this happens in the first write of <code>update()</code>, the render does
-    not run.
+    If an element's <code>isConnected</code> getter, an ease or a text formatter
+    throws while a write works out a target's values, that target keeps what it
+    shows. The write sets none of its properties. It goes on to the other
+    targets, settlements, markers and draws before throwing. The next write
+    tries the target again. <code>check()</code> compares it with what was last
+    written to it, so keeping those values gives no violation. The thrown error
+    tells you the target was skipped.
   </p>
   <p>
     A timer or a frame still writes when user code in the
@@ -412,7 +414,8 @@ const player = createPlayer();</code></pre>
     <code>createPlayer({ draw })</code> calls
     <code>draw(time)</code> synchronously after every completed write, before
     the paint. That includes commands, resets and every frame, even at rest when
-    nothing is playing. It still runs after a setter throws. A call to
+    nothing is playing. It still runs if working out or setting a value throws.
+    A call to
     <code>check()</code>
     there can tell you which properties differ from the values the player wrote.
   </p>

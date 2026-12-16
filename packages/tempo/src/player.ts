@@ -500,8 +500,8 @@ export class Player {
 
   /**
    * Writes sample(w), reports markers and settles what ended (§5.7, §5.8).
-   * With `acted`, errors from setters and settlements go there so an
-   * update can finish. A throw while sampling still stops the write.
+   * With `acted`, errors from sampling, setters and settlements go there
+   * so an update can finish.
    */
   #write(w: Ms, frame: boolean, acted?: unknown[]): void {
     if (this.#disposed) return;
