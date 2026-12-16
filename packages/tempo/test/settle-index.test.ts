@@ -762,17 +762,19 @@ describe('settling ended playbacks grows with the plays, not their square (item 
     expect(d / c).toBeGreaterThan(14);
   });
 
-  // On the CPU clock: looking at every running playback, 1000 plays took
-  // about 95 ms and 8000 about 1600 ms (17.7 to 18 times as long); with
-  // the heap, about 80 and 650 ms (8.2 to 8.5 times). Each round runs both
-  // counts in turn, and the least of each is taken.
+  // Take the least time for each count over at least three rounds. In
+  // the first two, 1000 plays can still be slow enough to hide a scan
+  // of every running playback. If the ratio is still high, give 8000
+  // plays up to three more tries on a busy runner (item 259).
+  // Locally, 8000 plays took 7.0 to 8.9 times as long as 1000 with the
+  // heap and 18.8 to 21.0 times as long without it.
   test('plays before the first frame: about linear in CPU time', () => {
     playsBeforeFrame(100);
     const best = [Infinity, Infinity];
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < 6; round++) {
       for (const j of round % 2 ? [1, 0] : [0, 1])
         best[j] = Math.min(best[j]!, playsBeforeFrame(j ? 8000 : 1000));
-      if (round >= 1 && best[1]! / best[0]! < 12) break;
+      if (round >= 2 && best[1]! / best[0]! < 12) break;
     }
     expect(best[1]! / Math.max(best[0]!, cpuClock ? 4 : 1)).toBeLessThan(12);
   }, 60_000);
