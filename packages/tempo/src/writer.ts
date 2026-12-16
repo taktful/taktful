@@ -393,12 +393,15 @@ export class Writer {
     desired: Map<object, Map<string, { decl: Decl; value: Writable }>>,
     only?: ReadonlySet<object>,
     since = this.#invalidations,
-    failed = new WriteFailures()
+    failed = new WriteFailures(),
+    refresh?: ReadonlySet<object>
   ): void {
-    this.changes++;
+    const changes = ++this.changes;
     const before = since;
     // Declarations written before that the sample does not cover.
-    for (const [target, m] of [...this.#record]) {
+    // With refresh the channels are exactly those of the last clean
+    // write. Every recorded declaration is still covered (item 188).
+    for (const [target, m] of refresh ? [] : [...this.#record]) {
       if (only && !only.has(target)) continue;
       const want = desired.get(target);
       for (const [key, w] of [...m]) {
@@ -411,7 +414,11 @@ export class Writer {
         }
       }
     }
-    for (const [target, m] of desired) {
+    for (const target of desired.keys()) {
+      // After a nested write, restore or invalidation, even a resting
+      // target may need its turn. Earlier targets have had theirs.
+      if (refresh && this.changes === changes && !refresh.has(target)) continue;
+      const m = desired.get(target)!;
       // Take the mark before a setter can run a write of the same value.
       const invalid = this.#invalid.delete(target);
       for (const [key, { decl, value }] of m) {
@@ -797,9 +804,10 @@ export function objectWritten(chan: Channel, v: Value): Scalar {
 
 /** Turns a sample into declaration values, composing transforms (§5.3.2). */
 export function toDesired(
-  sample: Map<Channel, Sampled>
-): Map<object, Map<string, { decl: Decl; value: Writable }>> {
-  const out = new Map<object, Map<string, { decl: Decl; value: Writable }>>();
+  sample: Map<Channel, Sampled>,
+  out = new Map<object, Map<string, { decl: Decl; value: Writable }>>(),
+  refresh?: ReadonlySet<object>
+) {
   const put = (decl: Decl, value: Writable) => {
     let m = out.get(decl.target);
     if (!m) out.set(decl.target, (m = new Map()));
@@ -809,7 +817,9 @@ export function toDesired(
     Decl,
     Map<string, { chan: Channel; v: Sampled }>
   >();
-  for (const [chan, v] of sample) {
+  for (const chan of sample.keys()) {
+    if (refresh && !refresh.has(chan.target)) continue;
+    const v = sample.get(chan)!;
     if (chan.kind === 'transform') {
       let g = transforms.get(chan.decl);
       if (!g) transforms.set(chan.decl, (g = new Map()));

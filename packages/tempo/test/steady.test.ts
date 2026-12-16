@@ -1,6 +1,6 @@
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import {
   at,
   createPlayer,
@@ -450,6 +450,251 @@ describe('writes with the steady skip equal writes without it (item 183)', () =>
       })
     );
     expect(runs[0]).toEqual(runs[1]);
+  });
+});
+
+describe('a frame with resting and moving targets (item 188)', () => {
+  test('a player keeps the resting declarations in place and skips both writer passes until detach or invalidate', () => {
+    const clock = new FakeClock();
+    const player = createPlayer({ clock });
+    const el = document.createElement('div');
+    el.setAttribute('data-v', '0');
+    document.body.append(el);
+    const moving = { x: 0 };
+    player.play(to(moving, { x: 100, duration: 1000, ease: 'linear' }));
+    player.play(to(el, { 'attr:data-v': 5, duration: 100 }));
+    const frame = (t: number) => {
+      clock.advance(t);
+      clock.tick(t);
+    };
+    frame(180);
+    const writer = player.core.writer;
+    const write = writer.write.bind(writer);
+    const declarations: unknown[] = [];
+    let visits = 0;
+    writer.write = (desired, ...args) => {
+      const m = desired.get(el);
+      if (!m) return write(desired, ...args);
+      declarations.push(m.values().next().value);
+      const check = vi.spyOn(m, 'has');
+      const assign = vi.spyOn(m, Symbol.iterator);
+      try {
+        write(desired, ...args);
+        visits += check.mock.calls.length + assign.mock.calls.length;
+      } finally {
+        check.mockRestore();
+        assign.mockRestore();
+      }
+    };
+    frame(200);
+    visits = 0;
+    frame(210);
+    expect(declarations).toHaveLength(2);
+    expect(declarations[1]).toBe(declarations[0]);
+    expect(visits).toBe(0);
+    el.remove();
+    frame(220);
+    expect(el.getAttribute('data-v')).toBe('0');
+    document.body.append(el);
+    frame(230);
+    expect(el.getAttribute('data-v')).toBe('0');
+    player.invalidate(el);
+    frame(240);
+    expect(el.getAttribute('data-v')).toBe('5');
+    el.setAttribute('data-v', 'outside');
+    player.invalidate(el);
+    frame(250);
+    expect(el.getAttribute('data-v')).toBe('5');
+    expect(moving.x).toBe(25);
+    expect(player.check()).toEqual([]);
+    player.dispose();
+    el.remove();
+  });
+
+  test('a transform-only target moves ahead of the next target when its first attribute starts', () => {
+    const program = createProgram();
+    const a = document.createElement('div');
+    const b = document.createElement('div');
+    document.body.append(a, b);
+    for (const el of [a, b]) el.setAttribute('data-v', '0');
+    program.place(to(a, { x: 10, duration: 100 }), { at: 0 });
+    program.place(to(b, { 'attr:data-v': 100, duration: 1000 }), { at: 0 });
+    program.place(to(a, { 'attr:data-v': 100, duration: 100 }), { at: 300 });
+    program.write(200);
+    program.write(210);
+    const observer = new MutationObserver(() => {});
+    observer.observe(document.body, { attributes: true, subtree: true });
+    for (const time of [320, 330]) {
+      program.write(time);
+      expect(
+        observer.takeRecords().map((r) => (r.target === a ? 'a' : 'b'))
+      ).toEqual(['a', 'b']);
+    }
+    observer.disconnect();
+    a.remove();
+    b.remove();
+  });
+
+  test('a detached last target with no recorded value loses its turn even if a setter invalidates it', () => {
+    const program = createProgram();
+    const el = document.createElement('div');
+    el.setAttribute('data-v', '0');
+    document.body.append(el);
+    let armed = false;
+    const moving = {
+      get x() {
+        return 0;
+      },
+      set x(_n: number) {
+        if (armed) program.invalidate(el);
+      },
+    };
+    program.place(to(moving, { x: 100, duration: 1000 }), { at: 0 });
+    program.place(to(el, { 'attr:data-v': 5, duration: 100, fill: 'none' }), {
+      at: 0,
+    });
+    program.write(200);
+    el.remove();
+    el.setAttribute('data-v', 'outside');
+    armed = true;
+    program.write(210);
+    expect(el.getAttribute('data-v')).toBe('outside');
+  });
+
+  test('a nested write leaves earlier targets alone and later targets get their turn in full write order', () => {
+    const run = (on: boolean) =>
+      steady(on, () => {
+        const program = createProgram();
+        const log: string[] = [];
+        let armed = false;
+        const box = (name: string) => {
+          let value = 0;
+          return {
+            get x() {
+              return value;
+            },
+            set x(n: number) {
+              value = n;
+              log.push(name + n);
+              if (armed && name === 'B') {
+                armed = false;
+                program.write(50);
+              }
+            },
+          };
+        };
+        for (const name of ['A', 'B', 'C', 'D'])
+          program.place(
+            to(box(name), {
+              x: 100,
+              duration: name === 'B' ? 1000 : 100,
+              ease: 'linear',
+            }),
+            { at: 0 }
+          );
+        program.write(200);
+        log.length = 0;
+        armed = true;
+        program.write(210);
+        return log;
+      });
+    const full = run(false);
+    expect(full).toEqual(['B21', 'A50', 'B5', 'C50', 'D50', 'C100', 'D100']);
+    expect(run(true)).toEqual(full);
+  });
+
+  test('a resting setter invalidated by the mover throws once, the write finishes and the next frame retries', () => {
+    const log: string[] = [];
+    const program = createProgram({ draw: () => log.push('draw') });
+    let armed = false;
+    let value = 0;
+    const held = {
+      get x() {
+        return value;
+      },
+      set x(n: number) {
+        log.push('held');
+        if (armed) throw new Error('held setter');
+        value = n;
+      },
+    };
+    const moving = {
+      get x() {
+        return 0;
+      },
+      set x(_n: number) {
+        if (armed) program.invalidate(held);
+      },
+    };
+    const last = { x: 0 };
+    for (const target of [moving, held, last])
+      program.place(
+        to(target, {
+          x: 100,
+          duration: target === held ? 100 : 1000,
+          ease: 'linear',
+        }),
+        { at: 0 }
+      );
+    program.write(200);
+    log.length = 0;
+    armed = true;
+    expect(() => program.write(210)).toThrow('held setter');
+    expect(last.x).toBe(21);
+    expect(log).toEqual(['held', 'draw']);
+    armed = false;
+    program.write(220);
+    expect(log).toEqual(['held', 'draw', 'held', 'draw']);
+  });
+
+  test('a resting CSS sum still checks which form the page accepts', () => {
+    const program = createProgram();
+    const el = document.createElement('div');
+    el.style.opacity = '0.2';
+    document.body.append(el);
+    program.place(to(el, { opacity: 0.5, compose: 'add', duration: 100 }), {
+      at: 0,
+    });
+    program.place(to({ x: 0 }, { x: 100, duration: 1000 }), { at: 0 });
+    program.write(200);
+    expect(el.style.opacity).toBe('0.7');
+    vi.stubGlobal('CSS', { supports: () => false });
+    try {
+      program.write(210);
+      expect(el.style.opacity).toBe('0.2');
+    } finally {
+      vi.unstubAllGlobals();
+      el.remove();
+    }
+  });
+
+  test('a resting text counter still runs its formatter before the writer skips any target', () => {
+    const program = createProgram();
+    const el = document.createElement('span');
+    el.textContent = '0';
+    document.body.append(el);
+    const held = { x: 0 };
+    let armed = false;
+    const format = (n: number) => {
+      if (armed) {
+        armed = false;
+        held.x = -1;
+        program.invalidate(held);
+      }
+      return String(n);
+    };
+    program.place(to(held, { x: 10, duration: 100 }), { at: 0 });
+    program.place(to(el, { text: { to: 20, format }, duration: 100 }), {
+      at: 0,
+    });
+    program.place(to({ x: 0 }, { x: 100, duration: 1000 }), { at: 0 });
+    program.write(200);
+    armed = true;
+    program.write(210);
+    expect(armed).toBe(false);
+    expect(held.x).toBe(10);
+    expect(el.textContent).toBe('20');
+    el.remove();
   });
 });
 
