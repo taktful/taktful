@@ -254,6 +254,36 @@ describe('the precision option (§4.3)', () => {
     });
   });
 
+  test('precision 0 rounds a moving start but keeps the page’s text on the start frame', () => {
+    const page = el('left: 3.37px');
+    const moving = el('left: 3.37px');
+    const p = createProgram();
+    p.place(
+      fromTo(
+        moving,
+        { left: '0px' },
+        { left: '33.7px', duration: 1000, ...lin }
+      ),
+      { at: 0 }
+    );
+    p.place(
+      to([page, moving], {
+        left: { to: '100px', precision: 0 },
+        duration: 1000,
+        ...lin,
+      }),
+      { at: 500 }
+    );
+    p.write(500);
+    expect(page.style.left).toBe('3.37px');
+    expect(moving.style.left).toBe('17px');
+    p.write(501);
+    expect(page.style.left).toBe('3px');
+    p.write(1000);
+    // Interpolation starts from 16.85, even though the first write was 17.
+    expect(moving.style.left).toBe('58px');
+  });
+
   test('on a set, a timeline default, keyframes and a stagger', () => {
     const a = el();
     const p = createProgram();

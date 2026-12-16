@@ -136,6 +136,15 @@
     values ignores both.
   </p>
   <p>
+    A draw sees the result of a <a href="#/value-maps">value map</a>. For a
+    clock, tween <code>tick</code> linearly from 0 to the duration in ms and map
+    it to <code>Math.floor(ms / 1000) * 1000</code>. To get the elapsed time
+    too, tween <code>raw</code> in the same tween with the same ends and no map.
+    Each change to <code>raw</code> calls the draw. Return early while
+    <code>tick</code> is unchanged. When it changes,
+    <code>raw - tick</code> gives the number of milliseconds past the tick.
+  </p>
+  <p>
     A player's draw of an object that has no binding in the player's current
     period, the one its last reset began, also carries
     <code>unbound: true</code>: the reset's write, which puts the object's

@@ -104,6 +104,25 @@ describe('transforms (§5.3.2)', () => {
     expect(box.style.getPropertyValue('translate')).toBe('3px 4px');
   });
 
+  test('a raw transform replaces the page transform alongside a moving translate', () => {
+    const box = el('<div style="transform: rotate(5deg)"></div>');
+    const p = createProgram();
+    p.place(
+      timeline()
+        .fromTo(box, { x: 0 }, { x: 25, duration: 100, ...lin })
+        .set(box, { transform: 'translateZ(0px)' }, 0.001)
+        .set(box, { transform: 'none' }, 100),
+      { at: 0 }
+    );
+    p.write(0);
+    expect(box.style.transform).toBe('rotate(5deg)');
+    p.write(50);
+    expect(box.style.translate).toBe(shown('translate', '12.5px 0px'));
+    expect(box.style.transform).toBe('translateZ(0px)');
+    p.write(100);
+    expect(box.style.transform).toBe('none');
+  });
+
   test('rotateX then skewX restore to the original transform', () => {
     const box = el('<div style="transform: scale(2)"></div>');
     const p = createProgram();
@@ -1964,6 +1983,24 @@ describe('ownership (§5.5 rule 3, §5.6)', () => {
     expect(label.textContent).toBe('50px');
     expect(a.style.width).toBe('50px');
     expect(result.check).toHaveLength(1);
+  });
+
+  test('a render keeps its class only where the animation owns a separate attribute', () => {
+    const a = el('<div class="frame a"></div>');
+    const b = el('<div class="frame a"></div>');
+    const p = createProgram();
+    p.place(set(a, { 'attr:class': 'frame a big' }), { at: 0 });
+    p.place(set(b, { 'attr:data-size': 'full' }), { at: 0 });
+    p.update(50, () => {
+      a.className = b.className = 'frame b';
+    });
+    expect(a.className).toBe('frame a big');
+    expect(b.className).toBe('frame b');
+    expect(b.getAttribute('data-size')).toBe('full');
+    p.reset({ at: 100 });
+    expect(a.className).toBe('frame a');
+    expect(b.className).toBe('frame b');
+    expect(b.hasAttribute('data-size')).toBe(false);
   });
 
   test('update rethrows a render error after the second write', () => {

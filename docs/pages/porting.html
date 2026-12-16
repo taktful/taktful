@@ -218,18 +218,17 @@
           GSAP's <code>force3D: 'auto'</code>, the default, on a transform tween
         </td>
         <td>
-          no layer of its own. While the tween runs, GSAP writes
-          <code>translate3d(0px, 0px, 0px)</code> in front of the transform,
-          which puts the element on its own compositing layer, and drops it at
-          the end. tempo writes the plain <code>scale</code> property, and a
-          zero <code>z</code> as a 2D <code>translate</code>. Where the element
-          is behind other content (<code>z-index: -1</code>), the layer changes
-          how the content beside it is drawn. Set the layer around the tween:
-          <code
-            >seq(set(el, { willChange: 'transform' }), to(el, { scaleX: 0.3,
-            duration: 500 }), set(el, { willChange: 'auto' }))</code
-          >.
-          <a href="#/combinators/seq">seq</a>
+          With <code>x</code> and a zero <code>z</code>, tempo writes a 2D
+          <code>translate</code>. To get the 3D transform between the start and
+          end frames, place
+          <code>set(el, { transform: 'translateZ(0px)' })</code>
+          0.001 ms after the tween starts and
+          <code>set(el, { transform: 'none' })</code> at its end. Use this only
+          on an element with no <code>transform</code> of its own. Each set
+          replaces the whole property. At a fraction of a pixel,
+          <code>will-change: transform</code> can leave the edges looking
+          different from a <code>translate3d()</code>.
+          <a href="#/properties/transform-order">How transforms compose</a>
         </td>
       </tr>
       <tr>
@@ -238,10 +237,14 @@
           <code>top</code>, <code>width</code> and other px properties
         </td>
         <td>
-          tempo writes fractions, so text can land between pixels. A value map
-          rounds:
+          <code>left: { to: '100px', precision: 0 }</code> rounds to whole
+          pixels and lets <code>to()</code> capture the start. It rounds a value
+          taken from a running tween even on the start frame. A value read from
+          the page stays as it is on that frame, then rounds on the way to the
+          end. With both ends known you can also use
           <code>left: { from: 150, to: 0, map: Math.round, unit: 'px' }</code>.
           GSAP doesn't round <code>x</code> and <code>y</code> to whole pixels.
+          <a href="#/tween-options/precision">precision</a>,
           <a href="#/value-maps/unit">Value maps: unit</a>
         </td>
       </tr>
@@ -390,6 +393,18 @@
       </tr>
       <tr>
         <td>
+          an optional CSS value the browser ignores, such as
+          <code>rect()</code> in <code>clip-path</code> in Chrome 115
+        </td>
+        <td>
+          tempo refuses the animation at bind. Check both ends before adding the
+          property to the tween. If
+          <code>CSS.supports('clip-path', value)</code> is false for either end,
+          leave out <code>clipPath</code> so the rest of the tween plays.
+        </td>
+      </tr>
+      <tr>
+        <td>
           a takeout <code>to()</code> from a value the rest state doesn't set
           (<code>clip-path: none</code>)
         </td>
@@ -458,6 +473,24 @@
           hair under it, so <code>Math.floor</code> gives the second before. The
           4 decimals don't help: they round what the map returns, not what it is
           given. <a href="#/value-maps">Value maps</a>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          a tween that leaves the old value showing on the frame exactly at its
+          start
+        </td>
+        <td>
+          A tempo track shows its start value at its start time. Place the tween
+          0.001 ms later with <code>fill: 'forwards'</code> so its start doesn't
+          show early. For an original duration of <code>d</code> ms (longer than
+          0.001 ms), keep the same end with <code>duration: d - 0.001</code>. A
+          frame exactly at the new start shows the start value. For the frames
+          in between, count the first 0.001 ms in the original ease function too
+          with
+          <code>ease: q =&gt; originalEase((0.001 + q * (d - 0.001)) / d)</code
+          >.
+          <a href="#/tween-options/fill">fill</a>
         </td>
       </tr>
       <tr>
