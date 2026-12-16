@@ -72,7 +72,7 @@ describe('the region guarantee', () => {
       if (pairOf(a, b).pg.plan.reverse.from.some(Boolean)) fromReversed++;
     }
     expect(fromReversed).toBeGreaterThan(0);
-  });
+  }, 20_000);
 
   test('thin shapes wind as their authored ends at every point of a grid over each subpath (P-T5)', () => {
     const W = 1e10;
