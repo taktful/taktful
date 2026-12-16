@@ -12,6 +12,7 @@ import {
 import {
   checkLiveGraphic,
   checkScrubbedGraphic,
+  graphicOf,
   isGraphicDemo,
   motion,
   press,
@@ -524,6 +525,34 @@ for (const { slug } of pages) {
     expect(errors).toEqual([]);
   });
 }
+
+test('a graphic demo logs rejections even when the message cannot be read', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('/#/first-graphic');
+  const demo = page.locator('[data-demo="starter-text-box"]');
+  await expect(demo).toHaveAttribute('data-state', 'live');
+  await graphicOf(demo).evaluate((graphic) => {
+    const unreadable = Object.defineProperty(new Error(), 'message', {
+      get() {
+        throw new Error('reading the message');
+      },
+    });
+    const reasons = [Object.create(null), unreadable, new Error('stopped')];
+    Object.assign(graphic, {
+      playAction: () => Promise.reject(reasons.shift()),
+    });
+  });
+  for (let i = 0; i < 3; i++) await press(demo, 'Play');
+  await expect(demo.locator('.log li.err[data-action="Play"]')).toHaveText([
+    'playAction: a thrown object whose message cannot be read',
+    'playAction: a thrown object whose message cannot be read',
+    'playAction: stopped',
+  ]);
+  expect(errors).toEqual([]);
+});
 
 test("the WGSL examples are tests/examples' type-checked files, as written", () => {
   const unescape = (html: string) =>
