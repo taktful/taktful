@@ -710,7 +710,8 @@ export class WgslBackend implements RulesBackend {
       new TempoError(
         'build',
         message,
-        cause === undefined ? undefined : { cause }
+        // By the argument count: a thrown `undefined` is still the cause.
+        arguments.length < 2 ? undefined : { cause }
       ),
       `build\0${message}`
     );

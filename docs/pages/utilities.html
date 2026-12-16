@@ -411,6 +411,12 @@ const failure = await verdict; // undefined, or the draw's TempoError</code></pr
     data.
   </p>
   <p>
+    A build or bind error that wraps a thrown value keeps it as
+    <code>cause</code>. For example, an ease can throw when checked at build,
+    and a value check or a value map can throw when the animation is placed. If
+    the message cannot be read or converted to text, the error says so.
+  </p>
+  <p>
     <strong>Time</strong>, <strong>window</strong> and
     <strong>state</strong> errors are mistakes in how the program or player is
     driven. They do not depend on the animation.

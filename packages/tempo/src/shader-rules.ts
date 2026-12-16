@@ -1,10 +1,4 @@
-import {
-  messageOf,
-  ownCopy,
-  shownValue,
-  TempoError,
-  thrownMessage,
-} from './errors.ts';
+import { ownCopy, shownValue, TempoError, thrownMessage } from './errors.ts';
 import { drawFailure, drawVerdict } from './keys.ts';
 import type { ShaderStats } from './shader.ts';
 import {
@@ -308,7 +302,7 @@ export class RuledShader<S> implements ShaderRules {
       try {
         uniformValue(n, type as UniformType, value, shownValue);
       } catch (e) {
-        throw buildError(messageOf(e), e);
+        throw buildError(thrownMessage(e), e);
       }
       this.#uniformTypes.set(n, type as UniformType);
       own(n, value);

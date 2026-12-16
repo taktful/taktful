@@ -21,7 +21,7 @@ export type TempoErrorCode =
 
 export class TempoError extends Error {
   declare readonly code: TempoErrorCode;
-  /** The error this one wraps: a draw error's, or a value check's. */
+  /** The value thrown by the code this error wraps. */
   declare readonly cause?: unknown;
   /**
    * On a draw error from `place()`: the committed placement, which the
@@ -135,11 +135,6 @@ export function isFunction(v: unknown): v is (...args: never[]) => unknown {
  */
 export function withArticle(noun: string): string {
   return `${/^(?!uin|us)[aeiou]/i.test(noun) ? 'an' : 'a'} ${noun}`;
-}
-
-/** A thrown value's message, for an error that wraps it. */
-export function messageOf(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }
 
 /** A draw failure's name for comparing errors. Even its prototype may throw. */
