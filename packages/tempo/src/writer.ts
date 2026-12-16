@@ -375,10 +375,12 @@ export class Writer {
   }
 
   /** Counts the value as written on the declaration. */
-  #count(decl: Decl, value: Scalar | typeof REMOVED): void {
+  #count(decl: Decl, value: Scalar | typeof REMOVED): Written {
     let rec = this.#record.get(decl.target);
     if (!rec) this.#record.set(decl.target, (rec = new Map()));
-    rec.set(decl.key, { decl, value });
+    const written: Written = { decl, value };
+    rec.set(decl.key, written);
+    return written;
   }
 
   #forget(target: object, key: string): void {
@@ -442,7 +444,13 @@ export class Writer {
           // page shows: recorded when the value was written, or put back
           // by a write in another period.
           if (written) {
-            if (!this.#writing(failed, decl, () => this.#restore(decl)))
+            const cause = this.#writing(failed, decl, () =>
+              this.#restore(decl)
+            );
+            // Keep a record left by a write from the setter (item 228).
+            if (this.#record.get(target)?.get(key) !== written)
+              this.invalidate(target);
+            if (!cause && this.#record.get(target)?.get(key) === written)
               this.#forget(target, key);
           } else if (invalid || this.#shownBase(decl) !== decl) {
             this.#writing(failed, decl, () => this.#restore(decl));
@@ -461,8 +469,13 @@ export class Writer {
         // Recorded before, so a restore reaches a value a setter that
         // throws may have assigned, and again after, whether it throws or
         // not, over what a write or a restore run from the setter recorded.
-        this.#count(decl, value);
+        const counted = this.#count(decl, value);
         this.#writing(failed, decl, () => this.#apply(decl, value));
+        // If a command from the setter replaced or forgot this record,
+        // the page may still show its value. Retry even at the same time
+        // (item 228). A nested write that skipped this key leaves it alone.
+        if (this.#record.get(target)?.get(key) !== counted)
+          this.invalidate(target);
         this.#count(decl, value);
       }
     }
@@ -513,13 +526,15 @@ export class Writer {
     const { target, key } = w.decl;
     const decl = w.failedDetach?.decl ?? sampled?.get(key) ?? w.decl;
     const cause = this.#writing(failed, decl, () => this.#restore(decl));
-    if (!cause) this.#forget(target, key);
-    else if (sampled || w.failedDetach) {
-      // A write run by the setter may have replaced this record.
-      const rec = this.#record.get(target);
-      if (rec?.get(key) === w)
-        rec.set(key, { ...w, failedDetach: { decl, cause } });
+    // A write run by the setter may have replaced this record (item 228).
+    const rec = this.#record.get(target);
+    if (rec?.get(key) !== w) {
+      this.invalidate(target);
+      return;
     }
+    if (!cause) this.#forget(target, key);
+    else if (sampled || w.failedDetach)
+      rec.set(key, { ...w, failedDetach: { decl, cause } });
   }
 
   /**

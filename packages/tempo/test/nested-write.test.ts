@@ -27,8 +27,9 @@ function counted(onSet?: () => void) {
 describe('a write run from a setter: the next write at the outer time (item 215)', () => {
   test('a nested write that succeeds: the target it left at its own time is written at the next write', () => {
     // B is written before A; A's setter writes the program at 100.
-    const program = createProgram();
     const b = { q: 0 };
+    const draws: number[][] = [];
+    const program = createProgram({ draw: (time) => draws.push([time, b.q]) });
     let nest = false;
     const { t: a } = counted(() => {
       if (nest) {
@@ -43,6 +44,8 @@ describe('a write run from a setter: the next write at the outer time (item 215)
     program.write(150);
     // B is still at the nested write's time: it was written before A.
     expect([a.v, b.q]).toEqual([0.15, 0.1]);
+    expect(draws.at(-1)).toEqual([150, 0.1]);
+    expect(program.check()).toEqual([]);
     program.write(150);
     expect([a.v, b.q]).toEqual([0.15, 0.15]);
     expect(program.check()).toEqual([]);
@@ -233,4 +236,144 @@ describe('a write run from user code while a write samples the touched targets o
       }
     });
   }
+});
+
+// A setter can assign before it runs the command (item 228).
+describe('a setter that assigns first', () => {
+  const linear = { duration: 1000, ease: 'linear' } as const;
+
+  function target() {
+    let value = 0;
+    const b = {
+      after: undefined as (() => void) | undefined,
+      sets: 0,
+      get x() {
+        return value;
+      },
+      set x(v: number) {
+        b.sets++;
+        value = v;
+        b.after?.();
+      },
+    };
+    return b;
+  }
+
+  test.each(['write', 'place', 'restore'])(
+    'the next write at the same time corrects the property after a nested %s',
+    (command) => {
+      const program = createProgram();
+      const a = { x: 0 };
+      const b = target();
+      const c = { x: 0 };
+      program.place(to(a, { x: 1, ...linear }), { at: 0 });
+      program.place(to(b, { x: 1, ...linear }), { at: 0 });
+      program.write(100);
+      b.after = () => {
+        b.after = undefined;
+        if (command === 'write') program.write(350);
+        else if (command === 'place')
+          program.place(to(c, { x: 1, ...linear }), { at: 250 });
+        else program.restore();
+      };
+      program.write(300);
+      const inner = command === 'write' ? 0.35 : command === 'place' ? 0.25 : 0;
+      expect([a.x, b.x]).toEqual([inner, inner]);
+      program.write(300);
+      expect([a.x, b.x]).toEqual([0.3, 0.3]);
+      if (command === 'place') expect(c.x).toBe(0.05);
+      expect(program.check()).toEqual([]);
+      const sets = b.sets;
+      program.write(300);
+      expect(b.sets).toBe(sets);
+      expect(program.core.visited).toBe(0);
+    }
+  );
+
+  test('a setter that always writes at the same time keeps the skip', () => {
+    const program = createProgram();
+    const b = target();
+    program.place(to(b, { x: 1, ...linear }), { at: 0 });
+    b.after = () => program.write(300);
+    program.write(300);
+    const sets = b.sets;
+    program.write(300);
+    program.write(300);
+    expect(b.sets).toBe(sets);
+    expect(program.core.visited).toBe(0);
+    expect(program.check()).toEqual([]);
+  });
+
+  test('a setter that always writes at another time keeps changing the value', () => {
+    const program = createProgram();
+    const b = target();
+    program.place(to(b, { x: 1, ...linear }), { at: 0 });
+    b.after = () => {
+      if (b.x === 0.3) program.write(350);
+    };
+    for (let i = 0; i < 2; i++) {
+      const sets = b.sets;
+      program.write(300);
+      expect(b.sets - sets).toBe(2);
+      expect(program.check()).toEqual([
+        { target: b, channel: 'prop:x', expected: 0.3, actual: 0.35 },
+      ]);
+    }
+  });
+
+  test.each(['not yet placed', 'released'])(
+    'a put-back keeps the record of a write from its setter (%s)',
+    (kind) => {
+      const program = createProgram();
+      const b = target();
+      program.place(to(b, { x: 1, ...linear, fill: 'none' }), { at: 500 });
+      program.write(700);
+      b.after = () => {
+        b.after = undefined;
+        program.write(600);
+      };
+      const time = kind === 'released' ? 1600 : 100;
+      program.write(time);
+      expect(b.x).toBe(0.1);
+      program.write(time);
+      expect(b.x).toBe(0);
+      expect(program.check()).toEqual([]);
+    }
+  );
+});
+
+describe('a put-back whose setter writes before it assigns (item 228)', () => {
+  test.each([100, 1600])(
+    'the next write at the inner time puts it right (outer write at %s)',
+    (outer) => {
+      const program = createProgram();
+      let value = 0;
+      let armed = false;
+      const b = {
+        get x() {
+          return value;
+        },
+        set x(n: number) {
+          if (armed) {
+            armed = false;
+            program.write(600);
+          }
+          value = n;
+        },
+      };
+      program.place(
+        to(b, { x: 1, duration: 1000, ease: 'linear', fill: 'none' }),
+        { at: 500 }
+      );
+      program.write(700);
+      expect(b.x).toBe(0.2);
+      armed = true;
+      // The put-back to the baseline runs a write at 600, then assigns 0.
+      program.write(outer);
+      expect(b.x).toBe(0);
+      program.write(600);
+      expect(b.x).toBe(0.1);
+      expect(program.check()).toEqual([]);
+    }
+  );
 });
