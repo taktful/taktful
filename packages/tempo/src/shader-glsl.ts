@@ -1,4 +1,4 @@
-import { messageOf, shownValue, TempoError } from './errors.ts';
+import { shownValue, TempoError, thrownMessage } from './errors.ts';
 import type { GlslShaderOptions, Shader } from './shader.ts';
 import {
   buildError,
@@ -45,6 +45,15 @@ void main() {
   gl_Position = vec4(p, 0.0, 1.0);
 }
 `;
+
+// A texture or context can throw a Proxy whose prototype cannot be read.
+function isTempoError(e: unknown): boolean {
+  try {
+    return e instanceof TempoError;
+  } catch {
+    return false;
+  }
+}
 
 /** The context's attributes, fixed (§5.11.2). */
 function contract(preserve: boolean) {
@@ -231,8 +240,8 @@ class GlslBackend implements ShaderBackend {
       // It gives back whatever it made before it throws.
       this.#release();
       giveBack();
-      if (e instanceof TempoError) throw e;
-      throw buildError(messageOf(e).replace(/^shader: /, ''), e);
+      if (isTempoError(e)) throw e;
+      throw buildError(thrownMessage(e).replace(/^shader: /, ''), e);
     }
   }
 
@@ -518,7 +527,7 @@ const GLSL: BackendKind<GlslState> = {
     try {
       return declaredUniforms(fragment);
     } catch (e) {
-      throw buildError(messageOf(e).replace(/^shader: /, ''), e);
+      throw buildError(thrownMessage(e).replace(/^shader: /, ''), e);
     }
   },
   attach: (canvas, state, setup) => new GlslBackend(canvas, state, setup),

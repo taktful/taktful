@@ -2,9 +2,9 @@ import {
   buildError,
   checkObject,
   isFunction,
-  messageOf,
   ownReader,
   shownValue,
+  thrownMessage,
 } from './errors.ts';
 
 /**
@@ -214,9 +214,12 @@ function probe(ease: EaseFn, what: string): number {
     try {
       v = ease(p);
     } catch (e) {
-      throw buildError(`${what}: the ease throws at ${p}: ${messageOf(e)}`, {
-        cause: e,
-      });
+      throw buildError(
+        `${what}: the ease throws at ${p}: ${thrownMessage(e)}`,
+        {
+          cause: e,
+        }
+      );
     }
     if (typeof v !== 'number' || !Number.isFinite(v)) {
       throw buildError(

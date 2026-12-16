@@ -24,6 +24,7 @@ import { stretchRange, weightRange } from '../src/shader-fonts.ts';
 import { ExportSession } from '../src/seek.ts';
 import {
   KEPT_PIXELS,
+  TEXTURE_SIZE,
   textFont,
   type BuiltinTexture,
 } from '../src/shader-textures.ts';
@@ -798,6 +799,95 @@ describe('outstanding failures on a static shader (§5.11)', () => {
     expect(e.cause).toBe(shader.failure);
     expect(e.reset).toBeDefined();
     expect(program.core.entries.at(-1)!.kind).toBe('reset');
+  });
+});
+
+describe('a thrown value at shader build or bind', () => {
+  test('a uniform whose string conversion throws', () => {
+    const cause = Object.create(null);
+    const glow = {
+      toString() {
+        throw cause;
+      },
+    };
+    const error = thrown(() =>
+      createGlslShader({
+        width: 4,
+        height: 4,
+        fragment: 'uniform float glow;',
+        uniforms: { glow: glow as never },
+      })
+    ) as TempoError;
+    expect(error.code).toBe('build');
+    expect(error.cause).toBe(cause);
+    expect(error.message).toBe(
+      'shader: a thrown object whose message cannot be read'
+    );
+  });
+
+  test.each([Object.create(null), undefined])(
+    'a path syntax check that throws (case %#)',
+    (cause) => {
+      const texture = pathTexture({ width: 4, height: 4 });
+      texture.check = () => {
+        throw cause;
+      };
+      const error = thrown(() =>
+        createGlslShader({
+          width: 4,
+          height: 4,
+          fragment: 'uniform sampler2D t;',
+          textures: { t: { texture, source: '' } },
+        })
+      ) as TempoError;
+      expect(error.code).toBe('build');
+      expect(Object.hasOwn(error, 'cause')).toBe(true);
+      expect(error.cause).toBe(cause);
+      expect(error.message).toBe(
+        cause === undefined
+          ? 'shader: texture t: undefined'
+          : 'shader: texture t: a thrown object whose message cannot be read'
+      );
+    }
+  );
+
+  test('a texture whose size read throws a Proxy with an unreadable prototype', () => {
+    const cause = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error('prototype');
+        },
+      }
+    );
+    const tex = countingTexture();
+    Object.defineProperty(tex, TEXTURE_SIZE, {
+      get() {
+        throw cause;
+      },
+    });
+    const error = thrown(() => make({ tex })) as TempoError;
+    expect(error.code).toBe('build');
+    expect(error.cause).toBe(cause);
+    expect(error.message).toBe(
+      'shader: a thrown object whose message cannot be read'
+    );
+  });
+
+  test('a texture check at place()', () => {
+    const { shader, tex } = make();
+    const cause = Object.create(null);
+    tex.check = (source) => {
+      if (source === 'Bo') throw cause;
+    };
+    const error = thrown(() =>
+      createProgram().place(set(shader, { texName: 'Bo' }), { at: 0 })
+    ) as TempoError;
+    expect(error.code).toBe('bind');
+    expect(error.cause).toBe(cause);
+    expect(error.message).toBe(
+      'object texName: "Bo" is refused: a thrown object whose message cannot be read'
+    );
   });
 });
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import {
+  acceptsValue,
   createProgram,
   cubicBezier,
   from,
@@ -39,7 +40,10 @@ function el(html = '<div id="box"></div>'): HTMLElement {
   return e;
 }
 
-function bindError(fn: () => unknown, ...parts: (string | RegExp)[]): void {
+function bindError(
+  fn: () => unknown,
+  ...parts: (string | RegExp)[]
+): TempoError {
   let error: unknown;
   try {
     fn();
@@ -49,9 +53,10 @@ function bindError(fn: () => unknown, ...parts: (string | RegExp)[]): void {
   expect(error).toBeInstanceOf(TempoError);
   expect((error as TempoError).code).toBe('bind');
   for (const p of parts) expect((error as Error).message).toMatch(p);
+  return error as TempoError;
 }
 
-function buildError(fn: () => unknown, pattern?: RegExp): void {
+function buildError(fn: () => unknown, pattern?: RegExp): TempoError {
   let error: unknown;
   try {
     fn();
@@ -61,7 +66,41 @@ function buildError(fn: () => unknown, pattern?: RegExp): void {
   expect(error).toBeInstanceOf(TempoError);
   expect((error as TempoError).code).toBe('build');
   if (pattern) expect((error as Error).message).toMatch(pattern);
+  return error as TempoError;
 }
+
+describe('a thrown value with no string form', () => {
+  const cause = Object.create(null);
+  const fail = () => {
+    throw cause;
+  };
+
+  test('an ease at a build probe', () => {
+    const error = buildError(
+      () => fromTo({ x: 0 }, { x: 0 }, { x: 1, ease: fail }),
+      /the ease throws at 0: a thrown object whose message cannot be read/
+    );
+    expect(error.cause).toBe(cause);
+  });
+
+  test('a value check at place()', () => {
+    const target = { x: 0, [acceptsValue]: fail };
+    const error = bindError(
+      () => createProgram().place(set(target, { x: 1 }), { at: 0 }),
+      'object x: 0 is refused: a thrown object whose message cannot be read'
+    );
+    expect(error.cause).toBe(cause);
+  });
+
+  test('a value map at an end', () => {
+    const anim = to({ x: 0 }, { x: { from: 0, to: 1, map: fail } });
+    const error = bindError(
+      () => createProgram().place(anim, { at: 0 }),
+      'object x: the value map threw at its from 0: a thrown object whose message cannot be read'
+    );
+    expect(error.cause).toBe(cause);
+  });
+});
 
 describe('bind errors name the target and the property', () => {
   test('an unknown property', () => {

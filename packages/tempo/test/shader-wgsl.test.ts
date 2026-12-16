@@ -24,6 +24,7 @@ import {
   DICTIONARY_MEMBERS,
   f32,
   Fake2d,
+  GPUAdapter,
   GPUCompilationInfo,
   GPUCompilationMessage,
   GPUError,
@@ -1377,6 +1378,43 @@ describe('the setup (§5.11.3, load(); An attempt that is not current)', () => {
       cause: rejection,
     });
   });
+
+  test.each([Object.create(null), undefined])(
+    'a requestDevice() that rejects with a value that has no message keeps it as the cause (case %#)',
+    async (cause) => {
+      vi.spyOn(GPUAdapter.prototype, 'requestDevice').mockImplementation(() =>
+        Promise.reject(cause)
+      );
+      const { shader } = make();
+      const error = (await shader
+        .load()
+        .catch((e: unknown) => e)) as TempoError;
+      expect(error.code).toBe('build');
+      expect(Object.hasOwn(error, 'cause')).toBe(true);
+      expect(error.cause).toBe(cause);
+    }
+  );
+
+  test.each([Object.create(null), undefined])(
+    'a path syntax check that throws (case %#)',
+    (cause) => {
+      const texture = pathTexture({ width: 4, height: 4 });
+      texture.check = () => {
+        throw cause;
+      };
+      const error = thrown(() =>
+        make({ tex: texture as unknown as GpuTexture })
+      ) as TempoError;
+      expect(error.code).toBe('build');
+      expect(Object.hasOwn(error, 'cause')).toBe(true);
+      expect(error.cause).toBe(cause);
+      expect(error.message).toBe(
+        cause === undefined
+          ? 'shader: texture tex: undefined'
+          : 'shader: texture tex: a thrown object whose message cannot be read'
+      );
+    }
+  );
 
   test('with clean pops, a getCompilationInfo() that rejects and the pipeline held, load() stays pending until the pipeline settles, then rejects', async () => {
     env.fake.compilationRejects = new Error('info lost');

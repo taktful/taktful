@@ -31,10 +31,10 @@ import {
   bindError,
   cutText,
   describeTarget,
-  messageOf,
   shownText,
   shownValue,
   TempoError,
+  thrownMessage,
 } from './errors.ts';
 import { valueCheck } from './keys.ts';
 import { nextUp } from './clock.ts';
@@ -641,7 +641,7 @@ function checkValue(
     check(prop, value);
   } catch (e) {
     throw bindError(
-      `${describeTarget(target, false)} ${prop}: ${JSON.stringify(value)} is refused: ${messageOf(e)}`,
+      `${describeTarget(target, false)} ${prop}: ${JSON.stringify(value)} is refused: ${thrownMessage(e)}`,
       { cause: e }
     );
   }
@@ -2281,7 +2281,7 @@ function bindMapped(
       r = map(x, spec.index, spec.count);
     } catch (err) {
       throw bindError(
-        `${where}: the value map threw at its ${name} ${x}: ${messageOf(err)}`,
+        `${where}: the value map threw at its ${name} ${x}: ${thrownMessage(err)}`,
         { cause: err }
       );
     }

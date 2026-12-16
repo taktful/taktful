@@ -1,5 +1,4 @@
 import {
-  messageOf,
   ownCopy,
   report,
   shownValue,
@@ -41,7 +40,8 @@ export function buildError(message: string, cause?: unknown): TempoError {
   return new TempoError(
     'build',
     `shader: ${message}`,
-    cause === undefined ? undefined : { cause }
+    // By the argument count: a thrown `undefined` is still the cause.
+    arguments.length < 2 ? undefined : { cause }
   );
 }
 
@@ -365,7 +365,7 @@ export class ShaderImpl implements DrawTarget, DiscreteProps, AcceptsValue {
       try {
         uniformValue(n, type as UniformType, value);
       } catch (e) {
-        throw buildError(messageOf(e), e);
+        throw buildError(thrownMessage(e), e);
       }
       this.#uniformTypes.set(n, type as UniformType);
       own(n, value);
@@ -422,7 +422,7 @@ export class ShaderImpl implements DrawTarget, DiscreteProps, AcceptsValue {
         texture.check?.(this[n] as string);
       } catch (e) {
         if ((texture as BuiltinTexture)[SYNTAX_ONLY]) {
-          throw buildError(`texture ${n}: ${messageOf(e)}`, e);
+          throw buildError(`texture ${n}: ${thrownMessage(e)}`, e);
         }
         waiting ??= { name: n, error: e };
       }
