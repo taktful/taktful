@@ -71,6 +71,7 @@ import {
   finiteValue,
   formatValue,
   isAbsent,
+  isBeyond,
   mismatchHint,
   type Value,
 } from './values.ts';
@@ -407,8 +408,9 @@ interface LastWrite {
   readonly version: number;
   readonly generation: number;
   readonly clean: boolean;
-  /** Only after a write at rest, until an entry changes (item 189). */
+  /** A clean walk and, when available, its declarations in write order. */
   sample: Map<Channel, Sampled> | undefined;
+  desired: ReturnType<typeof toDesired> | undefined;
 }
 
 /**
@@ -525,7 +527,10 @@ export class Core {
    */
   #changed(targets: Iterable<object> | null): void {
     this.#version++;
-    if (this.#lastWrite) this.#lastWrite.sample = undefined;
+    if (this.#lastWrite) {
+      this.#lastWrite.sample = undefined;
+      this.#lastWrite.desired = undefined;
+    }
     if (this.#steady.size > 0) this.#steady = new Map();
     if (!targets) this.#touched = null;
     else if (this.#touched) for (const t of targets) this.#touched.add(t);
@@ -1646,7 +1651,9 @@ export class Core {
     // mark it leaves is kept.
     const since = writer.invalidations;
     const version = this.#version;
-    let resting: Map<Channel, Sampled> | undefined;
+    let resting = false;
+    let sample: Map<Channel, Sampled> | undefined;
+    let desired: ReturnType<typeof toDesired> | undefined;
     let period = this.periodAt(T);
     const touched = this.#touched;
     const reaches = (t: object) =>
@@ -1678,10 +1685,9 @@ export class Core {
       // the record a clean write left, in the same period, when every
       // target's every channel holds the value it had then, and no command
       // ran while they were sampled, the writer would write nothing: it is
-      // not called (issue 1, item 183). Otherwise it gets the whole sample,
-      // from the kept values where they hold, and writes as a full write
-      // does. The version term is a guard nothing reaches: a version change
-      // empties the kept values, so no target holds after one.
+      // not called (issue 1, item 183). With the same channels in the
+      // same order, a moving frame can keep the declarations of the
+      // targets at rest in their original positions too (item 188).
       const prev =
         steadySwitch.on &&
         w &&
@@ -1692,8 +1698,8 @@ export class Core {
         this.periodAt(w.T) === period
           ? w.T
           : null;
-      const sample = w?.sample ?? new Map<Channel, Sampled>();
-      const held = this.#sample(
+      sample = w?.sample ?? new Map<Channel, Sampled>();
+      const { held, refresh } = this.#sample(
         T,
         period.awake,
         reaches,
@@ -1701,18 +1707,32 @@ export class Core {
         version,
         sample
       );
-      if (held && writer.changes === changes && this.#version === version)
-        resting = sample;
-      else writer.write(toDesired(sample), undefined, since, failed);
+      const unchanged = writer.changes === changes && this.#version === version;
+      if (unchanged && refresh) desired = w?.desired;
+      resting = held && unchanged;
+      if (!resting) {
+        const partial = desired && refresh;
+        desired = toDesired(sample, desired, partial);
+        // A text formatter can itself run a write.
+        writer.write(
+          desired,
+          undefined,
+          since,
+          failed,
+          writer.changes === changes ? partial : undefined
+        );
+      }
     } else if (!done) writer.write(new Map(), undefined, since, failed);
+    const clean =
+      writer.changes === changes + (resting ? 0 : 1) &&
+      this.#version === version;
     this.#lastWrite = {
       T,
-      sample: resting,
+      sample: clean ? sample : undefined,
+      desired: clean ? desired : undefined,
       version: this.#version,
       generation,
-      clean:
-        writer.changes === changes + (resting ? 0 : 1) &&
-        this.#version === version,
+      clean,
     };
     this.#touched = new Set();
   }
@@ -1722,7 +1742,8 @@ export class Core {
    * evaluator's `sampleTargets` takes it: each target's channels and values
    * read when it is visited, in the same order (item 183). Whether `prev`
    * is given and every channel sampled read a kept value that held from
-   * `prev` to T, when it was read.
+   * `prev` to T, when it was read. Only if the keys match in order,
+   * return the targets whose declarations need to be computed again.
    */
   #sample(
     T: number,
@@ -1731,10 +1752,12 @@ export class Core {
     prev: number | null,
     version: number,
     out: Map<Channel, Sampled>
-  ): boolean {
+  ): { held: boolean; refresh?: Set<object> } {
     let held = prev !== null;
     const period = this.periodAt(T);
-    if (!period) return held;
+    if (!period) return { held };
+    const size = out.size;
+    const refresh = prev !== null && size ? new Set<object>() : undefined;
     const firstAt = period.firstAt;
     // Reuse the map while its keys match in order. At the first difference
     // (a detach, a channel starting), drop the rest before adding any key:
@@ -1756,17 +1779,25 @@ export class Core {
           }
         }
         // Read now: a command run while sampling replaces the map.
-        const e = held ? this.#steady.get(chan) : undefined;
-        if (e && e.v !== UNSTEADY && e.from <= prev! && T < e.until)
+        const e = prev !== null ? this.#steady.get(chan) : undefined;
+        if (e && e.v !== UNSTEADY && e.from <= prev! && T < e.until) {
           out.set(chan, e.v);
-        else {
+          // A counter runs its formatter, and a CSS value outside its
+          // range may ask the page which form it accepts.
+          if (
+            chan.kind === 'text' ||
+            (chan.kind === 'css' && e.v !== BASELINE && isBeyond(e.v))
+          )
+            refresh?.add(target);
+        } else {
           held = false;
+          refresh?.add(target);
           out.set(chan, this.#valueAt(chan, T, period, version));
         }
       }
     }
     if (rest) for (const key of rest) out.delete(key);
-    return held;
+    return rest && size === out.size && refresh ? { held, refresh } : { held };
   }
 
   /**
