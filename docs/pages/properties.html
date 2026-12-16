@@ -318,7 +318,9 @@ to be none or inline, but a stylesheet sets matrix(…)</code></pre>
     discrete: it switches when the eased progress reaches 0.5. A number counts:
     it interpolates and is written through <code>format</code>, a property
     option, default <code>Math.round</code>. Every number a counter shows goes
-    through <code>format</code>, its ends included.
+    through <code>format</code>, its ends included. A write can call
+    <code>format</code> even when only another target moves and skip it when
+    everything is at rest, so don't rely on a call every frame.
   </p>
   <div data-demo="properties-text"></div>
   <p>

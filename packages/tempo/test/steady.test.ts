@@ -668,6 +668,23 @@ describe('a frame with resting and moving targets (item 188)', () => {
     }
   });
 
+  test('a frame with everything at rest skips the counter’s format', () => {
+    const program = createProgram();
+    const el = document.createElement('span');
+    el.textContent = '0';
+    document.body.append(el);
+    const format = vi.fn(String);
+    program.place(to(el, { text: { to: 20, format }, duration: 100 }), {
+      at: 0,
+    });
+    program.write(200);
+    expect(format).toHaveBeenCalledWith(20);
+    format.mockClear();
+    program.write(210);
+    expect(format).not.toHaveBeenCalled();
+    el.remove();
+  });
+
   test('a resting text counter still runs its formatter before the writer skips any target', () => {
     const program = createProgram();
     const el = document.createElement('span');
