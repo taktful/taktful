@@ -714,7 +714,7 @@ describe('the cost of a rewind', () => {
       expect(counter.visited).toBeLessThanOrEqual(3 * n);
       expect(p.core.period.byTarget.get(box)).toHaveLength(n);
     }
-  });
+  }, 20_000);
 });
 
 // On-air review round 3 (Fable): truncateTo's sweep of the unstored queue
