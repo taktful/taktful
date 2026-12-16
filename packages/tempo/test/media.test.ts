@@ -927,6 +927,33 @@ describe('seek mode: deadlines', () => {
 });
 
 describe('seek mode: failures', () => {
+  test.each([Object.create(null), undefined])(
+    'a seek that throws keeps the thrown value as the cause (case %#)',
+    async (cause) => {
+      const { el, media } = await loaded();
+      vi.spyOn(el, 'currentTime', 'set').mockImplementation(() => {
+        throw cause;
+      });
+      await el.play();
+      draw(media, 400);
+      const v = verdict(el);
+      await run(100);
+      const failure = media.failure;
+      expect(failure?.code).toBe('draw');
+      const message =
+        cause === undefined
+          ? 'undefined'
+          : 'a thrown object whose message cannot be read';
+      expect(failure?.message).toBe(
+        `media: the seek to frame 10 threw: ${message}`
+      );
+      expect(Object.hasOwn(failure!, 'cause')).toBe(true);
+      expect(failure?.cause).toBe(cause);
+      expect(await v).toBe(failure);
+      media.dispose();
+    }
+  );
+
   test('a failed seek is not queued again by itself; its failure stands until the next record', async () => {
     const { el, media } = await loaded({ timeoutMs: 300 });
     el.seekMs = 10_000;

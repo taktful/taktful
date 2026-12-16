@@ -1,5 +1,5 @@
 import type { Animation } from './anim.ts';
-import { ownOptions, shownValue, TempoError } from './errors.ts';
+import { ownOptions, shownValue, TempoError, thrownMessage } from './errors.ts';
 import {
   acceptsValue,
   drawEachWrite,
@@ -151,8 +151,8 @@ interface Record_ {
   info: DrawInfo | undefined;
 }
 
-function mediaError(message: string): TempoError {
-  return new TempoError('draw', `media: ${message}`);
+function mediaError(message: string, options?: { cause: unknown }): TempoError {
+  return new TempoError('draw', `media: ${message}`, options);
 }
 
 function isMediaElement(el: unknown): el is HTMLMediaElement {
@@ -665,7 +665,10 @@ class MediaTarget implements Media {
     started.then(undefined, (e: unknown) => {
       if (gen !== this.#playGen || this.#disposed) return;
       // Published at once, with no later draw; retried at the next start.
-      const failure = mediaError(`play() was refused: ${messageOf(e)}`);
+      const failure = mediaError(
+        `play() was refused: ${thrownMessage(e, 'withName')}`,
+        { cause: e }
+      );
       this.#playFailure = failure;
       this.#standing = Promise.resolve(failure);
       this.#follower.playRefused();
@@ -844,7 +847,10 @@ class MediaTarget implements Media {
       this.#ours--;
       this.#fail(
         w,
-        mediaError(`the seek to frame ${w.frame} threw: ${String(e)}`)
+        mediaError(
+          `the seek to frame ${w.frame} threw: ${thrownMessage(e, 'withName')}`,
+          { cause: e }
+        )
       );
     }
   }
@@ -1357,15 +1363,6 @@ class MediaTarget implements Media {
       clearInterval(this.#ticker);
       this.#ticker = undefined;
     }
-  }
-}
-
-/** The message of what play() rejected with, read so it cannot throw. */
-function messageOf(e: unknown): string {
-  try {
-    return e instanceof Error ? `${e.name}: ${e.message}` : String(e);
-  } catch {
-    return 'a rejection whose message cannot be read';
   }
 }
 

@@ -152,11 +152,14 @@ export function thrownName(e: unknown): string {
  * otherwise the value's string form; a value with neither (no string form,
  * a `message` getter that throws, a `Proxy` whose traps throw) gives `a
  * thrown <typeof> whose message cannot be read`. It reads the value, which
- * may run author code.
+ * may run author code. With 'withName', an Error keeps its name too.
  */
-export function thrownMessage(e: unknown): string {
+export function thrownMessage(e: unknown, format?: 'withName'): string {
   try {
-    return e instanceof Error ? String(e.message) : String(e);
+    if (!(e instanceof Error)) return String(e);
+    return format === 'withName'
+      ? `${e.name}: ${e.message}`
+      : String(e.message);
   } catch {
     return `a thrown ${typeof e} whose message cannot be read`;
   }

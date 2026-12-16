@@ -161,6 +161,33 @@ describe('follow mode on the element', () => {
     l.media.dispose();
   });
 
+  for (const mode of ['throws', 'rejects']) {
+    test.each([Object.create(null), undefined])(
+      `a play() that ${mode} keeps the value as the cause (case %#)`,
+      async (cause) => {
+        const l = await live();
+        l.el.play = () => {
+          if (mode === 'throws') throw cause;
+          return Promise.reject(cause);
+        };
+        l.player.play(mediaTime(l.media, { to: 4000 }));
+        await l.run(32);
+        const failure = l.media.failure;
+        expect(failure?.code).toBe('draw');
+        const message =
+          cause === undefined
+            ? 'undefined'
+            : 'a thrown object whose message cannot be read';
+        expect(failure?.message).toBe(`media: play() was refused: ${message}`);
+        expect(Object.hasOwn(failure!, 'cause')).toBe(true);
+        expect(failure?.cause).toBe(cause);
+        expect(await verdict(l.el)).toBe(failure);
+        l.player.dispose();
+        l.media.dispose();
+      }
+    );
+  }
+
   test('a refused play() is published at once as the failure, with no later draw', async () => {
     const l = await live();
     l.el.refusePlay = true;
