@@ -285,6 +285,12 @@
     isn't within a quarter frame of a whole number gives a console warning. Give
     <code>frames</code> for a clip with sound.
   </p>
+  <p>
+    If setting <code>currentTime</code> throws, or <code>play()</code> throws or
+    rejects, <code>media.failure</code> keeps the value as its
+    <code>cause</code>, even when the value is <code>undefined</code>. If the
+    message cannot be read or converted to text, the error says so.
+  </p>
   <h3>sync and sound</h3>
   <p>
     For a clip to play with sound, the host must allow unmuted autoplay or give
