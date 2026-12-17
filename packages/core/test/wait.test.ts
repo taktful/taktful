@@ -20,7 +20,7 @@ afterEach(() => {
 // hold expires. No timer or frame clock decides the order of the calls.
 function make(
   options: {
-    whileAnimating?: unknown;
+    whileAnimating?: 'wait' | 'supersede';
     plain?: boolean;
     endless?: string;
     hold?: boolean;
@@ -85,12 +85,8 @@ function make(
     descriptor,
     {
       url: 'https://x/w.mjs',
-      ...{
-        whileAnimating:
-          options.whileAnimating === undefined
-            ? 'wait'
-            : options.whileAnimating,
-      },
+      whileAnimating:
+        options.whileAnimating === undefined ? 'wait' : options.whileAnimating,
       animator: options.plain ? undefined : animator,
       setup(g) {
         return {
@@ -175,6 +171,7 @@ async function loaded(options?: Parameters<typeof make>[0]) {
 
 test('whileAnimating is validated at construction and wait needs after() at load', async () => {
   for (const whileAnimating of [null, false, 'later']) {
+    // @ts-expect-error Invalid values can still come from JavaScript.
     expect(() => make({ whileAnimating })).toThrow(/whileAnimating/);
   }
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -188,6 +185,49 @@ test('whileAnimating is validated at construction and wait needs after() at load
 });
 
 describe('the waiting queue', () => {
+  test('a waiting play keeps its own result after retrying the data of a refused render', async () => {
+    let retrying = false;
+    const f = await loaded({
+      whileAnimating: 'wait',
+      prepare(text, signal) {
+        if (retrying && text === 'A') f.controller.setResult('retry', signal);
+      },
+      onBuild(name) {
+        if (retrying && name === 'take A') f.controller.setResult('play');
+      },
+    });
+    const first = f.play();
+    const refused = f.update('bad');
+    const next = f.play();
+    await f.end('take A', 510);
+    retrying = true;
+    await f.end('out bad', 710);
+    await f.end('take A', 1210);
+    expect(await first).not.toHaveProperty('result');
+    expect(await refused).toMatchObject({ statusCode: 400 });
+    expect(f.log.slice(-3)).toEqual(['prepare A', 'render A', 'take A']);
+    expect(await next).toMatchObject({ statusCode: 200, result: 'play' });
+  });
+
+  test('a waiting stop observes an early finish failure without trying to finish the take twice', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const f = await loaded({
+      whileAnimating: 'wait',
+      endless: 'take A',
+      failFinish: 'take A',
+      // Give recovery its own cancel so it needn't fall back to finish.
+      endOnCancel: true,
+    });
+    const play = f.play();
+    const stop = f.stop();
+    expect(await play).toMatchObject({
+      statusCode: 500,
+      statusMessage: 'finish failed',
+    });
+    expect(await stop).toEqual({ statusCode: 200 });
+    expect(f.finishes).toEqual(['take A']);
+  });
+
   test('one turn and one preparation, separate problems, shared result, then the stop', async () => {
     const { controller, play, update, stop, log, end, finishes, at } =
       await loaded();

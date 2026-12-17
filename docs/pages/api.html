@@ -15,6 +15,17 @@
 </p>
 
 <p>
+  <code>ControllerOptions</code> and the graphic and element factories take
+  <code>whileAnimating?: 'supersede' | 'wait'</code> beside <code>setup</code>.
+  By default (<code>'supersede'</code>) an action cuts short the animation
+  ahead. With <code>'wait'</code>, a tempo graphic runs ready actions at the
+  preceding animation's end and merges consecutive waiting updates, live and in
+  export. A <code>prepare()</code> promise can delay the live start. Without an
+  animator's <code>after()</code>, <code>'wait'</code> fails the load with 500.
+  See <a href="#/hooks/calls">From a host's call to your hooks</a>.
+</p>
+
+<p>
   A graphic's <code>update()</code> returns
   <code>InPlaceUpdate&lt;R&gt;</code> (from <code>@taktful/core</code> or
   <code>taktful</code>) or <code>undefined</code> for a retake. Its optional

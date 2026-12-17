@@ -26,12 +26,15 @@
       air; on air the graphic goes off air at that update, with the old data
       rendered, as in real time (see <a href="#/hooks/refusals">Refusing</a>). A
       refusal by <code>prepare</code> of the data an update gives is found when
-      the schedule is set and has its line. The rest have none and are found
-      when planning first reaches the update, on a graphic the engine draws: a
-      <code>render</code> refusal, and a <code>prepare</code> refusal of data
-      that appears only after a refused update. GSAP and Web Animations plan the
-      whole schedule at the first frame; tempo plans ahead of each frame, often
-      well before an update's time (see
+      the schedule is set and has its line. With
+      <code>whileAnimating: 'wait'</code>, that line can describe a patch
+      refused alone. The schedule still prepares the final merged data, and an
+      accepted merge includes the patch. Other refusals have no line and are
+      found when planning first reaches the update, on a graphic the engine
+      draws: a <code>render</code> refusal, and a <code>prepare</code> refusal
+      of data that appears only after a refused update. GSAP and Web Animations
+      plan the whole schedule at the first frame; tempo plans ahead of each
+      frame, often well before an update's time (see
       <a href="#/hooks/calls"><code>goToTime</code></a
       >). A schedule set after a <code>goToTime</code> plans at least as far as
       that frame before it answers. A graphic with its own
@@ -90,11 +93,22 @@
   <ul>
     <li>
       tempo builds the frame from the latest export checkpoint before it, and
-      draws what real time would have shown, animations cut short by the next
-      action included (<a href="#/tempo-graphics/contract"
+      draws what real time would have shown, including, by default, animations
+      cut short by the next action (<a href="#/tempo-graphics/contract"
         >The render contract</a
       >). Later frames reuse what a build placed, so a hook that measures the
       page sees it as it was at that build, not at the frame.
+      <p>
+        With <a href="#/hooks/calls"><code>whileAnimating: 'wait'</code></a
+        >, a ready action starts where the animation before it ends, live and in
+        export. Consecutive updates called strictly before their turn merge. A
+        skip or an action that never ends still allows a cut. Export has the
+        prepared data at the planned start. Live, a <code>prepare()</code>
+        promise can delay a start by a frame or as long as the work takes,
+        shifting later actions too. A skip that cuts an update's
+        <a href="#/hooks/on-air"><code>out()</code></a> can still start late
+        live.
+      </p>
     </li>
     <li>
       GSAP and Web Animations replay one action at a time. Each hook runs after

@@ -17,7 +17,9 @@ import {
 } from 'vitest';
 import {
   UnsupportedError,
+  type ControllerOptions,
   type Graphic,
+  type GraphicOptions,
   type OgrafElementConstructor,
   type OgrafGraphic,
 } from '@taktful/core';
@@ -26,6 +28,7 @@ import {
   tempoElement,
   tempoSetup,
   type TempoHooks,
+  type TempoOptions,
   type TempoProbe,
 } from '../src/index.ts';
 import { manualClock } from './support/harness.ts';
@@ -106,6 +109,52 @@ function create<D extends GraphicDescriptor>(
   document.body.append(element);
   return element;
 }
+
+test.each([undefined, 'supersede', 'wait'] as const)(
+  'tempoElement passes whileAnimating to the controller (%s)',
+  async (whileAnimating) => {
+    const descriptor = defineGraphic({ id: 'timing', name: 'Timing', schema });
+    type D = typeof descriptor;
+    type Timing = 'wait' | 'supersede' | undefined;
+    expectTypeOf<
+      ControllerOptions<D, Animation>['whileAnimating']
+    >().toEqualTypeOf<Timing>();
+    expectTypeOf<GraphicOptions<D>['whileAnimating']>().toEqualTypeOf<Timing>();
+    expectTypeOf<TempoOptions<D>['whileAnimating']>().toEqualTypeOf<Timing>();
+    const { clock, load } = realtime();
+    const renders: string[] = [];
+    const element = create(
+      tempoElement(descriptor, {
+        url: 'https://x/m.mjs',
+        whileAnimating,
+        setup(graphic) {
+          const box = document.createElement('div');
+          graphic.stage.append(box);
+          return {
+            take: () =>
+              fromTo(box, { opacity: 0 }, { opacity: 1, duration: 100 }),
+            update: () => ({}),
+            render(data) {
+              renders.push(data.text);
+            },
+          };
+        },
+      })
+    );
+    expect(await element.load(load)).toMatchObject({ statusCode: 200 });
+    const play = element.playAction({});
+    await clock.advance(30);
+    const update = element.updateAction({ data: { text: 'B' } });
+    await clock.advance(60);
+    expect(renders).toEqual(
+      whileAnimating === 'wait' ? ['Hello'] : ['Hello', 'B']
+    );
+    await clock.advance(120);
+    expect(renders).toEqual(['Hello', 'B']);
+    await Promise.all([play, update]);
+    await element.dispose({});
+  }
+);
 
 function makeGraphic(
   options: {

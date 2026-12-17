@@ -70,14 +70,13 @@ import { maxTimeout, resolveTargetStep } from './steps.ts';
  *
  * A hook refuses an action by throwing an UnsupportedError: the caller gets
  * its status code and nothing changes. A take, step, takeout or custom action
- * that refuses is also left out of a non-real-time schedule. A refusal comes
- * once the action runs, after it has cut short the animation of the action
- * before it (left at its end), except an update on air that `update()`
- * refuses when it is asked as the update is called (see `update`): that cuts
- * nothing short. Two exceptions, where the screen has changed already: an
- * update on air refused after it started leaves the graphic off air with the
- * old data rendered, and a `stepCount: 0` graphic played again whose take
- * (or `hold()`) refuses after its takeout ran is left off air.
+ * that refuses is also left out of a non-real-time schedule. A refusal
+ * comes at the action's turn, after the animation ahead has ended or been
+ * cut short (by default). An update refused before a cut leaves the
+ * animation playing (see `update`). If an update on air refuses after it
+ * started, the graphic goes off air with the old data rendered. A
+ * `stepCount: 0` graphic played again stays off air if its take (or
+ * `hold()`) refuses after its takeout ran.
  */
 export interface GraphicHooks<D extends GraphicDescriptor, R, P = unknown> {
   /**
@@ -106,7 +105,12 @@ export interface GraphicHooks<D extends GraphicDescriptor, R, P = unknown> {
    * decides: animations are built in `out` and `in`, when they run. Non-real
    * time asks it again to plan and to replay, so it has no side effects.
    *
-   * In real time, on air, it is asked first when the update is called, so
+   * With whileAnimating: 'wait', consecutive waiting updates are asked
+   * together at their turn, with the merged data. An update that would
+   * cut an endless animation is asked before the cut even at its start.
+   * A skipping update still follows the rules below.
+   *
+   * By default, on air, it is asked first when the update is called, so
    * a refusal cuts nothing short, if the state the update will run in can no
    * longer change: nothing is queued, or only one action runs and has built
    * its last animation (a take, a step, `in`, a retake's take, a custom
@@ -297,16 +301,16 @@ export interface Animator<R> {
    * number. Resolves with what `next` returns. With it, the controller
    * builds what follows an animation (an update's second half, a
    * takeout's rest state, a retake's take) inside `next`, and runs every
-   * render through it too.
+   * render through it too. With whileAnimating: 'wait', a ready
+   * successor starts inside the last animation's callback.
    */
   after?<T>(
     first: AnimationHandle | number | undefined,
     next: (time: number) => T
   ): Promise<T | undefined>;
   /**
-   * Non-real time: plan as the live queue plays (a newer action cuts the
-   * running animation short), not one animation at a time, and real time
-   * keeps to that plan. Chained (`after`, tempo), an update on air asks
+   * Plan as the live queue plays. By default a newer action cuts the
+   * running animation short. With `after` (tempo), an update on air asks
    * `update()` at its time, before it cuts anything short, when what it
    * would cut can no longer change (nothing is queued, or one action runs
    * whose last animation was built before that time), and a refusal then
@@ -453,6 +457,15 @@ export interface Graphic<D extends GraphicDescriptor> {
 }
 
 export interface ControllerOptions<D extends GraphicDescriptor, R> {
+  /**
+   * What an action does while another action's animation plays. By
+   * default ('supersede') it cuts that animation short. With 'wait',
+   * ready actions start at the previous animation's end, live and in
+   * export. Consecutive waiting updates merge. A prepare promise can
+   * delay the live start. A skip or an endless animation still allows
+   * a cut. 'wait' needs tempo. Without Animator.after(), load fails.
+   */
+  whileAnimating?: 'supersede' | 'wait';
   /** CSS for the shadow root. */
   styles?: string;
   /** `import.meta.url` of the graphic's own module, for `assetUrl()`. */
@@ -769,10 +782,7 @@ export class GraphicController<
     descriptor: D,
     options: ControllerOptions<D, R>
   ) {
-    // Kept out of ControllerOptions until the schedule can follow it too.
-    const { whileAnimating } = options as typeof options & {
-      whileAnimating?: unknown;
-    };
+    const { whileAnimating } = options;
     if (
       whileAnimating !== undefined &&
       whileAnimating !== 'supersede' &&
