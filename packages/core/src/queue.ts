@@ -1,3 +1,5 @@
+import { failure, ok, type ReturnPayload } from './protocol.ts';
+
 /**
  * A running animation the queue can wait for or cut short. GSAP timelines,
  * Web Animations and CSS transitions all fit behind it.
@@ -166,3 +168,214 @@ export class ActionQueue {
     return this.tail.then(() => undefined);
   }
 }
+
+/** One update's data and the problems found applying it at its turn. */
+export interface Patch {
+  params: { data: unknown };
+  problems?: string[];
+}
+
+interface WaitingCall {
+  at: number;
+  skip: boolean;
+  patch?: Patch;
+  /** The hold's take-out is spent if a play or stop moved its deadline. */
+  current?: () => boolean;
+  run(ctx: ActionContext, patches: Patch[]): Promise<ReturnPayload>;
+  answer(result: ReturnPayload): void;
+}
+
+/** A turn, frozen when it starts (or when asked before an endless cut). */
+interface Turn {
+  first: WaitingCall;
+  patches: Patch[];
+  answer(result: ReturnPayload): void;
+}
+
+/**
+ * The controller's alternative to ActionQueue. Only the running action
+ * owns a context. Waiting calls have no side effects, so disposal can
+ * answer them without starting them. A skip keeps its place and speeds
+ * up everything ahead of it, including each still-waiting group.
+ */
+export class WaitingQueue {
+  readonly #calls: WaitingCall[] = [];
+  #ready: Turn | undefined;
+  /** The first pending skip caps every turn ahead of it at its call time. */
+  readonly #skips: number[] = [];
+  readonly #now: () => Promise<number | undefined>;
+  #running: ActionContext | undefined;
+  #settled: Promise<void> = Promise.resolve();
+  #disposed = false;
+  #endless: ((patches: Patch[]) => ReturnPayload | undefined) | undefined;
+
+  constructor(now: () => Promise<number | undefined>) {
+    this.#now = now;
+  }
+
+  get size(): number {
+    return Number(!!this.#running) + Number(!!this.#ready) + this.#calls.length;
+  }
+
+  run(
+    skip: boolean,
+    run: WaitingCall['run'],
+    options: Pick<WaitingCall, 'patch' | 'current'>,
+    at: number
+  ): Promise<ReturnPayload> {
+    if (this.#disposed) return Promise.resolve(disposed);
+    return new Promise((answer) => {
+      this.#calls.push({ skip, run, answer, ...options, at });
+      if (skip) {
+        this.#skips.push(at);
+        this.#running?.supersede();
+      }
+      this.#advance(at);
+    });
+  }
+
+  /**
+   * Register an endless handle in its build, so even a cut before the
+   * controller awaits it goes through ActionContext. A throwing finish()
+   * then fails the action it belongs to. After an endless first half was
+   * cut, finish the second half in its pinned build too, before any await.
+   */
+  watch(
+    handle: AnimationHandle,
+    at: number,
+    ask: (patches: Patch[]) => ReturnPayload | undefined
+  ): Promise<void> | undefined {
+    const ctx = this.#running;
+    if (!ctx || (!this.#ready && handle.ends?.() !== false)) return;
+    const playing = ctx.animate(handle);
+    playing.catch(() => undefined);
+    // A skipped action already finishes at once. Its successor keeps
+    // its own turn and mustn't be asked as an endless cut.
+    if (!ctx.fast) {
+      this.#endless = ask;
+      this.#advance(at);
+    }
+    return playing;
+  }
+
+  /** A moved deadline doesn't separate the updates on either side. */
+  #head(): WaitingCall | undefined {
+    while (this.#calls[0]?.current?.() === false) {
+      this.#calls.shift()!.answer(ok());
+    }
+    return this.#calls[0];
+  }
+
+  #take(at: number): Turn | undefined {
+    const first = this.#head();
+    if (!first) return;
+    this.#calls.shift();
+    const calls = [first];
+    const patches: Patch[] = [];
+    if (first.patch) {
+      // As in the planner, a patch called at the start waits behind
+      // this group. Guard the start here too in case a skip arrived
+      // while the previous turn was awaiting #now().
+      const start = Math.min(at, this.#skips[0] ?? Infinity);
+      patches.push(first.patch);
+      for (;;) {
+        const next = this.#head();
+        if (!next?.patch || next.at >= start) break;
+        this.#calls.shift();
+        calls.push(next);
+        patches.push(next.patch);
+      }
+    }
+    return {
+      first,
+      patches,
+      answer(result) {
+        for (const call of calls) {
+          // A refusal or failure belongs to the group. A success shares
+          // setResult(), but each patch has its own data problems.
+          call.answer(
+            call.patch && result.statusCode === 200
+              ? { ...result, ...ok(call.patch.problems) }
+              : result
+          );
+        }
+      },
+    };
+  }
+
+  #advance(at: number): void {
+    if (this.#disposed) return;
+    if (this.#running) {
+      const endless = this.#endless;
+      if (!endless) return;
+      // Leave the watch installed after a refusal. The next call can
+      // still cut, even a stop already waiting behind that group.
+      for (;;) {
+        const turn = this.#take(at);
+        if (!turn) return;
+        // While asking the graphic, another call can arrive or dispose
+        // can cancel the queue. This turn has left the list but hasn't
+        // started, so it still needs its own cancellation answer.
+        this.#endless = undefined;
+        const refusal = turn.patches.length ? endless(turn.patches) : undefined;
+        if (this.#disposed) {
+          turn.answer(disposed);
+          return;
+        }
+        if (refusal) {
+          this.#endless = endless;
+          turn.answer(refusal);
+          continue;
+        }
+        this.#ready = turn;
+        this.#running.supersede();
+        return;
+      }
+    }
+    const turn = this.#ready ?? this.#take(at);
+    if (!turn) return;
+    this.#ready = undefined;
+    const ctx = new ActionContext(turn.first.skip);
+    this.#running = ctx;
+    if (turn.first.skip) this.#skips.shift();
+    if (this.#skips.length) ctx.supersede();
+    this.#settled = turn.first
+      .run(ctx, turn.patches)
+      .catch(failure)
+      .then(async (result) => {
+        turn.answer(result);
+        this.#endless = undefined;
+        // When a group can form, use the animator's time at this turn.
+        // An endless cut already froze its group. A skip has its own time.
+        let time = this.#skips[0];
+        if (
+          !this.#ready &&
+          time === undefined &&
+          this.#head()?.patch &&
+          this.#calls.length > 1
+        ) {
+          try {
+            time = await this.#now();
+          } catch (error) {
+            // If writing the frame failed, don't strand the queue or
+            // guess which calls to merge. Let each run see its own error.
+            console.error(error);
+          }
+        }
+        this.#running = undefined;
+        this.#advance(time ?? at);
+      });
+  }
+
+  dispose(): Promise<void> {
+    this.#disposed = true;
+    this.#ready?.answer(disposed);
+    this.#ready = undefined;
+    for (const call of this.#calls.splice(0)) call.answer(disposed);
+    this.#running?.supersede();
+    // dispose() may itself be called from the synchronous start of run().
+    return Promise.resolve().then(() => this.#settled);
+  }
+}
+
+const disposed = { statusCode: 409, statusMessage: 'Disposed' };
