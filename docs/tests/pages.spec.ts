@@ -16,6 +16,8 @@ import {
   isGraphicDemo,
   motion,
   press,
+  seek,
+  settled,
   starterLive,
   styleIn,
   type GraphicChecks,
@@ -526,7 +528,7 @@ for (const { slug } of pages) {
   });
 }
 
-test('a graphic demo logs unreadable rejections, steps and results', async ({
+test('a graphic demo logs unreadable rejections, statuses, steps and results', async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -584,6 +586,49 @@ test('a graphic demo logs unreadable rejections, steps and results', async ({
   ]);
 
   await graphicOf(demo).evaluate((graphic) => {
+    const answer = { currentStep: 1, result: { retry: true } };
+    const answers = [
+      {
+        ...answer,
+        get statusCode() {
+          throw new Error('reading the status');
+        },
+        statusMessage: 'later',
+      },
+      {
+        ...answer,
+        statusCode: 409,
+        get statusMessage() {
+          throw new Error('reading the message');
+        },
+      },
+      {
+        ...answer,
+        statusCode: Object.create(null),
+        statusMessage: Object.create(null),
+      },
+    ];
+    Object.assign(graphic, { playAction: async () => answers.shift() });
+  });
+  const row = demo.locator('.log li[data-action="Play"]').last();
+  await press(demo, 'Play');
+  await expect(row).toHaveText(
+    'playAction: statusCode cannot be read, currentStep 1, result {"retry":true} (later)'
+  );
+  await expect(row).not.toHaveAttribute('data-status');
+  await expect(row).toHaveAttribute('data-message', 'later');
+  await press(demo, 'Play');
+  await expect(row).toHaveText(
+    'playAction: 409, currentStep 1, result {"retry":true}, statusMessage cannot be read'
+  );
+  await expect(row).toHaveAttribute('data-status', '409');
+  await expect(row).not.toHaveAttribute('data-message');
+  await press(demo, 'Play');
+  await expect(row).toHaveText(
+    'playAction: statusCode cannot be shown, currentStep 1, result {"retry":true}, statusMessage cannot be shown'
+  );
+
+  await graphicOf(demo).evaluate((graphic) => {
     const cyclic = {};
     Object.assign(cyclic, { self: cyclic });
     const results = [1n, cyclic, { score: 2 }];
@@ -605,6 +650,106 @@ test('a graphic demo logs unreadable rejections, steps and results', async ({
   ]);
   expect(errors).toEqual([]);
 });
+
+// Replace just the starter demo module. The harness still mounts the
+// graphic, calls load() and, for non-real time, sets its schedule.
+async function starterWith(page: Page, body: string) {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.route('**/demos/starter-text-box.ts', (route) =>
+    route.fulfill({ contentType: 'text/javascript', body })
+  );
+  await page.goto('/#/first-graphic');
+  const demo = page.locator('[data-demo="starter-text-box"]');
+  await settled(demo);
+  expect(errors).toEqual([]);
+  return demo;
+}
+
+test('a graphic demo reports an unreadable load status as a failed load', async ({
+  page,
+}) => {
+  const demo = await starterWith(
+    page,
+    `
+    export default class extends HTMLElement {
+      async load() {
+        return {
+          get statusCode() { throw new Error('reading the status'); },
+          statusMessage: 'later',
+        };
+      }
+    }`
+  );
+  await expect(demo).toHaveAttribute('data-state', 'error');
+  const row = demo.locator('.log li.err[data-action="load"]');
+  await expect(row).toHaveText('load: statusCode cannot be read (later)');
+  await expect(row).not.toHaveAttribute('data-status');
+  await expect(row).toHaveAttribute('data-message', 'later');
+  await expect(demo.locator('.demo-error')).toHaveText(
+    'load: statusCode cannot be read later'
+  );
+  await expect(demo.locator('.bar button')).toHaveCount(0);
+});
+
+test('a graphic demo keeps its controls after an unreadable load message', async ({
+  page,
+}) => {
+  const demo = await starterWith(
+    page,
+    `
+    export default class extends HTMLElement {
+      async load() {
+        return {
+          statusCode: 200,
+          get statusMessage() { throw new Error('reading the message'); },
+        };
+      }
+    }`
+  );
+  await expect(demo).toHaveAttribute('data-state', 'live');
+  const row = demo.locator('.log li[data-action="load"]');
+  await expect(row).toHaveText('load: 200, statusMessage cannot be read');
+  await expect(row).toHaveAttribute('data-status', '200');
+  await expect(row).not.toHaveAttribute('data-message');
+  await expect(demo.getByRole('button', { name: 'Play' })).toBeVisible();
+});
+
+for (const [cause, answer] of [
+  [
+    'an unreadable problems field',
+    `return { get v_problems() { throw new Error('reading problems'); } };`,
+  ],
+  [
+    'cyclic problems',
+    'const problems = {}; problems.self = problems; return { v_problems: problems };',
+  ],
+  [
+    'unreadable keys',
+    `return new Proxy({ v_problems: [] }, { ownKeys() { throw new Error('listing keys'); } });`,
+  ],
+  ['a BigInt', 'return { extra: 1n };'],
+]) {
+  test(`a graphic demo keeps its scrubber after ${cause} in the schedule response`, async ({
+    page,
+  }) => {
+    const demo = await starterWith(
+      page,
+      `
+      export const schedule = [];
+      export default class extends HTMLElement {
+        async load() {}
+        async setActionsSchedule() { ${answer} }
+        async goToTime({ timestamp }) { this.textContent = String(timestamp); }
+      }`
+    );
+    await expect(demo).toHaveAttribute('data-state', 'idle');
+    const row = demo.locator('.log li.err[data-action="setActionsSchedule"]');
+    await expect(row).toHaveText('setActionsSchedule: cannot be shown as JSON');
+    await seek(demo, 500);
+    await expect(graphicOf(demo)).toHaveText('500');
+  });
+}
 
 test("the WGSL examples are tests/examples' type-checked files, as written", () => {
   const unescape = (html: string) =>

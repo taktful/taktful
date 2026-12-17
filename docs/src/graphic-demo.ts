@@ -77,6 +77,37 @@ function messageOf(e: unknown): string {
   }
 }
 
+// A bad getter or string conversion should cost the log only that field.
+// Keep a numeric code for the status check and plain text for the row.
+function readStatus(payload: ReturnPayload | undefined) {
+  let status: number | string | null = null;
+  let codeText: string;
+  let code: unknown;
+  try {
+    code = payload?.statusCode ?? 200;
+    codeText = String(code);
+    status = typeof code === 'number' ? code : codeText;
+  } catch {
+    codeText =
+      code === undefined
+        ? 'statusCode cannot be read'
+        : 'statusCode cannot be shown';
+  }
+  let message: string | undefined;
+  let messageNote = '';
+  let value: unknown;
+  try {
+    value = payload?.statusMessage;
+    if (value !== undefined) message = String(value);
+  } catch {
+    messageNote =
+      value === undefined
+        ? ', statusMessage cannot be read'
+        : ', statusMessage cannot be shown';
+  }
+  return { status, codeText, message, messageNote };
+}
+
 /**
  * Mounts the graphic and builds its controls. `data-state` is set once the
  * load has answered: `live` in real time, `idle` for a scrubber once the
@@ -111,7 +142,7 @@ export function mountGraphicDemo(
    */
   const log = (
     label: string,
-    status: number | null,
+    status: number | string | null,
     text: string,
     message: string | undefined,
     extra: Record<string, string> = {}
@@ -153,8 +184,9 @@ export function mountGraphicDemo(
           if (mine !== round) return;
           const payload = answer as
             (ReturnPayload & Partial<PlayActionResult>) | undefined;
-          const status = payload?.statusCode ?? 200;
-          let text = `${method}: ${status}`;
+          const { status, codeText, message, messageNote } =
+            readStatus(payload);
+          let text = `${method}: ${codeText}`;
           try {
             if (payload && 'currentStep' in payload)
               text += `, currentStep ${payload.currentStep}`;
@@ -168,7 +200,7 @@ export function mountGraphicDemo(
           } catch {
             text += ', result cannot be shown as JSON';
           }
-          log(label, status, text, payload?.statusMessage, extra);
+          log(label, status, text + messageNote, message, extra);
         },
         (e) =>
           mine === round &&
@@ -247,11 +279,13 @@ export function mountGraphicDemo(
             return;
           }
           current = mounted;
-          const payload = mounted.loadResult as ReturnPayload | undefined;
-          const status = payload?.statusCode ?? 200;
-          log('load', status, `load: ${status}`, payload?.statusMessage);
+          const { status, codeText, message, messageNote } = readStatus(
+            mounted.loadResult as ReturnPayload | undefined
+          );
+          const text = `load: ${codeText}${messageNote}`;
+          log('load', status, text, message);
           if (status !== 200) {
-            failed(`load: ${status} ${payload?.statusMessage ?? ''}`.trim());
+            failed(`${text} ${message ?? ''}`.trim());
             return;
           }
           if (mod.schedule) {
@@ -290,25 +324,27 @@ export function mountGraphicDemo(
           if (disposed) return;
           // Logged as it came back: `undefined`, `v_problems …`, or
           // anything else as JSON, which is an error.
-          const problems = (answer as { v_problems?: unknown } | undefined)
-            ?.v_problems;
           const want = expects.schedule === 'v_problems';
-          const asExpected = want
-            ? problems !== undefined
-            : answer === undefined;
-          const li = el(
-            'li',
-            asExpected ? undefined : 'err',
-            answer === undefined
-              ? 'setActionsSchedule: undefined'
-              : problems !== undefined &&
-                  Object.keys(answer as object).length === 1
-                ? `setActionsSchedule: v_problems ${JSON.stringify(problems)}`
-                : `setActionsSchedule: ${JSON.stringify(answer)}`
-          );
+          const li = el('li');
+          let problems: unknown;
+          try {
+            problems = (answer as { v_problems?: unknown } | undefined)
+              ?.v_problems;
+            if (problems !== undefined)
+              li.dataset.problems = JSON.stringify(problems);
+            li.textContent =
+              answer === undefined
+                ? 'setActionsSchedule: undefined'
+                : problems !== undefined &&
+                    Object.keys(answer as object).length === 1
+                  ? `setActionsSchedule: v_problems ${li.dataset.problems}`
+                  : `setActionsSchedule: ${JSON.stringify(answer)}`;
+          } catch {
+            li.textContent = 'setActionsSchedule: cannot be shown as JSON';
+          }
+          if (want ? problems === undefined : answer !== undefined)
+            li.classList.add('err');
           li.dataset.action = 'setActionsSchedule';
-          if (problems !== undefined)
-            li.dataset.problems = JSON.stringify(problems);
           logBox.append(li);
           logBox.classList.add('has');
           scrubber(goToTime, schedule);
