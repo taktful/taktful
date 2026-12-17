@@ -14,6 +14,18 @@
   <a href="#/loading">Data, fonts, images and video</a>).
 </p>
 
+<p>
+  A graphic's <code>update()</code> returns
+  <code>InPlaceUpdate&lt;R&gt;</code> (from <code>@taktful/core</code> or
+  <code>taktful</code>) or <code>undefined</code> for a retake. Its optional
+  <code>whileOnAir</code> is <code>'restart' | 'keep' | 'stop'</code>. At the
+  render, <code>'restart'</code> (the default) rebuilds the loop,
+  <code>'keep'</code> leaves it as it is and <code>'stop'</code> releases it
+  without calling <code>whileOnAir()</code>. It stays stopped until a restart or
+  the next take. <code>'stop'</code> doesn't let go of an update's own
+  <code>onAir()</code> animation. See <a href="#/hooks/updates">Updates</a>.
+</p>
+
 <section id="animation">
   <h2>Animation</h2>
   <p>

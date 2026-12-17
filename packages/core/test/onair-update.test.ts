@@ -173,6 +173,39 @@ describe("whileOnAir: 'keep'", () => {
   });
 });
 
+test("whileOnAir: 'stop' cancels only the loop, before onAir() and in(), without calling the hook", async () => {
+  const { element, log } = graphicWith('stop-loop', (text) => ({
+    whileOnAir: text === 'stop' ? 'stop' : 'keep',
+    onAir: () => undefined,
+  }));
+  await element.load(load);
+  await element.playAction({});
+  for (const text of ['first', 'stop', 'keep']) {
+    expect(
+      await element.updateAction({ data: { text }, skipAnimation: true })
+    ).toEqual({ statusCode: 200 });
+  }
+  expect(await element.stopAction({})).toEqual({ statusCode: 200 });
+  expect(log).toEqual([
+    'take',
+    'whileOnAir',
+    'onAir first',
+    'in first',
+    'finish in first',
+    'cancel loop 1',
+    'onAir stop',
+    'in stop',
+    'finish in stop',
+    'onAir keep',
+    'in keep',
+    'finish in keep',
+    'takeout',
+    'cancel own first',
+    'cancel own stop',
+    'cancel own keep',
+  ]);
+});
+
 describe('onAir()', () => {
   test('built after the loop and before in(); no later update cuts it, keeping or restarting; let go of with the loop at the takeout’s end', async () => {
     const { element, log, handles } = graphicWith('own-1', keepsOnK);
@@ -479,7 +512,7 @@ describe('onAir()', () => {
 });
 
 describe('the update result', () => {
-  test('a whileOnAir that is neither restart nor keep fails the update (500) before out()', async () => {
+  test('an invalid whileOnAir fails the update (500) before out()', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { element, log } = graphicWith(
       'bad-1',
@@ -493,7 +526,7 @@ describe('the update result', () => {
     await element.playAction({});
     expect(await element.updateAction({ data: { text: 'B' } })).toEqual({
       statusCode: 500,
-      statusMessage: `update() of "bad-1" returned whileOnAir: true; it is 'restart', 'keep' or left out`,
+      statusMessage: `update() of "bad-1" returned whileOnAir: true; it is 'restart', 'keep', 'stop' or left out`,
     });
     expect(log).not.toContain('out');
     errors.mockRestore();

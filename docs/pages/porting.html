@@ -389,8 +389,9 @@
         <td>
           <code>whileOnAir: 'keep'</code> in that update's result: the loop runs
           on as the take placed it, and <code>whileOnAir()</code> isn't called
-          again. Without it, each update builds the loop again over the new
-          data. <a href="#/hooks/updates">Updates</a>
+          again. By default an update builds the loop again over the new data.
+          Use <code>whileOnAir: 'stop'</code> to end it at the render.
+          <a href="#/hooks/updates">Updates</a>
         </td>
       </tr>
       <tr>

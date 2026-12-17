@@ -78,7 +78,7 @@
           Merges the data, asks <code>update</code> how to show it (see
           <a href="#/hooks/refusals">Refusing</a> for when), prepares it, and
           shows it: in place (<code>out</code>, render, the loop again unless
-          the update keeps it, the update's <code>onAir</code>, then
+          the update keeps or stops it, the update's <code>onAir</code>, then
           <code>in</code>), or, when <code>update</code> returns nothing or the
           graphic has no <code>update</code>, a retake: <code>takeout</code>,
           the rest state, render, <code>take</code> and the loop. Off air it
@@ -464,9 +464,10 @@
         <td>
           Shows new data in place: <code>{ out, in }</code>, with
           <code>render</code> between them, and optionally
-          <code>whileOnAir: 'keep'</code> and an <code>onAir</code> animation of
-          its own (see <a href="#/hooks/updates">Updates</a>).
-          <code>undefined</code> takes the graphic out and in again.
+          <code>whileOnAir: 'keep'</code> or <code>whileOnAir: 'stop'</code> and
+          an <code>onAir</code> animation of its own (see
+          <a href="#/hooks/updates">Updates</a>). <code>undefined</code> takes
+          the graphic out and in again.
         </td>
       </tr>
       <tr>
@@ -486,7 +487,8 @@
       <tr>
         <td><code>whileOnAir(data)</code></td>
         <td>
-          An animation from the take to the end of the takeout, such as a crawl.
+          An animation such as a crawl. It starts with the take and runs until
+          the takeout ends unless an update restarts or stops it.
         </td>
       </tr>
       <tr>
@@ -618,18 +620,29 @@
   </p>
   <ul>
     <li>
-      <code>whileOnAir: 'restart' | 'keep'</code>. With <code>'restart'</code>,
-      the default, the controller lets go of what
-      <code>whileOnAir()</code> built at the render and builds
-      <code>whileOnAir(next)</code>, which starts with <code>in</code>. With
-      <code>'keep'</code> it leaves it running as the take (or the last
-      restarting update) placed it, with what it captured and fills, and doesn't
-      call the hook: a one-off five seconds after the take doesn't run again, a
-      loop runs straight through. Any other value fails the update before
-      <code>out</code> runs. Each update decides: a ticker keeps its crawl for a
-      new label and restarts it for new items. A kept loop goes on animating the
-      elements it was built on, so a render that replaces them leaves it
-      animating elements that are gone. With tempo, a non-real-time
+      <code>whileOnAir: 'restart' | 'keep' | 'stop'</code> controls the loop.
+      Any other value fails the update before <code>out</code> runs.
+      <ul>
+        <li>
+          <code>'restart'</code> (the default) lets go of the old loop at the
+          render and builds <code>whileOnAir(next)</code>, which starts with
+          <code>in</code>.
+        </li>
+        <li>
+          <code>'keep'</code> leaves the loop running with what it captured and
+          fills, without calling the hook. A one-off five seconds after the take
+          doesn't run again, and a crawl runs straight through.
+        </li>
+        <li>
+          <code>'stop'</code> lets go of the loop at the render without calling
+          the hook. The loop stays stopped through later updates that keep or
+          stop it. A restarting update or the next take builds it again.
+        </li>
+      </ul>
+      A ticker can keep its crawl for a new label, restart it for new items and
+      stop it for a static message. A kept loop goes on animating the elements
+      it was built on, so a render that replaces them leaves it animating
+      elements that are gone. With tempo, a non-real-time
       <code>mount()</code> and <code>ografLiveEqualsExport()</code> fail a seek
       when an update before it kept the loop, none of the elements the loop
       animates was in the page after the update's render, and none is at the
@@ -645,12 +658,12 @@
       update doesn't wait for it: it answers when <code>in</code> ends. Under
       skipAnimation, one that ends by itself is drawn at its end with
       <code>in</code>, live and in tempo's export; one that repeats for ever
-      plays on. No later update cuts it, keeping the loop or restarting it; it
-      runs through the takeout and goes with the loop at the takeout's end (and
-      at a retake, going off air, a failure, and dispose). One that fails to
-      build, or whose animation fails, fails as the loop does. If a fade must
-      finish before the graphic goes off air, include it in the animation
-      <code>takeout()</code> returns. The stop waits for that animation.
+      plays on. No later in-place update cuts it, even one that stops the loop.
+      It runs through the takeout and ends with it (and at a retake, going off
+      air, a failure, and dispose). One that fails to build, or whose animation
+      fails, fails as the loop does. If a fade must finish before the graphic
+      goes off air, include it in the animation <code>takeout()</code> returns.
+      The stop waits for that animation.
       <p>
         GSAP and Web Animations used to answer 200 with the update's
         <code>onAir()</code> animation missing from the export. Now, if an
@@ -672,7 +685,7 @@
     property back, the older can show again. An <code>onAir()</code> that never
     ends runs until the takeout ends, however the data changes after it: on-air
     state that depends on the data belongs in <code>whileOnAir()</code>, which
-    an update can restart.
+    an update can restart or stop.
   </p>
 </section>
 
@@ -685,8 +698,8 @@
     GSAP it starts where the take starts, however long
     <code>whileOnAir()</code> takes to build it, as non-real time draws it, and
     after an in-place update it starts again together with <code>in</code>,
-    unless the update keeps it (<a href="#/hooks/updates">Updates</a>); Web
-    Animations start everything played in one task on the same frame. A take
+    unless the update keeps or stops it (<a href="#/hooks/updates">Updates</a>);
+    Web Animations start everything played in one task on the same frame. A take
     that never ends leaves the play pending until the next action cuts it short.
     <a href="#/examples/features">Examples</a> lists the graphics that run on
     after the play.

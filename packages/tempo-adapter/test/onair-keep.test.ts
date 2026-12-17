@@ -64,6 +64,76 @@ const swap = (label: HTMLElement) => ({
     ),
 });
 
+test("whileOnAir: 'stop' releases the loop at the render until a restart or another take", async () => {
+  const builds = new Set<string>();
+  const hooks: O['hooks'] = (box) => ({
+    whileOnAir: (data) => {
+      builds.add(data.text);
+      return fromTo(
+        box,
+        { x: 0 },
+        { x: 100, duration: 1000, ease: 'linear', iterations: Infinity }
+      );
+    },
+    update: (prev, next) => {
+      if (prev.mode !== next.mode) return undefined;
+      return {
+        ...swap(box.firstElementChild as HTMLElement),
+        whileOnAir: next.text.startsWith('stop')
+          ? 'stop'
+          : next.text === 'restart'
+            ? undefined
+            : 'keep',
+        onAir:
+          next.text === 'first'
+            ? () =>
+                fromTo(
+                  box,
+                  { scale: 1 },
+                  { scale: 5, duration: 4000, ease: 'linear' }
+                )
+            : undefined,
+      };
+    },
+  });
+  const { frames } = await liveEqualsExport(
+    [
+      [10, (g) => g.playAction({})],
+      [610, (g) => g.updateAction({ data: { text: 'first' } })],
+      [1110, (g) => g.updateAction({ data: { text: 'stop' } })],
+      [1610, (g) => g.updateAction({ data: { text: 'keep' } })],
+      [2110, (g) => g.updateAction({ data: { text: 'stop again' } })],
+      [2610, (g) => g.updateAction({ data: { text: 'restart' } })],
+      [3110, (g) => g.updateAction({ data: { text: 'stop once more' } })],
+      [3610, (g) => g.updateAction({ data: { text: 'retake', mode: 'b' } })],
+      [4210, (g) => g.updateAction({ data: { text: 'stop last' } })],
+      [4710, (g) => g.stopAction({})],
+      [5210, (g) => g.playAction({})],
+    ],
+    5800,
+    { hooks }
+  );
+  // Still running through out(), gone at the render (1310), even after
+  // another keep or stop. The default restarts at its render (2810).
+  const x = (t: number) => translateOf(frameAt(frames, t)).x;
+  expect(x(1300)).toBeCloseTo(29, 3);
+  for (const t of [1320, 1900, 2400, 2800, 3320, 4000, 4420, 5000]) {
+    expect(boxOf(frameAt(frames, t)).has('translate'), String(t)).toBe(false);
+  }
+  expect(x(2900)).toBeCloseTo(9, 3);
+  expect(x(4100)).toBeCloseTo(9, 3);
+  expect(x(5300)).toBeCloseTo(9, 3);
+  expect(builds).toEqual(new Set(['Hello', 'restart', 'retake', 'stop last']));
+  // The first update's own animation plays from 810 through the takeout.
+  for (const t of [1320, 1900, 2400, 2900, 3400, 4000]) {
+    expect(
+      parseFloat(boxOf(frameAt(frames, t)).get('scale')!),
+      String(t)
+    ).toBeCloseTo(1 + (t - 810) / 1000, 3);
+  }
+  expect(boxOf(frameAt(frames, 4100)).has('scale')).toBe(false);
+});
+
 describe("whileOnAir: 'keep'", () => {
   /** A one-off swap 5 s after the take, played once and held. */
   const oneOff =
@@ -727,7 +797,7 @@ describe('failures', () => {
     }
   );
 
-  test('a whileOnAir that is neither restart nor keep fails the update before out(), live and in export', async () => {
+  test('an invalid whileOnAir fails the update before out(), live and in export', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const outs: number[] = [];
     const hooks: O['hooks'] = (box) => ({
@@ -749,7 +819,7 @@ describe('failures', () => {
       1200,
       1000
     );
-    const message = `update() of "tempo-test" returned whileOnAir: 'kept'; it is 'restart', 'keep' or left out`;
+    const message = `update() of "tempo-test" returned whileOnAir: 'kept'; it is 'restart', 'keep', 'stop' or left out`;
     expect(statuses.map((s) => s.statusCode)).toEqual([200, 500]);
     expect(statuses[1]!.statusMessage).toBe(message);
     expect(sought).toEqual({ statusCode: 500, statusMessage: message });
