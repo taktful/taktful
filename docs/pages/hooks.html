@@ -9,21 +9,78 @@
   <h2>From a host's call to your hooks</h2>
   <p>
     A host drives the element with the OGraf calls below. The actions (play,
-    stop, update, custom) run one at a time, in a queue: a new action cuts short
-    the animation of the one before it, unless it is refused before it is queued
-    (see <a href="#/hooks/refusals">Refusing</a>). skipAnimation draws each
-    animation the action waits for at its end, and an update's
-    <code>onAir()</code> too when it ends by itself; the hook's loop, and an
-    <code>onAir()</code> that repeats for ever, are not waited for and play on.
+    stop, update, custom) run one at a time, in a queue. By default, a new
+    action cuts short the animation of the one before it, unless it is refused
+    before it is queued (see <a href="#/hooks/refusals">Refusing</a>).
+    <code>skipAnimation</code> draws each animation the action waits for at its
+    end, and an update's <code>onAir()</code> too when it ends by itself; the
+    hook's loop, and an <code>onAir()</code> that repeats for ever, are not
+    waited for and play on.
   </p>
   <p>
     To let a take finish before an update, have the live host await
     <code>playAction()</code> before calling <code>updateAction()</code>. Await
-    each call in turn to let every action finish. A tempo export cuts animations
-    short too. When the manifest gives the
+    each call in turn to let every action finish. By default, a tempo export
+    cuts animations short too. When the manifest gives the
     <a href="#/manifest/durations">action durations</a>, schedule each action at
     or after the end of the one before it. Once the schedule is sent, there is
     no call to await between actions.
+  </p>
+  <p>
+    A tempo graphic can choose to wait. Set <code>whileAnimating</code> beside
+    <code>setup</code> in <code>tempoElement()</code> or
+    <code>createTempoGraphic()</code>.
+  </p>
+  <p>
+    With <code>whileAnimating: 'wait'</code> (the default is
+    <code>'supersede'</code>, which cuts), an action called while another
+    action's animation plays waits for it instead of cutting it. Actions run in
+    the order called, one at a time. A ready action starts where the animation
+    before it ends, live and in export. One that must wait for a
+    <code>prepare()</code> promise starts when its data is ready, live, which
+    can be later than export's planned start.
+  </p>
+  <p>
+    Updates that wait together, with nothing else between them, merge into one
+    update. Their data is checked and merged in call order, the last valid value
+    of each field winning, and a refusal refuses every call merged into it. A
+    play, stop or custom action keeps its place and separates updates. The
+    take-out after the hold waits like an action called at its deadline. A play
+    or stop ahead of it that moves the deadline leaves it nothing to do. Then it
+    doesn't separate updates. If that play or stop is refused on air, the
+    take-out keeps its place.
+  </p>
+  <p>
+    An animation's end or a hold deadline due at the time of a call comes first.
+    Only updates called strictly before a group starts can join it. An update
+    called at the start waits behind it.
+  </p>
+  <p>
+    <code>skipAnimation</code> cuts as by default. It finishes what plays. What
+    waits runs at once in order with its animations at their end, then the
+    skipping action runs.
+    <a href="#/hooks/on-air">Building the second half of an update</a> can still
+    make a skip start late live.
+  </p>
+  <p>
+    An action whose animation never ends isn't waited for. The next action cuts
+    the whole action short, as without the option, and an update that would cut
+    it is asked first. An on-air loop never holds what waits. Put continuous
+    motion in <code>whileOnAir()</code>.
+  </p>
+  <p>
+    Each call answers when its own action ends. Merged calls answer together,
+    each with its own patch's data problems on success. A waiting action refused
+    at its turn answers then. Await each update to have it decided alone. A skip
+    still lets earlier calls answer as they do when cut short. At
+    <code>dispose()</code>, waiting calls that haven't started answer 409
+    without running a hook or changing the data.
+  </p>
+  <p>
+    <code>'wait'</code> needs tempo for now. On an animator without
+    <code>after()</code>, including GSAP and Web Animations, the graphic fails
+    to load. <code>load()</code> answers 500 with a message naming
+    <code>whileAnimating</code> and <code>after()</code>.
   </p>
   <table>
     <thead>
@@ -734,7 +791,8 @@
     the second half of the update is built. For example, if rebuilding
     <code>whileOnAir()</code> takes 100 ms, a stop that cuts
     <code>out()</code> short starts its takeout 100 ms later than export draws
-    it.
+    it. This still applies with <code>whileAnimating: 'wait'</code> when
+    <code>skipAnimation</code> cuts the update short.
   </p>
 </section>
 
@@ -779,13 +837,23 @@
     <code>render()</code> many times.
   </p>
   <p>
+    With <code>whileAnimating: 'wait'</code>, the controller asks
+    <code>update()</code> once at the group's turn, with the merged data. If an
+    endless animation starts with updates already waiting, the group is asked
+    before it cuts, even when the animation is an update's first half. A refusal
+    leaves that animation playing until the next action that cuts it. An update
+    called exactly when an endless animation starts is also asked before it
+    cuts. An accepted update can be asked again when it runs. Checks at the
+    call, including whether the graphic is loaded and whether a custom action's
+    id and payload are valid, stay the same.
+  </p>
+  <p>
+    The rules below describe the default and also apply to a skipping action.
     Live, most refusals come once the action runs, after it has cut short the
-    animation of the action before it: that animation is left at its end, and
-    otherwise nothing changes. (A non-real-time schedule starts each action once
-    the one before it has ended, and cuts nothing short, except with tempo,
-    whose plan cuts short what runs at each action, as live does, but for the
-    refused updates below.) Two are given when the action is called, and cut
-    nothing short, with every animator:
+    animation of the action before it. That animation is left at its end.
+    Tempo's export makes the same cuts. Other engines' exports let each
+    animation finish. With every animator, two refusals come at the call and cut
+    nothing short.
   </p>
   <ul>
     <li>
@@ -818,9 +886,10 @@
     time in its plan, so with tempo <code>update</code> may read the page at
     that call: it sees the same page live and in export. The answer is not held
     back for a failure, as a tempo animation's failure is known by then. A last
-    animation that starts at the update's time doesn't count: an action called
-    at the same time, or an in-place update's <code>in</code> or a retake's take
-    that starts just as the update comes: the update cuts it short, and
+    animation that starts at the update's time doesn't count by default. It can
+    be the animation of an action called at the same time (a take, a step or a
+    custom action), or an in-place update's <code>in</code> or a retake's take
+    that starts just as the update comes. The update cuts it short and
     <code>update</code> is asked when the update runs.
   </p>
   <p>

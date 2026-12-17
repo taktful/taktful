@@ -58,7 +58,7 @@ async function checkStarts(whileAnimating?: 'wait') {
   const host = document.createElement('div');
   document.body.append(host);
   const controller = new GraphicController(host, descriptor, {
-    ...{ whileAnimating },
+    whileAnimating,
     url: 'https://x/l.mjs',
     setup: () => ({
       render: () => {},
