@@ -41,6 +41,7 @@ import {
   checkCanvases,
   exportFrameAt,
   frameOf,
+  liveRefusal,
   mediaGuardMessage,
   mount,
   ografThumbnail,
@@ -322,6 +323,12 @@ describe('answerForm', () => {
       expect(() => form({ result: cyclic })).toThrow(TypeError);
     });
   }
+});
+
+it('a live 500 is not a refusal that a seek may answer (issue 1, item 172)', () => {
+  expect(
+    liveRefusal([[100, 'playAction']], [{ statusCode: 500 }])
+  ).toBeUndefined();
 });
 
 describe('exportFrameAt', () => {

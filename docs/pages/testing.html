@@ -37,8 +37,12 @@
       <code>outDir</code> you pass is relative to the working directory, as
       before. The config notes the folder in each process that loads it,
       relative to the file that calls <code>playwrightConfig()</code>, so call
-      it in the config file. With calls that give different roots, or one
-      without, the default stays <code>dist</code> in the working directory. So
+      it in the config file. If a shared helper calls it, a relative
+      <code>root</code> resolves there for the default build folder, while
+      Playwright starts the server relative to the config file. Pass an absolute
+      <code>root</code> to the helper or give the tests an explicit
+      <code>outDir</code>. With calls that give different roots, or one without,
+      the default stays <code>dist</code> in the working directory. So
       <code>root: '.'</code> and no <code>root</code> differ here: the first
       reads <code>dist</code> beside the config file, the second
       <code>dist</code> in the working directory.
@@ -340,7 +344,13 @@
     <code>actions</code> live on a manual clock, recording every frame to
     <code>until</code>, then sets the same actions as a schedule in non-real
     time and draws each recorded time: in order, shuffled, and as first seeks of
-    fresh graphics. Every frame must be the same.
+    fresh graphics. Every frame must be the same. Use this test with tempo,
+    which follows the renderer's clock. GSAP and Web Animations don't.
+  </p>
+  <p>
+    Leave out actions that answer 500 live. A seek must answer 200, or, at or
+    after the first refusal live gave, that refusal. A 500 never counts as a
+    refusal, even with 500 in <code>statuses</code>.
   </p>
   <div data-file="examples/starter/tests/live-equals-export.spec.ts"></div>
   <ul>
@@ -349,9 +359,10 @@
       and the test fails naming each action still running.
     </li>
     <li>
-      An action at a time on the clock's grid, such as 1260 ms, begins before
-      the frame at that time is painted, so that frame shows the action, as
-      export's <code>goToTime()</code> draws it.
+      To compare the frame at an action's own time, put the action on the
+      clock's 20 ms grid. At 1260 ms the action begins before that frame is
+      painted, as <code>goToTime()</code> draws it. An action at 1270 ms falls
+      between frames, so the next comparison is at 1280 ms.
     </li>
     <li>
       After each action the clock stands still until the
@@ -395,6 +406,12 @@
 
 <section id="screenshots">
   <h2>Screenshots</h2>
+  <p>
+    For a graphic with <code>mix-blend-mode</code>, compare pixels at the host
+    size and viewport size you recorded. In Chromium versions newer than 115,
+    blended pixels can change even at the same scale if the stage no longer
+    covers the viewport exactly.
+  </p>
   <p>
     In Chromium, <code>page.screenshot()</code> and
     <code>toHaveScreenshot()</code> run scripts that activate the page. Test

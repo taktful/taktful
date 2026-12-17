@@ -2,7 +2,6 @@
 <p class="lede">
   A renderer that exports video doesn't play a graphic on a clock. It hands the
   graphic every action with its time, then asks for the frames, in any order.
-  This page is what holds for every engine.
 </p>
 
 <section id="what">
@@ -98,9 +97,12 @@
       page sees it as it was at that build, not at the frame.
     </li>
     <li>
-      GSAP and Web Animations replay the hooks as real time would have played
-      them: each hook is called after its own data is rendered, from the state
-      the animations before it leave, and one action plays at a time.
+      GSAP and Web Animations replay one action at a time. Each hook runs after
+      its own data is rendered, from the state the animations before it leave.
+      Consecutive updates waiting for the same animation to end are merged into
+      one update that starts at its end. The last valid value for each field
+      wins, even from an update live refused. Live, an update can cut the
+      animation short.
     </li>
     <li>
       A graphic without an animation library draws its frames itself, with
@@ -120,7 +122,9 @@
     Hooks run more than once in non-real time: <code>update</code>,
     <code>stepCount</code> and <code>hold</code> are asked again as the schedule
     is planned. Let them decide from the data and the state, and build
-    animations inside the hooks that return them.
+    animations inside the hooks that return them. Across a stop, count on only
+    the data surviving. A later take must be able to start from that data
+    without anything the previous take left on the page or in a hook.
   </p>
 </section>
 
@@ -129,12 +133,12 @@
   <p>
     <code>ografLiveEqualsExport()</code> from <code>taktful/testing</code> plays
     a list of actions live, on a clock the test moves, then draws the same
-    schedule in non-real time and compares every frame. It works for every
-    engine. The starter's <code>live-equals-export.spec.ts</code> is one (<a
-      href="#/first-graphic/tests"
+    schedule in non-real time and compares every recorded frame. Use it for
+    graphics that run on the renderer's clock, as tempo graphics do. GSAP and
+    Web Animations run on their own clocks. See the starter's
+    <code>live-equals-export.spec.ts</code> (<a href="#/first-graphic/tests"
       >Its tests</a
-    >), and <a href="#/testing/live-export">Testing graphics</a> has its
-    options.
+    >) and the options in <a href="#/testing/live-export">Testing graphics</a>.
   </p>
 </section>
 

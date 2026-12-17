@@ -328,6 +328,16 @@
         </td>
       </tr>
       <tr>
+        <td>Hiding each part off air and showing it in the take</td>
+        <td>
+          Hide one wrapper instead. The take shows it, so children added on air
+          show too, unless their own styles hide them. To mark the wrapper for
+          CSS, include
+          <code>set(wrapper, { 'attr:data-on-air': 'yes' })</code> in the take's
+          animation. <a href="#/hooks/dom">Building the DOM</a>
+        </td>
+      </tr>
+      <tr>
         <td>a <code>rest</code> list, <code>gsap.set()</code> in a render</td>
         <td>
           the stylesheet is the rest state; <code>rest()</code> for what it

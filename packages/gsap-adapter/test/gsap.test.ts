@@ -820,6 +820,52 @@ describe('timelineHandle', () => {
     }
   });
 
+  test('a skip reads the onAir() timeline without its paused parent (issue 1, item 165)', () => {
+    const model = { glow: 0 };
+    const parent = gsap.timeline({ paused: true });
+    const own = gsap.timeline().to(model, { glow: 1, duration: 1 });
+    parent.add(own);
+    try {
+      const handle = timelineHandle(own);
+      expect(handle.ends!()).toBe(true);
+      handle.finish();
+      expect(model.glow).toBe(1);
+    } finally {
+      parent.kill();
+    }
+  });
+
+  test('a skip can reach the end before a callback speeds up a child (issue 1, item 165)', () => {
+    const draw = (skip: boolean) => {
+      const model = { glow: 0 };
+      const child = gsap.to(model, { glow: 1, duration: 0.5 }).timeScale(0);
+      const own = gsap
+        .timeline()
+        .to({ v: 0 }, { v: 1, duration: 1 })
+        .add(child, 0)
+        .call(
+          () => {
+            child.timeScale(1);
+          },
+          [],
+          0.1
+        );
+      try {
+        const handle = timelineHandle(own);
+        if (skip) handle.finish();
+        else {
+          own.totalTime(0.1);
+          own.totalTime(1);
+        }
+        return model.glow;
+      } finally {
+        own.kill();
+      }
+    };
+    expect(draw(false)).toBe(1);
+    expect(draw(true)).toBe(0);
+  });
+
   // Opus, rounds 4 and 5: a timeline paused itself is resumed by its
   // handle and plays, so a skip draws its end, as it gets there without
   // one; with a child paused, the timeline still reaches its end and the
@@ -1763,6 +1809,27 @@ describe('a reversed timeline', () => {
     await element.goToTime({ timestamp: 1000 });
     close(model.v, 0);
   });
+});
+
+test('a function-based value reads the frame of its first draw (issue 1, item 175)', () => {
+  const draw = (first: number) => {
+    const model = { value: 0, copy: 0 };
+    const part = timelineParts.build(
+      gsap
+        .timeline()
+        .to(model, { value: 1, duration: 0.5, ease: 'none' })
+        .to(model, { copy: () => model.value, duration: 0.25 }, 0.25)
+    );
+    try {
+      timelineParts.place(part, first);
+      timelineParts.place(part, 500);
+      return model.copy;
+    } finally {
+      timelineParts.revert(part);
+    }
+  };
+  expect(draw(500)).toBe(1);
+  expect(draw(400)).toBe(0.8);
 });
 
 describe('the replay of a kept timeline of no length', () => {

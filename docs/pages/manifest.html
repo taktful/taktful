@@ -78,8 +78,8 @@
       With a <code>clock</code> of <code>start</code> and <code>stop</code>,
       both defaulting to 0, <code>{ clock: { stop: 5 } }</code> gives
       <code>{ start: 0, stop: 5 }</code>, whatever <code>start</code> was. A
-      required field with no default is still refused. In the defaults
-      themselves, such a field gets the empty value of its type
+      missing required field with no default makes the new object invalid. In
+      the defaults themselves, such a field gets the empty value of its type
       (<code>''</code>, the minimum or 0, <code>false</code>, <code>[]</code>,
       or a select's first value), whether or not an enclosing object has a
       <code>default</code> that leaves it out.
@@ -102,8 +102,19 @@
       (<code>"5"</code> to 5, also inside nested objects and list items), keeps
       its previous value, and the call answers 200 with the problem in
       <code>statusMessage</code>. On air, the last good value is better than
-      nothing. Fields the schema doesn't know are ignored and reported the same
-      way.
+      nothing. A boolean accepts the strings <code>"true"</code> and
+      <code>"false"</code>. The numbers <code>1</code> and <code>0</code>
+      aren't converted to booleans. Fields the schema doesn't know are ignored
+      and reported the same way.
+    </li>
+    <li>
+      The data schema never refuses a take. By the time
+      <code>take()</code> runs, it sees the data after conversion, defaults and
+      checks. It can't recover a value the schema discarded. To tell a missing
+      field from an empty one (<code>[]</code>, <code>{}</code>) at load, make
+      it optional with no default. A constraint can still discard an empty
+      value: with <code>minItems: 1</code>, even an explicit
+      <code>[]</code> leaves a list absent.
     </li>
     <li>
       A top-level field is kept or replaced whole. One bad item keeps the whole
