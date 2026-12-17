@@ -180,6 +180,14 @@
       <code>hold()</code>, <code>update()</code> and <code>prepare()</code> are
       called to plan: they write nothing, and keep nothing later calls read.
     </li>
+    <li>
+      If a later hook needs to know which source a media box was built with,
+      record it on the box in the animation that shows it. For example, include
+      <code>set(box, { 'attr:data-source': data.source })</code> in the take and
+      in the <code>in()</code> of an accepted update. That way a seek back
+      restores the source with the box. <code>update()</code>
+      itself can run more than once.
+    </li>
   </ul>
 </section>
 

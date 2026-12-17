@@ -48,6 +48,14 @@
       Build the timeline in the hook, or return it paused: one made earlier and
       left running gets a stall before the call added to its start.
     </li>
+    <li>
+      For <code>skipAnimation</code>, the adapter decides whether an update's
+      <code>onAir()</code> timeline will finish by looking at the timeline and
+      its children as built. A paused parent can hold it still even though a
+      skip draws its end. A callback that changes a child's speed can also make
+      the skipped frame differ from the end the timeline reaches when played
+      without a skip.
+    </li>
   </ul>
 </section>
 
@@ -148,6 +156,12 @@
       A hook may read the screen: measure layout, animate from where it is, use
       <code>from()</code>. It must not depend on the clock or on state outside
       the graphic.
+    </li>
+    <li>
+      GSAP reads a function-based value when the tween first draws. A seek
+      straight into the tween reads it at the frame sought. If the function
+      reads a property another tween moves, the result can depend on which frame
+      you sought first. Use a fixed value when the frames must match.
     </li>
     <li>
       Callbacks in a timeline (<code>.call()</code>, <code>onComplete</code>)

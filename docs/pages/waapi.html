@@ -119,8 +119,11 @@
       <code>playbackRate</code> before returning it again.
     </li>
     <li>
-      Animations started elsewhere (in <code>render</code>, or not returned)
-      belong to whoever started them, and are not cancelled.
+      Return a kept animation whenever a hook plays it. For example, once
+      another hook takes over a loop's animation and lets it go, playing it
+      again without returning it leaves it running when the loop is cancelled.
+      An animation started in <code>render()</code> or never returned is yours
+      to cancel.
     </li>
   </ul>
 </section>

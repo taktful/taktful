@@ -938,6 +938,39 @@ describe('tempo, live equals export: actions at one time keep their order', () =
   });
 });
 
+test('the take and an update mark the content until the takeout ends, also on a rewind (issue 1, items 55, 185 and 166)', async () => {
+  const exported = await scheduled(
+    [
+      at(10, 'playAction'),
+      at(100, 'updateAction', { data: { text: 'B' } }),
+      at(200, 'stopAction'),
+      at(700, 'playAction'),
+    ],
+    {
+      hooks: (box) => ({
+        take: (_, data) => set(box, { 'attr:data-source': data.text }),
+        takeout: () =>
+          fromTo(box, { opacity: 1 }, { opacity: 0, duration: 400 }),
+        update: (_, next) => ({
+          in: () => set(box, { 'attr:data-source': next.text }),
+        }),
+      }),
+    }
+  );
+  const source = async (timestamp: number) => {
+    expect(await exported.graphic.goToTime({ timestamp })).toMatchObject({
+      statusCode: 200,
+    });
+    return exported.box.dataset.source;
+  };
+  expect(await source(50)).toBe('Hello');
+  expect(await source(150)).toBe('B');
+  expect(await source(590)).toBe('B');
+  expect(await source(600)).toBeUndefined();
+  expect(await source(710)).toBe('B');
+  expect(await source(50)).toBe('Hello');
+});
+
 describe('tempo, live equals export: the loop', () => {
   test('a finite whileOnAir() is let go of when an update places it again', async () => {
     await liveEqualsExport(
@@ -1033,6 +1066,35 @@ describe('tempo, live equals export: an in-place update with a loop that takes l
             }
           : undefined,
     });
+
+  test('a stop that cuts out() waits for the new loop to build live (issue 1, item 135)', async () => {
+    const live = makeGraphic({ hooks: slowLoop(true) });
+    hosts.push(live.host);
+    await live.loaded;
+    await live.graphic.playAction({ skipAnimation: true });
+    await live.clock.advance(500);
+    const update = live.graphic.updateAction({ data: { text: 'B' } });
+    await live.clock.advance(610);
+    const stop = live.graphic.stopAction({});
+    await live.clock.advance(720);
+    // Only 10 ms into the 400 ms takeout. Export starts it at 610 ms.
+    expect(live.box.style.opacity).toBe('0.975');
+    await live.clock.advance(1200);
+    await Promise.all([update, stop]);
+
+    const exported = await scheduled(
+      [
+        at(0, 'playAction', { skipAnimation: true }),
+        at(500, 'updateAction', { data: { text: 'B' } }),
+        at(610, 'stopAction'),
+      ],
+      { hooks: slowLoop(true) }
+    );
+    expect(await exported.graphic.goToTime({ timestamp: 720 })).toEqual({
+      statusCode: 200,
+    });
+    expect(exported.box.style.opacity).toBe('0.725');
+  });
 
   test('an update with in() only', async () => {
     await liveEqualsExport(

@@ -59,6 +59,34 @@ describe('GraphicData', () => {
     expect(store.merge(store.defaults, { size: '48' }).data.size).toBe(48);
   });
 
+  test('an optional list distinguishes empty from absent only if it allows empty (issue 1, item 144)', () => {
+    const lists = new GraphicData(
+      Type.Object({
+        any: Type.Optional(Type.Array(Type.String())),
+        nonempty: Type.Optional(Type.Array(Type.String(), { minItems: 1 })),
+      })
+    );
+    expect(lists.defaults).toEqual({});
+    const { data, problems } = lists.merge(lists.defaults, {
+      any: [],
+      nonempty: [],
+    });
+    expect(data).toEqual({ any: [] });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('nonempty');
+  });
+
+  test('numbers 1 and 0 are invalid booleans (issue 1, item 144)', () => {
+    const flags = new GraphicData(
+      Type.Object({ flag: Type.Optional(Type.Boolean()) })
+    );
+    for (const flag of [1, 0]) {
+      const { data, problems } = flags.merge(flags.defaults, { flag });
+      expect(data).toEqual({});
+      expect(problems).toHaveLength(1);
+    }
+  });
+
   test('an invalid field keeps its previous value and is reported', () => {
     const { data, problems } = store.merge(
       { ...store.defaults, size: 40 },

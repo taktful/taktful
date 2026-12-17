@@ -267,6 +267,20 @@
   </p>
   <ul>
     <li>
+      Hide the graphic off air on one wrapper and show it in the take. A badge
+      that <code>render()</code> adds on air then shows with it. A badge hidden
+      by its own CSS still needs to be shown separately.
+    </li>
+    <li>
+      With tempo, the take can mark the wrapper for CSS with
+      <code>set(wrapper, { 'attr:data-on-air': 'yes' })</code>. Match it with
+      <code>[data-on-air]</code>. Export draws the attribute too, and the end of
+      the takeout restores its previous value. With GSAP or Web Animations, hide
+      the wrapper in <code>rest()</code>. An attribute you set yourself can't be
+      removed there: remove it in a <code>reset()</code> of your own, which
+      replaces <code>rest()</code>.
+    </li>
+    <li>
       <code>styles</code>, next to <code>setup</code>: the CSS for the shadow
       root, often <code>import styles from './style.css?inline'</code>.
     </li>
@@ -636,7 +650,9 @@
       No later update cuts it, keeping the loop or restarting it; it runs
       through the takeout and goes with the loop at the takeout's end (and at a
       retake, going off air, a failure, and dispose). One that fails to build,
-      or whose animation fails, fails as the loop does.
+      or whose animation fails, fails as the loop does. If a fade must finish
+      before the graphic goes off air, include it in the animation
+      <code>takeout()</code> returns. The stop waits for that animation.
     </li>
   </ul>
   <p>
@@ -665,6 +681,13 @@
     that never ends leaves the play pending until the next action cuts it short.
     <a href="#/examples/features">Examples</a> lists the graphics that run on
     after the play.
+  </p>
+  <p>
+    Live, an action that cuts short an update's <code>out()</code> waits while
+    the second half of the update is built. For example, if rebuilding
+    <code>whileOnAir()</code> takes 100 ms, a stop that cuts
+    <code>out()</code> short starts its takeout 100 ms later than export draws
+    it.
   </p>
 </section>
 
@@ -700,6 +723,13 @@
     real time answers the action (see
     <a href="#/non-real-time/what"><code>goToTime</code></a
     >). The news lower third refuses to take without a name.
+  </p>
+  <p>
+    Base a <code>render()</code> refusal on the data and what
+    <code>prepare()</code> made for it. The answer must be the same on and off
+    air, at every step and whatever is on the page. In non-real time the planner
+    checks for refusal once per data value, even though it can call
+    <code>render()</code> many times.
   </p>
   <p>
     Live, most refusals come once the action runs, after it has cut short the
