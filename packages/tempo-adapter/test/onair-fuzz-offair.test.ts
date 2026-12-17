@@ -29,6 +29,8 @@ import {
 // time, each time on a fresh graphic once: seconds, more under load.
 vi.setConfig({ testTimeout: 30_000 });
 
+const testBoth = test.each([undefined, 'wait'] as const);
+
 declare const process: { env: Record<string, string | undefined> };
 
 /** keyedRowsR3 whose in() also binds the rows of the new data. */
@@ -117,9 +119,9 @@ describe('keyed rows across resets', () => {
     ['cachedRows', cachedRows(true)],
   ];
   for (const [name, hooks] of graphics) {
-    test(
-      name,
-      async () => {
+    testBoth(
+      name + ' (%s)',
+      async (whileAnimating) => {
         const total: Record<string, number> = {};
         const bad: string[] = [];
         let frames = 0;
@@ -140,8 +142,17 @@ describe('keyed rows across resets', () => {
           ] as const) {
             resetCounts();
             const drops: unknown[] = [];
-            const g = await exportOf({ hooks }, schedule, mode as never, drops);
-            const ref = await exportOf({ hooks }, schedule, 'load');
+            const g = await exportOf(
+              { hooks, whileAnimating },
+              schedule,
+              mode as never,
+              drops
+            );
+            const ref = await exportOf(
+              { hooks, whileAnimating },
+              schedule,
+              'load'
+            );
             for (const t of seeks) {
               let got: string;
               try {
@@ -523,7 +534,8 @@ describe('off-air updates and custom actions, refusals, retakes, plays on air, a
   };
 
   for (const [name, options] of variants) {
-    test(`${name}`, async () => {
+    testBoth(`${name} (%s)`, check, 1_200_000);
+    async function check(whileAnimating?: 'wait') {
       const { texts, ...graphicOptions } = options;
       const problems: string[] = [];
       const note = (s: string) => {
@@ -541,6 +553,7 @@ describe('off-air updates and custom actions, refusals, retakes, plays on air, a
         const g = await exportOfWithOwn(
           {
             ...graphicOptions,
+            whileAnimating,
             characteristics: {
               ...(mode === 'whole' ? { v_tempoPlanning: 'whole' } : {}),
               v_tempoProbe: (made: any) => {
@@ -686,6 +699,6 @@ describe('off-air updates and custom actions, refusals, retakes, plays on air, a
         `R6FUZZ ${name}: compared ${compared}, worst forward steps ${worst.toFixed(2)}x checkpoints off, problems ${problems.length}`
       );
       expect(problems).toEqual([]);
-    }, 1_200_000);
+    }
   }
 });

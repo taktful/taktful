@@ -127,7 +127,12 @@ test('a clock shows the time of day through a restarted loop and a kept one', as
     expect(frame, `frame at ${time}`).toContain(`data-clock=${epoch + time}`);
 });
 
-test("whileOnAir: 'stop' releases the loop at the render until a restart or another take", async () => {
+test.each([undefined, 'wait'] as const)(
+  "whileOnAir: 'stop' releases the loop at the render until a restart or another take (%s)",
+  checkStop
+);
+
+async function checkStop(whileAnimating?: 'wait') {
   const builds = new Set<string>();
   const hooks: O['hooks'] = (box) => ({
     whileOnAir: (data) => {
@@ -173,19 +178,30 @@ test("whileOnAir: 'stop' releases the loop at the render until a restart or anot
       [4710, (g) => g.stopAction({})],
       [5210, (g) => g.playAction({})],
     ],
-    5800,
-    { hooks }
+    whileAnimating ? 6000 : 5800,
+    { hooks, whileAnimating }
   );
   // Still running through out(), gone at the render (1310), even after
   // another keep or stop. The default restarts at its render (2810).
   const x = (t: number) => translateOf(frameAt(frames, t)).x;
   expect(x(1300)).toBeCloseTo(29, 3);
-  for (const t of [1320, 1900, 2400, 2800, 3320, 4000, 4420, 5000]) {
+  for (const t of [
+    1320,
+    1900,
+    2400,
+    2800,
+    3320,
+    4000,
+    whileAnimating ? 4720 : 4420,
+    5000,
+  ]) {
     expect(boxOf(frameAt(frames, t)).has('translate'), String(t)).toBe(false);
   }
   expect(x(2900)).toBeCloseTo(9, 3);
   expect(x(4100)).toBeCloseTo(9, 3);
-  expect(x(5300)).toBeCloseTo(9, 3);
+  // With wait, the retake runs to 4510, the update to 5010 and
+  // the stop to 5410. The last take and its loop start there.
+  expect(x(whileAnimating ? 5500 : 5300)).toBeCloseTo(9, 3);
   expect(builds).toEqual(new Set(['Hello', 'restart', 'retake', 'stop last']));
   // The first update's own animation plays from 810 through the takeout.
   for (const t of [1320, 1900, 2400, 2900, 3400, 4000]) {
@@ -195,7 +211,7 @@ test("whileOnAir: 'stop' releases the loop at the render until a restart or anot
     ).toBeCloseTo(1 + (t - 810) / 1000, 3);
   }
   expect(boxOf(frameAt(frames, 4100)).has('scale')).toBe(false);
-});
+}
 
 describe("whileOnAir: 'keep'", () => {
   /** A one-off swap 5 s after the take, played once and held. */

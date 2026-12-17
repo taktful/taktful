@@ -132,7 +132,9 @@ function manualClock({ lateTimers = false } = {}) {
         if (!lateTimers) await runTimers();
         if (now === frame) {
           for (const cb of [...frames]) cb(now);
-          painted?.(now);
+          // A hook may have advanced the wall clock in this frame's
+          // drain. The frame still shows the time given to its callback.
+          painted?.(frame);
           const last = Math.floor(now / 20) * 20 + 20 > to;
           if (holdWindow && last) held = true;
           else endWindow();
@@ -170,6 +172,7 @@ const descriptorOf = (stepCount: number) =>
  */
 function makeGraphic(
   options: {
+    whileAnimating?: 'wait';
     stepCount?: number;
     loop?: boolean;
     renderType?: 'realtime' | 'non-realtime';
@@ -192,6 +195,7 @@ function makeGraphic(
     ReturnType<typeof descriptorOf>,
     any
   > = createTempoGraphic(host, descriptorOf(options.stepCount ?? 1), {
+    ...{ whileAnimating: options.whileAnimating },
     url: 'https://renderer.example/tempo-test.mjs',
     setup(g) {
       box = document.createElement('div');
@@ -1067,6 +1071,23 @@ describe('tempo, live equals export: an in-place update with a loop that takes l
           : undefined,
     });
 
+  test.each([true, false])(
+    'a waiting update (out %s) starts at the take end',
+    async (out) => {
+      for (const lateTimers of [false, true]) {
+        await liveEqualsExport(
+          [
+            [1010, (g) => g.playAction({})],
+            [1250, (g) => g.updateAction({ data: { text: 'B' } })],
+            [1310, (g) => g.stopAction({})],
+          ],
+          2700,
+          { whileAnimating: 'wait', lateTimers, hooks: slowLoop(out) }
+        );
+      }
+    }
+  );
+
   test('a stop that cuts out() waits for the new loop to build live (issue 1, item 135)', async () => {
     const live = makeGraphic({ hooks: slowLoop(true) });
     hosts.push(live.host);
@@ -1159,6 +1180,23 @@ describe("tempo, live equals export: an update's onAir() that takes long to buil
             }
           : undefined,
     });
+
+  test.each([true, false])(
+    'a waiting update (keep %s) starts at the take end',
+    async (keep) => {
+      for (const lateTimers of [false, true]) {
+        await liveEqualsExport(
+          [
+            [1010, (g) => g.playAction({})],
+            [1250, (g) => g.updateAction({ data: { text: 'B' } })],
+            [1310, (g) => g.stopAction({})],
+          ],
+          2700,
+          { whileAnimating: 'wait', lateTimers, hooks: slowOwn(keep) }
+        );
+      }
+    }
+  );
 
   for (const keep of [true, false]) {
     test(`with the loop ${keep ? 'kept' : 'restarted'}`, async () => {

@@ -638,6 +638,10 @@ export class GraphicController<
    * cut also aborts the signal, but must still build the second half.
    */
   readonly #failed = new WeakSet<ActionContext>();
+  /** A refused play or stop puts back the deadline it moved, before handover. */
+  readonly #restoreDeadline = new WeakMap<ActionContext, () => void>();
+  /** A refused play answers with the step it left, even after another play. */
+  readonly #leftStep = new WeakMap<ActionContext, number | undefined>();
   /**
    * The state the running action leaves, set when it has built its last
    * animation (see #askUpdate).
@@ -827,6 +831,7 @@ export class GraphicController<
         await this.#seek(this.#lastSeek);
       },
       supersedes: () => Boolean(this.#animator.supersedes),
+      waits: () => !!this.#waiting,
       // As live, where only a chained animator asks before it cuts
       // (#askUpdate).
       asksUpdateFirst: () => Boolean(this.#animator.after),
@@ -931,6 +936,9 @@ export class GraphicController<
     if (!handle) return;
     const early = this.#waiting && this.#playingEarly.get(handle);
     if (early) this.#playingEarly.delete(handle);
+    // A whole animation may already have run in a single drain. Its
+    // early wait still belongs to this context, never to the next.
+    if (!this.#owns(ctx)) return early;
     this.#running.set(handle, ctx);
     const leaves = this.#leaves;
     try {
@@ -955,7 +963,7 @@ export class GraphicController<
       }
       throw error;
     } finally {
-      this.#running.delete(handle);
+      if (this.#running.get(handle) === ctx) this.#running.delete(handle);
     }
   }
 
@@ -1072,21 +1080,26 @@ export class GraphicController<
    * Run a play or a stop, which moves the auto-out deadline: cancelled
    * first, and put back if the action refuses while the graphic stays on.
    */
-  async #movingDeadline<T>(action: () => Promise<T>): Promise<T> {
+  async #movingDeadline<T>(
+    ctx: ActionContext,
+    action: () => Promise<T>
+  ): Promise<T> {
     const at = this.#autoOut?.at;
     const deadline = this.#deadline;
     this.#cancelAutoOut();
+    const restore = () => {
+      if (!this.#onAir) return;
+      // A deadline already in the queue keeps its place on refusal.
+      if (deadline?.queued) this.#deadline = deadline;
+      else if (deadline) this.#deadlineAt(deadline.at);
+      else if (at !== undefined)
+        this.#autoOutAfter(Math.max(0, at - Date.now()));
+    };
+    if (this.#waiting) this.#restoreDeadline.set(ctx, restore);
     try {
       return await action();
     } catch (error) {
-      if (isErrorOf(error, UnsupportedError) && this.#onAir) {
-        // A deadline already in the queue keeps its place on refusal.
-        if (deadline?.queued) this.#deadline = deadline;
-        else if (deadline) this.#deadlineAt(deadline.at);
-        else if (at !== undefined) {
-          this.#autoOutAfter(Math.max(0, at - Date.now()));
-        }
-      }
+      if (this.#owns(ctx) && isErrorOf(error, UnsupportedError)) restore();
       throw error;
     }
   }
@@ -1113,6 +1126,53 @@ export class GraphicController<
     return this.#animator.after!(undefined, fn);
   }
 
+  #owns(ctx: ActionContext): boolean {
+    return !this.#waiting || this.#waiting.owns(ctx);
+  }
+
+  #commit(ctx: ActionContext, onAir: boolean, step?: number): void {
+    if (!this.#owns(ctx)) return;
+    this.#onAir = onAir;
+    this.#step = step;
+  }
+
+  /** Commit the screen once, leaving only the answer to the promise tail. */
+  #handover(
+    ctx: ActionContext,
+    time: number,
+    state = this.#frameState()
+  ): void {
+    if (!this.#waiting || !this.#owns(ctx) || this.#failed.has(ctx)) return;
+    this.#commit(ctx, state.onAir, state.step);
+    const last = this.#leaves?.handle;
+    if (last && this.#running.get(last) === ctx) this.#running.delete(last);
+    this.#leftStep.set(ctx, state.step);
+    this.#waiting.handover(time);
+  }
+
+  /** A first build can refuse without placing anything at this time. */
+  #first<T>(ctx: ActionContext, build: () => T): T {
+    if (!this.#waiting) return build();
+    try {
+      return build();
+    } catch (error) {
+      if (isErrorOf(error, UnsupportedError) && this.#owns(ctx)) {
+        this.#restoreDeadline.get(ctx)?.();
+        // Inside a pin this runs before the enclosing callback returns.
+        this.#now((time) => this.#handover(ctx, time)).catch(console.error);
+      }
+      throw error;
+    }
+  }
+
+  #build<T>(
+    ctx: ActionContext,
+    fn: (time: number) => T
+  ): Promise<T | undefined> {
+    if (!this.#waiting) return this.#now(fn);
+    return this.#now((time) => this.#first(ctx, () => fn(time)));
+  }
+
   /**
    * Chained: play `first` while preparing; once prepared, build what
    * follows with `second` at `first`'s effective end, or at once if it has
@@ -1122,20 +1182,21 @@ export class GraphicController<
   async #halves<P, T>(
     ctx: ActionContext,
     first: AnimationHandle | undefined,
-    preparing: Promise<P>,
+    preparing: Promise<P> | { ready: P },
     second: (prepared: P, time: number) => T
   ): Promise<T | undefined> {
     const playing = this.#playHandle(ctx, first);
     // Awaited below; a failure meanwhile is the action's either way.
     playing.catch(() => undefined);
-    const prepared = await Promise.race([
-      preparing,
-      playing.then(() => preparing),
-    ]);
+    const prepared =
+      'ready' in preparing
+        ? preparing.ready
+        : await Promise.race([preparing, playing.then(() => preparing)]);
     const built = this.#animator.after!(first, (time) => {
       // Cutting an endless second half here must not finish the first
       // again while its finished promise is still being delivered.
       if (this.#waiting) {
+        // Only a failure can retire this turn before the second half.
         if (this.#failed.has(ctx)) return;
         if (first) ctx.release(first);
       }
@@ -1160,16 +1221,23 @@ export class GraphicController<
     const takeout = this.#takeout(this.#data);
     const done = this.#animator.after!(takeout, (time) => {
       if (this.#waiting && ctx) {
-        if (this.#failed.has(ctx)) return;
+        if (!this.#owns(ctx) || this.#failed.has(ctx)) return;
         if (takeout) ctx.release(takeout);
       }
       this.#stopLoop();
       this.#reset();
-      return then?.(time);
+      if (then) return ctx ? this.#first(ctx, () => then(time)) : then(time);
+      if (ctx && this.#waiting)
+        this.#handover(ctx, time, {
+          ...this.#frameState(),
+          onAir: false,
+          step: undefined,
+        });
+      return undefined;
     });
     // Awaited by #finishExit.
     done.catch(() => undefined);
-    if (this.#waiting && at !== undefined) {
+    if (this.#waiting && ctx && this.#owns(ctx) && at !== undefined) {
       this.#watchEndless(takeout, { ...this.#frameState(), onAir: !!then }, at);
     }
     return { takeout, done };
@@ -1254,8 +1322,7 @@ export class GraphicController<
           async (ctx) => {
             this.#cancelAutoOut();
             await this.#exit(ctx);
-            this.#onAir = false;
-            this.#step = undefined;
+            this.#commit(ctx, false);
             return ok();
           },
           { supersede: false, at, current: () => this.#deadline === deadline }
@@ -1402,22 +1469,67 @@ export class GraphicController<
     if (typeof probe === 'function') probe(waiting);
   }
 
+  #invokePrepare(
+    prepare: NonNullable<GraphicHooks<D, R, unknown>['prepare']>,
+    data: DataOf<D>,
+    signal: AbortSignal
+  ) {
+    preloadedImages.set(signal, []);
+    this.#hookCalls++;
+    try {
+      return prepare(data, signal);
+    } finally {
+      this.#hookCalls--;
+    }
+  }
+
+  /**
+   * At a waiting turn, keep the pin through a synchronous prepare. Only
+   * a promise needs the abort race and a fresh command when it settles.
+   */
+  #prepareTurn(
+    data: DataOf<D>,
+    ctx: ActionContext,
+    signal = this.#prepareSignals.get(ctx)!.signal
+  ) {
+    const prepare = this.#hooks.prepare;
+    const ready = ({
+      prepared,
+      aborted,
+    }: {
+      prepared: unknown;
+      aborted: boolean;
+    }) => {
+      this.#unprepared = aborted;
+      return { prepared, aborted };
+    };
+    if (!prepare || signal.aborted)
+      return ready({ prepared: undefined, aborted: !!prepare });
+    const returned = this.#invokePrepare(prepare, data, signal);
+    if (typeof (returned as PromiseLike<unknown> | null)?.then !== 'function')
+      return ready({
+        prepared: signal.aborted ? undefined : returned,
+        aborted: signal.aborted,
+      });
+    const waiting = this.#racePrepare(data, signal, false, { returned });
+    this.#probePrepare(waiting);
+    return waiting.then(ready);
+  }
+
   /** #prepareWith's race. */
   async #racePrepare(
     data: DataOf<D>,
     signal: AbortSignal,
-    settledFirst: boolean
+    settledFirst: boolean,
+    started?: { returned: unknown }
   ): Promise<{ prepared: unknown; aborted: boolean }> {
-    const prepare = this.#hooks.prepare;
-    if (!prepare) return { prepared: undefined, aborted: false };
-    if (signal.aborted) return { prepared: undefined, aborted: true };
-    preloadedImages.set(signal, []);
     let returned: unknown;
-    this.#hookCalls++;
-    try {
-      returned = prepare(data, signal);
-    } finally {
-      this.#hookCalls--;
+    if (started) returned = started.returned;
+    else {
+      const prepare = this.#hooks.prepare;
+      if (!prepare) return { prepared: undefined, aborted: false };
+      if (signal.aborted) return { prepared: undefined, aborted: true };
+      returned = this.#invokePrepare(prepare, data, signal);
     }
     const work = Promise.resolve(returned);
     let before =
@@ -1432,6 +1544,7 @@ export class GraphicController<
       onAbort = () => resolve(SUPERSEDED);
       signal.addEventListener('abort', onAbort, { once: true });
     });
+    if (started && signal.aborted) onAbort();
     const unused = () => signal.aborted && !(settledFirst && before);
     try {
       const result = await Promise.race([work, aborted]);
@@ -1655,8 +1768,9 @@ export class GraphicController<
    * a custom action, an update that keeps the data), so what goes or stays
    * on air is prepared. A stop does not wait for it.
    */
-  async #reprepare(ctx: ActionContext): Promise<void> {
-    if (!this.#unprepared) return;
+  #reprepare(ctx: ActionContext): Promise<void> | undefined {
+    const pinned = this.#waiting?.pinned;
+    if (!this.#unprepared) return pinned ? undefined : Promise.resolve();
     // A signal of its own that follows the action's, and a result slot of
     // its own while it runs: the data is an earlier action's, so a result
     // set from this prepare, with its signal or without, goes nowhere.
@@ -1668,27 +1782,45 @@ export class GraphicController<
     action.addEventListener('abort', () => own.abort(), { once: true });
     const slot = this.#slot;
     this.#slot = { value: undefined, signal: own.signal };
-    try {
-      const { prepared, aborted } = await this.#prepareWith(
-        this.#data,
-        own.signal
-      );
-      this.#unprepared = aborted;
-      if (!aborted) {
-        const render = () => {
-          this.#render(this.#data, prepared);
-          this.#restAfterOffAirRender();
-        };
-        if (this.#chained) await this.#now(render);
-        else render();
-      }
-    } catch (error) {
-      // Data the graphic now refuses stays as it was shown: it is not this
-      // action's to refuse.
+    const refused = (error: unknown) => {
+      // Data the graphic now refuses stays as it was shown.
       if (!isErrorOf(error, UnsupportedError)) throw error;
       this.#unprepared = false;
+    };
+    const render = (prepared: unknown) => {
+      this.#render(this.#data, prepared);
+      this.#restAfterOffAirRender();
+    };
+    const later = async (
+      waiting: Promise<{ prepared: unknown; aborted: boolean }>
+    ) => {
+      try {
+        const { prepared, aborted } = await waiting;
+        this.#unprepared = aborted;
+        if (!aborted) {
+          if (this.#chained) await this.#now(() => render(prepared));
+          else render(prepared);
+        }
+      } catch (error) {
+        refused(error);
+      } finally {
+        this.#slot = slot;
+      }
+    };
+    if (!pinned) return later(this.#prepareWith(this.#data, own.signal));
+    // A synchronous retry after a refusal still belongs to this pin.
+    let asyncRetry = false;
+    try {
+      const result = this.#prepareTurn(this.#data, ctx, own.signal);
+      if (result instanceof Promise) {
+        asyncRetry = true;
+        return later(result);
+      }
+      if (!result.aborted) render(result.prepared);
+    } catch (error) {
+      refused(error);
     } finally {
-      this.#slot = slot;
+      if (!asyncRetry) this.#slot = slot;
     }
   }
 
@@ -1743,6 +1875,7 @@ export class GraphicController<
     // Built, the last animation: the play leaves the graphic on air there.
     const passed = (handle: AnimationHandle | undefined, at?: number) =>
       this.#passed(
+        ctx,
         handle,
         {
           onAir: true,
@@ -1751,7 +1884,7 @@ export class GraphicController<
         at
       );
     if (this.#chained) {
-      const handle = await this.#now((time) => {
+      const handle = await this.#build(ctx, (time) => {
         let handle: AnimationHandle | undefined;
         if (from === undefined) handle = this.#buildTake(step, ctx);
         else {
@@ -1790,7 +1923,7 @@ export class GraphicController<
   /** Animate out, then the rest state. */
   async #exit(ctx: ActionContext) {
     if (this.#chained) {
-      const exit = await this.#now((time) => this.#startExit(ctx, time));
+      const exit = await this.#build(ctx, (time) => this.#startExit(ctx, time));
       if (exit) await this.#finishExit(ctx, exit);
       return;
     }
@@ -1826,6 +1959,29 @@ export class GraphicController<
     if (!this.#onAir) {
       // Only the image wait is bounded. A prepare can take longer.
       const deadline = performance.now() + 3000;
+      if (this.#waiting) {
+        const preparation = this.#first(ctx, () => {
+          try {
+            return this.#prepareTurn(next, ctx);
+          } catch (error) {
+            this.#data = prev;
+            throw error;
+          }
+        });
+        const { prepared } =
+          preparation instanceof Promise ? await preparation : preparation;
+        await this.#build(ctx, (time) => {
+          this.#renderOffAir(prev, next, prepared);
+          const images = this.#liveImages(
+            'the off-air update',
+            deadline - performance.now(),
+            ctx.signal
+          );
+          if (images) return images;
+          this.#handover(ctx, time);
+        });
+        return;
+      }
       const prepared = await this.#prepare(next, ctx);
       const render = () => this.#renderOffAir(prev, next, prepared);
       if (this.#chained) await this.#now(render);
@@ -1864,7 +2020,7 @@ export class GraphicController<
         // non-real time draws them (Animator.startMark()).
         const { start, onAir } = this.#onAirAfterRender(inPlace);
         const into = this.#handle(inPlace.in?.(), 'A hook', undefined, start);
-        this.#passed(into);
+        this.#passed(ctx, into);
         this.#finishOnAir(ctx, onAir);
         await this.#playHandle(ctx, into);
         return;
@@ -1884,7 +2040,7 @@ export class GraphicController<
       this.#beforeBuild(hooks.take ?? hooks.whileOnAir);
       const take = this.#handle(hooks.take?.(this.#step ?? 0, next));
       this.#startLoopAfter(take);
-      this.#passed(take);
+      this.#passed(ctx, take);
       await this.#playHandle(ctx, take);
     } catch (error) {
       if (isErrorOf(error, UnsupportedError) && changed) this.#offAir(prev);
@@ -1902,33 +2058,42 @@ export class GraphicController<
     let changed = false;
     /** The update's onAir(), built with the second half. */
     let onAir: AnimationHandle | undefined;
-    try {
-      const built = await this.#now((time) => {
-        const inPlace = this.#update(prev, next);
-        const first = inPlace
-          ? this.#handle(inPlace.out?.())
-          : this.#takeout(prev);
-        if (this.#waiting) this.#watchEndless(first, this.#frameState(), time);
-        return { inPlace, first };
-      });
-      // Disposed meanwhile.
-      if (!built) return;
-      const { inPlace, first } = built;
+    type Outcome = { prepared: unknown } | { refused: unknown };
+    const halves = (
+      inPlace: InPlaceUpdate<R> | undefined,
+      first: AnimationHandle | undefined
+    ) => {
       changed = first !== undefined;
-      const second = await this.#halves(
+      // Refused after an animation started: go off air at its end.
+      const refused = (error: unknown) => {
+        if (isErrorOf(error, UnsupportedError) && changed)
+          return { refused: error };
+        throw error;
+      };
+      let preparing: Promise<Outcome> | { ready: Outcome };
+      if (this.#waiting) {
+        try {
+          const result = this.#prepareTurn(next, ctx);
+          preparing =
+            result instanceof Promise
+              ? result.catch(refused)
+              : { ready: result };
+        } catch (error) {
+          if (!changed) throw error;
+          preparing = isErrorOf(error, UnsupportedError)
+            ? { ready: { refused: error } }
+            : Promise.reject(error);
+        }
+      } else {
+        preparing = this.#prepare(next, ctx).then(
+          (prepared) => ({ prepared }),
+          refused
+        );
+      }
+      return this.#halves<Outcome, AnimationHandle | undefined>(
         ctx,
         first,
-        // A refusal once the first half animates goes to the second half,
-        // to go off air at the first half's end; otherwise it rejects now.
-        this.#prepare(next, ctx).then(
-          (prepared) => ({ prepared }),
-          (error: unknown) => {
-            if (isErrorOf(error, UnsupportedError) && changed) {
-              return { refused: error };
-            }
-            throw error;
-          }
-        ),
+        preparing,
         (outcome, time) => {
           changed = true;
           let second: AnimationHandle | undefined;
@@ -1957,6 +2122,7 @@ export class GraphicController<
             if (isErrorOf(error, UnsupportedError)) {
               this.#offAir(prev);
               this.#recovered.add(error);
+              if (this.#waiting) this.#handover(ctx, time);
             }
             throw error;
           }
@@ -1966,16 +2132,42 @@ export class GraphicController<
           this.#autoOutAfterAction(ctx, second ?? first);
           // The last animation, none too: an update after this time asks
           // update() when it is called.
-          this.#passed(second, {}, time);
+          if (this.#waiting) this.#finishOnAir(ctx, onAir);
+          this.#passed(ctx, second, {}, time);
           return second;
         }
       );
-      this.#finishOnAir(ctx, onAir);
+    };
+    try {
+      const built = await this.#build(ctx, (time) => {
+        try {
+          const inPlace = this.#update(prev, next);
+          const first = inPlace
+            ? this.#handle(inPlace.out?.())
+            : this.#takeout(prev);
+          if (this.#waiting)
+            this.#watchEndless(first, this.#frameState(), time);
+          // Register now: there may be no first animation, or both ends
+          // may be due in this very drain.
+          return {
+            inPlace,
+            first,
+            early: this.#waiting && halves(inPlace, first),
+          };
+        } catch (error) {
+          if (this.#waiting) this.#data = prev;
+          throw error;
+        }
+      });
+      if (!built) return;
+      const second = await (built.early ?? halves(built.inPlace, built.first));
+      if (!this.#waiting) this.#finishOnAir(ctx, onAir);
       await this.#playHandle(ctx, second);
     } catch (error) {
       if (
         isErrorOf(error, UnsupportedError) &&
         changed &&
+        this.#owns(ctx) &&
         !this.#recovered.has(error)
       ) {
         await this.#now(() => this.#offAir(prev));
@@ -2029,13 +2221,16 @@ export class GraphicController<
 
   /** Run the handler for a custom action. */
   async #custom(id: string, payload: unknown, ctx: ActionContext) {
-    const handler = this.#handlerFor(id);
-    if (!handler) throw new UnsupportedError(`No handler for "${id}"`, 501);
+    const handler = this.#first(ctx, () => {
+      const handler = this.#handlerFor(id);
+      if (!handler) throw new UnsupportedError(`No handler for "${id}"`, 501);
+      return handler;
+    });
     if (this.#chained) {
-      const handle = await this.#now((time) => {
+      const handle = await this.#build(ctx, (time) => {
         const handle = this.#handle(handler(payload, this.#data));
         this.#autoOutAfterAction(ctx, handle);
-        this.#passed(handle, {}, time);
+        this.#passed(ctx, handle, {}, time);
         return handle;
       });
       await this.#playHandle(ctx, handle);
@@ -2043,7 +2238,7 @@ export class GraphicController<
     }
     this.#beforeBuild(handler);
     const handle = this.#handle(handler(payload, this.#data));
-    this.#passed(handle);
+    this.#passed(ctx, handle);
     await this.#playHandle(ctx, handle);
   }
 
@@ -2553,8 +2748,10 @@ export class GraphicController<
       } finally {
         preparing.signal.removeEventListener('abort', release);
         release();
-        this.#slot = undefined;
-        this.#leaves = undefined;
+        if (this.#slot === slot) {
+          this.#slot = undefined;
+          this.#leaves = undefined;
+        }
         if (this.#chained) this.#autoOutCatchUp();
       }
     };
@@ -2586,6 +2783,7 @@ export class GraphicController<
    * after the rejection sees it, whatever kind of promise `finished` is.
    */
   #passed(
+    ctx: ActionContext,
     handle: AnimationHandle | undefined,
     state: Partial<FrameState<DataOf<D>>> = {},
     at?: number
@@ -2611,7 +2809,15 @@ export class GraphicController<
       leaves.failed = true;
     }
     this.#leaves = leaves;
-    if (at !== undefined) this.#watchEndless(handle, leaves.state, at);
+    if (this.#waiting && at !== undefined) {
+      this.#watchEndless(handle, leaves.state, at);
+      if (!handle) this.#handover(ctx, at, leaves.state);
+      else
+        this.#animator.after!(handle, (end) => {
+          // A rejection can be visible here before #playHandle catches it.
+          if (!leaves.failed) this.#handover(ctx, end, leaves.state);
+        }).catch(console.error);
+    }
   }
 
   /**
@@ -2650,6 +2856,11 @@ export class GraphicController<
       // failure either: the recovery and #offAir render without it.
       preparing.abort();
       // Not the state it was to leave.
+      if (!this.#owns(ctx)) {
+        return isErrorOf(error, UnsupportedError)
+          ? refusedAction(error)
+          : failure(error);
+      }
       this.#leaves = undefined;
       // A failure has no result from setResult(): a refusal has its own,
       // and anything set before an error describes what did not happen.
@@ -2919,10 +3130,12 @@ export class GraphicController<
 
   playAction(params: PlayParams = {}): Promise<PlayActionResult> {
     params ??= {};
+    let context: ActionContext | undefined;
     // Refused or failed too, a play says where it left the graphic.
     return this.#act(params.skipAnimation, (ctx) =>
       // A play moves the deadline of a graphic that takes itself out.
-      this.#movingDeadline(async () => {
+      this.#movingDeadline(ctx, async () => {
+        context = ctx;
         const { stepCount } = this.descriptor;
         if (stepCount === 0 && this.#chained) {
           // As below, with the take at the takeout's end (inside its
@@ -2931,11 +3144,11 @@ export class GraphicController<
           let take: AnimationHandle | undefined;
           // The take, the last animation, built at `time` (see #askUpdate).
           const passed = (take: AnimationHandle | undefined, time: number) => {
-            this.#passed(take, { onAir: true, step: undefined }, time);
+            this.#passed(ctx, take, { onAir: true, step: undefined }, time);
             return take;
           };
           if (this.#onAir) {
-            const exit = await this.#now((at) =>
+            const exit = await this.#build(ctx, (at) =>
               this.#startExit(ctx, at, (time) => {
                 this.#onAir = false;
                 if (this.#unprepared) return undefined;
@@ -2945,15 +3158,16 @@ export class GraphicController<
             );
             take = exit && (await this.#finishExit(ctx, exit));
           }
-          this.#onAir = false;
           if (!built) {
-            await this.#reprepare(ctx);
-            take = await this.#now((time) =>
+            this.#commit(ctx, false);
+            const retry = this.#reprepare(ctx);
+            if (retry) await retry;
+            take = await this.#build(ctx, (time) =>
               passed(this.#buildTake(0, ctx), time)
             );
           }
           await this.#playHandle(ctx, take);
-          this.#onAir = true;
+          this.#commit(ctx, true);
           return played(undefined);
         }
         if (stepCount === 0) {
@@ -2968,25 +3182,34 @@ export class GraphicController<
         }
         const target = resolveTargetStep(
           this.#step,
-          this.#stepCountFor(this.#data),
+          this.#first(ctx, () => this.#stepCountFor(this.#data)),
           params
         );
         if (target === undefined) {
           if (this.#onAir) await this.#exit(ctx);
-          this.#onAir = false;
-          this.#step = undefined;
+          else if (this.#waiting)
+            await this.#now((time) => this.#handover(ctx, time));
+          this.#commit(ctx, false);
           return played(undefined);
         }
         // Going or staying on air: the data shown is prepared first. (A play
         // that takes the graphic out does not wait for that.)
-        await this.#reprepare(ctx);
-        if (this.#onAir && target === this.#step) return played(target);
+        const retry = this.#reprepare(ctx);
+        if (retry) await retry;
+        if (this.#onAir && target === this.#step) {
+          if (this.#waiting)
+            await this.#now((time) => this.#handover(ctx, time));
+          return played(target);
+        }
         await this.#enter(target, this.#onAir ? this.#step : undefined, ctx);
-        this.#onAir = true;
-        this.#step = target;
+        this.#commit(ctx, true, target);
         return played(target);
       })
-    ).then((payload) => this.#withStep(payload));
+    ).then((payload) =>
+      context && this.#leftStep.has(context)
+        ? { ...payload, currentStep: this.#leftStep.get(context) }
+        : this.#withStep(payload)
+    );
   }
 
   /** A play's payload with `currentStep`: the step it left the graphic at. */
@@ -2999,10 +3222,11 @@ export class GraphicController<
   stopAction(params: StopParams = {}): Promise<ReturnPayload> {
     params ??= {};
     return this.#act(params.skipAnimation, (ctx) =>
-      this.#movingDeadline(async () => {
+      this.#movingDeadline(ctx, async () => {
         if (this.#onAir) await this.#exit(ctx);
-        this.#onAir = false;
-        this.#step = undefined;
+        else if (this.#waiting)
+          await this.#now((time) => this.#handover(ctx, time));
+        this.#commit(ctx, false);
         return ok();
       })
     );
@@ -3037,13 +3261,18 @@ export class GraphicController<
               await this.#change(prev, next, ctx);
             } catch (error) {
               // The data the graphic last showed without failing.
-              this.#data = prev;
+              if (this.#owns(ctx)) this.#data = prev;
               throw error;
             }
-          } else if (this.#onAir) {
+          } else {
             // The same data again, as controllers often send it: prepared now
             // if a superseded update left it unprepared on air.
-            await this.#reprepare(ctx);
+            if (this.#onAir && (!this.#waiting || this.#unprepared)) {
+              const retry = this.#reprepare(ctx);
+              if (retry) await retry;
+            }
+            if (this.#waiting)
+              await this.#now((time) => this.#handover(ctx, time));
           }
           return ok(problems);
         },
@@ -3216,7 +3445,8 @@ export class GraphicController<
       return Promise.resolve(failure(error));
     }
     return this.#act(params.skipAnimation, async (ctx) => {
-      await this.#reprepare(ctx);
+      const retry = this.#reprepare(ctx);
+      if (retry) await retry;
       await this.#custom(params.id, payload, ctx);
       return ok();
     });

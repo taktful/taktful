@@ -150,6 +150,7 @@ const descriptorOf = (stepCount: number) =>
  */
 function makeGraphic(
   options: {
+    whileAnimating?: 'wait' | 'supersede';
     stepCount?: number;
     loop?: boolean;
     renderType?: 'realtime' | 'non-realtime';
@@ -176,6 +177,7 @@ function makeGraphic(
     ReturnType<typeof descriptorOf>,
     any
   > = createTempoGraphic(host, descriptorOf(options.stepCount ?? 1), {
+    ...{ whileAnimating: options.whileAnimating },
     url: 'https://renderer.example/tempo-test.mjs',
     setup(g) {
       box = document.createElement('div');

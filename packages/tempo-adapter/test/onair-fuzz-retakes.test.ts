@@ -24,6 +24,8 @@ import {
 // time, each time on a fresh graphic once: seconds, more under load.
 vi.setConfig({ testTimeout: 30_000 });
 
+const testBoth = test.each([undefined, 'wait'] as const);
+
 const rng = (seed: number) => () => {
   seed |= 0;
   seed = (seed + 0x6d2b79f5) | 0;
@@ -268,10 +270,10 @@ const from = 1;
 describe("refused retakes, in() and update(), off-air changes, plays and stops during a retake's takeout", () => {
   for (const [name, v, texts] of variants) {
     if (only && !name.includes(only)) continue;
-    test(
-      name,
-      async () => {
-        const options = graphicOf(v);
+    testBoth(
+      name + ' (%s)',
+      async (whileAnimating) => {
+        const options = { ...graphicOf(v), whileAnimating };
         const problems: string[] = [];
         let compared = 0;
         let liveFrames = 0;

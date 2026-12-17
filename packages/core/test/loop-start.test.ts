@@ -28,9 +28,20 @@ const ended = (name: string) =>
 
 afterEach(() => document.body.replaceChildren());
 
-test("the loop's handle is made with the take's, and an in-place update's loop and in() with one mark", async () => {
+test.each([undefined, 'wait'] as const)(
+  "the loop's handle is made with the take's, and an in-place update's loop and in() with one mark (%s)",
+  checkStarts
+);
+
+async function checkStarts(whileAnimating?: 'wait') {
   const calls: [string, string | undefined, string | undefined][] = [];
   const animator = (): Animator<AnimationHandle & { name: string }> => ({
+    after:
+      whileAnimating &&
+      (async (handle, next) => {
+        if (handle && typeof handle !== 'number') await handle.finished;
+        return next(0);
+      }),
     toHandle(animation, role, start) {
       calls.push([
         animation.name,
@@ -47,6 +58,7 @@ test("the loop's handle is made with the take's, and an in-place update's loop a
   const host = document.createElement('div');
   document.body.append(host);
   const controller = new GraphicController(host, descriptor, {
+    ...{ whileAnimating },
     url: 'https://x/l.mjs',
     setup: () => ({
       render: () => {},
@@ -83,9 +95,9 @@ test("the loop's handle is made with the take's, and an in-place update's loop a
   // A retake: the takeout, then the take and its loop.
   await controller.updateAction({ data: { mode: 'b' } });
   expect(calls).toEqual([
-    ['takeout', undefined, undefined],
+    ['takeout', whileAnimating ? 'takeout' : undefined, undefined],
     ['cancel', 'loop', undefined],
     ['take', undefined, undefined],
     ['loop', 'loop', 'take'],
   ]);
-});
+}

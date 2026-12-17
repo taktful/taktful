@@ -349,6 +349,8 @@ export interface Planner<T> extends Plan<T> {
   readonly iterations: number;
   /** When the next entry comes; Infinity after the last. */
   readonly next: number;
+  /** With waiting, when the last segment can next be cut. */
+  nextCut?(): number;
   /**
    * Every event at or before `ms` is planned and final: `ms` is before the
    * next entry and before the pending auto-out deadline (or nothing is
@@ -1132,5 +1134,11 @@ export function createPlanner<T>(
       return done || ms < this.covered;
     },
   };
+  if (waits) {
+    // Only a skip can cut a finite animation. An endless one may
+    // still be cut by any call, even the last automatic take-out.
+    planner.nextCut = () =>
+      busyUntil === Infinity ? planner.covered : (nextSkip[i] ?? Infinity);
+  }
   return planner;
 }
