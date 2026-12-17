@@ -145,9 +145,9 @@ export interface GraphicHooks<D extends GraphicDescriptor, R, P = unknown> {
    */
   stepCount?(data: DataOf<D>): number;
   /**
-   * An animation from the start of the take to the end of the takeout,
-   * built again over the new data at each in-place update unless its
-   * result keeps it (`whileOnAir: 'keep'`).
+   * An animation from the start of the take to the end of the takeout.
+   * Each in-place update builds it again over the new data unless its
+   * result keeps it (`whileOnAir: 'keep'`) or stops it (`whileOnAir: 'stop'`).
    */
   whileOnAir?(data: DataOf<D>): R | undefined;
   /** One handler per custom action, typed from the descriptor. */
@@ -167,8 +167,8 @@ export interface GraphicHooks<D extends GraphicDescriptor, R, P = unknown> {
 export interface Animator<R> {
   /**
    * A handle for an animation a hook built. `role` is `'loop'` for
-   * `whileOnAir()`'s, which the controller cancels when it places the loop
-   * again or leaves the air; `'onAir'` for an in-place update's `onAir()`,
+   * `whileOnAir()`'s, which the controller cancels when it stops or
+   * restarts the loop or leaves the air; `'onAir'` for an update's `onAir()`,
    * which it cancels only when it leaves the air, and whose cancel ends
    * what the handle ever played that no newer live handle plays now (an
    * animator that knows no `'onAir'` may treat it as `'loop'`); `'takeout'`
@@ -644,8 +644,8 @@ export class GraphicController<
   #loop: AnimationHandle | undefined;
   /**
    * In-place updates' `onAir()` animations, in the order placed: let go of
-   * with the loop when the graphic leaves the air (not when an update
-   * restarts the loop), or dropped once ended holding nothing.
+   * when the graphic leaves the air, or dropped once ended holding nothing.
+   * Stopping or restarting the loop leaves them running.
    */
   #onAirs: AnimationHandle[] = [];
   #autoOut:
@@ -1495,9 +1495,9 @@ export class GraphicController<
 
   /**
    * An in-place update's second half, after its render and before its
-   * `in()`: the loop built again over the new data, or kept as it runs
-   * (`whileOnAir: 'keep'`), then the update's `onAir()`, all at one start
-   * (Animator.startMark(), taken once a restarted loop is let go). Returns
+   * `in()`: the loop restarted, kept or stopped, then the update's
+   * `onAir()`, all at one start (Animator.startMark(), taken after
+   * releasing the old loop on a restart or stop). Returns
    * that start, for `in()`, and the `onAir()` handle. Either one failing
    * to build (a throw, a refusal, tempo's bind) fails the update, as after
    * a take.
@@ -1507,10 +1507,12 @@ export class GraphicController<
     onAir: AnimationHandle | undefined;
   } {
     const where = `update() of "${this.descriptor.id}"`;
+    const mode = whileOnAirOf(inPlace, where);
+    if (mode === 'stop') this.#releaseLoop();
     const start =
-      whileOnAirOf(inPlace, where) === 'keep'
-        ? this.#animator.startMark?.()
-        : this.#startLoopAfter(undefined, 'mark');
+      mode === 'restart'
+        ? this.#startLoopAfter(undefined, 'mark')
+        : this.#animator.startMark?.();
     if (!inPlace.onAir) return { start, onAir: undefined };
     let handle: AnimationHandle | undefined;
     try {

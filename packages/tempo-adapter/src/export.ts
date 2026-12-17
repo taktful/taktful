@@ -1229,9 +1229,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
   };
   /**
    * As the controller's #onAirAfterRender, in an update's second half after
-   * its render: the loop built again over the new data unless the update
-   * keeps it, then the update's onAir(), both at the step's time. Called
-   * again on the update's own result when a rewind enters the step, as
+   * its render: the loop restarted, kept or stopped, then the update's
+   * onAir(), both at the step's time. Called again on the update's own
+   * result when a rewind enters the step, as
    * in() is; a kept loop is the one the mark holds, built with its own data.
    * Returns the onAir() placement.
    */
@@ -1241,9 +1241,10 @@ export function nonRealTime<D extends GraphicDescriptor>(
   ): Placed | undefined => {
     const update = updateOf(segment.update!);
     const where = `update() of "${graphic.descriptor.id}"`;
-    if (!update || whileOnAirOf(update, where) === 'restart') {
-      startLoop(segment.data, rewound);
-    } else noteKeptOut();
+    const mode = update ? whileOnAirOf(update, where) : 'restart';
+    if (mode === 'restart') startLoop(segment.data, rewound);
+    else if (mode === 'stop') releaseLoop();
+    else noteKeptOut();
     if (!update?.onAir) return undefined;
     fresh();
     const anim = refusedAs('update().onAir()', () =>
@@ -1414,8 +1415,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     let anim: Animation | undefined | null;
     let onAir: Placed | undefined;
     try {
-      // In place: the loop over the old data placed again over the new
-      // (or kept), and the update's onAir().
+      // In place: restart, keep or stop the loop, then build onAir().
       if (segment.kind === 'updateIn') {
         onAir = onAirAfterRender(segment, rewound);
       }

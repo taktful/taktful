@@ -172,15 +172,17 @@ export interface InPlaceUpdate<R> {
    * What the `whileOnAir()` hook built: `'restart'` (the default) lets it
    * go at the render and builds `whileOnAir(next)`, starting with `in`;
    * `'keep'` leaves it running as it is (where and when it was placed,
-   * what it captured, what it fills) and doesn't call the hook. Any other
-   * value fails the update.
+   * what it captured, what it fills). `'stop'` lets it go at the render.
+   * Neither calls the hook. A stopped loop stays stopped through `'keep'`
+   * and `'stop'` until a restart or the next take. Any other value fails
+   * the update.
    */
-  whileOnAir?: 'restart' | 'keep';
+  whileOnAir?: 'restart' | 'keep' | 'stop';
   /**
    * The update's own animation, built at the render, after the loop and
    * before `in`, all starting at one time. Not waited for: the update
-   * answers when `in` ends. No later update cuts it, keeping the loop or
-   * restarting it; it runs through the takeout and is let go of at the
+   * answers when `in` ends. No later in-place update cuts it, even one
+   * that stops the loop. It runs through the takeout and is let go of at the
    * takeout's end, with the rest of what plays on air (and at a retake,
    * going off air, a failure, and dispose). skipAnimation draws it at its
    * end when it ends by itself (its handle's `ends()`), and leaves one that
@@ -197,11 +199,11 @@ export interface InPlaceUpdate<R> {
 export const whileOnAirOf = (
   update: InPlaceUpdate<unknown>,
   where: string
-): 'restart' | 'keep' => {
+): 'restart' | 'keep' | 'stop' => {
   const mode: unknown = update.whileOnAir;
   if (mode === undefined || mode === 'restart') return 'restart';
-  if (mode === 'keep') return 'keep';
+  if (mode === 'keep' || mode === 'stop') return mode;
   throw new TypeError(
-    `${where} returned whileOnAir: ${typeof mode === 'string' ? `'${mode}'` : String(mode)}; it is 'restart', 'keep' or left out`
+    `${where} returned whileOnAir: ${typeof mode === 'string' ? `'${mode}'` : String(mode)}; it is 'restart', 'keep', 'stop' or left out`
   );
 };
