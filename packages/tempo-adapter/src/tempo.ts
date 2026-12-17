@@ -2,7 +2,6 @@ import type { GraphicDescriptor } from '@taktful/schema';
 import {
   createPlayer,
   createProgram,
-  TempoError,
   type Animation,
   type Clock,
   type MarkerReport,
@@ -21,7 +20,7 @@ import {
   type OgrafElementConstructor,
   type AnimationHandle,
 } from '@taktful/core';
-import { checkpointsOff, probeOf, refusal } from './common.ts';
+import { checkpointsOff, isTempoError, probeOf, refusal } from './common.ts';
 // Only types: export.ts is imported dynamically, by a non-real-time load
 // alone (docs/pages/tempo-graphics.html, "What loads when").
 import type { NonRealTime } from './export.ts';
@@ -272,7 +271,7 @@ export interface PlannedSoFar {
 /** A command outside the frame window; a disposed player ignores it. */
 const command = (player: Player, run: () => void) => {
   player.outside(run).catch((error: unknown) => {
-    if (!(error instanceof TempoError && error.code === 'state')) {
+    if (!isTempoError(error, 'state')) {
       console.error(error);
     }
   });
@@ -550,7 +549,7 @@ function playAt(p: Player, animation: Animation, at: number): Playback {
   try {
     return p.play(animation, { at });
   } catch (error) {
-    if (!(error instanceof TempoError && error.code === 'time')) throw error;
+    if (!isTempoError(error, 'time')) throw error;
     return p.play(animation);
   }
 }

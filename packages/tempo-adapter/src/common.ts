@@ -1,4 +1,5 @@
-import { TempoError } from '@taktful/tempo';
+import { thrownMessage } from '@taktful/core/animator';
+import { TempoError, type TempoErrorCode } from '@taktful/tempo';
 import type { RenderCharacteristics } from 'ograf';
 import { UnsupportedError } from '@taktful/core';
 import type { TempoProbe } from './tempo.ts';
@@ -55,6 +56,18 @@ export const checkpointsOff = (hooks: object, id: string): boolean => {
   );
 };
 
+/** Neither a prototype trap nor a code getter may replace the error. */
+export function isTempoError(
+  error: unknown,
+  code: TempoErrorCode
+): error is TempoError {
+  try {
+    return error instanceof TempoError && error.code === code;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A bind error (a missing target, a value the page refuses) as a refusal:
  * tempo places nothing on one, so the action changes nothing, and the
@@ -62,6 +75,8 @@ export const checkpointsOff = (hooks: object, id: string): boolean => {
  * one fails, and the graphic goes off air.
  */
 export const refusal = (error: unknown): unknown =>
-  error instanceof TempoError && error.code === 'bind'
-    ? Object.assign(new UnsupportedError(error.message), { cause: error })
+  isTempoError(error, 'bind')
+    ? Object.assign(new UnsupportedError(thrownMessage(error)), {
+        cause: error,
+      })
     : error;

@@ -53,6 +53,9 @@ export { replay, type ReplayParts } from './replay.ts';
 // `update()` itself reads it as the controller does.
 export { whileOnAirOf } from './protocol.ts';
 
+// A hook can throw anything. Classify and describe it as the controller does.
+export { isErrorOf, thrownMessage } from './protocol.ts';
+
 // Planning in stretches (plan.ts): the planner a walk gets from the host's
 // stretch planning, a frame state, and the refusals the planning's check
 // reports. The tempo adapter walks the schedule with them; `statesFrom()`,

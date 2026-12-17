@@ -21,6 +21,8 @@ import {
   type InPlaceUpdate,
 } from '@taktful/core';
 import {
+  isErrorOf,
+  thrownMessage,
   trialWatches,
   whileOnAirOf,
   type Planner,
@@ -49,7 +51,7 @@ const noteAfter = (failed: boolean, note: () => void): void => {
   try {
     note();
   } catch (error) {
-    if (!(error instanceof FlagError)) throw error;
+    if (!isErrorOf(error, FlagError)) throw error;
   }
 };
 
@@ -330,19 +332,6 @@ const DRAW_FAILURE = Symbol.for('tempo.drawFailure');
 /** The key under which a canvas gives its last draw's verdict (§5.3.1). */
 const DRAW_VERDICT = Symbol.for('tempo.drawVerdict');
 
-/**
- * A failure's message, made so that reading it cannot throw (§7): a
- * failure with no string form, or whose `message` getter throws, is named
- * by its type.
- */
-function safeMessage(failure: unknown): string {
-  try {
-    return failure instanceof Error ? String(failure.message) : String(failure);
-  } catch {
-    return `a thrown ${typeof failure} whose message cannot be read`;
-  }
-}
-
 /** Where the seek check lists: the graphic's shadow root, or the stage. */
 function scopeOf(stage: Node): ParentNode {
   const root = stage.getRootNode();
@@ -369,7 +358,7 @@ function nameOf(el: Element | undefined): string {
 /** The seek check's error for a failure: its message holds the failure's. */
 function canvasError(id: string, failure: unknown, el?: Element): Error {
   return new Error(
-    `tempo: ${nameOf(el)} of "${id}" does not show its current frame: ${safeMessage(failure)}`,
+    `tempo: ${nameOf(el)} of "${id}" does not show its current frame: ${thrownMessage(failure)}`,
     { cause: failure }
   );
 }
@@ -921,7 +910,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       return p;
     } catch (error) {
       const refused = refusal(error);
-      if (!(refused instanceof UnsupportedError)) throw error;
+      if (!isErrorOf(refused, UnsupportedError)) throw error;
       bindRefusal = refused;
       return null;
     }
@@ -1211,8 +1200,10 @@ export function nonRealTime<D extends GraphicDescriptor>(
     try {
       return build();
     } catch (error) {
-      if (!(error instanceof UnsupportedError)) throw error;
-      throw new Error(`${name} refused: ${error.message}`, { cause: error });
+      if (!isErrorOf(error, UnsupportedError)) throw error;
+      throw new Error(`${name} refused: ${thrownMessage(error)}`, {
+        cause: error,
+      });
     }
   };
   /**
@@ -1347,7 +1338,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       );
       return anim ?? undefined;
     } catch (error) {
-      if (!(error instanceof UnsupportedError)) throw error;
+      if (!isErrorOf(error, UnsupportedError)) throw error;
       // For the plan's refusals (issue 1, item 82).
       segment.refusal = error;
       return null;
@@ -1407,7 +1398,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       show(segment.data);
     } catch (error) {
       // render() refusing the segment's data refuses the segment.
-      if (error instanceof UnsupportedError) {
+      if (isErrorOf(error, UnsupportedError)) {
         renderRefused = true;
         segment.refusal = error;
         return null;
@@ -1431,7 +1422,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       anim = hookOf(segment);
     } catch (error) {
       // The stage watch's error fails the seek (§7): never a miss.
-      if (error instanceof RewindMiss || error instanceof StageWatchError) {
+      if (isErrorOf(error, RewindMiss) || isErrorOf(error, StageWatchError)) {
         throw error;
       }
       if (rewound && movedSoFar(segment)) throw new RewindMiss('refused');
@@ -2179,8 +2170,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         // do (a render that refuses data it accepted before, one that
         // reads `graphic.onAir`, say): not the data's refusal, so nothing
         // is planned again. The next render renders it again.
-        if (c.again && error instanceof UnsupportedError) continue;
-        if (!(error instanceof UnsupportedError)) {
+        if (!isErrorOf(error, UnsupportedError)) {
           // Where it threw names the value, so the fallback tells two
           // values at one time apart.
           if (w.trace && w.where === undefined) {
@@ -2194,6 +2184,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           }
           throw error;
         }
+        if (c.again) continue;
         planning.refuseRender(c.next, error);
         if (w.trace) {
           w.where = {
@@ -2294,7 +2285,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         try {
           show(data);
         } catch (error) {
-          if (!(error instanceof UnsupportedError)) throw error;
+          if (!isErrorOf(error, UnsupportedError)) throw error;
           planning.refuseRender(data, error);
           if (w.trace) {
             w.where = {
@@ -2509,13 +2500,13 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * action: its own restarts, the stage watch's error (an adapter bug's
    * too), and the checks of the export contract.
    */
-  const walkOwns = (error: unknown) =>
+  const walkOwns = (error: unknown): boolean =>
     error === restart ||
     error === unprepared ||
-    error instanceof StageWatchError ||
-    error instanceof KeyedHookError ||
-    error instanceof FlagError ||
-    error instanceof RewindMiss;
+    isErrorOf(error, StageWatchError) ||
+    isErrorOf(error, KeyedHookError) ||
+    isErrorOf(error, FlagError) ||
+    isErrorOf(error, RewindMiss);
 
   /**
    * The walk's iterations, until the plan has a candidate later than
@@ -2703,7 +2694,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           w = undefined;
           continue;
         }
-        if (resumed && !(error instanceof StageWatchError)) {
+        if (resumed && !isErrorOf(error, StageWatchError)) {
           return fallback(plan, w, seek, { error });
         }
         if (resumed) planning.journal.rollback();
@@ -2762,7 +2753,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       try {
         refused = await settle(w);
       } catch (error) {
-        if (resumed && !(error instanceof StageWatchError)) {
+        if (resumed && !isErrorOf(error, StageWatchError)) {
           w.where = {
             kind: 'check',
             iteration: w.planner.iterations,
@@ -2866,7 +2857,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         };
       }
     }
-    if (firstThrew && firstError instanceof StageWatchError) {
+    if (firstThrew && isErrorOf(firstError, StageWatchError)) {
       dropPlan();
       throw firstError;
     }
@@ -3078,7 +3069,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
             show(step.change.next);
           } catch (error) {
             // As the walk: a refusal there leaves the data as it is.
-            if (!(error instanceof UnsupportedError)) throw error;
+            if (!isErrorOf(error, UnsupportedError)) throw error;
           }
           return undefined;
         }
@@ -3267,9 +3258,18 @@ export function nonRealTime<D extends GraphicDescriptor>(
           time = s.at;
           markHere(s.segment);
         }
+        // Keep a message even on plain objects, as before. A revoked
+        // Proxy may throw on the read or the conversion.
+        const detail = (threw: unknown) => {
+          try {
+            return String((threw as Error)?.message ?? threw);
+          } catch {
+            return thrownMessage(threw);
+          }
+        };
         const refusedAtK = (threw?: unknown) =>
           new Error(
-            `tempo: a rewind to the update in place at ${atK} ms of "${graphic.descriptor.id}", made by the test mode after the step at ${atJ} ms, was refused${threw === undefined ? '' : ' (it threw: ' + String((threw as Error)?.message ?? threw) + ')'} at that update with the bound targets where they stood: the render or a hook depends on state from a later event, or an in() reads an element kept from before the render that the render may replace (see https://taktful.github.io/taktful/#/tempo-graphics/checkpoints)`
+            `tempo: a rewind to the update in place at ${atK} ms of "${graphic.descriptor.id}", made by the test mode after the step at ${atJ} ms, was refused${threw === undefined ? '' : ' (it threw: ' + detail(threw) + ')'} at that update with the bound targets where they stood: the render or a hook depends on state from a later event, or an in() reads an element kept from before the render that the render may replace (see https://taktful.github.io/taktful/#/tempo-graphics/checkpoints)`
           );
         let answer;
         try {
@@ -3279,8 +3279,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
               answer = perform(s, true);
             } catch (error) {
               if (
-                error instanceof RewindMiss ||
-                error instanceof StageWatchError
+                isErrorOf(error, RewindMiss) ||
+                isErrorOf(error, StageWatchError)
               ) {
                 throw error;
               }
@@ -3311,7 +3311,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       }
       detoured = { at: atJ, to: atK };
     } catch (error) {
-      if (!(error instanceof RewindMiss)) throw error;
+      if (!isErrorOf(error, RewindMiss)) throw error;
       // Not a violation: back to `j` from the load.
       // The build from the load after a miss is paid from the budget too.
       budget.credit -= j + 1;
@@ -3627,7 +3627,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           }
         } catch (error) {
           checking = undefined;
-          if (error instanceof RewindMiss) {
+          if (isErrorOf(error, RewindMiss)) {
             // Not a drop: the seek starts over, and the plan's on-air
             // candidates are off, so a forward export misses at most once.
             missed(
@@ -3668,14 +3668,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
           }
           // A build from the load throws as before, and the watch's error
           // fails the seek: neither is a drop.
-          if (plan.start < 0 || error instanceof StageWatchError) {
+          if (plan.start < 0 || isErrorOf(error, StageWatchError)) {
             throw error;
           }
           // A drop: the same seek builds from the load, and the plan's
           // candidates are off.
           plan.dropped = true;
           plan.cursor = undefined;
-          if (error instanceof ReadError) {
+          if (isErrorOf(error, ReadError)) {
             // The plan made whole first, then built from the load.
             reportDrop(ms, error, false);
             return 'again';
@@ -3937,13 +3937,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
      * false, a rewind's miss, and the walk's own restarts. Never passed
      * over as a hook's own error is (Animator.ownsError).
      */
-    ownsError: (error: unknown): boolean =>
-      error instanceof StageWatchError ||
-      error instanceof KeyedHookError ||
-      error instanceof FlagError ||
-      error instanceof RewindMiss ||
-      error === restart ||
-      error === unprepared,
+    ownsError: walkOwns,
     /** The hooks watched in 'check' and 'watch' (the stage watch, above). */
     wrapHooks<H extends object>(h: H): H {
       if (graphic.renderType !== 'non-realtime' || !mode()) return h;
