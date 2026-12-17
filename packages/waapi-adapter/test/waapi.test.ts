@@ -2181,6 +2181,118 @@ describe('waapiElement, non-real time', () => {
     }
   );
 
+  const change = (
+    timestamp: number,
+    text: string,
+    skipAnimation = false
+  ): Entry => ({
+    timestamp,
+    action: { type: 'updateAction', params: { data: { text }, skipAnimation } },
+  });
+
+  test.each([false, true])(
+    'an update with onAir fails export from its second half (skipAnimation: %s, item 163)',
+    async (skipAnimation) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const onAir = vi.fn(() => undefined);
+      const into = vi.fn(() => undefined);
+      const { element, made, at } = await scheduled(
+        (made) => ({
+          take: animation(made, 'take', { duration: 400 }),
+          update: (_prev, next: { text: string }) => ({
+            out: animation(made, 'out', { duration: 200 }),
+            ...(next.text === 'B'
+              ? { in: animation(made, 'in', { duration: 200 }) }
+              : { onAir, in: into }),
+          }),
+        }),
+        [play(0), change(1000, 'B'), change(2000, 'C', skipAnimation)]
+      );
+      const failsAt = skipAnimation ? 2000 : 2200;
+      const failed = {
+        statusCode: 500,
+        statusMessage:
+          '"waapi-test": this animator can\'t export update().onAir(). Export fails from the update\'s second half whenever onAir is given, without calling it: leave it out for export, or use tempo, whose export draws it.',
+      };
+      expect(await element.goToTime!({ timestamp: 3000 })).toEqual(failed);
+      await at(failsAt - 1);
+      expect(await element.goToTime!({ timestamp: failsAt })).toEqual(failed);
+      await at(1300);
+      expect(last(made, 'in').currentTime).toBe(100);
+      expect(await element.goToTime!({ timestamp: 2300 })).toEqual(failed);
+      if (!skipAnimation) {
+        await at(2100);
+        expect(last(made, 'out').currentTime).toBe(100);
+      }
+      expect(onAir).not.toHaveBeenCalled();
+      expect(into).not.toHaveBeenCalled();
+    }
+  );
+
+  test('an update whose onAir is undefined exports as one without it (item 163)', async () => {
+    const { element, made, at } = await scheduled(
+      (made) => ({
+        take: animation(made, 'take', { duration: 400 }),
+        update: () => ({
+          out: animation(made, 'out', { duration: 200 }),
+          onAir: undefined,
+          in: animation(made, 'in', { duration: 200 }),
+        }),
+      }),
+      [play(0), change(1000, 'B')]
+    );
+    await at(1300);
+    expect(last(made, 'in').currentTime).toBe(100);
+    expect(await element.goToTime!({ timestamp: 1250 })).toEqual({
+      statusCode: 200,
+    });
+  });
+
+  test('an inherited onAir fails export too (item 163)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const onAir = vi.fn(() => undefined);
+    const { element, at } = await scheduled(
+      (made) => ({
+        take: animation(made, 'take', { duration: 400 }),
+        update: () =>
+          Object.assign(Object.create({ onAir }), {
+            out: animation(made, 'out', { duration: 200 }),
+          }),
+      }),
+      [play(0), change(1000, 'B')]
+    );
+    await at(1100);
+    expect(await element.goToTime!({ timestamp: 1200 })).toMatchObject({
+      statusCode: 500,
+    });
+    expect(onAir).not.toHaveBeenCalled();
+  });
+
+  test.each(['prepare', 'render'])(
+    '%s refusing the update comes before its onAir (item 163)',
+    async (hook) => {
+      const onAir = vi.fn(() => undefined);
+      const { element } = await scheduled(
+        (made) => ({
+          take: animation(made, 'take', { duration: 400 }),
+          [hook](data: { text: string }) {
+            if (data.text === 'B') throw new UnsupportedError('No B', 422);
+          },
+          update: () => ({
+            out: animation(made, 'out', { duration: 200 }),
+            onAir,
+          }),
+        }),
+        [play(0), change(1000, 'B')]
+      );
+      expect(await element.goToTime!({ timestamp: 1200 })).toEqual({
+        statusCode: 422,
+        statusMessage: 'No B',
+      });
+      expect(onAir).not.toHaveBeenCalled();
+    }
+  );
+
   // Issue 1, item 173: data no entry gives, which only a planning pass
   // reaches (updates merged after a refused one), whose prepare() throws:
   // tied to the time of the update that shows it, as live fails it there.

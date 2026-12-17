@@ -59,12 +59,18 @@
         <td>a <code>seek()</code> of your own</td>
       </tr>
       <tr>
-        <td>
-          <code>whileOnAir</code>, and an update's <code>onAir</code>, in
-          non-real time
-        </td>
+        <td><code>whileOnAir</code> in non-real time</td>
         <td>drawn</td>
         <td colspan="3">needs a <code>seek()</code> of your own</td>
+      </tr>
+      <tr>
+        <td>An update's <code>onAir</code> in non-real time</td>
+        <td>drawn</td>
+        <td colspan="2">
+          fails the seek from the start of the update's second half, after
+          <code>out()</code>, without calling <code>onAir()</code>
+        </td>
+        <td>needs a <code>seek()</code> of your own</td>
       </tr>
       <tr>
         <td>Chromium</td>

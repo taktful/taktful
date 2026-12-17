@@ -74,6 +74,8 @@ const unlessRefused = <T>(
  * - A step that fails as live fails its action (a hook or a render that
  *   throws) ends the plan: a seek before it draws as live does then, and
  *   a seek at or after it fails with that error (issue 1, item 161).
+ * - An update whose result gives `onAir` fails the same way from its
+ *   second half, where live starts it: replay can't draw it (item 163).
  */
 export function replay<D extends GraphicDescriptor, R, P>(
   graphic: AnimatorHost<D, R>,
@@ -115,9 +117,17 @@ export function replay<D extends GraphicDescriptor, R, P>(
           case 'updateOut':
           case 'updateIn': {
             const update = updateOf(segment.update!);
-            return segment.kind === 'updateOut'
-              ? update?.out?.()
-              : update?.in?.();
+            if (segment.kind === 'updateOut') return update?.out?.();
+            // Live starts onAir here, after the render and before in().
+            // End the plan here (item 161) without starting an animation
+            // replay can't draw or revert (item 163). Read as live reads it
+            // (an onAir that is undefined is none), never called.
+            if (update?.onAir) {
+              throw new Error(
+                `"${graphic.descriptor.id}": this animator can't export update().onAir(). Export fails from the update's second half whenever onAir is given, without calling it: leave it out for export, or use tempo, whose export draws it.`
+              );
+            }
+            return update?.in?.();
           }
           case 'cut':
             return undefined;

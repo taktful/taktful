@@ -150,6 +150,15 @@
     before it leave, and each timeline is paused and placed at the frame's time.
     One action plays at a time.
   </p>
+  <p>
+    If an on-air update returns an <code>onAir</code> that isn't
+    <code>undefined</code>, frames during <code>out()</code> still draw. From
+    the moment the new data renders, before <code>in()</code>,
+    <code>goToTime</code> answers 500. With <code>skipAnimation</code> that
+    happens at the update's start. Export never calls <code>onAir()</code>, even
+    if it would return nothing. Earlier versions answered 200 with the animation
+    missing.
+  </p>
   <div data-demo="gsap-nrt"></div>
   <ul>
     <li>
