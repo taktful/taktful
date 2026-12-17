@@ -106,6 +106,8 @@ export interface ScheduleHost<T> {
   redraw(): Promise<void>;
   /** Plan as the live queue plays (PlanOptions' `supersede`). */
   supersedes(): boolean;
+  /** A chained graphic can wait for finite animations unless skipping. */
+  waits?(): boolean;
   /**
    * Live asks `update()` at an update's time, before it cuts anything
    * short (PlanOptions' `asksUpdateFirst`).
@@ -467,7 +469,7 @@ export class Schedule<T> {
     duration: Measure<T>,
     superseded?: Superseded<T>,
     reach?: Reach<T>
-  ): PlanOptions<T> {
+  ): PlanOptions<T> & { waits?: boolean } {
     const host = this.#host;
     /** The error behind the last refusal answered (PlanOptions.refusal). */
     let refusal: unknown;
@@ -499,6 +501,7 @@ export class Schedule<T> {
       refusal: () => refusal,
       duration,
       supersede: host.supersedes(),
+      waits: host.waits?.(),
       asksUpdateFirst: host.asksUpdateFirst(),
       ownsError: (error) => host.ownsError(error),
       prepares: host.prepares(),

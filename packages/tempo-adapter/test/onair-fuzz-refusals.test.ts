@@ -28,6 +28,8 @@ import {
 // time, each time on a fresh graphic once: seconds, more under load.
 vi.setConfig({ testTimeout: 30_000 });
 
+const testBoth = test.each([undefined, 'wait'] as const);
+
 declare const process: { env: Record<string, string | undefined> };
 
 const seeds = Number(process.env.ONAIR_SEEDS ?? 6);
@@ -467,7 +469,8 @@ describe('refusals of every kind by the data alone, off-air changes that repeat 
   };
 
   for (const [name, options] of variants) {
-    test(`${name}`, async () => {
+    testBoth(`${name} (%s)`, check, 3_600_000);
+    async function check(whileAnimating?: 'wait') {
       const { texts, modes, ...graphicOptions } = options;
       const problems: string[] = [];
       const note = (s: string) => {
@@ -487,6 +490,7 @@ describe('refusals of every kind by the data alone, off-air changes that repeat 
         const g = await exportOfWithOwn(
           {
             ...graphicOptions,
+            whileAnimating,
             characteristics: {
               ...(mode === 'whole' ? { v_tempoPlanning: 'whole' } : {}),
               v_tempoProbe: (made: any) => {
@@ -641,7 +645,7 @@ describe('refusals of every kind by the data alone, off-air changes that repeat 
         `R7FUZZ ${name}: compared ${compared}, rewinds ${rewinds}, misses ${misses}, worst forward steps ${worst.toFixed(2)}x checkpoints off, problems ${problems.length}`
       );
       expect(problems).toEqual([]);
-    }, 3_600_000);
+    }
   }
 });
 
@@ -656,7 +660,8 @@ describe('refusals of every kind by the data alone, off-air changes that repeat 
 
 // Opus, round 7.
 describe('seeded schedules against a build from the load', () => {
-  test('refusals, retakes and off-air changes', async () => {
+  testBoth('refusals, retakes and off-air changes (%s)', check, 600_000);
+  async function check(whileAnimating?: 'wait') {
     let bad = 0;
     let frames = 0;
     let rewinds = 0;
@@ -683,7 +688,7 @@ describe('seeded schedules against a build from the load', () => {
             t,
             await (
               await exportOf(
-                { hooks: p2, loop: seed % 2 === 0 },
+                { whileAnimating, hooks: p2, loop: seed % 2 === 0 },
                 schedule,
                 'load'
               )
@@ -700,7 +705,12 @@ describe('seeded schedules against a build from the load', () => {
           const got: string[] = [];
           try {
             const g = await exportOf(
-              { hooks: p2, loop: seed % 2 === 0, characteristics: ch },
+              {
+                whileAnimating,
+                hooks: p2,
+                loop: seed % 2 === 0,
+                characteristics: ch,
+              },
               schedule,
               tm,
               drops,
@@ -735,5 +745,5 @@ describe('seeded schedules against a build from the load', () => {
     }
     log(`FUZZ done: frames ${frames} rewinds ${rewinds} bad ${bad}`);
     expect(bad).toBe(0);
-  }, 600_000);
+  }
 });

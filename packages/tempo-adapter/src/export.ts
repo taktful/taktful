@@ -2389,10 +2389,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
         j < segments.length - 1 ||
         planner.done ||
         segment.superseded ||
-        // After a step that failed (item 151) this holds too: the planner
-        // had not moved past the failing entry, so `next` is its time, and
-        // a segment that ran past it was cut there (supersede).
-        segment.start + segment.duration <= planner.next
+        // By default, even after a failed step (item 151), planner.next
+        // is still the failing entry's time. Any segment running past it
+        // was cut there.
+        // Waiting calls can precede a takeout's end without cutting
+        // it. Finalize its reset before a data change at that same end.
+        // An endless segment can still be cut by any later call.
+        segment.start + segment.duration <=
+          (planner.nextCut?.() ?? planner.next)
       );
     };
     for (; w.tails < w.segments && tailFinal(w.tails); w.tails++) {

@@ -880,7 +880,18 @@ export async function liveOf(options: O, list: Step[], end: number) {
     );
     await flush();
   }
-  await live.clock.advance(end, painted);
+  if (options.whileAnimating === 'wait') {
+    // Waiting actions can run beyond the fuzz schedule's last frame.
+    // Follow them until they answer, allowing a replay for each call.
+    let done = false;
+    void Promise.all(calls).then(() => {
+      done = true;
+    });
+    await live.clock.advance(end, painted);
+    for (let i = 0; !done && i < calls.length; i++)
+      await live.clock.advance((end += 1000), painted);
+    expect(done, JSON.stringify(list)).toBe(true);
+  } else await live.clock.advance(end, painted);
   const results = await Promise.all(calls);
   return {
     statuses: results.map((r: any) => r?.statusCode),

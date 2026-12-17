@@ -205,7 +205,12 @@ export class WaitingQueue {
   readonly #skips: number[] = [];
   readonly #now: () => Promise<number | undefined>;
   #running: ActionContext | undefined;
-  #settled: Promise<void> = Promise.resolve();
+  // The last animation can end before the body answers. Disposal waits
+  // for those answers as well as for the action currently on screen.
+  readonly #settling = new Set<Promise<void>>();
+  #starting = false;
+  /** Only true while starting a successor in the player's callback. */
+  pinned = false;
   #disposed = false;
   #endless: ((patches: Patch[]) => ReturnPayload | undefined) | undefined;
 
@@ -303,7 +308,18 @@ export class WaitingQueue {
     };
   }
 
-  #advance(at: number): void {
+  owns(ctx: ActionContext): boolean {
+    return this.#running === ctx;
+  }
+
+  /** Called in after(), before the player's pin is released. */
+  handover(at: number): void {
+    this.#running = undefined;
+    this.#endless = undefined;
+    this.#advance(at, true);
+  }
+
+  #advance(at: number, pinned = false): void {
     if (this.#disposed) return;
     if (this.#running) {
       const endless = this.#endless;
@@ -332,18 +348,37 @@ export class WaitingQueue {
         return;
       }
     }
-    const turn = this.#ready ?? this.#take(at);
-    if (!turn) return;
+    // A turn with no animation (even a refusal) may hand over before
+    // run returns. Drain it here, without nesting one build in another.
+    if (this.#starting) return;
+    this.#starting = true;
+    try {
+      while (!this.#running && !this.#disposed) {
+        const turn = this.#ready ?? this.#take(at);
+        if (!turn) break;
+        this.#start(turn, at, pinned);
+        pinned = true;
+      }
+    } finally {
+      this.#starting = false;
+      this.pinned = false;
+    }
+  }
+
+  #start(turn: Turn, at: number, pinned: boolean): void {
     this.#ready = undefined;
     const ctx = new ActionContext(turn.first.skip);
+    this.pinned = pinned;
     this.#running = ctx;
     if (turn.first.skip) this.#skips.shift();
     if (this.#skips.length) ctx.supersede();
-    this.#settled = turn.first
+    const settled = turn.first
       .run(ctx, turn.patches)
       .catch(failure)
       .then(async (result) => {
         turn.answer(result);
+        // A retired context now owns only its answer.
+        if (!this.owns(ctx)) return;
         this.#endless = undefined;
         // When a group can form, use the animator's time at this turn.
         // An endless cut already froze its group. A skip has its own time.
@@ -365,6 +400,8 @@ export class WaitingQueue {
         this.#running = undefined;
         this.#advance(time ?? at);
       });
+    this.#settling.add(settled);
+    void settled.then(() => this.#settling.delete(settled));
   }
 
   dispose(): Promise<void> {
@@ -374,7 +411,9 @@ export class WaitingQueue {
     for (const call of this.#calls.splice(0)) call.answer(disposed);
     this.#running?.supersede();
     // dispose() may itself be called from the synchronous start of run().
-    return Promise.resolve().then(() => this.#settled);
+    return Promise.resolve().then(async () => {
+      await Promise.all(this.#settling);
+    });
   }
 }
 
