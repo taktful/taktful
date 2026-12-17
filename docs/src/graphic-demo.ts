@@ -77,6 +77,27 @@ function messageOf(e: unknown): string {
   }
 }
 
+type Graphic = MountedGraphic['element'];
+
+function graphicMethod<K extends keyof Graphic>(
+  element: Graphic,
+  name: K
+): NonNullable<Graphic[K]> {
+  const method = element[name];
+  if (typeof method !== 'function')
+    throw new TypeError(`${name} is not a function`);
+  return method.bind(element);
+}
+
+// Invoke the method now, but send a synchronous throw or a missing promise
+// through the same error and pending handlers as a rejection.
+async function invoke<T>(run: () => Promise<T>) {
+  const answer = run();
+  if (typeof answer?.then !== 'function')
+    throw new TypeError('did not return a promise');
+  return answer;
+}
+
 // A bad getter or string conversion should cost the log only that field.
 // Keep a numeric code for the status check and plain text for the row.
 function readStatus(payload: ReturnPayload | undefined) {
@@ -183,7 +204,7 @@ export function mountGraphicDemo(
     if (!mounted) return;
     const mine = round;
     pending(1);
-    run(mounted.element)
+    invoke(() => run(mounted.element))
       .then(
         (answer) => {
           if (mine !== round) return;
@@ -221,18 +242,24 @@ export function mountGraphicDemo(
       b.addEventListener('click', onClick);
       bar.append(b);
     };
-    button('Play', () => call('Play', 'playAction', (g) => g.playAction({})));
+    button('Play', () =>
+      call('Play', 'playAction', (g) => graphicMethod(g, 'playAction')({}))
+    );
     const data = mod.updates;
     if (data?.length)
       button('Update', () => {
         const next = data[updates++ % data.length];
-        call('Update', 'updateAction', (g) => g.updateAction({ data: next }));
+        call('Update', 'updateAction', (g) =>
+          graphicMethod(g, 'updateAction')({ data: next })
+        );
       });
-    button('Stop', () => call('Stop', 'stopAction', (g) => g.stopAction({})));
+    button('Stop', () =>
+      call('Stop', 'stopAction', (g) => graphicMethod(g, 'stopAction')({}))
+    );
     for (const [label, [id, payload]] of Object.entries(mod.actions ?? {}))
       button(label, () =>
         call(label, `customAction ${id}`, (g) =>
-          g.customAction({ id, payload })
+          graphicMethod(g, 'customAction')({ id, payload })
         )
       );
     const again = el('button', 'btn ghost', 'Rebuild');
@@ -252,7 +279,9 @@ export function mountGraphicDemo(
       if (!seen.some((e) => e.isIntersecting) || autoplayed) return;
       autoplayed = true;
       observer?.disconnect();
-      call('Play', 'playAction', (g) => g.playAction({}), { autoplay: '' });
+      call('Play', 'playAction', (g) => graphicMethod(g, 'playAction')({}), {
+        autoplay: '',
+      });
     });
     observer.observe(host);
   };
@@ -294,7 +323,7 @@ export function mountGraphicDemo(
             return;
           }
           if (mod.schedule) {
-            scheduled(mounted, mod.schedule, failed);
+            void scheduled(mounted, mod.schedule, failed);
             return;
           }
           host.dataset.state = 'live';
@@ -310,58 +339,56 @@ export function mountGraphicDemo(
    * Non-real time: the schedule, then a scrubber. goToTime() runs one call
    * at a time, and the latest time asked wins.
    */
-  const scheduled = (
+  const scheduled = async (
     mounted: MountedGraphic,
     schedule: ScheduledAction[],
     failed: (text: string) => void
   ) => {
-    const element = mounted.element;
-    if (!element.setActionsSchedule || !element.goToTime) {
-      failed('the graphic has no setActionsSchedule() or goToTime()');
-      return;
-    }
-    const goToTime = element.goToTime.bind(element);
     pending(1);
-    element
-      .setActionsSchedule({ schedule })
-      .then(
-        (answer) => {
-          if (disposed) return;
-          // Logged as it came back: `undefined`, `v_problems …`, or
-          // anything else as JSON, which is an error.
-          const want = expects.schedule === 'v_problems';
-          const li = el('li');
-          let problems: unknown;
-          let readProblems = false;
-          try {
-            problems = (answer as { v_problems?: unknown } | undefined)
-              ?.v_problems;
-            readProblems = true;
-            if (problems !== undefined)
-              li.dataset.problems = JSON.stringify(problems);
-            li.textContent =
-              answer === undefined
-                ? 'setActionsSchedule: undefined'
-                : problems !== undefined &&
-                    Object.keys(answer as object).length === 1
-                  ? `setActionsSchedule: v_problems ${li.dataset.problems}`
-                  : `setActionsSchedule: ${JSON.stringify(answer)}`;
-          } catch {
-            li.textContent = readProblems
-              ? 'setActionsSchedule: cannot be shown as JSON'
-              : 'setActionsSchedule: v_problems cannot be read';
-          }
-          if (want ? problems === undefined : answer !== undefined)
-            li.classList.add('err');
-          li.dataset.action = 'setActionsSchedule';
-          logBox.append(li);
-          logBox.classList.add('has');
-          scrubber(goToTime, schedule);
-          host.dataset.state = 'idle';
-        },
-        (e) => !disposed && failed(`setActionsSchedule: ${messageOf(e)}`)
-      )
-      .finally(() => !disposed && pending(-1));
+    try {
+      const { element } = mounted;
+      const setActionsSchedule = graphicMethod(element, 'setActionsSchedule');
+      const goToTime = graphicMethod(element, 'goToTime');
+      const answer = await invoke(() => setActionsSchedule({ schedule }));
+      if (disposed) return;
+      // Logged as it came back: `undefined`, `v_problems …`, or
+      // anything else as JSON, which is an error.
+      const want = expects.schedule === 'v_problems';
+      const li = el('li');
+      let problems: unknown;
+      let readProblems = false;
+      try {
+        problems = (answer as { v_problems?: unknown } | undefined)?.v_problems;
+        readProblems = true;
+        if (problems !== undefined)
+          li.dataset.problems = JSON.stringify(problems);
+        li.textContent =
+          answer === undefined
+            ? 'setActionsSchedule: undefined'
+            : problems !== undefined &&
+                Object.keys(answer as object).length === 1
+              ? `setActionsSchedule: v_problems ${li.dataset.problems}`
+              : `setActionsSchedule: ${JSON.stringify(answer)}`;
+      } catch {
+        li.textContent = readProblems
+          ? 'setActionsSchedule: cannot be shown as JSON'
+          : 'setActionsSchedule: v_problems cannot be read';
+      }
+      if (want ? problems === undefined : answer !== undefined)
+        li.classList.add('err');
+      li.dataset.action = 'setActionsSchedule';
+      logBox.append(li);
+      logBox.classList.add('has');
+      scrubber(goToTime, schedule);
+      host.dataset.state = 'idle';
+    } catch (e) {
+      if (disposed) return;
+      const text = `setActionsSchedule: ${messageOf(e)}`;
+      log('setActionsSchedule', null, text, undefined);
+      failed(text);
+    } finally {
+      if (!disposed) pending(-1);
+    }
   };
 
   const scrubber = (
@@ -396,9 +423,12 @@ export function mountGraphicDemo(
         wanted = null;
         clock.textContent = `${Math.round(t)} / ${end} ms`;
         try {
-          const answer = await goToTime({ timestamp: t });
+          const answer = await invoke(() => goToTime({ timestamp: t }));
           const { status, codeText, message, messageNote } = readStatus(answer);
-          if ((status !== 200 || message || messageNote) && !disposed)
+          if (
+            (status !== 200 || message !== undefined || messageNote) &&
+            !disposed
+          )
             log(
               'goToTime',
               status,

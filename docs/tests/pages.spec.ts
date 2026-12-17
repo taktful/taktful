@@ -742,6 +742,102 @@ test('a graphic demo marks a 200 action with an unreadable message as an error',
   expect(errors).toEqual([]);
 });
 
+const failedCalls = [
+  ['throws synchronously', "throw new Error('too soon');", 'too soon'],
+  ['returns no promise', 'return undefined;', 'did not return a promise'],
+  ['returns a plain object', 'return {};', 'did not return a promise'],
+] as const;
+
+for (const [cause, method, message] of [
+  ...failedCalls.map(([cause, body, message]) => [
+    cause,
+    `playAction() { ${body} }`,
+    message,
+  ]),
+  ['is missing', '', 'playAction is not a function'],
+]) {
+  test(`a graphic demo logs an action that ${cause} and accepts another press`, async ({
+    page,
+  }) => {
+    const { demo, errors } = await starterWith(
+      page,
+      `
+      export default class extends HTMLElement {
+        async load() {}
+        ${method}
+        async stopAction() { return { statusCode: 200 }; }
+      }`
+    );
+    await press(demo, 'Play');
+    const row = demo.locator('.log li.err[data-action="Play"]');
+    await expect(row).toHaveText(`playAction: ${message}`);
+    await expect(row).not.toHaveAttribute('data-status');
+    await press(demo, 'Stop');
+    await expect(demo.locator('.log li[data-action="Stop"]')).toHaveText(
+      'stopAction: 200'
+    );
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const [cause, methods, message] of [
+  ...failedCalls.map(([cause, body, message]) => [
+    cause,
+    `setActionsSchedule() { ${body} } async goToTime() {}`,
+    message,
+  ]),
+  [
+    'rejects',
+    `async setActionsSchedule() { throw new Error('too late'); }
+     async goToTime() {}`,
+    'too late',
+  ],
+  [
+    'has a throwing schedule getter',
+    `get setActionsSchedule() { throw new Error('schedule getter'); }
+     async goToTime() {}`,
+    'schedule getter',
+  ],
+  [
+    'has a throwing seek getter',
+    `async setActionsSchedule() {}
+     get goToTime() { throw new Error('seek getter'); }`,
+    'seek getter',
+  ],
+  [
+    'has a non-callable goToTime',
+    'async setActionsSchedule() {} goToTime = 5;',
+    'goToTime is not a function',
+  ],
+  [
+    'has a non-callable setActionsSchedule',
+    'setActionsSchedule = 5; async goToTime() {}',
+    'setActionsSchedule is not a function',
+  ],
+]) {
+  test(`a graphic demo logs a setActionsSchedule call that ${cause} and stops loading`, async ({
+    page,
+  }) => {
+    const { demo, errors } = await starterWith(
+      page,
+      `
+      export const schedule = [];
+      export default class extends HTMLElement {
+        async load() {}
+        ${methods}
+      }`
+    );
+    await expect(demo).toHaveAttribute('data-state', 'error');
+    const row = demo.locator('.log li.err[data-action="setActionsSchedule"]');
+    const text = `setActionsSchedule: ${message}`;
+    await expect(row).toHaveText(text);
+    await expect(row).not.toHaveAttribute('data-status');
+    await expect(demo.locator('.demo-error')).toHaveText(text);
+    await expect(demo.locator('input.scrub')).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
 for (const [cause, answer, note = 'cannot be shown as JSON'] of [
   [
     'an unreadable problems field',
@@ -780,6 +876,32 @@ for (const [cause, answer, note = 'cannot be shown as JSON'] of [
   });
 }
 
+test('a graphic demo logs a goToTime that returns no promise and keeps scrubbing', async ({
+  page,
+}) => {
+  const { demo, errors } = await starterWith(
+    page,
+    `
+    export const schedule = [];
+    export default class extends HTMLElement {
+      async load() {}
+      async setActionsSchedule() {}
+      goToTime({ timestamp }) {
+        if (timestamp === 0) return undefined;
+        this.textContent = String(timestamp);
+        return Promise.resolve();
+      }
+    }`
+  );
+  const row = demo.locator('.log li.err[data-action="goToTime"]');
+  await expect(row).toHaveText('goToTime(0): did not return a promise');
+  await expect(row).not.toHaveAttribute('data-status');
+  await seek(demo, 500);
+  await expect(graphicOf(demo)).toHaveText('500');
+  await expect(row).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
 for (const [cause, answer, text, status, message] of [
   [
     'an unreadable status code',
@@ -793,6 +915,13 @@ for (const [cause, answer, text, status, message] of [
     `statusCode: 409, get statusMessage() { throw new Error('reading the message'); }`,
     '409, statusMessage cannot be read',
     '409',
+  ],
+  [
+    'an empty message on a 200',
+    "statusCode: 200, statusMessage: ''",
+    '200 ()',
+    '200',
+    '',
   ],
   [
     'an unreadable message on a 200',
