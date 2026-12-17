@@ -534,6 +534,11 @@ describe('trialStyles() checks the transitions the browser reports', () => {
     const restore = reporting((call) =>
       call < 2 ? [] : [transition('width', el)]
     );
+    // Isolate the hold in case the put-back throws before releasing it.
+    const view = window as unknown as Record<symbol, unknown>;
+    const hold = view[HOLD];
+    const sheets = [...document.adoptedStyleSheets];
+    delete view[HOLD];
     let thrown: unknown;
     try {
       trialStyles(el, { color: 'red' }, () => {
@@ -543,6 +548,8 @@ describe('trialStyles() checks the transitions the browser reports', () => {
       thrown = e;
     } finally {
       restore();
+      document.adoptedStyleSheets = sheets;
+      view[HOLD] = hold;
     }
     expect(thrown).toBeInstanceOf(AggregateError);
     const { errors, message } = thrown as AggregateError;

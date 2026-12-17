@@ -27,6 +27,7 @@ import {
   isErrorOf,
   ok,
   played,
+  refusedAction,
   thrownMessage,
   UnsupportedError,
   whileOnAirOf,
@@ -2557,7 +2558,7 @@ export class GraphicController<
       // and anything set before an error describes what did not happen.
       // A refused request changed nothing (or went off air, see #change).
       if (isErrorOf(error, UnsupportedError)) {
-        return withResult(failure(error), error.result);
+        return refusedAction(error);
       }
       // Whatever the action left on screen, the graphic goes off air
       // (unless it went off air already: a takeout that failed).
@@ -3053,7 +3054,7 @@ export class GraphicController<
         return undefined;
       } catch (error) {
         if (!isErrorOf(error, UnsupportedError)) return undefined;
-        return { refused: withResult(failure(error), error.result), leaves };
+        return { refused: refusedAction(error), leaves };
       }
     } finally {
       this.#slot = outer;
@@ -3095,8 +3096,7 @@ export class GraphicController<
     }).then(
       // Drawn, past an action the graphic refused: answered as live
       // answers that action.
-      (refused) =>
-        refused ? withResult(failure(refused), refused.result) : ok(),
+      (refused) => (refused ? refusedAction(refused) : ok()),
       (error: unknown) => failure(error)
     );
   }

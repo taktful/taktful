@@ -134,10 +134,14 @@ export function thrownMessage(error: unknown): string {
 /** A refusal (UnsupportedError: its status) or a failure (500). */
 export const failure = (error: unknown): ReturnPayload => {
   if (isErrorOf(error, UnsupportedError)) {
-    return {
-      statusCode: error.statusCode,
-      statusMessage: thrownMessage(error),
-    };
+    let statusCode: number;
+    try {
+      statusCode = error.statusCode;
+    } catch {
+      // A refusal even if its code cannot be read. Use the default.
+      statusCode = 400;
+    }
+    return { statusCode, statusMessage: thrownMessage(error) };
   }
   console.error(error);
   return {
@@ -145,6 +149,16 @@ export const failure = (error: unknown): ReturnPayload => {
     statusMessage: thrownMessage(error),
   };
 };
+
+/** A refused action keeps its answer even if the optional result throws. */
+export function refusedAction(error: UnsupportedError): ReturnPayload {
+  const answer = failure(error);
+  try {
+    return withResult(answer, error.result);
+  } catch {
+    return answer;
+  }
+}
 
 /**
  * New data shown in place, without a takeout and a take: `out` animates the

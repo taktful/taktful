@@ -1,0 +1,161 @@
+import { defineGraphic, gdd } from '@taktful/schema';
+import { expect, test } from 'vitest';
+import { UnsupportedError, type ScheduledAction } from '../src/protocol.ts';
+import { replay } from '../src/replay.ts';
+import { Schedule, type ScheduleHost } from '../src/schedule.ts';
+
+// A bare instanceof would throw the trap's error instead of passing this on.
+const reason = new Proxy(
+  {},
+  {
+    getPrototypeOf() {
+      throw new Error('reading the prototype');
+    },
+  }
+);
+const fail = (): never => {
+  throw reason;
+};
+
+const descriptor = defineGraphic({
+  id: 'throws',
+  name: 'Throws',
+  schema: gdd.object({ text: gdd.singleLine() }),
+});
+type Data = { text: string };
+const initial = { text: 'initial' };
+const prepared = { value: undefined, images: [] };
+function schedule(overrides: Partial<ScheduleHost<Data>> = {}) {
+  const schedule = new Schedule<Data>({
+    initial: () => initial,
+    stepCount: 1,
+    hold: () => 100,
+    stepCountFor: () => 1,
+    merge: (data, patch) => ({
+      data: Object.assign({}, data, patch),
+      problems: [],
+    }),
+    updateMode: () => 'in-place',
+    prepare: async () => prepared,
+    render() {},
+    redraw: async () => {},
+    checkedPayload: (_, payload) => payload,
+    supersedes: () => false,
+    asksUpdateFirst: () => false,
+    ownsError: () => false,
+    prepares: () => true,
+    ...overrides,
+  });
+  schedule.loaded(initial, prepared);
+  return schedule;
+}
+const play: ScheduledAction = {
+  timestamp: 10,
+  action: { type: 'playAction', params: {} },
+};
+const update = (timestamp: number, text: string): ScheduledAction => ({
+  timestamp,
+  action: { type: 'updateAction', params: { data: { text } } },
+});
+
+test('setting a schedule preserves a payload check failure', async () => {
+  const s = schedule({ checkedPayload: fail });
+  await expect(
+    s.set([
+      {
+        timestamp: 0,
+        action: {
+          type: 'customAction',
+          params: { id: 'flash', payload: null },
+        },
+      },
+    ])
+  ).rejects.toBe(reason);
+});
+
+test('setting a schedule preserves a prepare failure', async () => {
+  await expect(
+    schedule({ prepare: fail }).set([update(0, 'new')])
+  ).rejects.toBe(reason);
+});
+
+test.each(['prepare', 'render'] as const)(
+  'checking a frame preserves a %s failure',
+  async (hook) => {
+    const s = schedule({ [hook]: fail });
+    await expect(
+      s.planning.check([
+        { data: { text: 'new' }, onAir: false, step: undefined },
+      ])
+    ).rejects.toBe(reason);
+  }
+);
+
+test('measuring preserves a failure reaching a hold and in the hold itself', async () => {
+  const s = schedule({ stepCount: 0, hold: fail });
+  await s.set([play]);
+  await expect(
+    s.measuredPlan((_, plan) => plan(() => 0, undefined, fail))
+  ).rejects.toBe(reason);
+  await expect(s.measuredPlan((_, plan) => plan(() => 0))).rejects.toBe(reason);
+});
+
+test('measuring preserves a prepare failure after the first unprepared value', async () => {
+  let measuring = false;
+  const s = schedule({
+    prepare: async (data) =>
+      measuring && data.text === 'last' ? fail() : prepared,
+  });
+  // The walk prepares each new value it encounters, even after the first.
+  await s.set([update(0, 'first'), play, update(20, 'last')]);
+  measuring = true;
+  s.loaded(initial, prepared);
+  await expect(
+    s.measuredPlan((_, plan) =>
+      plan(
+        () => 0,
+        undefined,
+        () => {}
+      )
+    )
+  ).rejects.toBe(reason);
+});
+
+test.each(['take', 'render', 'render again'] as const)(
+  'replay preserves a failure in %s',
+  async (where) => {
+    const s = schedule();
+    const next = { text: 'new' };
+    await s.set([update(0, next.text), play]);
+    if (where === 'render again')
+      s.planning.refuseRender(next, new UnsupportedError('no'));
+    let shown = false;
+    const frames = replay(
+      {
+        descriptor,
+        stage: document.createElement('div'),
+        renderType: 'non-realtime',
+        renderCharacteristics: {},
+        scheduleVersion: s.version,
+        planning: s.planning,
+        hooks: { take: where === 'take' ? fail : undefined },
+        reset() {},
+        setFrameState() {},
+        withData: (_, run) => run(),
+        showFrame() {
+          if (shown && where !== 'take') fail();
+          shown = true;
+        },
+        measuredPlan: (pass, ms) => s.measuredPlan(pass, ms),
+      },
+      {
+        build: (part) => part,
+        length: () => 0,
+        place() {},
+        toEnd() {},
+        revert() {},
+      }
+    );
+    await expect(frames.seek(10)).rejects.toBe(reason);
+  }
+);

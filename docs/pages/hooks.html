@@ -691,10 +691,12 @@
   <p>
     A hook refuses by throwing an <code>UnsupportedError</code>: the caller gets
     400, or the code given, and nothing changes. A refusal can carry a result:
-    <code>new UnsupportedError(message, 400, result)</code>. A take, step,
-    takeout or custom action that refuses is also left out of a non-real-time
-    schedule, and a seek at or after it answers the refusal, as real time
-    answers the action (see
+    <code>new UnsupportedError(message, 400, result)</code>. If reading the
+    refusal's <code>statusCode</code> throws, the answer uses the default 400.
+    If reading its <code>result</code> throws, the answer leaves it out. A take,
+    step, takeout or custom action that refuses is also left out of a
+    non-real-time schedule, and a seek at or after it answers the refusal, as
+    real time answers the action (see
     <a href="#/non-real-time/what"><code>goToTime</code></a
     >). The news lower third refuses to take without a name.
   </p>
