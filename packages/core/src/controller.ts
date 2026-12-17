@@ -47,6 +47,8 @@ import {
 } from './protocol.ts';
 import {
   ActionQueue,
+  WaitingQueue,
+  type Patch,
   type ActionContext,
   type AnimationHandle,
 } from './queue.ts';
@@ -628,6 +630,14 @@ export class GraphicController<
   /** Checks the custom actions' payloads. */
   readonly #payloads: PayloadChecker;
   readonly #queue = new ActionQueue();
+  readonly #waiting: WaitingQueue | undefined;
+  /** Handles the waiting queue started watching inside their build. */
+  readonly #playingEarly = new WeakMap<AnimationHandle, Promise<void>>();
+  /**
+   * A failed finish can leave an after() pending past recovery. A valid
+   * cut also aborts the signal, but must still build the second half.
+   */
+  readonly #failed = new WeakSet<ActionContext>();
   /**
    * The state the running action leaves, set when it has built its last
    * animation (see #askUpdate).
@@ -656,7 +666,7 @@ export class GraphicController<
    * Chained: the auto-out deadline, in the animator's time, once the take
    * has ended; `id` is the `#autoOutId` it belongs to.
    */
-  #deadline: { id: number; at: number } | undefined;
+  #deadline: { id: number; at: number; queued?: boolean } | undefined;
   /**
    * Chained: an action whose last animation ended before the deadline, so
    * it has nothing left to animate, though its promise (delivered after
@@ -755,6 +765,19 @@ export class GraphicController<
     descriptor: D,
     options: ControllerOptions<D, R>
   ) {
+    // Kept out of ControllerOptions until the schedule can follow it too.
+    const { whileAnimating } = options as typeof options & {
+      whileAnimating?: unknown;
+    };
+    if (
+      whileAnimating !== undefined &&
+      whileAnimating !== 'supersede' &&
+      whileAnimating !== 'wait'
+    ) {
+      throw new TypeError('whileAnimating must be "supersede" or "wait"');
+    }
+    if (whileAnimating === 'wait')
+      this.#waiting = new WaitingQueue(() => this.#now((time) => time));
     this.descriptor = descriptor;
     this.#setup = options.setup;
     this.#url = options.url;
@@ -906,10 +929,12 @@ export class GraphicController<
     handle: AnimationHandle | undefined
   ): Promise<void> {
     if (!handle) return;
+    const early = this.#waiting && this.#playingEarly.get(handle);
+    if (early) this.#playingEarly.delete(handle);
     this.#running.set(handle, ctx);
     const leaves = this.#leaves;
     try {
-      const playing = ctx.animate(handle);
+      const playing = early ?? ctx.animate(handle);
       // A skip whose finish() throws rejects this at once, before
       // `finished` says anything: seen by updateAction's check too.
       if (leaves?.handle === handle) {
@@ -919,6 +944,8 @@ export class GraphicController<
       }
       await playing;
     } catch (error) {
+      // Cancelling can itself deliver the pending after().
+      if (this.#waiting) this.#failed.add(ctx);
       // Failed (a finish that threw): stopped here, since recovery and
       // dispose no longer see it. The first error is the one reported.
       try {
@@ -1053,7 +1080,9 @@ export class GraphicController<
       return await action();
     } catch (error) {
       if (isErrorOf(error, UnsupportedError) && this.#onAir) {
-        if (deadline) this.#deadlineAt(deadline.at);
+        // A deadline already in the queue keeps its place on refusal.
+        if (deadline?.queued) this.#deadline = deadline;
+        else if (deadline) this.#deadlineAt(deadline.at);
         else if (at !== undefined) {
           this.#autoOutAfter(Math.max(0, at - Date.now()));
         }
@@ -1103,9 +1132,18 @@ export class GraphicController<
       preparing,
       playing.then(() => preparing),
     ]);
-    const result = await this.#animator.after!(first, (time) =>
-      second(prepared, time)
-    );
+    const built = this.#animator.after!(first, (time) => {
+      // Cutting an endless second half here must not finish the first
+      // again while its finished promise is still being delivered.
+      if (this.#waiting) {
+        if (this.#failed.has(ctx)) return;
+        if (first) ctx.release(first);
+      }
+      return second(prepared, time);
+    });
+    // A failed finish may leave the handle's after() pending forever.
+    if (this.#waiting) return (await Promise.all([built, playing]))[0];
+    const result = await built;
     await playing;
     return result;
   }
@@ -1114,15 +1152,26 @@ export class GraphicController<
    * Chained: the takeout started, and at its end the loop let go of, the
    * rest state, and `then` (a stepCount 0 graphic's take played again).
    */
-  #startExit<T>(then?: (time: number) => T): Exit<T> {
+  #startExit<T>(
+    ctx?: ActionContext,
+    at?: number,
+    then?: (time: number) => T
+  ): Exit<T> {
     const takeout = this.#takeout(this.#data);
     const done = this.#animator.after!(takeout, (time) => {
+      if (this.#waiting && ctx) {
+        if (this.#failed.has(ctx)) return;
+        if (takeout) ctx.release(takeout);
+      }
       this.#stopLoop();
       this.#reset();
       return then?.(time);
     });
     // Awaited by #finishExit.
     done.catch(() => undefined);
+    if (this.#waiting && at !== undefined) {
+      this.#watchEndless(takeout, { ...this.#frameState(), onAir: !!then }, at);
+    }
     return { takeout, done };
   }
 
@@ -1154,6 +1203,7 @@ export class GraphicController<
     exit: Exit<T>
   ): Promise<T | undefined> {
     const playing = this.#playHandle(ctx, exit.takeout);
+    if (this.#waiting) return (await Promise.all([exit.done, playing]))[0];
     playing.catch(() => undefined);
     try {
       return await exit.done;
@@ -1194,7 +1244,24 @@ export class GraphicController<
   #deadlineAt(at: number): void {
     const id = this.#autoOutId;
     this.#deadline = { id, at };
+    const deadline = this.#deadline;
     this.#animator.after!(at, () => {
+      if (this.#waiting) {
+        if (this.#deadline !== deadline) return;
+        deadline.queued = true;
+        void this.#act(
+          false,
+          async (ctx) => {
+            this.#cancelAutoOut();
+            await this.#exit(ctx);
+            this.#onAir = false;
+            this.#step = undefined;
+            return ok();
+          },
+          { supersede: false, at, current: () => this.#deadline === deadline }
+        );
+        return;
+      }
       // Nothing runs, or only an action whose last animation ended before
       // this (in the same drain, when one frame reaches both).
       if (
@@ -1215,7 +1282,7 @@ export class GraphicController<
     ctx: ActionContext,
     handle: AnimationHandle | undefined
   ): void {
-    if (this.descriptor.stepCount !== 0 || !handle) return;
+    if (this.#waiting || this.descriptor.stepCount !== 0 || !handle) return;
     this.#animator.after!(handle, (end) => {
       const deadline = this.#deadline;
       if (deadline?.id !== this.#autoOutId || ctx.signal.aborted) return;
@@ -1230,6 +1297,7 @@ export class GraphicController<
    * animation's end (an action with no animation, or a refused one).
    */
   #autoOutCatchUp(): void {
+    if (this.#waiting) return;
     const deadline = this.#deadline;
     if (!deadline) return;
     this.#animator.after!(undefined, (time) => {
@@ -1722,7 +1790,7 @@ export class GraphicController<
   /** Animate out, then the rest state. */
   async #exit(ctx: ActionContext) {
     if (this.#chained) {
-      const exit = await this.#now(() => this.#startExit());
+      const exit = await this.#now((time) => this.#startExit(ctx, time));
       if (exit) await this.#finishExit(ctx, exit);
       return;
     }
@@ -1835,11 +1903,12 @@ export class GraphicController<
     /** The update's onAir(), built with the second half. */
     let onAir: AnimationHandle | undefined;
     try {
-      const built = await this.#now(() => {
+      const built = await this.#now((time) => {
         const inPlace = this.#update(prev, next);
         const first = inPlace
           ? this.#handle(inPlace.out?.())
           : this.#takeout(prev);
+        if (this.#waiting) this.#watchEndless(first, this.#frameState(), time);
         return { inPlace, first };
       });
       // Disposed meanwhile.
@@ -2439,60 +2508,66 @@ export class GraphicController<
 
   /**
    * Queue an action, mapping its outcome to a return payload with the
-   * result set while it ran. It supersedes the actions ahead of it unless
-   * `supersede` is false.
+   * result set while it ran. In the waiting queue only a skip supersedes
+   * the actions ahead of it. Internal calls with `supersede` false are
+   * already at their place in the player's command order.
    */
-  #act<T extends ReturnPayload>(
+  #act(
     skipAnimation: boolean | undefined,
-    action: (ctx: ActionContext) => Promise<T>,
-    { supersede = true } = {}
-  ): Promise<T | ReturnPayload> {
+    action: (ctx: ActionContext, patches: Patch[]) => Promise<ReturnPayload>,
+    options: {
+      supersede?: boolean;
+      at?: number;
+      patch?: Patch;
+      current?: () => boolean;
+    } = {}
+  ): Promise<ReturnPayload> {
+    const { supersede = true } = options;
     const notReady = this.#notReadyFor('realtime');
     if (notReady) return Promise.resolve(notReady);
     this.#held?.();
-    const run = () =>
-      this.#queue.run(
-        Boolean(skipAnimation),
-        async (ctx) => {
-          // Aborted by a newer action, as ctx.signal, or by a failure.
-          const preparing = new AbortController();
-          if (ctx.signal.aborted) preparing.abort();
-          ctx.signal.addEventListener('abort', () => preparing.abort(), {
-            once: true,
-          });
-          const signals: PrepareSignals = {
-            signal: preparing.signal,
-          };
-          this.#prepareSignals.set(ctx, signals);
-          const release = () => {
-            preloadedImages.delete(signals.signal);
-            if (signals.retry) preloadedImages.delete(signals.retry);
-          };
-          preparing.signal.addEventListener('abort', release, { once: true });
-          const slot = {
-            value: undefined as unknown,
-            signal: preparing.signal,
-          };
-          this.#slot = slot;
-          this.#leaves = undefined;
-          try {
-            return await this.#settle(action, ctx, slot, preparing);
-          } finally {
-            preparing.signal.removeEventListener('abort', release);
-            release();
-            this.#slot = undefined;
-            this.#leaves = undefined;
-            if (this.#chained) this.#autoOutCatchUp();
-          }
-        },
-        supersede
-      );
+    const body = async (ctx: ActionContext, patches: Patch[] = []) => {
+      // Aborted by a newer action, as ctx.signal, or by a failure.
+      const preparing = new AbortController();
+      if (ctx.signal.aborted) preparing.abort();
+      ctx.signal.addEventListener('abort', () => preparing.abort(), {
+        once: true,
+      });
+      const signals: PrepareSignals = {
+        signal: preparing.signal,
+      };
+      this.#prepareSignals.set(ctx, signals);
+      const release = () => {
+        preloadedImages.delete(signals.signal);
+        if (signals.retry) preloadedImages.delete(signals.retry);
+      };
+      preparing.signal.addEventListener('abort', release, { once: true });
+      const slot = {
+        value: undefined as unknown,
+        signal: preparing.signal,
+      };
+      this.#slot = slot;
+      this.#leaves = undefined;
+      try {
+        return await this.#settle(action, ctx, slot, preparing, patches);
+      } finally {
+        preparing.signal.removeEventListener('abort', release);
+        release();
+        this.#slot = undefined;
+        this.#leaves = undefined;
+        if (this.#chained) this.#autoOutCatchUp();
+      }
+    };
+    const run = (at: number) =>
+      this.#waiting
+        ? this.#waiting.run(Boolean(skipAnimation), body, options, at)
+        : this.#queue.run(Boolean(skipAnimation), body, supersede);
     // Chained, an action that supersedes enters the player first: the frame
     // at its time is written, so what was due by then (the deadline, the
     // end of the running action's last animation) happens before the
     // action cuts anything short, as the planner has it. The auto-out
     // supersedes nothing, and is queued from inside an `after` already.
-    if (!this.#chained || !supersede) return run();
+    if (!this.#chained || !supersede) return run(options.at ?? 0);
     return this.#now(run).then(
       (result) => result ?? { statusCode: 409, statusMessage: 'Disposed' }
     );
@@ -2536,19 +2611,39 @@ export class GraphicController<
       leaves.failed = true;
     }
     this.#leaves = leaves;
+    if (at !== undefined) this.#watchEndless(handle, leaves.state, at);
+  }
+
+  /**
+   * An endless action doesn't block the next turn. Decide a waiting
+   * update group first, in the state this action leaves. A cut aborts
+   * the whole action, including any second half still to come.
+   */
+  #watchEndless(
+    handle: AnimationHandle | undefined,
+    state: FrameState<DataOf<D>>,
+    at: number
+  ): void {
+    if (!handle || !this.#waiting) return;
+    const playing = this.#waiting.watch(handle, at, (patches) =>
+      this.#askPatches(patches, state)
+    );
+    if (playing) this.#playingEarly.set(handle, playing);
   }
 
   /** Run an action and map its outcome to a return payload. */
-  async #settle<T extends ReturnPayload>(
-    action: (ctx: ActionContext) => Promise<T>,
+  async #settle(
+    action: (ctx: ActionContext, patches: Patch[]) => Promise<ReturnPayload>,
     ctx: ActionContext,
     slot: { value: unknown; signal: AbortSignal },
-    preparing: AbortController
-  ): Promise<T | ReturnPayload> {
+    preparing: AbortController,
+    patches: Patch[]
+  ): Promise<ReturnPayload> {
     try {
-      const payload = await action(ctx);
+      const payload = await action(ctx, patches);
       return withResult(payload, slot.value);
     } catch (error) {
+      if (this.#waiting) this.#failed.add(ctx);
       // A prepare still running for it (beside an update's first half) has
       // prepared nothing: aborted now, before the recovery, and not waited
       // for. What a prepare that finished made is not on screen after a
@@ -2583,6 +2678,11 @@ export class GraphicController<
   #check(): void {
     const { descriptor } = this;
     const hooks = this.#hooks;
+    if (this.#waiting && typeof this.#animator.after !== 'function') {
+      throw new Error(
+        `"${descriptor.id}": whileAnimating "wait" needs an animator with after()`
+      );
+    }
     const known = new Set([...hookKeys, ...(this.#animator.hookKeys ?? [])]);
     const unknown = Object.keys(hooks).filter((key) => !known.has(key));
     if (unknown.length > 0) {
@@ -2788,6 +2888,7 @@ export class GraphicController<
     // A prepare still running in load() or for a schedule is not waited for.
     this.#lifetime.abort();
     this.#cancelAutoOut();
+    const settling = this.#waiting?.dispose();
     this.#queue.supersedeAll();
     // Every step is tried, whatever an earlier one threw, so one cleanup
     // that fails does not leave the others' resources alive; the first
@@ -2802,7 +2903,7 @@ export class GraphicController<
     };
     try {
       await attempt(() => this.#loading);
-      await attempt(() => this.#queue.idle());
+      await attempt(() => settling ?? this.#queue.idle());
       await attempt(() => this.#nonRealTime);
       // Nothing keeps what a schedule's prepares made alive.
       this.#schedule?.clear();
@@ -2834,8 +2935,8 @@ export class GraphicController<
             return take;
           };
           if (this.#onAir) {
-            const exit = await this.#now(() =>
-              this.#startExit((time) => {
+            const exit = await this.#now((at) =>
+              this.#startExit(ctx, at, (time) => {
                 this.#onAir = false;
                 if (this.#unprepared) return undefined;
                 built = true;
@@ -2911,26 +3012,46 @@ export class GraphicController<
     params ??= { data: {} };
     // One held back for its check keeps its place ahead of this one.
     this.#held?.();
+    const waiting = this.#waiting && !params.skipAnimation;
     const queue = () =>
-      this.#act(params.skipAnimation, async (ctx) => {
-        const prev = this.#data;
-        const { data: next, problems } = this.#store.merge(prev, params.data);
-        if (JSON.stringify(prev) !== JSON.stringify(next)) {
-          this.#data = next;
-          try {
-            await this.#change(prev, next, ctx);
-          } catch (error) {
-            // The data the graphic last showed without failing.
-            this.#data = prev;
-            throw error;
+      this.#act(
+        params.skipAnimation,
+        async (ctx, patches) => {
+          const prev = this.#data;
+          let next = prev;
+          let problems: string[] | undefined;
+          if (waiting) {
+            for (const patch of patches) {
+              const merged = this.#store.merge(next, patch.params.data);
+              next = merged.data;
+              patch.problems = merged.problems;
+            }
+          } else {
+            const merged = this.#store.merge(prev, params.data);
+            next = merged.data;
+            problems = merged.problems;
           }
-        } else if (this.#onAir) {
-          // The same data again, as controllers often send it: prepared now
-          // if a superseded update left it unprepared on air.
-          await this.#reprepare(ctx);
-        }
-        return ok(problems);
-      });
+          if (JSON.stringify(prev) !== JSON.stringify(next)) {
+            this.#data = next;
+            try {
+              await this.#change(prev, next, ctx);
+            } catch (error) {
+              // The data the graphic last showed without failing.
+              this.#data = prev;
+              throw error;
+            }
+          } else if (this.#onAir) {
+            // The same data again, as controllers often send it: prepared now
+            // if a superseded update left it unprepared on air.
+            await this.#reprepare(ctx);
+          }
+          return ok(problems);
+        },
+        waiting ? { patch: { params } } : {}
+      );
+    // A waiting update is asked at its turn, with all the patches that
+    // waited together. A skip still asks before it cuts, as usual.
+    if (waiting) return queue();
     if (this.#chained && this.#hooks.update && !this.#notReadyFor('realtime')) {
       // Asked at the command time, with the frame there written first, so
       // update() reads the page as the plan's ask does. Queued from inside
@@ -3022,17 +3143,33 @@ export class GraphicController<
     | undefined {
     if (!this.#hooks.update) return undefined;
     if (!this.#chained && this.#animator.supersedes) return undefined;
-    const size = this.#queue.size;
+    const size = this.#waiting?.size ?? this.#queue.size;
     let leaves = size === 1 ? this.#leaves : undefined;
     if (
       this.#chained &&
       leaves &&
-      !(leaves.at !== undefined && time !== undefined && leaves.at < time)
+      !(
+        leaves.at !== undefined &&
+        time !== undefined &&
+        (leaves.at < time ||
+          (this.#waiting &&
+            leaves.at === time &&
+            leaves.handle?.ends?.() === false))
+      )
     ) {
       leaves = undefined;
     }
     const state = size === 0 ? this.#frameState() : leaves?.state;
     if (!state?.onAir) return undefined;
+    const refused = this.#askPatches([{ params }], state);
+    return refused ? { refused, leaves } : undefined;
+  }
+
+  #askPatches(
+    patches: Patch[],
+    state: FrameState<DataOf<D>>
+  ): ReturnPayload | undefined {
+    if (!this.#hooks.update || !state.onAir) return undefined;
     // A slot of its own, from reading the request on: a result set now is
     // neither the running action's nor, as the update asks again when it
     // runs, the update's.
@@ -3042,7 +3179,9 @@ export class GraphicController<
       const prev = state.data;
       let next: DataOf<D>;
       try {
-        next = this.#store.merge(prev, params.data).data;
+        next = prev;
+        for (const patch of patches)
+          next = this.#store.merge(next, patch.params.data).data;
         if (JSON.stringify(prev) === JSON.stringify(next)) return undefined;
       } catch {
         // Even a refusal from the request or the merge: the run's to meet.
@@ -3056,7 +3195,7 @@ export class GraphicController<
         return undefined;
       } catch (error) {
         if (!isErrorOf(error, UnsupportedError)) return undefined;
-        return { refused: refusedAction(error), leaves };
+        return refusedAction(error);
       }
     } finally {
       this.#slot = outer;
