@@ -142,3 +142,25 @@ describe('a handle stopped for good is not finished by a newer action', () => {
     expect(log).toEqual(['cancel']);
   });
 });
+
+test('a chained takeout preserves a failure building its handle', async () => {
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { proxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  const controller = make(
+    () => ({ takeout: ended }),
+    () => ({
+      toHandle() {
+        throw proxy;
+      },
+      after: async (_, next) => next(0),
+    })
+  );
+  await controller.load(load);
+  expect(await controller.playAction({})).toMatchObject({ statusCode: 200 });
+  expect(await controller.stopAction({})).toEqual({
+    statusCode: 500,
+    statusMessage: 'a thrown object whose message cannot be read',
+  });
+  expect(logged.mock.calls[0]?.[0]).toBe(proxy);
+});

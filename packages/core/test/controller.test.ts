@@ -428,6 +428,42 @@ describe('GraphicController', () => {
     }
   );
 
+  test.each(['statusCode', 'result'] as const)(
+    'a refusal with an unreadable %s still answers',
+    async (field) => {
+      const reason = Object.defineProperty(
+        new UnsupportedError('later', 409, { later: true }),
+        field,
+        {
+          get() {
+            throw new Error('reading ' + field);
+          },
+        }
+      );
+      const element = create(
+        ografElement(
+          defineGraphic({ id: 'refuses', name: 'Refuses', schema }),
+          {
+            url: 'https://x/refuses.mjs',
+            setup: () => ({
+              take() {
+                throw reason;
+              },
+            }),
+          }
+        )
+      );
+      await element.load(load);
+      expect(await element.playAction({})).toEqual({
+        statusMessage: 'later',
+        currentStep: undefined,
+        ...(field === 'statusCode'
+          ? { statusCode: 400, result: { later: true } }
+          : { statusCode: 409 }),
+      });
+    }
+  );
+
   test('a failed update on air keeps the old data and goes off air', async () => {
     const { element, actions, graphic } = makeGraphic({
       fail: 'update Hello -> Boom',
