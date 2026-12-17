@@ -645,14 +645,23 @@
       update doesn't wait for it: it answers when <code>in</code> ends. Under
       skipAnimation, one that ends by itself is drawn at its end with
       <code>in</code>, live and in tempo's export; one that repeats for ever
-      plays on. GSAP's and Web Animations' export doesn't draw
-      <code>onAir()</code> at all (see <a href="#/engines/compare">Engines</a>).
-      No later update cuts it, keeping the loop or restarting it; it runs
-      through the takeout and goes with the loop at the takeout's end (and at a
-      retake, going off air, a failure, and dispose). One that fails to build,
-      or whose animation fails, fails as the loop does. If a fade must finish
-      before the graphic goes off air, include it in the animation
+      plays on. No later update cuts it, keeping the loop or restarting it; it
+      runs through the takeout and goes with the loop at the takeout's end (and
+      at a retake, going off air, a failure, and dispose). One that fails to
+      build, or whose animation fails, fails as the loop does. If a fade must
+      finish before the graphic goes off air, include it in the animation
       <code>takeout()</code> returns. The stop waits for that animation.
+      <p>
+        GSAP and Web Animations used to answer 200 with the update's
+        <code>onAir()</code> animation missing from the export. Now, if an
+        on-air update returns an <code>onAir</code> that isn't
+        <code>undefined</code>, <code>goToTime</code> answers 500 from the
+        moment live would start it, after the new data renders and before
+        <code>in()</code>. Frames during <code>out()</code> still draw. Export
+        never calls <code>onAir()</code>, even to see if it returns nothing.
+        Leave it out when there is nothing to play (see
+        <a href="#/engines/compare">Engines</a>).
+      </p>
     </li>
   </ul>
   <p>

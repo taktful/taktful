@@ -3708,6 +3708,109 @@ describe('a seek before a step that fails', () => {
     errors.mockRestore();
   });
 
+  test.each([false, true])(
+    'an update with onAir fails export from its second half (skipAnimation: %s, item 163)',
+    async (skipAnimation) => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const onAir = vi.fn(() => undefined);
+      const into = vi.fn(() => undefined);
+      const g = graphic((model) => ({
+        update: (_prev: Data, next: Data) => ({
+          out: () =>
+            gsap
+              .timeline()
+              .to(model, { score: 0, duration: 0.2, ease: 'none' }),
+          ...(next.text === 'B'
+            ? {
+                in: () =>
+                  gsap.timeline().to(model, { score: 1, duration: 0.2 }),
+              }
+            : { onAir, in: into }),
+        }),
+      }));
+      await g.schedule([
+        play(0),
+        update(1000, { text: 'B' }),
+        update(2000, { text: 'C' }, { skipAnimation }),
+      ]);
+      const failsAt = skipAnimation ? 2000 : 2200;
+      const message =
+        '"nrt-update": this animator can\'t export update().onAir(). Export fails from the update\'s second half whenever onAir is given, without calling it: leave it out for export, or use tempo, whose export draws it.';
+      // Seek straight past it, then back into the last frame that draws.
+      await seeks(g, failsAt, message, [3000, failsAt - 1, failsAt, 1500]);
+      expect(g.model).toMatchObject({ text: 'B', score: 1 });
+      await seeks(g, failsAt, message, [2300, failsAt - 100]);
+      expect(g.model.text).toBe('B');
+      close(g.model.score, skipAnimation ? 1 : 0.5);
+      expect(onAir).not.toHaveBeenCalled();
+      expect(into).not.toHaveBeenCalled();
+      errors.mockRestore();
+    }
+  );
+
+  test('an update whose onAir is undefined exports as one without it (item 163)', async () => {
+    const into = vi.fn(() => undefined);
+    const g = graphic((model) => ({
+      update: () => ({
+        out: () =>
+          gsap.timeline().to(model, { score: 0, duration: 0.2, ease: 'none' }),
+        onAir: undefined,
+        in: into,
+      }),
+    }));
+    await g.schedule([play(0), update(1000, { text: 'B' })]);
+    expect(await g.element.goToTime!({ timestamp: 1300 })).toEqual({
+      statusCode: 200,
+    });
+    expect(g.model.text).toBe('B');
+    expect(into).toHaveBeenCalled();
+  });
+
+  test('an inherited onAir fails export too (item 163)', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const onAir = vi.fn(() => undefined);
+    const g = graphic((model) => ({
+      update: () =>
+        Object.assign(Object.create({ onAir }), {
+          out: () =>
+            gsap
+              .timeline()
+              .to(model, { score: 0, duration: 0.2, ease: 'none' }),
+        }),
+    }));
+    await g.schedule([play(0), update(1000, { text: 'B' })]);
+    expect(await g.element.goToTime!({ timestamp: 1100 })).toEqual({
+      statusCode: 200,
+    });
+    expect(await g.element.goToTime!({ timestamp: 1200 })).toMatchObject({
+      statusCode: 500,
+    });
+    expect(onAir).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
+  test.each(['prepare', 'render'])(
+    '%s refusing the update comes before its onAir (item 163)',
+    async (hook) => {
+      const onAir = vi.fn(() => undefined);
+      const g = graphic((model) => ({
+        [hook](data: Data) {
+          if (data.text === 'B') throw new UnsupportedError('No B', 422);
+        },
+        update: () => ({
+          out: () => gsap.timeline().to(model, { score: 0, duration: 0.2 }),
+          onAir,
+        }),
+      }));
+      await g.schedule([play(0), update(1000, { text: 'B' })]);
+      expect(await g.element.goToTime!({ timestamp: 1200 })).toEqual({
+        statusCode: 422,
+        statusMessage: 'No B',
+      });
+      expect(onAir).not.toHaveBeenCalled();
+    }
+  );
+
   // Issue 1, item 173: data no entry gives, which only a planning pass
   // reaches (updates merged after a refused one), whose prepare() or
   // render() throws. The failure is tied to the time of the action that

@@ -136,6 +136,15 @@
     animation in the hook, or keep it paused: one left running since
     <code>setup()</code> has run on the clock.
   </p>
+  <p>
+    If an on-air update returns an <code>onAir</code> that isn't
+    <code>undefined</code>, frames during <code>out()</code> still draw. From
+    the moment the new data renders, before <code>in()</code>,
+    <code>goToTime</code> answers 500. With <code>skipAnimation</code> that
+    happens at the update's start. Export never calls <code>onAir()</code>, even
+    if it would return nothing. Earlier versions answered 200 with the animation
+    missing.
+  </p>
   <ul>
     <li>
       <code>finished</code> and <code>onfinish</code> never come in non-real
