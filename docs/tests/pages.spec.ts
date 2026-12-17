@@ -526,7 +526,7 @@ for (const { slug } of pages) {
   });
 }
 
-test('a graphic demo logs unreadable rejections and results that cannot be shown as JSON', async ({
+test('a graphic demo logs unreadable rejections, steps and results', async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -550,6 +550,37 @@ test('a graphic demo logs unreadable rejections and results that cannot be shown
     'playAction: a thrown object whose message cannot be read',
     'playAction: a thrown object whose message cannot be read',
     'playAction: stopped',
+  ]);
+
+  await graphicOf(demo).evaluate((graphic) => {
+    const answer = {
+      statusCode: 409,
+      statusMessage: 'later',
+      result: { retry: true },
+    };
+    const answers = [
+      {
+        ...answer,
+        get currentStep() {
+          throw new Error('reading the step');
+        },
+      },
+      new Proxy(answer, {
+        has() {
+          throw new Error('checking for the step');
+        },
+      }),
+    ];
+    Object.assign(graphic, { playAction: async () => answers.shift() });
+  });
+  for (let i = 0; i < 2; i++) await press(demo, 'Play');
+  await expect(
+    demo.locator(
+      '.log li.err[data-action="Play"][data-status="409"][data-message="later"]'
+    )
+  ).toHaveText([
+    'playAction: 409, currentStep cannot be read, result {"retry":true} (later)',
+    'playAction: 409, currentStep cannot be read, result {"retry":true} (later)',
   ]);
 
   await graphicOf(demo).evaluate((graphic) => {

@@ -155,8 +155,12 @@ export function mountGraphicDemo(
             (ReturnPayload & Partial<PlayActionResult>) | undefined;
           const status = payload?.statusCode ?? 200;
           let text = `${method}: ${status}`;
-          if (payload && 'currentStep' in payload)
-            text += `, currentStep ${payload.currentStep}`;
+          try {
+            if (payload && 'currentStep' in payload)
+              text += `, currentStep ${payload.currentStep}`;
+          } catch {
+            text += ', currentStep cannot be read';
+          }
           try {
             const result = payload?.result;
             if (result !== undefined)
