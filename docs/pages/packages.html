@@ -369,14 +369,18 @@
       <tr data-entry="@taktful/core/animator">
         <td><code>@taktful/core/animator</code></td>
         <td>
-          for adapter authors: non-real time by replay, and the planner's types
-          (tempo's own, and may change)
+          for adapters that replay a schedule, read an in-place update's
+          <code>whileOnAir</code>, watch style trials or handle errors a hook
+          throws. The planner's types are tempo's own and may change.
         </td>
         <td>no</td>
         <td class="names">
           <a href="#/adapters/replay"><code>replay</code></a
           >, <a href="#/adapters/replay"><code>ReplayParts</code></a
-          >, <a href="#/adapters/planning"><code>Planner</code></a
+          >, <code>whileOnAirOf</code>, <code>trialWatches</code>,
+          <code>TrialWatch</code>, <code>isErrorOf</code>,
+          <code>thrownMessage</code>,
+          <a href="#/adapters/planning"><code>Planner</code></a
           >, <a href="#/adapters/planning"><code>FrameState</code></a
           >, <a href="#/adapters/planning"><code>Refused</code></a>
         </td>

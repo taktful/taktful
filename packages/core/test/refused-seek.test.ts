@@ -97,6 +97,31 @@ describe('a seek past a refused action, for a graphic that draws its own frames'
     ]);
   });
 
+  test('a seek past a refusal with an unreadable result keeps its status and message', async () => {
+    const { element, states } = await exported(
+      0,
+      {
+        hold() {
+          throw Object.defineProperty(
+            new UnsupportedError('later', 409),
+            'result',
+            {
+              get() {
+                throw new Error('reading the result');
+              },
+            }
+          );
+        },
+      },
+      [play(1000)]
+    );
+    expect(await element.goToTime({ timestamp: 1200 })).toStrictEqual({
+      statusCode: 409,
+      statusMessage: 'later',
+    });
+    expect(states).toEqual(['off Hello']);
+  });
+
   test('an update update() refuses on air', async () => {
     const { element, states } = await exported(
       1,

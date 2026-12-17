@@ -35,11 +35,16 @@ import {
   type OgrafGraphic,
 } from '@taktful/core';
 import {
+  isErrorOf,
   replay,
+  thrownMessage,
+  trialWatches,
+  whileOnAirOf,
   type FrameState,
   type Planner,
   type Refused,
   type ReplayParts,
+  type TrialWatch,
 } from '@taktful/core/animator';
 import { planSchedule, statesFrom } from '@taktful/core/plan';
 import { check, convert, createDefault } from '@taktful/core/check';

@@ -224,6 +224,37 @@ describe('an update refused by update()', () => {
     expect(graphic().data).toMatchObject({ text: 'Hello' });
   });
 
+  test('an early refusal with an unreadable result leaves the take playing', async () => {
+    const { element, started } = makeGraphic({
+      update() {
+        throw Object.defineProperty(
+          new UnsupportedError('later', 409),
+          'result',
+          {
+            get() {
+              throw new Error('reading the result');
+            },
+          }
+        );
+      },
+    });
+    await element.load(load);
+    const played = element.playAction({});
+    const take = await started('take 0');
+    try {
+      expect(await element.updateAction({ data: { text: 'A' } })).toStrictEqual(
+        {
+          statusCode: 409,
+          statusMessage: 'later',
+        }
+      );
+      expect(take.cutShort).toBe(false);
+    } finally {
+      take.end();
+      await played;
+    }
+  });
+
   test('during an in-place update: its animation plays on', async () => {
     const { element, started, cut, asked, graphic } = makeGraphic();
     await element.load(load);
