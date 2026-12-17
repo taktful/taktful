@@ -397,13 +397,14 @@ export function mountGraphicDemo(
         clock.textContent = `${Math.round(t)} / ${end} ms`;
         try {
           const answer = await goToTime({ timestamp: t });
-          const status = answer?.statusCode ?? 200;
-          if ((status !== 200 || answer?.statusMessage) && !disposed)
+          const { status, codeText, message, messageNote } = readStatus(answer);
+          if ((status !== 200 || message || messageNote) && !disposed)
             log(
               'goToTime',
               status,
-              `goToTime(${Math.round(t)}): ${status}`,
-              answer?.statusMessage
+              `goToTime(${Math.round(t)}): ${codeText}`,
+              message,
+              messageNote
             );
         } catch (e) {
           if (!disposed)

@@ -780,6 +780,65 @@ for (const [cause, answer, note = 'cannot be shown as JSON'] of [
   });
 }
 
+for (const [cause, answer, text, status, message] of [
+  [
+    'an unreadable status code',
+    `get statusCode() { throw new Error('reading the status'); }, statusMessage: 'later'`,
+    'statusCode cannot be read (later)',
+    undefined,
+    'later',
+  ],
+  [
+    'an unreadable message on a 409',
+    `statusCode: 409, get statusMessage() { throw new Error('reading the message'); }`,
+    '409, statusMessage cannot be read',
+    '409',
+  ],
+  [
+    'an unreadable message on a 200',
+    `statusCode: 200, get statusMessage() { throw new Error('reading the message'); }`,
+    '200, statusMessage cannot be read',
+    '200',
+  ],
+  [
+    'fields that cannot be shown as text',
+    'statusCode: Object.create(null), statusMessage: Object.create(null)',
+    'statusCode cannot be shown, statusMessage cannot be shown',
+  ],
+] as const) {
+  test(`a graphic demo logs a goToTime answer with ${cause} and keeps scrubbing`, async ({
+    page,
+  }) => {
+    const { demo, errors } = await starterWith(
+      page,
+      `
+      export const schedule = [];
+      export default class extends HTMLElement {
+        async load() {}
+        async setActionsSchedule() {}
+        async goToTime({ timestamp }) {
+          if (timestamp === 0) return { ${answer} };
+          this.textContent = String(timestamp);
+          return { statusCode: 200 };
+        }
+      }`
+    );
+    const row = demo.locator('.log li[data-action="goToTime"]');
+    await expect(row).toHaveText(`goToTime(0): ${text}`);
+    await expect(row).toContainClass('err');
+    if (status === undefined)
+      await expect(row).not.toHaveAttribute('data-status');
+    else await expect(row).toHaveAttribute('data-status', status);
+    if (message === undefined)
+      await expect(row).not.toHaveAttribute('data-message');
+    else await expect(row).toHaveAttribute('data-message', message);
+    await seek(demo, 500);
+    await expect(graphicOf(demo)).toHaveText('500');
+    await expect(row).toHaveCount(1);
+    expect(errors).toEqual([]);
+  });
+}
+
 test("the WGSL examples are tests/examples' type-checked files, as written", () => {
   const unescape = (html: string) =>
     html
