@@ -197,6 +197,14 @@
     is no such check in production.
   </p>
   <p>
+    A hook knows the protocol from <code>renderType</code>, which doesn't tell a
+    manual clock from a real one: a manual-clock mount can use the real-time
+    protocol. Only a tempo draw gets
+    <a href="#/utilities/draw-target"><code>DrawInfo.realTime</code></a
+    >, which is <code>false</code> on the test renderer's manual clock and in
+    export.
+  </p>
+  <p>
     <code>frame()</code> waits for a media target's frame before it reads, and
     holds each <code>&lt;video&gt;</code> and <code>&lt;audio&gt;</code>'s
     <code>currentTime</code> and <code>paused</code>. Two equal frames on a
@@ -312,6 +320,21 @@
     <li>
       Its non-real-time checks mount the graphic as <code>mount()</code> does,
       with its hooks watched.
+    </li>
+    <li>
+      For a tempo graphic that shows the
+      <a href="#/tempo-graphics/time-of-day">time of day</a>, give
+      <code>ografConformance()</code> an origin in its <code>data</code> option:
+      without one, the export checks reach a take that refuses. In real time the
+      draw reads <code>Date.now()</code>, origin or not, so if the two mounts in
+      the overlapping calls check straddle a second, their clocks can show
+      different times even after the stop. Fix the page's time first with
+      <code
+        >await page.clock.setFixedTime(new Date('2026-01-01T12:00:00Z'))</code
+      >
+      in a <code>test.beforeEach()</code> for this graphic's tests only: fixing
+      <code>Date</code> also stops GSAP's clock, so a GSAP graphic's tests in
+      the same file would stall.
     </li>
     <li>
       The check of overlapping calls reads a frame of each mount before its

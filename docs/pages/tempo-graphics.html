@@ -83,6 +83,40 @@
   </p>
 </section>
 
+<section id="time-of-day">
+  <h2>A clock on the time of day</h2>
+  <p>
+    An exported frame has a time in the schedule, but no time of day. Give the
+    graphic an <code>epoch</code> in its data, the time of day at the schedule's
+    zero in milliseconds since 1 January 1970 UTC. For a test on a manual clock,
+    give it the time at that clock's zero. For example, with zero at noon, a
+    frame at 2500 ms shows 12:00:02.
+  </p>
+  <p>
+    Write the time only in a <a href="#/utilities/draw-target">draw target</a>.
+    The <code>whileOnAir()</code> loop starts with the take; tween
+    <code>tick</code> in it to keep the clock drawing. Leave the time out of
+    <code>render()</code>. On a manual clock and in export, the draw adds
+    <code>info.time</code> to the origin, so restarting the loop doesn't restart
+    the clock.
+  </p>
+  <div data-file="docs/snippets/tempo-graphics/clock.ts"></div>
+  <p>
+    Keep the origin fixed for the schedule, including updates in place. To
+    change it deliberately, schedule the new value in an update and let the loop
+    restart. With <code>whileOnAir: 'keep'</code> the loop still reads the data
+    it started with.
+  </p>
+  <p>
+    On a real clock the draw reads <code>Date.now()</code>, as it does without
+    an origin. To match a live clock in export, the origin must be the time at
+    that same clock's zero. In non-real time, have the take throw
+    <code>UnsupportedError</code> if the origin is missing, as above. If the
+    graphic is for real time alone, set <code>supportsNonRealTime: false</code>
+    in its manifest.
+  </p>
+</section>
+
 <section id="contract">
   <h2>The render contract</h2>
   <p>

@@ -142,7 +142,9 @@
     too, tween <code>raw</code> in the same tween with the same ends and no map.
     Each change to <code>raw</code> calls the draw. Return early while
     <code>tick</code> is unchanged. When it changes,
-    <code>raw - tick</code> gives the number of milliseconds past the tick.
+    <code>raw - tick</code> gives the number of milliseconds past the tick. For
+    a <a href="#/tempo-graphics/time-of-day">clock on the time of day</a>, use
+    the write's time and an origin in the graphic's data.
   </p>
   <p>
     A player's draw of an object that has no binding in the player's current
