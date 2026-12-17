@@ -109,15 +109,40 @@ export const played = (currentStep: number | undefined): PlayActionResult => ({
   currentStep,
 });
 
+// A hook can throw a Proxy whose prototype cannot be read. Even checking
+// for a refusal must not replace the thrown value with the trap's error.
+export function isErrorOf<T extends Error>(
+  error: unknown,
+  type: new (...args: never[]) => T
+): error is T {
+  try {
+    return error instanceof type;
+  } catch {
+    return false;
+  }
+}
+
+/** As in tempo, guard the prototype, message getter and string conversion. */
+export function thrownMessage(error: unknown): string {
+  try {
+    return String(error instanceof Error ? error.message : error);
+  } catch {
+    return `a thrown ${typeof error} whose message cannot be read`;
+  }
+}
+
 /** A refusal (UnsupportedError: its status) or a failure (500). */
 export const failure = (error: unknown): ReturnPayload => {
-  if (error instanceof UnsupportedError) {
-    return { statusCode: error.statusCode, statusMessage: error.message };
+  if (isErrorOf(error, UnsupportedError)) {
+    return {
+      statusCode: error.statusCode,
+      statusMessage: thrownMessage(error),
+    };
   }
   console.error(error);
   return {
     statusCode: 500,
-    statusMessage: error instanceof Error ? error.message : String(error),
+    statusMessage: thrownMessage(error),
   };
 };
 

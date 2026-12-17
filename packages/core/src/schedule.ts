@@ -7,7 +7,12 @@ import {
   type SegmentLengths,
   type UpdateMode,
 } from './plan.ts';
-import { UnsupportedError, type ScheduledAction } from './protocol.ts';
+import {
+  isErrorOf,
+  thrownMessage,
+  UnsupportedError,
+  type ScheduledAction,
+} from './protocol.ts';
 
 /** The frame state a non-real-time check or hook runs in. */
 export interface FrameState<T> {
@@ -471,7 +476,7 @@ export class Schedule<T> {
       try {
         return ask();
       } catch (error) {
-        if (!(error instanceof UnsupportedError)) throw error;
+        if (!isErrorOf(error, UnsupportedError)) throw error;
         refusal = error;
         return null;
       }
@@ -675,7 +680,7 @@ export class Schedule<T> {
                 try {
                   reach(at, data, state, plan);
                 } catch (error) {
-                  if (error instanceof UnsupportedError) {
+                  if (isErrorOf(error, UnsupportedError)) {
                     this.#refuse(key, 'render', error);
                     throw restart;
                   }
@@ -716,7 +721,7 @@ export class Schedule<T> {
           try {
             await this.#prepareOne(data);
           } catch (error) {
-            if (error instanceof UnsupportedError || !fails(error)) {
+            if (isErrorOf(error, UnsupportedError) || !fails(error)) {
               this.#refuse(key, 'prepare', error);
             } else failing.set(key, error);
           }
@@ -796,8 +801,10 @@ export class Schedule<T> {
           action: { ...entry.action, params: { ...params, payload } },
         });
       } catch (error) {
-        if (!(error instanceof UnsupportedError)) throw error;
-        problems.push(`At ${entry.timestamp} ms: ${error.message}; left out`);
+        if (!isErrorOf(error, UnsupportedError)) throw error;
+        problems.push(
+          `At ${entry.timestamp} ms: ${thrownMessage(error)}; left out`
+        );
       }
     }
     const previous = {
@@ -1013,7 +1020,7 @@ export class Schedule<T> {
                 if (!running.has(key)) return;
                 // Aborted by the failure, or after it: the schedule fails.
                 if (round.failed) return;
-                if (error instanceof UnsupportedError && key !== loadKey) {
+                if (isErrorOf(error, UnsupportedError) && key !== loadKey) {
                   this.#refuse(key, 'prepare', error);
                 } else failures.set(key, error);
               } finally {
@@ -1126,7 +1133,7 @@ export class Schedule<T> {
         await this.#prepareOne(state.data);
       } catch (error) {
         if (
-          !(error instanceof UnsupportedError) &&
+          !isErrorOf(error, UnsupportedError) &&
           stopsAt?.(index, error, 'prepare')
         ) {
           break;
@@ -1141,7 +1148,7 @@ export class Schedule<T> {
         this.#known.get(key)!.checked = true;
       } catch (error) {
         if (
-          !(error instanceof UnsupportedError) &&
+          !isErrorOf(error, UnsupportedError) &&
           stopsAt?.(index, error, 'render')
         ) {
           break;
@@ -1161,7 +1168,7 @@ export class Schedule<T> {
    */
   #refuse(key: string, by: 'prepare' | 'render', error: unknown): void {
     this.#touch(key);
-    if (!(error instanceof UnsupportedError)) {
+    if (!isErrorOf(error, UnsupportedError)) {
       this.#known.delete(key);
       throw error;
     }
@@ -1170,7 +1177,7 @@ export class Schedule<T> {
       // What prepare() made stays known, for a journal rolled back except
       // for what prepare() found (§7).
       ...(known && 'prepared' in known && { prepared: known.prepared }),
-      refusal: { by, message: error.message, error },
+      refusal: { by, message: thrownMessage(error), error },
       checked: true,
     });
     // A refusal changes the plan: planned() plans again.

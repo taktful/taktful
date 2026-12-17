@@ -775,6 +775,9 @@
     <li>
       A hook that throws anything else fails the action: it answers 500, the
       rest state is put back, and <code>recover()</code> undoes anything more.
+      The answer's <code>statusMessage</code> gives the error's message or the
+      thrown value as text. If reading it or converting it to text throws, the
+      answer says so and keeps its status code. This holds for refusals too.
     </li>
     <li>
       A failed <code>load()</code> is final: the graphic refuses everything

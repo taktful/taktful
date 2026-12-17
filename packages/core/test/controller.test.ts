@@ -371,6 +371,63 @@ describe('GraphicController', () => {
     expect(graphic().onAir).toBe(false);
   });
 
+  const unreadable = (error: Error) =>
+    Object.defineProperty(error, 'message', {
+      get() {
+        throw new Error('reading the message');
+      },
+    });
+  test.each([
+    ['a value with no string form', () => Object.create(null) as unknown, 500],
+    [
+      'an Error with a throwing message getter',
+      () => unreadable(new Error()),
+      500,
+    ],
+    [
+      'a revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return proxy;
+      },
+      500,
+    ],
+    [
+      'a refusal with a throwing message getter',
+      () => unreadable(new UnsupportedError('later', 409, { later: true })),
+      409,
+    ],
+  ] as const)(
+    'a hook that throws %s still answers',
+    async (_name, make, statusCode) => {
+      const reason = make();
+      const element = create(
+        ografElement(defineGraphic({ id: 'throws', name: 'Throws', schema }), {
+          url: 'https://x/throws.mjs',
+          setup: () => ({
+            take() {
+              throw reason;
+            },
+          }),
+        })
+      );
+      await element.load(load);
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const answer = await element.playAction({});
+        expect(answer).toMatchObject({
+          statusCode,
+          statusMessage: 'a thrown object whose message cannot be read',
+        });
+        if (statusCode === 409) expect(answer.result).toEqual({ later: true });
+        else expect(logged.mock.calls[0]?.[0]).toBe(reason);
+      } finally {
+        logged.mockRestore();
+      }
+    }
+  );
+
   test('a failed update on air keeps the old data and goes off air', async () => {
     const { element, actions, graphic } = makeGraphic({
       fail: 'update Hello -> Boom',

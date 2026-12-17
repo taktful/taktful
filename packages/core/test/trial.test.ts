@@ -528,6 +528,30 @@ describe('trialStyles() checks the transitions the browser reports', () => {
     expect(el.hasAttribute('style')).toBe(false);
   });
 
+  test('a put-back failure keeps a read error with no string form', () => {
+    const el = box(null);
+    const error = Object.create(null);
+    const restore = reporting((call) =>
+      call < 2 ? [] : [transition('width', el)]
+    );
+    let thrown: unknown;
+    try {
+      trialStyles(el, { color: 'red' }, () => {
+        throw error;
+      });
+    } catch (e) {
+      thrown = e;
+    } finally {
+      restore();
+    }
+    expect(thrown).toBeInstanceOf(AggregateError);
+    const { errors, message } = thrown as AggregateError;
+    expect(errors[0]).toBe(error);
+    expect(message).toContain(
+      'a thrown object whose message cannot be read; and putting the styles back'
+    );
+  });
+
   test('one started outside the held roots is named so', () => {
     // A graphic in a shadow root, nothing slotted in: the document is
     // checked, not held.

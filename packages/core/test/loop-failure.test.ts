@@ -151,6 +151,29 @@ describe('a loop that rejects', () => {
     expect(loops).toHaveLength(2);
   });
 
+  test('a refusal with an unreadable message is still the cause of the failure', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { element, loops } = graphicWithLoops('lf-unreadable');
+    await element.load(load);
+    await element.playAction({});
+    const refusal = Object.defineProperty(
+      new UnsupportedError('refused'),
+      'message',
+      {
+        get() {
+          throw new Error('reading the message');
+        },
+      }
+    );
+    loops[0]!.fail(refusal);
+    await settle();
+    const reported = errors.mock.calls[0]?.[0] as Error;
+    expect(reported.message).toBe(
+      'whileOnAir() refused: a thrown object whose message cannot be read'
+    );
+    expect(reported.cause).toBe(refusal);
+  });
+
   test.each([
     ['a stop', (e: Element) => e.stopAction({})],
     [
