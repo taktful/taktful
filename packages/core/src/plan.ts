@@ -366,7 +366,9 @@ export function planSchedule<T>(options: PlanOptions<T>): Plan<T> {
 }
 
 /** A planner at the load, before its first iteration: see Planner. */
-export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
+export function createPlanner<T>(
+  options: PlanOptions<T> & { waits?: boolean }
+): Planner<T> {
   const { stepCount } = options;
   // Params are optional to callers: every action reads them. Entries
   // without a finite timestamp or an action are left out (the controller
@@ -416,6 +418,19 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
    */
   let cutBy: number | undefined;
   const supersede = Boolean(options.supersede);
+  // In the waiting queue only a skip cuts a finite animation. Look ahead
+  // once so even a long run of waiting actions costs one pass. The cap
+  // applies to both halves of the action and to everything waiting at it.
+  const waits = supersede && Boolean(options.waits);
+  const nextSkip: number[] = [];
+  if (waits) {
+    let next = Infinity;
+    for (let k = entries.length - 1; k >= 0; k--) {
+      const entry = entries[k]!;
+      if (entry.action.params.skipAnimation) next = entry.timestamp;
+      nextSkip[k] = next;
+    }
+  }
   /** With `supersede`: when the next action comes and cuts this one short. */
   let until = Infinity;
   /** The next place in the order of segments, finishes and data changes. */
@@ -430,6 +445,27 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
 
   /** The state after each segment has ended, as far as stateAt() asked. */
   const ended: ScheduleState<T>[] = [];
+
+  // An endless first half has no known end until an action actually
+  // cuts it. In particular an update might refuse to do so. Keep the
+  // rest of that action for the cut, with the data it will leave.
+  let pending: { data: T; finish: () => void } | undefined;
+  const afterFirst = (next: T, finish: () => void) => {
+    if (!waits || busyUntil !== Infinity) return finish();
+    const request = requestedAt;
+    pending = {
+      data: next,
+      finish() {
+        const current = requestedAt;
+        const cap = until;
+        requestedAt = request;
+        until = busyUntil;
+        finish();
+        until = cap;
+        requestedAt = current;
+      },
+    };
+  };
 
   /** With `supersede`: the animation still running at `at` ends there. */
   const cutAt = (at: number) => {
@@ -446,12 +482,26 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
       autoOut = at + deadlineFrom.hold;
     }
     options.superseded?.(last, at);
+    if (pending) {
+      const { finish } = pending;
+      pending = undefined;
+      finish();
+    }
   };
   /**
    * When the next segment of the same action starts: when the one before
    * ends, or, with `supersede`, when the next action cuts it short.
    */
   const chained = () => (supersede ? Math.min(busyUntil, until) : busyUntil);
+
+  // A waiting call can reach an endless animation before it is even
+  // built. It cuts there, or at its own time if later. Don't cut until
+  // the updates waiting together have been asked as one.
+  const turn = (at: number) =>
+    Math.min(
+      until,
+      Math.max(at, busyUntil === Infinity ? segments.at(-1)!.start : busyUntil)
+    );
 
   /**
    * Place a segment; undefined when the graphic refused it; `'cut'` when a
@@ -672,36 +722,38 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
     const placed = place(first, at);
     // Refused, or a retake's takeout that failed: off air with the old data.
     if (placed === undefined || placed === 'cut') return;
-    if (refused) {
-      // As in real time, where prepare runs alongside the out or takeout:
-      // refused after an animation played, off air with the old data; with
-      // nothing played, nothing changes. A render refusal comes after the
-      // first half in any case, and goes off air.
-      const placed = segments.at(-1)!;
-      // A retake resets before its render, which refuses: so the cut.
-      if (placed.animated || refusal === 'render') {
-        cut(update, false, mode === 'retake' && refusal === 'render');
-        // Refused where the cut takes the graphic off air.
-        refuse(segments.at(-1)!.start, refusalError);
-      } else {
-        segments.pop();
-        if (ended.length > segments.length) ended.length = segments.length;
-        refuse(placed.start, refusalError);
+    afterFirst(next, () => {
+      if (refused) {
+        // As in real time, where prepare runs alongside the out or takeout:
+        // refused after an animation played, off air with the old data; with
+        // nothing played, nothing changes. A render refusal comes after the
+        // first half in any case, and goes off air.
+        const placed = segments.at(-1)!;
+        // A retake resets before its render, which refuses: so the cut.
+        if (placed.animated || refusal === 'render') {
+          cut(update, false, mode === 'retake' && refusal === 'render');
+          // Refused where the cut takes the graphic off air.
+          refuse(segments.at(-1)!.start, refusalError);
+        } else {
+          segments.pop();
+          if (ended.length > segments.length) ended.length = segments.length;
+          refuse(placed.start, refusalError);
+        }
+        return;
       }
-      return;
-    }
-    // Rendered by the second half; dropped again when it is refused.
-    switchData(chained(), requested, next, true);
-    // In place: the new data animates in. A retake keeps the step, the
-    // deadline and the time on air.
-    const second =
-      mode === 'in-place'
-        ? { kind: 'updateIn' as const, skip, update }
-        : { kind: 'take' as const, step: step ?? 0, skip, update };
-    // A retake's take refused, by its hook or its render: after its reset.
-    if (place(second, chained()) === undefined) {
-      cut(update, true, mode === 'retake');
-    }
+      // Rendered by the second half; dropped again when it is refused.
+      switchData(chained(), requested, next, true);
+      // In place: the new data animates in. A retake keeps the step, the
+      // deadline and the time on air.
+      const second =
+        mode === 'in-place'
+          ? { kind: 'updateIn' as const, skip, update }
+          : { kind: 'take' as const, step: step ?? 0, skip, update };
+      // A retake's take refused, by its hook or its render: after its reset.
+      if (place(second, chained()) === undefined) {
+        cut(update, true, mode === 'retake');
+      }
+    });
   };
 
   /**
@@ -709,8 +761,8 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
    * `update()` before it cuts short the animation still running, as live
    * asks it when the update is called, if that animation can no longer
    * change: the last segment started before the update and runs past it.
-   * Every segment of an action is placed in its own entry, so that segment
-   * is the previous action's last animation, which the update only cuts.
+   * In wait mode this includes an endless animation built at the turn,
+   * even a first half (pending holds the data its second half will show).
    * Refused (true), the update does nothing: it cuts nothing short and
    * places nothing. Accepted, it runs as any update, and updateTo asks
    * again after the cut, on the page then. Asked on the page at the
@@ -726,17 +778,29 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
    * runs: there is nothing to cut, and updateTo asks at once, on the same
    * page (live asks then too, a second time once it runs).
    */
-  const refusedFirst = (at: number, params: { data?: unknown }) => {
-    if (!onAir || !options.update || !options.asksUpdateFirst) return false;
+  const refusedFirst = (at: number, merge: () => T) => {
+    if ((!onAir && !pending) || !options.update || !options.asksUpdateFirst)
+      return false;
     const last = segments.at(-1);
-    if (!last || !(last.start < at && at < last.start + last.duration)) {
+    // In wait mode an endless animation built at this very time is
+    // already playing when the update gets its turn.
+    if (
+      !last ||
+      !(
+        at < last.start + last.duration &&
+        (last.start < at ||
+          (waits && last.duration === Infinity && last.start === at))
+      )
+    ) {
       return false;
     }
-    const next = options.merge(data, params.data);
-    if (JSON.stringify(next) === JSON.stringify(data)) return false;
+    const next = merge();
+    const prev = pending ? pending.data : data;
+    if (JSON.stringify(next) === JSON.stringify(prev)) return false;
     options.reach?.(at, data, { onAir, step }, planner);
     try {
-      if (options.update(data, next, { onAir, step }) !== null) return false;
+      if (options.update(prev, next, { onAir: true, step }) !== null)
+        return false;
       refuse(at, options.refusal?.());
       return true;
     } catch (error) {
@@ -751,7 +815,8 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
   let done = false;
   /** One entry, with the auto-out due before it (merged updates with it). */
   const iterate = () => {
-    const { timestamp: at, action } = entries[i]!;
+    const { timestamp: requested, action } = entries[i]!;
+    let at = requested;
     requestedAt = undefined;
     // The take-out after the hold goes first when its deadline is at or
     // before the entry's own time. An entry asked for earlier, but waiting
@@ -762,39 +827,60 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
       // action's end, unless this action moves it (a play or a stop). So
       // does an action this entry cuts short: live, its end is this
       // action's start, and what comes at its end is this action's.
-      const when = supersede ? Math.max(autoOut, busyUntil) : autoOut;
-      const cut = supersede && cutBy === at && busyUntil === at;
-      if (cut ? when < at : when <= at) {
-        // A take-out after the hold that is refused is not tried again.
+      if (waits) {
+        // A play or stop ahead of the deadline already moved it, unless
+        // refused. Spend it here even when this take-out itself refuses.
+        until = nextSkip[i]!;
+        const when = turn(autoOut);
         autoOut = undefined;
-        // Cut short by this entry, as live.
-        until = at;
         out(when, false);
+      } else {
+        const when = supersede ? Math.max(autoOut, busyUntil) : autoOut;
+        const cut = supersede && cutBy === at && busyUntil === at;
+        if (cut ? when < at : when <= at) {
+          // A take-out after the hold that is refused is not tried again.
+          autoOut = undefined;
+          // Cut short by this entry, as live.
+          until = at;
+          out(when, false);
+        }
       }
     }
     requestedAt = at;
-    if (supersede) {
+    const skip = Boolean(action.params.skipAnimation);
+    if (waits) {
+      until = nextSkip[i + 1] ?? Infinity;
+      if (!skip) at = turn(at);
+      // Even a play that doesn't change the step cuts an endless take.
+      if (action.type !== 'updateAction') cutAt(at);
+    } else if (supersede) {
       until = entries[i + 1]?.timestamp ?? Infinity;
-      if (action.type === 'updateAction' && refusedFirst(at, action.params)) {
+      if (
+        action.type === 'updateAction' &&
+        refusedFirst(at, () => options.merge(data, action.params.data))
+      ) {
         i++;
         return;
       }
       // Every action supersedes what runs, even one that animates nothing.
       cutAt(at);
     }
-    const skip = Boolean(action.params.skipAnimation);
     switch (action.type) {
       case 'updateAction': {
-        let next = options.merge(data, action.params.data);
+        const first = i;
+        const base = pending ? pending.data : data;
+        let next = options.merge(base, action.params.data);
         let skipMerged = skip;
         // Updates that arrive before this one can start are merged into it:
         // the newest data wins, and its skipAnimation, as in real time. Not
         // one after the auto-out deadline: the take-out is queued between.
-        const startsAt = Math.max(at, busyUntil);
+        const startsAt = waits ? at : Math.max(at, busyUntil);
         while (
-          !supersede &&
+          (!supersede || (waits && !skip)) &&
           entries[i + 1]?.action.type === 'updateAction' &&
-          entries[i + 1]!.timestamp <= startsAt &&
+          (waits
+            ? entries[i + 1]!.timestamp < startsAt
+            : entries[i + 1]!.timestamp <= startsAt) &&
           !(autoOut !== undefined && autoOut <= entries[i + 1]!.timestamp)
         ) {
           i++;
@@ -805,8 +891,22 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
           next = options.merge(next, params.data);
           skipMerged = Boolean(params.skipAnimation);
         }
+        if (waits) {
+          if ((skip || busyUntil === Infinity) && refusedFirst(at, () => next))
+            break;
+          cutAt(at);
+          // An endless first half's render may have refused at the cut.
+          // Apply the group to what actually remains on screen.
+          if (base !== data) {
+            next = data;
+            for (let k = first; k <= i; k++) {
+              const { params } = entries[k]!.action;
+              next = options.merge(next, (params as { data?: unknown }).data);
+            }
+          }
+        }
         if (JSON.stringify(next) !== JSON.stringify(data)) {
-          updateTo(next, at, skipMerged);
+          updateTo(next, requested, skipMerged);
         }
         break;
       }
@@ -818,8 +918,10 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
             reprepare(at);
             into(0, at, skip);
           } else if (out(at, skip) === true) {
-            reprepare(chained());
-            into(0, chained(), skip);
+            afterFirst(data, () => {
+              reprepare(chained());
+              into(0, chained(), skip);
+            });
           }
           break;
         }
@@ -882,11 +984,18 @@ export function createPlanner<T>(options: PlanOptions<T>): Planner<T> {
   /** After the last entry: the auto-out still due. */
   const finalAutoOut = () => {
     requestedAt = undefined;
-    if (autoOut !== undefined) {
+    if (autoOut !== undefined && (!waits || autoOut !== Infinity)) {
       const deadline = autoOut;
       autoOut = undefined;
       until = Infinity;
-      out(supersede ? Math.max(deadline, busyUntil) : deadline, false);
+      out(
+        waits
+          ? turn(deadline)
+          : supersede
+            ? Math.max(deadline, busyUntil)
+            : deadline,
+        false
+      );
     }
   };
   const next = () => {
