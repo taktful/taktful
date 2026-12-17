@@ -138,20 +138,25 @@ export function mountGraphicDemo(
 
   /**
    * One answer in the log. A 200 with a `statusMessage` is shown with it,
-   * and is an error unless the demo expects `'message'` for the label.
+   * and is an error unless the demo expects `'message'` for the label. A
+   * message that can't be read or shown as text (`messageNote`) makes it an
+   * error either way.
    */
   const log = (
     label: string,
     status: number | string | null,
     text: string,
     message: string | undefined,
+    messageNote = '',
     extra: Record<string, string> = {}
   ) => {
     const want = expects[label];
     const expected = typeof want === 'number' ? want : 200;
     const asExpected =
       status === expected &&
-      (status !== 200 || (message === undefined) === (want !== 'message'));
+      (status !== 200 ||
+        (!messageNote && (message === undefined) === (want !== 'message')));
+    text += messageNote;
     const li = el(
       'li',
       asExpected ? undefined : 'err',
@@ -200,7 +205,7 @@ export function mountGraphicDemo(
           } catch {
             text += ', result cannot be shown as JSON';
           }
-          log(label, status, text + messageNote, message, extra);
+          log(label, status, text, message, messageNote, extra);
         },
         (e) =>
           mine === round &&
@@ -282,10 +287,10 @@ export function mountGraphicDemo(
           const { status, codeText, message, messageNote } = readStatus(
             mounted.loadResult as ReturnPayload | undefined
           );
-          const text = `load: ${codeText}${messageNote}`;
-          log('load', status, text, message);
+          const text = `load: ${codeText}`;
+          log('load', status, text, message, messageNote);
           if (status !== 200) {
-            failed(`${text} ${message ?? ''}`.trim());
+            failed(`${text}${messageNote} ${message ?? ''}`.trim());
             return;
           }
           if (mod.schedule) {
@@ -327,9 +332,11 @@ export function mountGraphicDemo(
           const want = expects.schedule === 'v_problems';
           const li = el('li');
           let problems: unknown;
+          let readProblems = false;
           try {
             problems = (answer as { v_problems?: unknown } | undefined)
               ?.v_problems;
+            readProblems = true;
             if (problems !== undefined)
               li.dataset.problems = JSON.stringify(problems);
             li.textContent =
@@ -340,7 +347,9 @@ export function mountGraphicDemo(
                   ? `setActionsSchedule: v_problems ${li.dataset.problems}`
                   : `setActionsSchedule: ${JSON.stringify(answer)}`;
           } catch {
-            li.textContent = 'setActionsSchedule: cannot be shown as JSON';
+            li.textContent = readProblems
+              ? 'setActionsSchedule: cannot be shown as JSON'
+              : 'setActionsSchedule: v_problems cannot be read';
           }
           if (want ? problems === undefined : answer !== undefined)
             li.classList.add('err');

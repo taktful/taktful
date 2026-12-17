@@ -663,13 +663,13 @@ async function starterWith(page: Page, body: string) {
   const demo = page.locator('[data-demo="starter-text-box"]');
   await settled(demo);
   expect(errors).toEqual([]);
-  return demo;
+  return { demo, errors };
 }
 
 test('a graphic demo reports an unreadable load status as a failed load', async ({
   page,
 }) => {
-  const demo = await starterWith(
+  const { demo, errors } = await starterWith(
     page,
     `
     export default class extends HTMLElement {
@@ -690,12 +690,13 @@ test('a graphic demo reports an unreadable load status as a failed load', async 
     'load: statusCode cannot be read later'
   );
   await expect(demo.locator('.bar button')).toHaveCount(0);
+  expect(errors).toEqual([]);
 });
 
 test('a graphic demo keeps its controls after an unreadable load message', async ({
   page,
 }) => {
-  const demo = await starterWith(
+  const { demo, errors } = await starterWith(
     page,
     `
     export default class extends HTMLElement {
@@ -710,15 +711,42 @@ test('a graphic demo keeps its controls after an unreadable load message', async
   await expect(demo).toHaveAttribute('data-state', 'live');
   const row = demo.locator('.log li[data-action="load"]');
   await expect(row).toHaveText('load: 200, statusMessage cannot be read');
+  await expect(row).toContainClass('err');
   await expect(row).toHaveAttribute('data-status', '200');
   await expect(row).not.toHaveAttribute('data-message');
   await expect(demo.getByRole('button', { name: 'Play' })).toBeVisible();
+  expect(errors).toEqual([]);
 });
 
-for (const [cause, answer] of [
+test('a graphic demo marks a 200 action with an unreadable message as an error', async ({
+  page,
+}) => {
+  const { demo, errors } = await starterWith(
+    page,
+    `
+    export default class extends HTMLElement {
+      async load() {}
+      async playAction() {
+        return {
+          statusCode: 200,
+          get statusMessage() { throw new Error('reading the message'); },
+        };
+      }
+    }`
+  );
+  await press(demo, 'Play');
+  const row = demo.locator('.log li.err[data-action="Play"]');
+  await expect(row).toHaveText('playAction: 200, statusMessage cannot be read');
+  await expect(row).toHaveAttribute('data-status', '200');
+  await expect(row).not.toHaveAttribute('data-message');
+  expect(errors).toEqual([]);
+});
+
+for (const [cause, answer, note = 'cannot be shown as JSON'] of [
   [
     'an unreadable problems field',
     `return { get v_problems() { throw new Error('reading problems'); } };`,
+    'v_problems cannot be read',
   ],
   [
     'cyclic problems',
@@ -733,7 +761,7 @@ for (const [cause, answer] of [
   test(`a graphic demo keeps its scrubber after ${cause} in the schedule response`, async ({
     page,
   }) => {
-    const demo = await starterWith(
+    const { demo, errors } = await starterWith(
       page,
       `
       export const schedule = [];
@@ -745,9 +773,10 @@ for (const [cause, answer] of [
     );
     await expect(demo).toHaveAttribute('data-state', 'idle');
     const row = demo.locator('.log li.err[data-action="setActionsSchedule"]');
-    await expect(row).toHaveText('setActionsSchedule: cannot be shown as JSON');
+    await expect(row).toHaveText(`setActionsSchedule: ${note}`);
     await seek(demo, 500);
     await expect(graphicOf(demo)).toHaveText('500');
+    expect(errors).toEqual([]);
   });
 }
 
