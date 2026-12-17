@@ -157,8 +157,13 @@ export function mountGraphicDemo(
           let text = `${method}: ${status}`;
           if (payload && 'currentStep' in payload)
             text += `, currentStep ${payload.currentStep}`;
-          if (payload?.result !== undefined)
-            text += `, result ${JSON.stringify(payload.result)}`;
+          try {
+            const result = payload?.result;
+            if (result !== undefined)
+              text += `, result ${JSON.stringify(result)}`;
+          } catch {
+            text += ', result cannot be shown as JSON';
+          }
           log(label, status, text, payload?.statusMessage, extra);
         },
         (e) =>

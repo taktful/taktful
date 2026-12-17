@@ -526,7 +526,7 @@ for (const { slug } of pages) {
   });
 }
 
-test('a graphic demo logs rejections even when the message cannot be read', async ({
+test('a graphic demo logs unreadable rejections and results that cannot be shown as JSON', async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -550,6 +550,27 @@ test('a graphic demo logs rejections even when the message cannot be read', asyn
     'playAction: a thrown object whose message cannot be read',
     'playAction: a thrown object whose message cannot be read',
     'playAction: stopped',
+  ]);
+
+  await graphicOf(demo).evaluate((graphic) => {
+    const cyclic = {};
+    Object.assign(cyclic, { self: cyclic });
+    const results = [1n, cyclic, { score: 2 }];
+    Object.assign(graphic, {
+      playAction: async () => ({
+        statusCode: 200,
+        currentStep: 1,
+        result: results.shift(),
+      }),
+    });
+  });
+  for (let i = 0; i < 3; i++) await press(demo, 'Play');
+  await expect(
+    demo.locator('.log li[data-action="Play"][data-status="200"]')
+  ).toHaveText([
+    'playAction: 200, currentStep 1, result cannot be shown as JSON',
+    'playAction: 200, currentStep 1, result cannot be shown as JSON',
+    'playAction: 200, currentStep 1, result {"score":2}',
   ]);
   expect(errors).toEqual([]);
 });
