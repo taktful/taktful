@@ -328,6 +328,19 @@
         </td>
       </tr>
       <tr>
+        <td>measuring in the same task that adds an element</td>
+        <td>
+          A play's <code>take()</code> runs in a later task than its render, so
+          an <code>&lt;img&gt;</code> the original measured at 0 px can have its
+          full width by then, even with a <code>data:</code> URL. An update's
+          <code>in()</code> and a retake's <code>take()</code> run in the
+          render's task. To measure with the sizes the original saw, use
+          <a href="#/tempo-graphics/trial"><code>trialStyles()</code></a
+          >.
+          <a href="#/hooks/dom">Building the DOM</a>
+        </td>
+      </tr>
+      <tr>
         <td>Hiding each part off air and showing it in the take</td>
         <td>
           Hide one wrapper instead. The take shows it, so children added on air

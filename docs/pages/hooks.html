@@ -267,6 +267,22 @@
   </p>
   <ul>
     <li>
+      A graphic whose original measures an element in the same task that adds it
+      can measure another size in a port. A play's <code>take()</code> runs in a
+      later task than its render, after the load has waited for images: a new 24
+      px <code>&lt;img&gt;</code> the original measured at 0 px, even with a
+      <code>data:</code> URL, can be 24 px wide by then, leaving 24 px less for
+      the text beside it. An update's <code>in()</code> and a retake's
+      <code>take()</code> run in the render's task, and see what
+      <code>render()</code> sees. In non-real time, the planner can render the
+      same data more than once, and a later render can find the image already
+      sized. To give the text the space the original measured, whichever hook
+      measures, call
+      <a href="#/tempo-graphics/trial"
+        ><code>trialStyles(img, { width: '0px' }, measureText)</code></a
+      >. The width applies only while <code>measureText</code> reads the layout.
+    </li>
+    <li>
       Hide the graphic off air on one wrapper and show it in the take. A badge
       that <code>render()</code> adds on air then shows with it. A badge hidden
       by its own CSS still needs to be shown separately.
