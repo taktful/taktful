@@ -145,6 +145,29 @@ describe('a seek past a refused action, for a graphic that draws its own frames'
     expect(states).toEqual(['off Hello', 'off Hello']);
   });
 
+  test('a prepare refusal with an unreadable message keeps its status', async () => {
+    const refusal = new UnsupportedError('bad', 422);
+    Object.defineProperty(refusal, 'message', { value: Object.create(null) });
+    const { element, set } = await exported(
+      1,
+      {
+        prepare: (data: { text: string }) => {
+          if (data.text === 'BAD') throw refusal;
+        },
+      },
+      [update(800, 'BAD')]
+    );
+    expect(set).toEqual({
+      v_problems: [
+        'At 800 ms: a thrown object whose message cannot be read; left out unless merged with a later update',
+      ],
+    });
+    expect(await element.goToTime({ timestamp: 800 })).toEqual({
+      statusCode: 422,
+      statusMessage: 'a thrown object whose message cannot be read',
+    });
+  });
+
   test('two refusals: the first at or before the time sought', async () => {
     const { element } = await exported(
       1,

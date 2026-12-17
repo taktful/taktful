@@ -269,7 +269,8 @@
     <li>
       When <code>read</code> throws and putting the styles back starts a
       transition, both errors are thrown in an <code>AggregateError</code>,
-      <code>read</code>'s first.
+      <code>read</code>'s first. Even when its message can't be read, the first
+      entry is the value <code>read</code> threw.
     </li>
     <li>
       The stage watch passes over the trial's own <code>style</code> records on

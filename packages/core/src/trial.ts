@@ -1,3 +1,5 @@
+import { thrownMessage } from './protocol.ts';
+
 /**
  * A stage watch the helper tells about a trial (`trialStyles()`): the tempo
  * adapter's, in non-real time. The registry is a Set on the window under
@@ -938,8 +940,7 @@ export function trialStyles<T>(
               'an !important transition outranks the hold at zero. Drop the !important from it'
           );
           if (failed) {
-            const first =
-              failure instanceof Error ? failure.message : String(failure);
+            const first = thrownMessage(failure);
             failure = new AggregateError(
               [failure, putBack],
               `trialStyles(): ${first.replace(/^trialStyles\(\): /, '')}; and ${putBack.message.replace(/^trialStyles\(\): /, '')}`

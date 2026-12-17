@@ -24,8 +24,10 @@ import {
   assertNotPromise,
   handlerOf,
   failure,
+  isErrorOf,
   ok,
   played,
+  thrownMessage,
   UnsupportedError,
   whileOnAirOf,
   withResult,
@@ -487,6 +489,12 @@ const cancel = (handle: AnimationHandle | undefined) => {
   else handle.finish();
 };
 
+/** Once the screen has changed, a refusal needs recovery like any failure. */
+const onAirFailure = (where: string, error: unknown): unknown =>
+  isErrorOf(error, UnsupportedError)
+    ? new Error(`${where} refused: ${thrownMessage(error)}`, { cause: error })
+    : error;
+
 const handles: Animator<AnimationHandle> = { toHandle: (a) => a };
 
 /** `scheduled` without a schedule: one array, as a schedule keeps one. */
@@ -506,7 +514,7 @@ const refusalAt = (
   let first: { at: number; error: UnsupportedError } | undefined;
   for (const plan of plans) {
     for (const { at, error } of plan?.refusals ?? []) {
-      if (at > ms || !(error instanceof UnsupportedError)) continue;
+      if (at > ms || !isErrorOf(error, UnsupportedError)) continue;
       if (!first || at < first.at) first = { at, error };
     }
   }
@@ -1043,7 +1051,7 @@ export class GraphicController<
     try {
       return await action();
     } catch (error) {
-      if (error instanceof UnsupportedError && this.#onAir) {
+      if (isErrorOf(error, UnsupportedError) && this.#onAir) {
         if (deadline) this.#deadlineAt(deadline.at);
         else if (at !== undefined) {
           this.#autoOutAfter(Math.max(0, at - Date.now()));
@@ -1130,7 +1138,7 @@ export class GraphicController<
     try {
       return this.#handle(animation, 'The takeout hook', 'takeout');
     } catch (error) {
-      if (error instanceof UnsupportedError || !(error instanceof Error)) {
+      if (isErrorOf(error, UnsupportedError) || !isErrorOf(error, Error)) {
         throw error;
       }
       this.#offAir(data);
@@ -1411,12 +1419,7 @@ export class GraphicController<
         // A loop that refuses once on air (an UnsupportedError) fails as
         // well: thrown as is, #settle would read it as a refusal, which
         // neither recovers nor reports.
-        const failure =
-          error instanceof UnsupportedError
-            ? new Error(`whileOnAir() refused: ${error.message}`, {
-                cause: error,
-              })
-            : error;
+        const failure = onAirFailure('whileOnAir()', error);
         void this.#act(
           false,
           async () => {
@@ -1450,12 +1453,7 @@ export class GraphicController<
       return this.#startLoop(start);
     } catch (error) {
       cancel(take);
-      if (error instanceof UnsupportedError) {
-        throw new Error(`whileOnAir() refused: ${error.message}`, {
-          cause: error,
-        });
-      }
-      throw error;
+      throw onAirFailure('whileOnAir()', error);
     }
   }
 
@@ -1522,12 +1520,7 @@ export class GraphicController<
         start
       );
     } catch (error) {
-      if (error instanceof UnsupportedError) {
-        throw new Error(`update().onAir() refused: ${error.message}`, {
-          cause: error,
-        });
-      }
-      throw error;
+      throw onAirFailure('update().onAir()', error);
     }
     if (handle) this.#ownOnAir(handle);
     return { start, onAir: handle };
@@ -1571,12 +1564,7 @@ export class GraphicController<
         // As the loop's failure (#startLoop): queued behind what runs, and
         // only reported when an action let go of it meanwhile; a refusal
         // fails too.
-        const failure =
-          error instanceof UnsupportedError
-            ? new Error(`update().onAir() refused: ${error.message}`, {
-                cause: error,
-              })
-            : error;
+        const failure = onAirFailure('update().onAir()', error);
         void this.#act(
           false,
           async () => {
@@ -1626,7 +1614,7 @@ export class GraphicController<
     } catch (error) {
       // Data the graphic now refuses stays as it was shown: it is not this
       // action's to refuse.
-      if (!(error instanceof UnsupportedError)) throw error;
+      if (!isErrorOf(error, UnsupportedError)) throw error;
       this.#unprepared = false;
     } finally {
       this.#slot = slot;
@@ -1751,7 +1739,7 @@ export class GraphicController<
       this.#render(next, prepared);
     } catch (error) {
       // Refused: the old data shown again, as on air.
-      if (error instanceof UnsupportedError) {
+      if (isErrorOf(error, UnsupportedError)) {
         this.#data = prev;
         this.#render(prev, undefined);
         this.#unprepared = Boolean(this.#hooks.prepare);
@@ -1828,7 +1816,7 @@ export class GraphicController<
       this.#passed(take);
       await this.#playHandle(ctx, take);
     } catch (error) {
-      if (error instanceof UnsupportedError && changed) this.#offAir(prev);
+      if (isErrorOf(error, UnsupportedError) && changed) this.#offAir(prev);
       throw error;
     }
   }
@@ -1863,7 +1851,7 @@ export class GraphicController<
         this.#prepare(next, ctx).then(
           (prepared) => ({ prepared }),
           (error: unknown) => {
-            if (error instanceof UnsupportedError && changed) {
+            if (isErrorOf(error, UnsupportedError) && changed) {
               return { refused: error };
             }
             throw error;
@@ -1894,7 +1882,7 @@ export class GraphicController<
               this.#startLoopAfter(second);
             }
           } catch (error) {
-            if (error instanceof UnsupportedError) {
+            if (isErrorOf(error, UnsupportedError)) {
               this.#offAir(prev);
               this.#recovered.add(error);
             }
@@ -1914,7 +1902,7 @@ export class GraphicController<
       await this.#playHandle(ctx, second);
     } catch (error) {
       if (
-        error instanceof UnsupportedError &&
+        isErrorOf(error, UnsupportedError) &&
         changed &&
         !this.#recovered.has(error)
       ) {
@@ -2568,7 +2556,7 @@ export class GraphicController<
       // A failure has no result from setResult(): a refusal has its own,
       // and anything set before an error describes what did not happen.
       // A refused request changed nothing (or went off air, see #change).
-      if (error instanceof UnsupportedError) {
+      if (isErrorOf(error, UnsupportedError)) {
         return withResult(failure(error), error.result);
       }
       // Whatever the action left on screen, the graphic goes off air
@@ -3064,7 +3052,7 @@ export class GraphicController<
         );
         return undefined;
       } catch (error) {
-        if (!(error instanceof UnsupportedError)) return undefined;
+        if (!isErrorOf(error, UnsupportedError)) return undefined;
         return { refused: withResult(failure(error), error.result), leaves };
       }
     } finally {

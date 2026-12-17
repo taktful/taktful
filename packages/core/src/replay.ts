@@ -1,7 +1,12 @@
 import type { DataOf, GraphicDescriptor } from '@taktful/schema';
 import type { AnimatorHost, GraphicHooks } from './controller.ts';
 import type { DataChange, Plan, PlannedSegment, Segment } from './plan.ts';
-import { assertNotPromise, handlerOf, UnsupportedError } from './protocol.ts';
+import {
+  assertNotPromise,
+  handlerOf,
+  isErrorOf,
+  UnsupportedError,
+} from './protocol.ts';
 import type { PlanningPass } from './schedule.ts';
 
 /**
@@ -44,7 +49,7 @@ const unlessRefused = <T>(
   try {
     return build();
   } catch (error) {
-    if (!(error instanceof UnsupportedError)) throw error;
+    if (!isErrorOf(error, UnsupportedError)) throw error;
     segment.refusal = error;
     return null;
   }
@@ -186,7 +191,7 @@ export function replay<D extends GraphicDescriptor, R, P>(
         show(change.next, true);
       } catch (error) {
         // As real time, where a refusal there leaves the data as it is.
-        if (!(error instanceof UnsupportedError)) throw error;
+        if (!isErrorOf(error, UnsupportedError)) throw error;
       }
     }
   };
@@ -269,7 +274,7 @@ export function replay<D extends GraphicDescriptor, R, P>(
               enter(segment);
             } catch (error) {
               // render() refusing the segment's data refuses the segment.
-              if (!(error instanceof UnsupportedError)) throw error;
+              if (!isErrorOf(error, UnsupportedError)) throw error;
               segment.refusal = error;
               return null;
             }
