@@ -3,7 +3,7 @@
 // ./onair.ts. A test file that imports it disposes every graphic that
 // createTempoGraphic made, and removes the hosts listed in `hosts`, after each
 // test.
-import { defineGraphic, gdd } from '@taktful/schema';
+import { type DataOf, defineGraphic, gdd, Type } from '@taktful/schema';
 import { timeline, to, fromTo, type Clock } from '@taktful/tempo';
 import { afterEach } from 'vitest';
 import {
@@ -28,7 +28,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
  * paint has not run yet), so an action can be delivered inside it;
  * `endWindow()` ends it.
  */
-function manualClock({ lateTimers = false } = {}) {
+function manualClock({ lateTimers = false, realTime = true } = {}) {
   let now = 0;
   const frames = new Set<(t: number) => void>();
   let timers: { at: number; cb: () => void }[] = [];
@@ -49,6 +49,7 @@ function manualClock({ lateTimers = false } = {}) {
     afterFrame(cb) {
       afterFrame.push(cb);
     },
+    ...(!realTime && { realTime }),
   };
   const endWindow = () => {
     const ends = afterFrame;
@@ -134,6 +135,7 @@ const descriptorOf = (stepCount: number) =>
       text: gdd.singleLine({ default: 'Hello' }),
       mode: gdd.singleLine({ default: 'a' }),
       hold: gdd.durationMs({ default: 1000 }),
+      epoch: Type.Optional(gdd.integer()),
     }),
     customActions: [
       { id: 'flash', name: 'Flash', schema: null },
@@ -152,6 +154,8 @@ function makeGraphic(
     loop?: boolean;
     renderType?: 'realtime' | 'non-realtime';
     lateTimers?: boolean;
+    realTime?: boolean;
+    data?: Partial<DataOf<ReturnType<typeof descriptorOf>>>;
     /** More render characteristics (`v_tempoCheckpoints`, `v_tempoProbe`). */
     characteristics?: Record<string, unknown>;
     hooks?: (
@@ -164,7 +168,7 @@ function makeGraphic(
 ) {
   const host = document.createElement('div');
   document.body.append(host);
-  const clock = manualClock({ lateTimers: options.lateTimers });
+  const clock = manualClock(options);
   let box!: HTMLDivElement;
   let label!: HTMLSpanElement;
   const markers: string[] = [];
@@ -237,6 +241,7 @@ function makeGraphic(
   });
   const loaded = graphic.load({
     renderType: options.renderType ?? 'realtime',
+    ...(options.data !== undefined && { data: options.data }),
     renderCharacteristics: {
       v_clock: clock.clock,
       ...options.characteristics,

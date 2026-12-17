@@ -4,7 +4,14 @@
 // with the loop at the takeout's end. Live against export throughout (all
 // orders, the test mode, each frame as a fresh graphic's first seek), and
 // seeks back across kept stretches against builds from the load.
-import { createPlayer, fromTo, timeline, to } from '@taktful/tempo';
+import {
+  createPlayer,
+  drawTarget,
+  type DrawInfo,
+  fromTo,
+  timeline,
+  to,
+} from '@taktful/tempo';
 import { UnsupportedError } from '@taktful/core';
 import { describe, expect, test, vi } from 'vitest';
 import { tempoHandle } from '../src/tempo.ts';
@@ -62,6 +69,62 @@ const swap = (label: HTMLElement) => ({
       { opacity: 0 },
       { opacity: 1, duration: 300, ease: 'linear' }
     ),
+});
+
+// Item 10: the clock reads the time of the frame, even when an update
+// restarts its tween. The manual clock and the schedule start at the same date.
+test('a clock shows the time of day through a restarted loop and a kept one', async () => {
+  const epoch = Date.UTC(2026, 10, 26, 12) + 30;
+  const { frames } = await liveEqualsExport(
+    [
+      [10, (g) => g.playAction({})],
+      [610, (g) => g.updateAction({ data: { text: 'restart' } })],
+      [1210, (g) => g.updateAction({ data: { text: 'keep' } })],
+      [1810, (g) => g.stopAction({})],
+    ],
+    2210,
+    {
+      realTime: false,
+      data: { epoch },
+      hooks: (box) => {
+        const clock = (data: { epoch?: number }) => ({
+          tick: 0,
+          [drawTarget](info: DrawInfo) {
+            const now =
+              info.realTime || data.epoch === undefined
+                ? Date.now()
+                : data.epoch + info.time;
+            box.dataset.clock = String(now);
+          },
+        });
+        return {
+          take: (_, data) =>
+            timeline().fromTo(
+              box,
+              { opacity: 0 },
+              { opacity: 1, duration: 500 }
+            ),
+          whileOnAir: (data) =>
+            fromTo(
+              clock(data),
+              { tick: 0 },
+              {
+                tick: 1,
+                duration: 1000,
+                ease: 'linear',
+                iterations: Infinity,
+              }
+            ),
+          update: (_, next) => ({
+            ...swap(box.firstElementChild as HTMLElement),
+            whileOnAir: next.text === 'keep' ? 'keep' : undefined,
+          }),
+        };
+      },
+    }
+  );
+  for (const [time, frame] of frames)
+    expect(frame, `frame at ${time}`).toContain(`data-clock=${epoch + time}`);
 });
 
 test("whileOnAir: 'stop' releases the loop at the render until a restart or another take", async () => {

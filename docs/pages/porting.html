@@ -395,6 +395,16 @@
         </td>
       </tr>
       <tr>
+        <td>holding an update until the take finishes</td>
+        <td>
+          An update cuts the take short. Live, have the host await
+          <code>playAction()</code> before sending the update. In a tempo
+          export, use the take's duration, when the manifest gives it, to
+          schedule the update at or after the end of the take.
+          <a href="#/hooks/calls">From a host's call to your hooks</a>
+        </td>
+      </tr>
+      <tr>
         <td>
           a loop that runs on through an update: the update builds its own
           timelines and leaves the loop's alone

@@ -16,6 +16,15 @@
     <code>onAir()</code> too when it ends by itself; the hook's loop, and an
     <code>onAir()</code> that repeats for ever, are not waited for and play on.
   </p>
+  <p>
+    To let a take finish before an update, have the live host await
+    <code>playAction()</code> before calling <code>updateAction()</code>. Await
+    each call in turn to let every action finish. A tempo export cuts animations
+    short too. When the manifest gives the
+    <a href="#/manifest/durations">action durations</a>, schedule each action at
+    or after the end of the one before it. Once the schedule is sent, there is
+    no call to await between actions.
+  </p>
   <table>
     <thead>
       <tr>
