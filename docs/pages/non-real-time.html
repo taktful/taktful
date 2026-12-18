@@ -56,8 +56,12 @@
       action out, and answers that refusal as real time answers the action: its
       status code, message and result. With several, the first. The refusal's
       time is when the action starts; for an update refused after its first half
-      has played, when it goes off air. A seek before it answers 200. A refusal
-      a function in <code>lengths</code> gives (<code>null</code>, see
+      has played, when it goes off air. A seek before it answers 200. For
+      example, if an update is called at 1500 ms and
+      <code>prepare()</code> refuses as its 200 ms <code>out()</code> starts,
+      the line in <code>v_problems</code> names 1500 ms. The update answers at
+      1700 ms, and seeks answer the refusal from 1700 ms. A refusal a function
+      in <code>lengths</code> gives (<code>null</code>, see
       <a href="#/non-real-time/by-hand">Frames by hand</a>) has no status code,
       and the seek answers 200. An action that fails (a hook,
       <code>render</code>, <code>hold()</code> or <code>update()</code> throws

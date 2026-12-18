@@ -38,11 +38,13 @@ export async function liveEqualsExport(
   end: number,
   options: Parameters<typeof makeGraphic>[0] & {
     statuses?: number[];
+    /** If known, require the first refusal from this time on. */
+    refusedAt?: number;
     /** What export answers past the first refusal, where it isn't live's. */
     refusal?: { statusCode: number; statusMessage: string };
   } = {}
 ) {
-  const { statuses, refusal, ...graphicOptions } = options;
+  const { statuses, refusal, refusedAt, ...graphicOptions } = options;
   const live = makeGraphic(graphicOptions);
   hosts.push(live.host);
   await live.loaded;
@@ -87,7 +89,7 @@ export async function liveEqualsExport(
   expect(
     results.map((result) => (result as { statusCode: number }).statusCode)
   ).toEqual(statuses ?? schedule.map(() => 200));
-  const answers = seekAnswers(results, schedule, refusal);
+  const answers = seekAnswers(results, schedule, refusal, refusedAt);
 
   // Every export graphic hands its drops here; none is expected.
   const drops: unknown[] = [];

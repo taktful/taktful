@@ -11,12 +11,14 @@ import type { ScheduledAction } from '@taktful/core';
  * `differs`, where the test says export answers otherwise. The returned
  * function gives the answer wanted at `t`, given the one the seek gave.
  * Taking 200 at or after the call covers the time between the call and
- * the action's start; refused-seek.test.ts pins the answer itself.
+ * the action's start. With the refusal time known (`refusedAt`), require
+ * 200 strictly before it and the refusal from that time on.
  */
 export function seekAnswers(
   results: unknown[],
   schedule: readonly ScheduledAction[],
-  differs?: { statusCode: number; statusMessage: string }
+  differs?: { statusCode: number; statusMessage: string },
+  refusedAt?: number
 ): (t: number, answer: unknown) => object {
   const i = results.findIndex((result) => {
     const code = (result as { statusCode?: number } | undefined)?.statusCode;
@@ -26,11 +28,12 @@ export function seekAnswers(
     i < 0
       ? undefined
       : (results[i] as { statusCode: number; statusMessage?: string });
-  const at = i < 0 ? Infinity : (schedule[i]?.timestamp ?? Infinity);
+  const at = refusedAt ?? schedule[i]?.timestamp ?? Infinity;
   return (t, answer) =>
     t < at ||
     !refused ||
-    (answer as { statusCode?: number } | undefined)?.statusCode === 200
+    (refusedAt === undefined &&
+      (answer as { statusCode?: number } | undefined)?.statusCode === 200)
       ? { statusCode: 200 }
       : (differs ?? {
           statusCode: refused.statusCode,
