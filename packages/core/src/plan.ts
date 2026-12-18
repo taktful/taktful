@@ -369,7 +369,12 @@ export function planSchedule<T>(options: PlanOptions<T>): Plan<T> {
 
 /** A planner at the load, before its first iteration: see Planner. */
 export function createPlanner<T>(
-  options: PlanOptions<T> & { waits?: boolean }
+  options: PlanOptions<T> & {
+    waits?: boolean;
+    /** An update changes the data. True if a skip drained it and
+     * cancelled a failed prepare, leaving it for a later action. */
+    prepareUpdate?(data: T, index: number, drained: boolean): boolean;
+  }
 ): Planner<T> {
   const { stepCount } = options;
   // Params are optional to callers: every action reads them. Entries
@@ -443,7 +448,9 @@ export function createPlanner<T>(
    * next play or custom action prepares it and renders it again. Only for
    * a graphic with `prepare`.
    */
-  let unprepared = false;
+  // A failed prepare cancelled by a skip also needs a retry if the next
+  // update keeps the same data. Nothing retries while the skip drains.
+  let unprepared: boolean | 'cancelled' = false;
 
   /** The state after each segment has ended, as far as stateAt() asked. */
   const ended: ScheduleState<T>[] = [];
@@ -620,7 +627,7 @@ export function createPlanner<T>(
    * it unprepared, as real time's #reprepare does.
    */
   const reprepare = (at: number) => {
-    if (!unprepared) return;
+    if (!unprepared || (unprepared === 'cancelled' && at === until)) return;
     switchData(
       supersede ? at : Math.max(at, busyUntil),
       at,
@@ -893,6 +900,14 @@ export function createPlanner<T>(
           next = options.merge(next, params.data);
           skipMerged = Boolean(params.skipAnimation);
         }
+        // At the natural end the waiting turn has already started when
+        // the skip arrives. Only a turn brought forward by the skip (or
+        // one behind such a turn) starts with its signal aborted.
+        const drained =
+          waits &&
+          !skip &&
+          at === until &&
+          ((busyUntil !== Infinity && busyUntil > at) || cutBy === at);
         if (waits) {
           if ((skip || busyUntil === Infinity) && refusedFirst(at, () => next))
             break;
@@ -908,7 +923,11 @@ export function createPlanner<T>(
           }
         }
         if (JSON.stringify(next) !== JSON.stringify(data)) {
+          const omitted = options.prepareUpdate?.(next, i, drained);
           updateTo(next, requested, skipMerged);
+          if (omitted && data === next) unprepared = 'cancelled';
+        } else if (unprepared === 'cancelled' && onAir) {
+          reprepare(at);
         }
         break;
       }
