@@ -20,7 +20,7 @@ afterEach(() => {
 // hold expires. No timer or frame clock decides the order of the calls.
 function make(
   options: {
-    whileAnimating?: 'wait' | 'supersede';
+    whileAnimating?: 'wait' | 'supersede' | 'default';
     plain?: boolean;
     endless?: string;
     hold?: boolean;
@@ -28,6 +28,7 @@ function make(
     onAsk?: () => void;
     onBuild?: (name: string) => void;
     failFinish?: string;
+    endBeforeThrow?: boolean;
     logReset?: boolean;
     endOnCancel?: boolean;
     failEnds?: string;
@@ -70,7 +71,10 @@ function make(
       finished,
       finish() {
         finishes.push(name);
-        if (name === options.failFinish) throw new Error('finish failed');
+        if (name === options.failFinish) {
+          if (options.endBeforeThrow) end();
+          throw new Error('finish failed');
+        }
         end();
       },
       cancel: options.endOnCancel ? end : undefined,
@@ -80,13 +84,13 @@ function make(
       },
     };
   }
+  const { whileAnimating = 'wait' } = options;
   const controller = new GraphicController<typeof descriptor, AnimationHandle>(
     host,
     descriptor,
     {
       url: 'https://x/w.mjs',
-      whileAnimating:
-        options.whileAnimating === undefined ? 'wait' : options.whileAnimating,
+      ...(whileAnimating === 'default' ? {} : { whileAnimating }),
       animator: options.plain ? undefined : animator,
       setup(g) {
         return {
@@ -569,6 +573,112 @@ describe('the take-out queued at the deadline', () => {
     ]);
     expect(f.controller.onAir).toBe(true);
   });
+});
+
+describe('a throwing finish in the default queue', () => {
+  test.each([
+    ['out B', 'never'],
+    ['out B', 'late'],
+    ['exit A', 'never'],
+    ['exit A', 'late'],
+    ['skipped exit A', 'late'],
+  ])('%s fails even if completion comes %s', async (name, completion) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const skip = name === 'skipped exit A';
+    const handle = skip ? 'exit A' : name;
+    const f = await loaded({
+      whileAnimating: 'default',
+      failFinish: handle,
+      endBeforeThrow: completion === 'before the throw',
+      logReset: true,
+    });
+    const play = f.play();
+    await f.end('take A');
+    await play;
+    const cut = name === 'out B' ? f.update('B') : f.stop(skip);
+    await flush();
+    expect(f.log).toContain(handle);
+    const next = f.update('C');
+
+    // Neither answer depends on the animator delivering the end.
+    const answers = Promise.all([cut, next]);
+    expect(await Promise.race([answers, flush()])).toMatchObject([
+      { statusCode: 500, statusMessage: 'finish failed' },
+      { statusCode: 200 },
+    ]);
+    expect(f.log).toContain('recover');
+    expect(f.log.at(-1)).toBe('render C');
+    expect(f.controller.data.text).toBe('C');
+    expect(f.controller.onAir).toBe(false);
+
+    // No second half or takeout reset over the successor's render.
+    if (completion === 'late') {
+      const before = [...f.log];
+      await f.end(handle);
+      expect(f.log).toEqual(before);
+    }
+    await f.controller.dispose();
+  });
+
+  test('an automatic takeout can fail after starting outside the queue', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const f = await loaded({
+      whileAnimating: 'default',
+      hold: true,
+      failFinish: 'exit A',
+      logReset: true,
+    });
+    const play = f.play();
+    await f.end('take A', 510);
+    await play;
+    f.deadline();
+    await flush();
+    expect(f.log).toContain('exit A');
+    expect(await Promise.race([f.update('C'), flush()])).toMatchObject({
+      statusCode: 200,
+    });
+    expect(f.log).toContain('recover');
+    const before = [...f.log];
+    await f.end('exit A');
+    expect(f.log).toEqual(before);
+    await f.controller.dispose();
+  });
+
+  // finished resolved first, so the cut ended as cuts do, as on a plain
+  // handle: no 500, no recovery.
+  test.each(['out B', 'exit A'])(
+    '%s ends normally when completion comes before the throw',
+    async (handle) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const f = await loaded({
+        whileAnimating: 'default',
+        failFinish: handle,
+        endBeforeThrow: true,
+        logReset: true,
+      });
+      const play = f.play();
+      await f.end('take A');
+      await play;
+      const cut = handle === 'out B' ? f.update('B') : f.stop();
+      await flush();
+      expect(f.log).toContain(handle);
+      const next = f.update('C');
+      for (const h of ['in B', 'out C', 'in C', 'exit A', 'out B']) {
+        try {
+          await f.end(h);
+        } catch {
+          // Not built.
+        }
+      }
+      const answers = await Promise.all([cut, next]);
+      expect(answers.map((a) => a?.statusCode)).toEqual([200, 200]);
+      expect(f.log).not.toContain('recover');
+      // The second half, or the reset after the takeout, as after any cut.
+      expect(f.log).toContain(handle === 'out B' ? 'in B' : 'reset');
+      expect(f.controller.data.text).toBe('C');
+      await f.controller.dispose();
+    }
+  );
 });
 
 describe('late completion after a failure', () => {

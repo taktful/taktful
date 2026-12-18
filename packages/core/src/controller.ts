@@ -47,6 +47,7 @@ import {
 } from './protocol.ts';
 import {
   ActionQueue,
+  failedFinishes,
   WaitingQueue,
   type Patch,
   type ActionContext,
@@ -550,6 +551,8 @@ const notLoaded = {
 interface Exit<T> {
   takeout: AnimationHandle | undefined;
   done: Promise<T | undefined>;
+  /** An automatic takeout starts before the queue gives it a context. */
+  ctx?: ActionContext;
 }
 
 /**
@@ -962,8 +965,9 @@ export class GraphicController<
       }
       await playing;
     } catch (error) {
-      // Cancelling can itself deliver the pending after().
-      if (this.#waiting) this.#failed.add(ctx);
+      // Cancelling can itself deliver the pending after(). A finish that
+      // resolved finished before it threw won animate's race and isn't here.
+      if (this.#waiting || failedFinishes.has(ctx)) this.#failed.add(ctx);
       // Failed (a finish that threw): stopped here, since recovery and
       // dispose no longer see it. The first error is the one reported.
       try {
@@ -1184,6 +1188,24 @@ export class GraphicController<
   }
 
   /**
+   * The default queue waits for after() first, even if finished rejects.
+   * Only a thrown finish() breaks that wait. A successful cut still needs
+   * the callback, even though ActionContext has stopped waiting already.
+   */
+  #afterOrFailedFinish<T>(
+    ctx: ActionContext,
+    after: Promise<T>,
+    playing: Promise<void>
+  ): Promise<T> {
+    return new Promise((resolve, reject) => {
+      after.then(resolve, reject);
+      playing.catch((error: unknown) => {
+        if (failedFinishes.has(ctx)) reject(error);
+      });
+    });
+  }
+
+  /**
    * Chained: play `first` while preparing; once prepared, build what
    * follows with `second` at `first`'s effective end, or at once if it has
    * ended by then (a late `prepare`), so it starts where the planner puts
@@ -1203,6 +1225,7 @@ export class GraphicController<
         ? preparing.ready
         : await Promise.race([preparing, playing.then(() => preparing)]);
     const built = this.#animator.after!(first, (time) => {
+      if (!this.#waiting && this.#failed.has(ctx)) return;
       // Cutting an endless second half here must not finish the first
       // again while its finished promise is still being delivered.
       if (this.#waiting) {
@@ -1214,7 +1237,7 @@ export class GraphicController<
     });
     // A failed finish may leave the handle's after() pending forever.
     if (this.#waiting) return (await Promise.all([built, playing]))[0];
-    const result = await built;
+    const result = await this.#afterOrFailedFinish(ctx, built, playing);
     await playing;
     return result;
   }
@@ -1229,7 +1252,10 @@ export class GraphicController<
     then?: (time: number) => T
   ): Exit<T> {
     const takeout = this.#takeout(this.#data);
+    let exit: Exit<T> | undefined;
     const done = this.#animator.after!(takeout, (time) => {
+      const owner = ctx ?? exit?.ctx;
+      if (!this.#waiting && owner && this.#failed.has(owner)) return;
       if (this.#waiting && ctx) {
         if (!this.#owns(ctx) || this.#failed.has(ctx)) return;
         if (takeout) ctx.release(takeout);
@@ -1250,7 +1276,8 @@ export class GraphicController<
     if (this.#waiting && ctx && this.#owns(ctx) && at !== undefined) {
       this.#watchEndless(takeout, { ...this.#frameState(), onAir: !!then }, at);
     }
-    return { takeout, done };
+    exit = { takeout, done };
+    return exit;
   }
 
   /**
@@ -1280,11 +1307,11 @@ export class GraphicController<
     ctx: ActionContext,
     exit: Exit<T>
   ): Promise<T | undefined> {
+    exit.ctx = ctx;
     const playing = this.#playHandle(ctx, exit.takeout);
     if (this.#waiting) return (await Promise.all([exit.done, playing]))[0];
-    playing.catch(() => undefined);
     try {
-      return await exit.done;
+      return await this.#afterOrFailedFinish(ctx, exit.done, playing);
     } finally {
       await playing;
     }
