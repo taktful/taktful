@@ -679,6 +679,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
     pending: Planned | undefined;
     /** Data not prepared, met in this round. */
     unprepared: FrameState<T>[];
+    /** By occurrence, not JSON: a later update may need the same value. */
+    cancelled: Set<T>;
+    /** A fresh use of failed data, as opposed to a retry of the data shown. */
+    repeated?: T;
+    failedUpdate?: boolean;
     /** Not run yet: the round starts with the load. */
     fresh: boolean;
     /**
@@ -1976,6 +1981,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
 
   /** The time the seek that planned sought (the walk's bound). */
   let walkSeek = Infinity;
+  /** Only while setting a schedule with ambiguous repeated failures. */
+  let checkingUpdates: ReadonlyMap<number, string> | undefined;
   /**
    * A segment came since the program's last reset: with the data shown, the
    * candidate tracker of finalize, kept at run time for the walk (§7: no
@@ -2085,15 +2092,15 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * (item 151): it throws what `prepare()` threw, at `at`. Not once data
    * not prepared was met in the round: from there on nothing is measured.
    */
-  const stopIfFailing = (w: Walk, at: number, data: T, next?: T) => {
+  const stopIfFailing = (w: Walk, at: number, data: T, retry = false) => {
     const failing = current?.failing;
     if (!failing || failing.size === 0 || w.unprepared.length > 0) return;
-    for (const value of next === undefined ? [data] : [data, next]) {
-      const key = JSON.stringify(value);
-      if (!failing.has(key)) continue;
-      time = at;
-      throw failing.get(key);
-    }
+    if (!retry && w.cancelled.has(data)) return;
+    const key = JSON.stringify(data);
+    if (!failing.has(key)) return;
+    time = at;
+    w.failedUpdate = data === w.repeated;
+    throw failing.get(key);
   };
 
   /**
@@ -2150,8 +2157,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
       w.changeSeq = c.seq;
       w.changeInSegment = c.inSegment === true;
       if (c.inSegment || w.unprepared.length > 0) continue;
-      stopIfFailing(w, c.at, c.next);
-      if (!planning.known(c.next)) {
+      // A later play or custom action needs what the skip cancelled.
+      stopIfFailing(w, c.at, c.next, c.again === 'prepared');
+      if (!w.cancelled.has(c.next) && !planning.known(c.next)) {
         w.unprepared.push({ data: c.next, onAir: c.onAir, step: c.step });
         if (w.resumed) throw unprepared;
         continue;
@@ -2206,8 +2214,10 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const planner = planning.planner(
       (segment) => {
         passData(w, segment.start);
-        stopIfFailing(w, segment.start, segment.data, segment.update?.next);
-        if (!planning.known(segment.data)) {
+        stopIfFailing(w, segment.start, segment.data);
+        if (segment.update)
+          stopIfFailing(w, segment.start, segment.update.next);
+        if (!w.cancelled.has(segment.data) && !planning.known(segment.data)) {
           w.unprepared.push({
             data: segment.data,
             onAir: segment.onAirBefore,
@@ -2274,7 +2284,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         // stays so that update() or hold() is never asked with failing data
         // shown, however it came.
         stopIfFailing(w, at, data);
-        if (!planning.known(data)) {
+        if (!w.cancelled.has(data) && !planning.known(data)) {
           w.unprepared.push({ data, ...state });
           if (w.resumed) throw unprepared;
         }
@@ -2299,6 +2309,20 @@ export function nonRealTime<D extends GraphicDescriptor>(
           throw restart;
         }
         fresh();
+      },
+      (data, index, drained) => {
+        if (!drained) {
+          const key = checkingUpdates?.get(index);
+          if (key !== undefined && key === JSON.stringify(data))
+            w.repeated = data;
+          return false;
+        }
+        // The live turn renders with undefined when a skip has already
+        // aborted its prepare. Keep successful prepares and refusals as
+        // before. Only a failed prepare needs this exception.
+        if (!current?.failing.has(JSON.stringify(data))) return false;
+        w.cancelled.add(data);
+        return true;
       }
     );
     const loadKey = JSON.stringify(planner.dataAt(-Infinity));
@@ -2324,6 +2348,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       unresolved: new Map(),
       pending: undefined,
       unprepared: [],
+      cancelled: new Set(),
       fresh: true,
       failed: undefined,
       resumed: false,
@@ -2624,7 +2649,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
     let refused: Refused[];
     let failed = true;
     try {
-      refused = await planning.check(states);
+      refused = await planning.check(
+        w.cancelled.size
+          ? states.filter(({ data }) => !w.cancelled.has(data))
+          : states
+      );
       failed = false;
     } finally {
       // The walk renders every value a stretch shows, at its segment or its
@@ -2948,9 +2977,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
         // A plan whose knowledge has the read note plans whole from its
         // first stretch; so does the reference.
         whole:
+          checkingUpdates !== undefined ||
           planning.read ||
           planningModeOf(graphic.renderCharacteristics) === 'whole',
-        failing: new Map(),
+        // Include speculative prepares of waiting patches. As with a
+        // failure found here, a new plan after a failed seek tries again.
+        failing: planning.takeFailures(),
         last: { from: 'load', fallback: false, rounds: 0 },
       };
     }
@@ -3865,7 +3897,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
         };
       }
     },
-    async seek(ms: number) {
+    async seek(ms = LOAD_TIME, repeats?: ReadonlyMap<number, string>) {
+      checkingUpdates = repeats;
       seeking = true;
       let keyed: Verdicts | undefined;
       try {
@@ -3884,6 +3917,16 @@ export function nonRealTime<D extends GraphicDescriptor>(
           // before this seek builds or draws.
           const plan = current!;
           if (!plannedFor(plan, ms)) continue;
+          if (repeats) {
+            // Restore the load before set() redraws the previous seek.
+            // Only a fresh data change fails set(). Retries of the value
+            // still shown, and other step failures, stay with the plan.
+            const walk = plan.walk!;
+            phase = 'build';
+            rebuild(walk.planner.dataAt(-Infinity));
+            if (walk.failedUpdate && walk.failed) throw walk.failed.error;
+            return;
+          }
           // At or after a step that failed: its action's failure, as live,
           // and the plan dropped, as when the walk throws, so the next seek
           // plans again from the load.
@@ -3916,6 +3959,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         throw error;
       } finally {
         // The seek ends here, before any wait on a verdict (§7, step 2).
+        checkingUpdates = undefined;
         seeking = false;
         phase = undefined;
         time = undefined;

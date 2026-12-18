@@ -524,6 +524,7 @@ export function tempoAnimator<D extends GraphicDescriptor>(
       const rest = hooks().rest?.();
       if (rest) live().play(rest);
     },
+    checkUpdates: (repeats) => exp().seek(undefined, repeats),
     seek: (ms) => exp().seek(ms),
     drawnPlan: () => nrt?.drawnPlan(),
     teardown() {

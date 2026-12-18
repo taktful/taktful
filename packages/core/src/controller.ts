@@ -261,6 +261,9 @@ export interface Animator<R> {
    * reset (§7).
    */
   restAfterOffAirRender?: boolean;
+  /** Resolve a repeated update's prepare failure before accepting a
+   * schedule, by entry index and data JSON (tempo, wait mode only). */
+  checkUpdates?(repeats: ReadonlyMap<number, string>): Promise<void>;
   /** Non-real-time frames, when the hooks have no `seek()`. */
   seek?(ms: number): void | Promise<void>;
   /**
@@ -839,12 +842,21 @@ export class GraphicController<
       render: (data, prepared, state) =>
         this.#inFrameState(state, () => this.#render(data, prepared)),
       checkedPayload: (id, payload) => this.#payloads.check(id, payload),
+      checkUpdates: async (repeats) => {
+        this.#seeking = true;
+        try {
+          await this.#animator.checkUpdates?.(repeats);
+        } finally {
+          this.#seeking = false;
+        }
+      },
       redraw: async () => {
         if (this.#state === 'disposed' || this.#lastSeek === undefined) return;
         await this.#seek(this.#lastSeek);
       },
       supersedes: () => Boolean(this.#animator.supersedes),
       waits: () => !!this.#waiting,
+      hasOwnSeek: () => !!this.#hooks.seek,
       // As live, where only a chained animator asks before it cuts
       // (#askUpdate).
       asksUpdateFirst: () => Boolean(this.#animator.after),
