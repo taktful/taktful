@@ -1140,7 +1140,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
 
   // ------------------------------------------------------------ building
 
-  const show = (data: T) => {
+  const show = (data: T, retry = false) => {
     const key = JSON.stringify(data);
     if (key === shown) return;
     // Forgotten first: a render() that refuses may have written half of
@@ -1160,11 +1160,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
     // starts over too.
     renderedAt = Math.max(renderedAt, now());
     // Its hooks are noted in nrt.render, which the render passes through.
-    graphic.showFrame(data);
+    const cancelled = !retry && (active ?? current?.walk)?.cancelled.has(data);
+    graphic.showFrame(data, false, cancelled);
     shown = key;
     // The walk's own render is its data's check:
     // #prepareFor renders only data the walk never rendered.
-    if (phase === 'plan' && walking) planning.rendered(data);
+    if (phase === 'plan' && walking && !cancelled) planning.rendered(data);
   };
 
   /** As the controller's #stopLoop: the loop, then updates' onAir()s. */
@@ -2158,8 +2159,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
       w.changeInSegment = c.inSegment === true;
       if (c.inSegment || w.unprepared.length > 0) continue;
       // A later play or custom action needs what the skip cancelled.
-      stopIfFailing(w, c.at, c.next, c.again === 'prepared');
-      if (!w.cancelled.has(c.next) && !planning.known(c.next)) {
+      const retry = c.again === 'prepared';
+      stopIfFailing(w, c.at, c.next, retry);
+      if ((retry || !w.cancelled.has(c.next)) && !planning.known(c.next)) {
         w.unprepared.push({ data: c.next, onAir: c.onAir, step: c.step });
         if (w.resumed) throw unprepared;
         continue;
@@ -2172,7 +2174,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       // The data shown rendered again (`again`), as a build does.
       if (c.again) shown = undefined;
       try {
-        show(c.next);
+        show(c.next, retry);
       } catch (error) {
         // A refusal there leaves the data as it is, as live and the replay
         // do (a render that refuses data it accepted before, one that
@@ -2193,7 +2195,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           throw error;
         }
         if (c.again) continue;
-        planning.refuseRender(c.next, error);
+        planning.refuseRender(c.next, error, w.cancelled.has(c.next));
         if (w.trace) {
           w.where = {
             kind: 'reach',
@@ -2296,7 +2298,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           show(data);
         } catch (error) {
           if (!isErrorOf(error, UnsupportedError)) throw error;
-          planning.refuseRender(data, error);
+          planning.refuseRender(data, error, w.cancelled.has(data));
           if (w.trace) {
             w.where = {
               kind: 'reach',
@@ -2318,9 +2320,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
           return false;
         }
         // The live turn renders with undefined when a skip has already
-        // aborted its prepare. Keep successful prepares and refusals as
-        // before. Only a failed prepare needs this exception.
-        if (!current?.failing.has(JSON.stringify(data))) return false;
+        // aborted its prepare, even if set() already knows the value.
+        if (!graphic.hooks.prepare) return false;
         w.cancelled.add(data);
         return true;
       }
@@ -3102,7 +3103,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         if (step.change.again) {
           shown = undefined;
           try {
-            show(step.change.next);
+            show(step.change.next, step.change.again === 'prepared');
           } catch (error) {
             // As the walk: a refusal there leaves the data as it is.
             if (!isErrorOf(error, UnsupportedError)) throw error;

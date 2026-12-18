@@ -104,7 +104,7 @@ export interface ScheduleHost<T> {
   checkedPayload(id: string, payload: unknown): unknown;
   /** The frame last sought, drawn again; nothing before the first seek. */
   redraw(): Promise<void>;
-  /** Resolve repeated update failures on the measured plan before set returns. */
+  /** Measure possible cancellations and repeated failures before set returns. */
   checkUpdates?(repeats: ReadonlyMap<number, string>): Promise<void>;
   /** Plan as the live queue plays (PlanOptions' `supersede`). */
   supersedes(): boolean;
@@ -138,12 +138,19 @@ interface Known {
   checked: boolean;
 }
 
+// A render without what prepare made may refuse where the prepared
+// render succeeds, or the other way round. Keep it in the same journal,
+// under a key no JSON value can have.
+const renderKey = (data: unknown, cancelled?: boolean) =>
+  (cancelled ? 'unprepared:' : '') + JSON.stringify(data);
+
 interface ScheduledUpdate {
   index: number;
   timestamp: number;
   patch: unknown;
   mayMerge: boolean;
   maySkip: boolean;
+  canDrain: boolean;
   skipsBefore: number;
 }
 
@@ -236,7 +243,7 @@ export interface StretchPlanning<T> {
   /** Prepared (or found refused by `prepare`), once per schedule. */
   prepare(data: T): Promise<void>;
   /** A render refusal of `data` (an UnsupportedError), kept by its value. */
-  refuseRender(data: T, error: unknown): void;
+  refuseRender(data: T, error: unknown, cancelled?: boolean): void;
   /**
    * `#prepareFor`: each state's data prepared and its render checked where
    * it is first shown; the values found refused, in order. A prepare or
@@ -385,6 +392,8 @@ export class Schedule<T> {
     return (this.#planning ??= this.#stretchPlanning());
   }
   #planning: StretchPlanning<T> | undefined;
+  /** Only while checking the refusal lines of a new schedule. */
+  #drainedUpdates?: Set<number>;
 
   #stretchPlanning(): StretchPlanning<T> {
     const schedule = this;
@@ -426,11 +435,15 @@ export class Schedule<T> {
       },
     };
     return {
-      planner: (duration, superseded, reach, prepareUpdate) =>
-        createPlanner({
+      planner: (duration, superseded, reach, prepareUpdate) => {
+        // A restart replaces the previous walk's decisions.
+        this.#drainedUpdates?.clear();
+        return createPlanner({
           ...this.#options(duration, superseded, reach),
           prepareUpdate,
-        }),
+          drainedUpdates: this.#drainedUpdates,
+        });
+      },
       takeFailures: () => {
         const failures = this.#deferred;
         this.#deferred = new Map();
@@ -444,8 +457,8 @@ export class Schedule<T> {
           this.#refuse(JSON.stringify(data), 'prepare', error);
         }
       },
-      refuseRender: (data, error) =>
-        this.#refuse(JSON.stringify(data), 'render', error),
+      refuseRender: (data, error, cancelled) =>
+        this.#refuse(renderKey(data, cancelled), 'render', error),
       check: (states, stopsAt) => this.#prepareFor(states, stopsAt),
       rendered: (data) => {
         const key = JSON.stringify(data);
@@ -519,8 +532,8 @@ export class Schedule<T> {
         unlessRefused(() => host.stepCountFor(data, state)),
       update: (prev, next, state) =>
         unlessRefused(() => host.updateMode(prev, next, state)),
-      refused: (data) => {
-        const known = this.#known.get(JSON.stringify(data))?.refusal;
+      refused: (data, cancelled) => {
+        const known = this.#known.get(renderKey(data, cancelled))?.refusal;
         if (known) refusal = known.error;
         return known?.by;
       },
@@ -888,36 +901,20 @@ export class Schedule<T> {
             !next.params.skipAnimation
           ),
           maySkip: waiting && i < lastSkip,
+          // A skip has just emptied the queue. The very next action
+          // cannot wait, even if a later skip follows it.
+          canDrain:
+            waiting &&
+            i < lastSkip &&
+            !accepted[i - 1]?.action.params.skipAnimation,
           skipsBefore,
         });
       }
-      const { deferred, repeats } = await this.#prepareAll(
+      const { deferred, repeats, checkDrains } = await this.#prepareAll(
         host.initial(),
         updates
       );
       this.#deferred = deferred;
-      // Each update as one after another would have met it, now that its
-      // data is prepared or refused.
-      let data = host.initial();
-      for (const { timestamp, patch } of updates) {
-        const merged = host.merge(data, patch);
-        const key = JSON.stringify(merged.data);
-        // As updateAction() reports them in its status message.
-        for (const problem of merged.problems) {
-          problems.push(`At ${timestamp} ms: ${problem}`);
-        }
-        const refusal = this.#known.get(key)?.refusal;
-        if (!refusal) {
-          data = merged.data;
-          continue;
-        }
-        // Marked, not dropped: the planner leaves the update out, unless it
-        // merges it with a later one into data the graphic accepts, as real
-        // time would supersede it.
-        problems.push(
-          `At ${timestamp} ms: ${refusal.message}; left out unless merged with a later update`
-        );
-      }
       // Of what the schedule before made, only what this one may show
       // stays, so results a schedule no longer shows (images, say) are let
       // go. What this set() prepared stays, and what it would have
@@ -933,7 +930,43 @@ export class Schedule<T> {
       // a read from it during a seek is noted all the same.)
       this.#entries = accepted;
       this.#version++;
-      if (repeats.size) await host.checkUpdates?.(repeats);
+      // Only the measured turns tell which prepares the skip cancelled.
+      // A refused patch that merges at its natural turn keeps its line.
+      const drained = checkDrains ? new Set<number>() : undefined;
+      if (repeats.size || drained) {
+        this.#drainedUpdates = drained;
+        try {
+          await host.checkUpdates?.(repeats);
+        } finally {
+          this.#drainedUpdates = undefined;
+        }
+      }
+      // Each update as one after another would have met it, now that its
+      // data is prepared or refused.
+      let data = host.initial();
+      for (const { timestamp, patch, index } of updates) {
+        const merged = host.merge(data, patch);
+        const key = JSON.stringify(merged.data);
+        // As updateAction() reports them in its status message.
+        for (const problem of merged.problems) {
+          problems.push(`At ${timestamp} ms: ${problem}`);
+        }
+        const refusal = this.#known.get(key)?.refusal;
+        if (
+          refusal?.by !== 'prepare' ||
+          drained?.has(index) ||
+          (drained?.size && key === JSON.stringify(data))
+        ) {
+          data = merged.data;
+          continue;
+        }
+        // Marked, not dropped: the planner leaves the update out, unless it
+        // merges it with a later one into data the graphic accepts, as real
+        // time would supersede it.
+        problems.push(
+          `At ${timestamp} ms: ${refusal.message}; left out unless merged with a later update`
+        );
+      }
       // The frame on screen belongs to the old schedule. A renderer may not
       // ask for the same time again (DevTool skips a goToTime() to the time
       // it last sought), so draw it now.
@@ -979,12 +1012,16 @@ export class Schedule<T> {
    * back. A failure in data only taken as accepted fails nothing, and the
    * load data refused fails the schedule, as before. An ordinary failure
    * on data a merge or skip may leave unused waits for the walk: it fails only
-   * if the plan actually uses that data. A refusal still has its line.
+   * if the plan actually uses that data. A drained patch loses its refusal line.
    */
   async #prepareAll(
     initial: T,
     updates: readonly ScheduledUpdate[]
-  ): Promise<{ deferred: Map<string, unknown>; repeats: Map<number, string> }> {
+  ): Promise<{
+    deferred: Map<string, unknown>;
+    repeats: Map<number, string>;
+    checkDrains: boolean;
+  }> {
     const failures = new Map<string, unknown>();
     const loadKey = JSON.stringify(initial);
     /**
@@ -1024,6 +1061,7 @@ export class Schedule<T> {
         // Leaving out a refusal that may merge makes the data built on
         // that fallback speculative too, even at the end of the group.
         let fallback = false;
+        let checkDrains = false;
         // An intervening update may refuse in update() or render(). Only
         // the measured plan knows if it actually replaced a skipped value.
         // Keep the first possible cancellation for each value, and check
@@ -1041,6 +1079,7 @@ export class Schedule<T> {
             if (refusal && taken.has(key)) return undefined;
             const update = updates[frontier - 1];
             if (refusal && update?.mayMerge) fallback = true;
+            if (refusal && update?.canDrain) checkDrains = true;
             if (this.#known.has(key)) continue;
             if (!failures.has(key)) return undefined;
             const error = failures.get(key);
@@ -1049,8 +1088,13 @@ export class Schedule<T> {
             if (!update || this.#host.ownsError(error)) return { error };
             const before = waiting.get(key);
             if (!fallback && !update.mayMerge && !update.maySkip) {
-              // A skipping update itself still needs its own preparation.
-              if (before === undefined || update.skipsBefore <= before)
+              // A refusal a skip may cancel also makes the value built
+              // without that patch speculative. Check a fresh use of it
+              // just as we check a repeat after an intervening update.
+              if (
+                !checkDrains &&
+                (before === undefined || update.skipsBefore <= before)
+              )
                 return { error };
               // Consecutive copies already agree. The walk will retry
               // on air, or leave the current value alone off air.
@@ -1063,7 +1107,7 @@ export class Schedule<T> {
         };
         const first = failure();
         if (first) throw first.error;
-        if (pending.size === 0) return { deferred, repeats };
+        if (pending.size === 0) return { deferred, repeats, checkDrains };
         // Set by the prepares as they settle (an object: they set it later).
         const round: { failed?: { error: unknown } } = {};
         const batch = new AbortController();

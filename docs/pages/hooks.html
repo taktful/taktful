@@ -58,7 +58,10 @@
   <p>
     <code>skipAnimation</code> cuts as by default. It finishes what plays. What
     waits runs at once in order with its animations at their end, then the
-    skipping action runs.
+    skipping action runs. A waiting update that starts early this way renders
+    with <code>prepared</code> set to <code>undefined</code>, live and in tempo
+    export. The skip cancels its preparation. The
+    <a href="#/loading/superseded">next action that needs it</a> tries again.
     <a href="#/hooks/on-air">Building the second half of an update</a> can still
     make a skip start late live.
   </p>
@@ -179,16 +182,20 @@
         <td><code>setActionsSchedule</code></td>
         <td>
           Non-real time: checks the entries and prepares the data each update
-          gives. Nothing is rendered or planned yet: the first
-          <code>goToTime</code> does that. A schedule set after a
+          gives. Usually the first <code>goToTime</code> plans and renders. With
+          <code>whileAnimating: 'wait'</code>, tempo can
+          <a href="#/non-real-time/what">plan while setting the schedule</a>
+          to check which preparations a skip cancels or whether a later update
+          needs a preparation that failed before. A schedule set after a
           <code>goToTime</code> draws that frame again before it answers, and so
           runs what <code>goToTime</code> runs.
         </td>
         <td class="hooks">
-          <code>prepare</code>; after a frame was drawn also <code>seek</code>,
-          <code>render</code>, <code>reset</code>, <code>take</code>,
-          <code>step</code>, <code>takeout</code>, <code>update</code>,
-          <code>actions</code>, <code>stepCount</code>, <code>hold</code>,
+          <code>prepare</code>, and when planning or redrawing also
+          <code>seek</code>, <code>render</code>, <code>reset</code>,
+          <code>take</code>, <code>step</code>, <code>takeout</code>,
+          <code>update</code>, <code>actions</code>, <code>stepCount</code>,
+          <code>hold</code>,
           <code>whileOnAir</code>
         </td>
         <td>
@@ -838,7 +845,8 @@
     <code>prepare()</code> made for it. The answer must be the same on and off
     air, at every step and whatever is on the page. In non-real time the planner
     checks for refusal once per data value, even though it can call
-    <code>render()</code> many times.
+    <code>render()</code> many times. A render whose preparation a skip
+    cancelled is checked separately.
   </p>
   <p>
     With <code>whileAnimating: 'wait'</code>, the controller asks

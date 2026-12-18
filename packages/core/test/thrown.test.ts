@@ -79,6 +79,53 @@ test('setting a schedule preserves a prepare failure', async () => {
   ).rejects.toBe(reason);
 });
 
+test('only the last planning pass can drop a prepare refusal after a skip', async () => {
+  const drained: boolean[] = [];
+  const s = schedule({
+    waits: () => true,
+    supersedes: () => true,
+    prepare: async (data) => {
+      if (data.text === 'X') throw new UnsupportedError('no X');
+      return prepared;
+    },
+    checkUpdates: async () => {
+      // The long take leaves X waiting at the skip. Once the render of
+      // 'long' refuses, the next pass plays the short initial take.
+      const measure = () => {
+        const planner = s.planning.planner(
+          (segment) => (segment.data.text === 'long' ? 500 : 100),
+          undefined,
+          undefined,
+          (data, _, cancelled) => {
+            if (data.text === 'X') drained.push(cancelled);
+            return cancelled;
+          }
+        );
+        while (planner.step());
+      };
+      measure();
+      s.planning.refuseRender(
+        { text: 'long' },
+        new UnsupportedError('no long')
+      );
+      measure();
+    },
+  });
+  const problems = await s.set([
+    update(0, 'long'),
+    play,
+    update(310, 'X'),
+    {
+      timestamp: 350,
+      action: { type: 'stopAction', params: { skipAnimation: true } },
+    },
+  ]);
+  expect(drained).toEqual([true, false]);
+  expect(problems).toEqual([
+    'At 310 ms: no X; left out unless merged with a later update',
+  ]);
+});
+
 test.each(['prepare', 'render'] as const)(
   'checking a frame preserves a %s failure',
   async (hook) => {
