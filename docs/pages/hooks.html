@@ -217,9 +217,13 @@
           of it planned at the first frame. Planning runs the hooks of the
           actions it plans, asks <code>update</code>, <code>stepCount</code> and
           <code>hold</code>, renders the data it reaches to check it, and
-          prepares data no entry gives directly. Then tempo draws from its
-          program (with <code>whileOnAir</code>); a hook is called when a build
-          places its action, and later frames reuse it (see
+          prepares data no entry gives directly. In tempo this happens on the
+          page, so the <code>reset()</code> of a later takeout can run and the
+          page can paint before <code>goToTime()</code> answers. Wait for the
+          answer before capturing the frame. Such a graphic's later seeks reuse
+          the plan. To draw the frame, tempo builds its program (with
+          <code>whileOnAir</code>). A hook is called when a build places its
+          action, and later frames reuse it (see
           <a href="#/tempo-graphics/contract">The render contract</a>), and GSAP
           and Web Animations replay the hooks of the actions before that time.
           See <a href="#/non-real-time/how">How each engine draws a frame</a>.

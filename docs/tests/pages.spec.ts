@@ -993,6 +993,15 @@ test("the WGSL examples are tests/examples' type-checked files, as written", () 
   }
 });
 
+test('goToTime warns about later hooks and painting during a seek without checkpoints', () => {
+  const row = pageSource('hooks').match(
+    /<tr data-call="goToTime">([\s\S]*?)<\/tr>/
+  )![1]!;
+  const text = unescapeHtml(row.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ');
+  expect(text).toContain('reset() of a later takeout');
+  expect(text).toContain('page can paint before goToTime() answers');
+});
+
 test('the Video section says what to do when loadMedia() resolves false, and its example makes its target only once the clip has loaded (issue 1, item 226)', () => {
   const text = unescapeHtml(pageSource('loading').replace(/<[^>]+>/g, ''))
     .replace(/\s+/g, ' ')
