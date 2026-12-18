@@ -35,14 +35,27 @@ type D = typeof descriptor;
  * with P. With `takeFromSeen`, the take also lasts 500 ms when the render
  * last read the rest state off air, 1000 ms otherwise.
  */
-function gsapGraphic({ prepare = false, takeFromSeen = false } = {}) {
-  const model = { v: 0, x: 0, text: '', seen: '' };
+function gsapGraphic({
+  prepare = false,
+  takeFromSeen = false,
+  refuseRecovery = false,
+} = {}) {
+  const model = {
+    v: 0,
+    x: 0,
+    text: '',
+    seen: '',
+    prepared: undefined as unknown,
+  };
   const renders: string[] = [];
   const Element = gsapElement(descriptor, {
     url: 'https://renderer.example/export-rerender.mjs',
     setup: (g: Graphic<D>) => {
       const hooks: GsapHooks<D> = {
-        render(data) {
+        render(data, made) {
+          if (refuseRecovery && made === undefined)
+            throw new UnsupportedError('need preparation');
+          model.prepared = made;
           renders.push(`${data.text} ${g.onAir ? 'on' : 'off'}/${model.v}`);
           if (data.text.includes('R')) throw new UnsupportedError('No R');
           model.text = data.text;
@@ -149,8 +162,42 @@ async function liveAndExport(calls: Call[], options = {}) {
     text,
     seen,
   });
-  return { live: fields(live.model), export: fields(nrt.model), statuses };
+  return {
+    live: fields(live.model),
+    export: fields(nrt.model),
+    statuses,
+    prepared: [live.model.prepared, nrt.model.prepared],
+  };
 }
+
+// Item 285. GSAP and Web Animations share this replay.
+test.each(['P', 'R', 'off-air R', 'X'])(
+  'the old data renders without preparation after a refusal (%s)',
+  async (text) => {
+    const calls: Call[] = [];
+    if (text !== 'off-air R') calls.push(['playAction']);
+    calls.push(['updateAction', { data: { text } }]);
+    const got = await liveAndExport(calls, { prepare: true });
+    expect(got.statuses.at(-1)).toBe(400);
+    expect(got.live.text).toBe('A');
+    expect(got.export).toEqual(got.live);
+    expect(got.prepared).toEqual([undefined, undefined]);
+    const retry = await liveAndExport([...calls, ['playAction']], {
+      prepare: true,
+    });
+    expect(retry.prepared).toEqual(['A', 'A']);
+  }
+);
+
+test('the cut still resets when the old data also refuses', async () => {
+  const got = await liveAndExport(
+    [['playAction'], ['updateAction', { data: { text: 'P' } }]],
+    { prepare: true, refuseRecovery: true }
+  );
+  expect(got.statuses).toEqual([200, 400]);
+  expect(got.live.v).toBe(0);
+  expect(got.export).toEqual(got.live);
+});
 
 describe('replay: an update off air whose render refuses', () => {
   // A: live renders the old data again off air, over what was rendered on

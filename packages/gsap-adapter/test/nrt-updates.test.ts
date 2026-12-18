@@ -553,37 +553,53 @@ describe('review: moot 2, round 1', () => {
 });
 
 describe('review: moot 2, round 2', () => {
-  test('data derived after a refused in() is prepared before it is rendered', async () => {
-    const g = graphic((model) => ({
-      prepare: (data: Data) => ({ for: `${data.text}/${data.share}` }),
-      render(data: Data, prepared: { for: string } | undefined) {
-        // Needs what prepare made for this very data.
-        if (prepared?.for !== `${data.text}/${data.share}`) {
-          throw new Error(`unprepared ${data.text}/${data.share}`);
-        }
-        model.text = data.text;
-        model.target = data.share;
-      },
-      update: (_prev: Data, next: Data) => ({
-        in() {
-          if (next.text === 'B') throw new UnsupportedError('No B');
-          return undefined;
+  test.each([true, false])(
+    'after a refused in(), the recovery renders unprepared (requires preparation %s)',
+    async (strict) => {
+      const unprepared: string[] = [];
+      const g = graphic((model) => ({
+        prepare: (data: Data) => ({ for: `${data.text}/${data.share}` }),
+        render(data: Data, prepared: { for: string } | undefined) {
+          // Only the recovery may lack preparation. The later update
+          // derives A/0.9 from the old data and needs its own preparation.
+          if (!strict && prepared === undefined) {
+            unprepared.push(`${data.text}/${data.share}`);
+          } else if (prepared?.for !== `${data.text}/${data.share}`) {
+            throw new Error(`unprepared ${data.text}/${data.share}`);
+          }
+          model.text = data.text;
+          model.target = data.share;
         },
-      }),
-    }));
-    await g.schedule([
-      play(0),
-      update(1000, { text: 'B' }),
-      update(2000, { share: 0.9 }),
-      play(3000),
-    ]);
-    // Past the refused update, which the seek answers (item 82).
-    expect(await g.element.goToTime!({ timestamp: 4000 })).toEqual({
-      statusCode: 400,
-      statusMessage: 'No B',
-    });
-    expect(g.model.target).toBe(0.9);
-  });
+        update: (_prev: Data, next: Data) => ({
+          in() {
+            if (next.text === 'B') throw new UnsupportedError('No B');
+            return undefined;
+          },
+        }),
+      }));
+      await g.schedule([
+        play(0),
+        update(1000, { text: 'B' }),
+        update(2000, { share: 0.9 }),
+        play(3000),
+      ]);
+      if (strict) {
+        expect(await g.element.goToTime!({ timestamp: 4000 })).toEqual({
+          statusCode: 500,
+          statusMessage: 'unprepared A/0.2',
+        });
+        return;
+      }
+      // Past the refused update, which the seek answers (item 82).
+      expect(await g.element.goToTime!({ timestamp: 4000 })).toEqual({
+        statusCode: 400,
+        statusMessage: 'No B',
+      });
+      expect(unprepared).toContain('A/0.2');
+      expect(unprepared).not.toContain('A/0.9');
+      expect(g.model.target).toBe(0.9);
+    }
+  );
 
   test('two updates with the same data each get their own update() call', async () => {
     const live: { o: number }[] = [];
@@ -3096,8 +3112,29 @@ describe('prepare results kept across schedules', () => {
       await g.element.setActionsSchedule!({ schedule: [...entries] })
     ).toEqual({ v_problems: [message] });
     expect(prepared).toEqual([]);
-    // Left out of the plan: the load data shows.
-    expect((await g.at(2000)).text).toBe('made for A');
+    // The out played: the cut shows the load data unprepared (item 285).
+    expect((await g.at(2000)).text).toBe('undefined');
+  });
+
+  test('seeks before the first segment keep only the refused occurrence unprepared', async () => {
+    const g = graphic((model) => ({
+      prepare: (data: Data) => data.text,
+      render(data: Data, made: unknown) {
+        if (data.text === 'R') throw new UnsupportedError('no R');
+        model.text = data.text + ':' + String(made);
+      },
+    }));
+    await g.schedule([
+      update(100, { text: 'B' }),
+      update(200, { text: 'R' }),
+      update(300, { text: 'C' }),
+      update(400, { text: 'B' }),
+    ]);
+    for (const ms of [200, 250, 450, 150, 250, 450]) {
+      expect((await g.at(ms)).text).toBe(
+        ms >= 200 && ms < 300 ? 'B:undefined' : 'B:B'
+      );
+    }
   });
 
   test('data the new schedule does not show is let go, and prepared again', async () => {

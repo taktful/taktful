@@ -80,6 +80,11 @@ export interface Segment<T> {
    */
   afterReset?: boolean;
   /**
+   * A cut on a graphic with prepare: as live's #offAir, render the old
+   * data without its preparation, whatever failed or refused (item 285).
+   */
+  unprepared?: true;
+  /**
    * The graphic's state when the segment starts, as real time has it while
    * the segment's hook runs (`graphic.onAir`, `graphic.currentStep`).
    */
@@ -406,8 +411,10 @@ export function createPlanner<T>(
   /** The entry being planned is refused at `at`, with `error`. */
   const refuse = (at: number, error: unknown) => {
     if (requestedAt === undefined) return;
-    refusals.push({ at, requested: requestedAt, error });
+    const refusal = { at, requested: requestedAt, error };
+    refusals.push(refusal);
     requestedAt = undefined;
+    return refusal;
   };
   let data = options.initial;
   let onAir = false;
@@ -543,7 +550,16 @@ export function createPlanner<T>(
       return 'cut';
     }
     if (length === null || length === 'cut') {
-      refuse(start, full.refusal);
+      const refusal = refuse(start, full.refusal);
+      if (full.update && (full.kind === 'take' || full.kind === 'updateIn')) {
+        // The second half refused. A retake reset before its render.
+        const recovery = cut(full.update, {
+          switched: true,
+          afterReset: full.kind === 'take',
+        });
+        // When the old data's render refuses too, live answers with it.
+        if (refusal && recovery.refusal) refusal.error = recovery.refusal;
+      }
       return undefined;
     }
     const duration =
@@ -663,6 +679,7 @@ export function createPlanner<T>(
     };
     if (update) segment.update = update;
     if (afterReset) segment.afterReset = true;
+    if (options.prepares) segment.unprepared = true;
     // Asked, though a cut has no length and cannot be refused, so a
     // measuring animator passes through it (and its rest state) in order.
     options.duration(segment, planner);
@@ -675,6 +692,7 @@ export function createPlanner<T>(
     autoOut = undefined;
     // Rendered without what prepare makes, as real time's #offAir.
     unprepared = Boolean(options.prepares);
+    return segment;
   };
   /**
    * Off air at once, back to `prev`: an update refused after its first half
@@ -689,8 +707,7 @@ export function createPlanner<T>(
    */
   const cut = (
     update: { prev: T; next: T },
-    switched: boolean,
-    afterReset = false
+    { switched, afterReset }: { switched: boolean; afterReset: boolean }
   ) => {
     if (switched) dataChanges.pop();
     data = update.prev;
@@ -698,7 +715,7 @@ export function createPlanner<T>(
     // comes ends there, as live, where that action cuts it short and the
     // refusal takes the graphic off air at its end: not at its full end.
     if (supersede) cutAt(chained());
-    offAir(chained(), update, afterReset);
+    return offAir(chained(), update, afterReset);
   };
   const updateTo = (
     next: T,
@@ -755,9 +772,12 @@ export function createPlanner<T>(
         const placed = segments.at(-1)!;
         // A retake resets before its render, which refuses: so the cut.
         if (placed.animated || refusal === 'render') {
-          cut(update, false, mode === 'retake' && refusal === 'render');
+          const recovery = cut(update, {
+            switched: false,
+            afterReset: mode === 'retake' && refusal === 'render',
+          });
           // Refused where the cut takes the graphic off air.
-          refuse(segments.at(-1)!.start, refusalError);
+          refuse(recovery.start, recovery.refusal ?? refusalError);
         } else {
           segments.pop();
           if (ended.length > segments.length) ended.length = segments.length;
@@ -773,10 +793,7 @@ export function createPlanner<T>(
         mode === 'in-place'
           ? { kind: 'updateIn' as const, skip, update }
           : { kind: 'take' as const, step: step ?? 0, skip, update };
-      // A retake's take refused, by its hook or its render: after its reset.
-      if (place(second, chained()) === undefined) {
-        cut(update, true, mode === 'retake');
-      }
+      place(second, chained());
     });
   };
 

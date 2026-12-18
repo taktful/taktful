@@ -376,9 +376,14 @@ export interface AnimatorHost<D extends GraphicDescriptor, R> {
    * Non-real time: `data` rendered, with what `prepare` made for it, and
    * off air the rest state after it (Animator.restAfterOffAirRender),
    * unless `resetFollows` (a cut, which resets right after its render).
-   * A skip draining a waiting update cancelled that render's preparation.
+   * Render without it when a skip drained a waiting update or when
+   * showing the old data again after a refusal partway or a failure.
    */
-  showFrame(data: DataOf<D>, resetFollows?: boolean, cancelled?: boolean): void;
+  showFrame(
+    data: DataOf<D>,
+    resetFollows?: boolean,
+    unprepared?: boolean
+  ): void;
   /**
    * Run `run` with `graphic.data` set to `data`, without rendering it (an
    * update's first half is built with the new data, as in real time).
@@ -2555,8 +2560,8 @@ export class GraphicController<
       showFrame: (
         data: DataOf<D>,
         resetFollows?: boolean,
-        cancelled?: boolean
-      ) => this.#showFrame(data, resetFollows, cancelled),
+        unprepared?: boolean
+      ) => this.#showFrame(data, resetFollows, unprepared),
       withData: <T>(data: DataOf<D>, run: () => T): T =>
         this.#type === 'non-realtime'
           ? this.#inFrameState(
@@ -2610,12 +2615,12 @@ export class GraphicController<
    * Show `data` for a non-real-time frame: it becomes `data` and is rendered,
    * with what `prepare` made for it when the schedule was set.
    */
-  #showFrame(data: DataOf<D>, resetFollows = false, cancelled = false): void {
+  #showFrame(data: DataOf<D>, resetFollows = false, unprepared = false): void {
     if (this.#type !== 'non-realtime') return;
     this.#data = data;
     this.#render(
       data,
-      cancelled ? undefined : this.#scheduleSet.prepared(data)?.value
+      unprepared ? undefined : this.#scheduleSet.prepared(data)?.value
     );
     // Off air in the frame state, as real time rests after an update off
     // air. (Where a reset follows, as after the load data, it draws the
