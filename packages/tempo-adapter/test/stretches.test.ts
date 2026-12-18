@@ -674,6 +674,29 @@ describe('planning in stretches: where the walk stops', () => {
     expect(plans[0]!.rounds).toBe(2);
   });
 
+  test('with reset(), only the first seek plans the later takeout on the page', async () => {
+    const calls: string[] = [];
+    const x = await exportOf([play(0), stop(1500)], {
+      hooks: (box) => ({
+        takeout() {
+          calls.push('takeout');
+          return to(box, { opacity: 0, duration: 400 });
+        },
+        reset() {
+          calls.push('reset');
+        },
+      }),
+    });
+    calls.length = 0;
+    expect((await x.seek(250)).frame).toContain('opacity: 0.5');
+    expect(calls).toEqual(['reset', 'takeout', 'reset', 'reset']);
+    calls.length = 0;
+    expect((await x.seek(500)).frame).toContain('opacity: 1');
+    expect(calls).toEqual([]);
+    expect((await x.seek(1900)).status).toBe(200);
+    expect(calls).toEqual(['takeout', 'reset']);
+  });
+
   test('a graphic with no candidate after T plans the whole schedule at its first seek', async () => {
     // A scoreboard: on air with updates in place, never reset.
     const schedule = [
