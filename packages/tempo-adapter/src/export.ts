@@ -1140,7 +1140,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
 
   // ------------------------------------------------------------ building
 
-  const show = (data: T, retry = false) => {
+  const show = (data: T, again?: DataChange<T>['again']) => {
     const key = JSON.stringify(data);
     if (key === shown) return;
     // Forgotten first: a render() that refuses may have written half of
@@ -1160,12 +1160,17 @@ export function nonRealTime<D extends GraphicDescriptor>(
     // starts over too.
     renderedAt = Math.max(renderedAt, now());
     // Its hooks are noted in nrt.render, which the render passes through.
-    const cancelled = !retry && (active ?? current?.walk)?.cancelled.has(data);
-    graphic.showFrame(data, false, cancelled);
+    // Recovery shows the old data without preparation. The next play
+    // or custom action renders it prepared, even after a drain.
+    const withoutPreparation =
+      again === 'refused' ||
+      (!again && (active ?? current?.walk)?.cancelled.has(data));
+    graphic.showFrame(data, false, withoutPreparation);
     shown = key;
     // The walk's own render is its data's check:
     // #prepareFor renders only data the walk never rendered.
-    if (phase === 'plan' && walking && !cancelled) planning.rendered(data);
+    if (phase === 'plan' && walking && !withoutPreparation)
+      planning.rendered(data);
   };
 
   /** As the controller's #stopLoop: the loop, then updates' onAir()s. */
@@ -1381,7 +1386,16 @@ export function nonRealTime<D extends GraphicDescriptor>(
       }
       graphic.setFrameState(false, undefined);
       shown = undefined;
-      show(segment.data);
+      try {
+        show(segment.data, segment.unprepared ? 'refused' : undefined);
+      } catch (error) {
+        // The old data can itself refuse without preparation. Live
+        // answers that refusal and still resets the graphic.
+        if (!segment.unprepared || !isErrorOf(error, UnsupportedError))
+          throw error;
+        segment.refusal = error;
+        shown = JSON.stringify(segment.data);
+      }
       graphic.reset();
       return undefined;
     }
@@ -2174,7 +2188,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       // The data shown rendered again (`again`), as a build does.
       if (c.again) shown = undefined;
       try {
-        show(c.next, retry);
+        show(c.next, c.again);
       } catch (error) {
         // A refusal there leaves the data as it is, as live and the replay
         // do (a render that refuses data it accepted before, one that
@@ -3103,7 +3117,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         if (step.change.again) {
           shown = undefined;
           try {
-            show(step.change.next, step.change.again === 'prepared');
+            show(step.change.next, step.change.again);
           } catch (error) {
             // As the walk: a refusal there leaves the data as it is.
             if (!isErrorOf(error, UnsupportedError)) throw error;

@@ -163,17 +163,28 @@ export function replay<D extends GraphicDescriptor, R, P>(
     return updates.get(update);
   };
 
-  /** The data rendered now, as JSON; undefined after a revert. */
-  let shown: string | undefined;
+  // A recovery without preparation belongs to this occurrence only.
+  // Later off-air updates can leave and return to the same JSON value
+  // between seeks, this time prepared.
+  let shown: { key: string; unprepared?: DataOf<D> } | undefined;
   /** `data` rendered, unless it is shown; `again`, even then. */
-  const show = (data: DataOf<D>, again = false, resetFollows = false) => {
+  const show = (
+    data: DataOf<D>,
+    again?: DataChange<DataOf<D>>['again'],
+    resetFollows = false
+  ) => {
     const key = JSON.stringify(data);
-    if (key === shown && !again) return;
+    if (
+      !again &&
+      key === shown?.key &&
+      (!shown.unprepared || shown.unprepared === data)
+    )
+      return;
     // Forgotten first: a render() that refuses may have written half of
     // its data, so the data before is rendered again, not skipped.
     shown = undefined;
-    graphic.showFrame(data, resetFollows);
-    shown = key;
+    graphic.showFrame(data, resetFollows, again === 'refused');
+    shown = { key, unprepared: again === 'refused' ? data : undefined };
   };
 
   /**
@@ -198,7 +209,7 @@ export function replay<D extends GraphicDescriptor, R, P>(
       if (!change.again) continue;
       graphic.setFrameState(change.onAir, change.step);
       try {
-        show(change.next, true);
+        show(change.next, change.again);
       } catch (error) {
         // As real time, where a refusal there leaves the data as it is.
         if (!isErrorOf(error, UnsupportedError)) throw error;
@@ -244,7 +255,16 @@ export function replay<D extends GraphicDescriptor, R, P>(
     }
     if (segment.kind === 'cut') {
       graphic.setFrameState(false, undefined);
-      show(segment.data, true, true);
+      try {
+        show(segment.data, segment.unprepared ? 'refused' : 'prepared', true);
+      } catch (error) {
+        // The old data can itself refuse without preparation. Live
+        // answers that refusal and still resets the graphic.
+        if (!segment.unprepared || !isErrorOf(error, UnsupportedError))
+          throw error;
+        segment.refusal = error;
+        shown = { key: JSON.stringify(segment.data), unprepared: segment.data };
+      }
     } else show(segment.data);
   };
   /** After a segment has ended: see enter(). */
@@ -377,7 +397,9 @@ export function replay<D extends GraphicDescriptor, R, P>(
       try {
         // Every render, reset and hook of a frame inside around().
         around(() => {
-          if (live.length === 0) {
+          // Before the first segment a forward seek can still have passed
+          // a refusal. Keep its render: renderAgain already passed it too.
+          if (live.length === 0 && !shown?.unprepared) {
             // From the start: the load data at rest.
             // Off air, as at load, whatever the last frame was.
             graphic.setFrameState(false, undefined);
