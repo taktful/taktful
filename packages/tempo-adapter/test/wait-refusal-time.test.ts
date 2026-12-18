@@ -20,7 +20,7 @@ const schedule = [
 test('a comparison with a known refusal time catches early and late answers', () => {
   const ok = { statusCode: 200 };
   const no = { statusCode: 400, statusMessage: 'no Y' };
-  const expected = seekAnswers([ok, ok, ok, no, ok], schedule, undefined, 1700);
+  const expected = seekAnswers([ok, ok, ok, no, ok], schedule, 1700);
   expect(expected(1500, no)).toEqual(ok);
   expect(expected(1700, ok)).toEqual(no);
 });

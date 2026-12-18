@@ -95,36 +95,44 @@ describe('tempo: an update off air whose render refuses', () => {
   });
   // The old data rendered again refused too (a render that refuses data
   // it accepted before: here B, off air): live leaves the data as it is,
-  // and so does export, which marked B refused and planned it out.
-  test('the old data rendered again refuses', async () => {
-    await liveEqualsExport(
-      [
-        [1, (g) => g.playAction({})],
-        [651, (g) => g.updateAction({ data: { text: 'B' } })],
-        [1051, (g) => g.stopAction({})],
-        [1701, (g) => g.updateAction({ data: { text: 'R' } })],
-        [1901, (g) => g.updateAction({ data: { text: 'C' } })],
-      ],
-      2200,
-      {
-        statuses: [200, 200, 200, 400, 200],
-        // Live answers the update with the refusal of the old data's render
-        // again ('B only on air'); a seek past it answers the update's own
-        // (item 82).
-        refusal: { statusCode: 400, statusMessage: 'R' },
-        hooks: (box, g) => ({
-          render(d: Data) {
-            if (d.text === 'R') throw new UnsupportedError('R');
-            if (d.text === 'B' && !g.onAir) {
-              throw new UnsupportedError('B only on air');
+  // and so does export; both answer the second render's refusal.
+  for (const lateTimers of [false, true]) {
+    for (const whole of [false, true]) {
+      test.each(['supersede', 'wait'] as const)(
+        `the old data rendered again refuses (%s, late timers ${lateTimers}, whole ${whole})`,
+        async (whileAnimating) => {
+          await liveEqualsExport(
+            [
+              [1, (g) => g.playAction({})],
+              [651, (g) => g.updateAction({ data: { text: 'B' } })],
+              [1051, (g) => g.stopAction({})],
+              [1701, (g) => g.updateAction({ data: { text: 'R' } })],
+              [1901, (g) => g.updateAction({ data: { text: 'C' } })],
+            ],
+            2200,
+            {
+              statuses: [200, 200, 200, 400, 200],
+              // Item 159. Even here the recovery refusal answers the update.
+              lateTimers,
+              characteristics: whole ? { v_tempoPlanning: 'whole' } : {},
+              ...(whileAnimating === 'wait' && { whileAnimating }),
+              refusedAt: 1701,
+              hooks: (box, g) => ({
+                render(d: Data) {
+                  if (d.text === 'R') throw new UnsupportedError('R');
+                  if (d.text === 'B' && !g.onAir) {
+                    throw new UnsupportedError('B only on air');
+                  }
+                  box.firstElementChild!.textContent = d.text;
+                  box.dataset.air = String(g.onAir);
+                },
+              }),
             }
-            box.firstElementChild!.textContent = d.text;
-            box.dataset.air = String(g.onAir);
-          },
-        }),
-      }
-    );
-  });
+          );
+        }
+      );
+    }
+  }
   // C, without a rest key (so with candidates): what an off-air custom
   // action left filling is read by the render of the old data.
   test('a custom action that fills, read (C)', async () => {

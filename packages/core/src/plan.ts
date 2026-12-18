@@ -214,6 +214,17 @@ export interface Refusal {
   error: unknown;
 }
 
+// Off air the animator renders the old data again after updateTo has
+// recorded the refusal. Keep the link by occurrence: several actions can
+// refuse at the same time, even with the same data (item 286).
+const recoveries = new WeakMap<DataChange<unknown>, Refusal>();
+
+/** As live's #renderOffAir, answer a refusal of that render instead. */
+export function refuseRecovery(change: DataChange<unknown>, error: unknown) {
+  const refusal = recoveries.get(change);
+  if (refusal) refusal.error = error;
+}
+
 export interface Plan<T> {
   segments: PlannedSegment<T>[];
   dataChanges: DataChange<T>[];
@@ -641,6 +652,7 @@ export function createPlanner<T>(
     else unprepared = false;
     dataChanges.push(change);
     data = next;
+    return change;
   };
   /**
    * A play or a custom action at `at` (its entry's time): the data shown
@@ -731,11 +743,12 @@ export function createPlanner<T>(
     // Off air, data the graphic refuses changes nothing. Its render
     // refusing, real time renders the old data again, unprepared.
     if (refused && !onAir) {
+      const answer = refuse(at, refusalError);
       if (refusal === 'render') {
-        switchData(at, requested, data, false, 'refused');
+        const change = switchData(at, requested, data, false, 'refused');
+        if (answer) recoveries.set(change, answer);
         unprepared = Boolean(options.prepares);
       }
-      refuse(at, refusalError);
       return;
     }
     if (onAir && options.update) {

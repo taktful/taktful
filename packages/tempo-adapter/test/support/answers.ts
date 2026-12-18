@@ -7,8 +7,7 @@ import type { ScheduledAction } from '@taktful/core';
  * actions (in its order): 200 before the first action live refused; at or
  * after it, 200 (an update refused once its first half has played is
  * refused where it goes off air, later than it was called) or that refusal,
- * its status and message, as live answered it (issue 1, item 82), or
- * `differs`, where the test says export answers otherwise. The returned
+ * its status and message, as live answered it (issue 1, item 82). The returned
  * function gives the answer wanted at `t`, given the one the seek gave.
  * Taking 200 at or after the call covers the time between the call and
  * the action's start. With the refusal time known (`refusedAt`), require
@@ -17,7 +16,6 @@ import type { ScheduledAction } from '@taktful/core';
 export function seekAnswers(
   results: unknown[],
   schedule: readonly ScheduledAction[],
-  differs?: { statusCode: number; statusMessage: string },
   refusedAt?: number
 ): (t: number, answer: unknown) => object {
   const i = results.findIndex((result) => {
@@ -35,8 +33,8 @@ export function seekAnswers(
     (refusedAt === undefined &&
       (answer as { statusCode?: number } | undefined)?.statusCode === 200)
       ? { statusCode: 200 }
-      : (differs ?? {
+      : {
           statusCode: refused.statusCode,
           statusMessage: refused.statusMessage,
-        });
+        };
 }

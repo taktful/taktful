@@ -2549,6 +2549,61 @@ describe('waapiElement, the rest state after an update off air', () => {
   });
 });
 
+// Item 286. Only the update's own refusal can be replaced, even when
+// another action refuses at the same time.
+test.each([true, false])(
+  'off air, the recovery refusal answers the update (update first %s)',
+  async (first) => {
+    const { element } = makeGraphic(
+      () => ({
+        take() {
+          throw new UnsupportedError('no take');
+        },
+        prepare: () => true,
+        render(data: { text: string }, made) {
+          if (data.text === 'X') throw new UnsupportedError('no X', 409);
+          if (made === undefined)
+            throw new UnsupportedError('need preparation', 422, {
+              retry: true,
+            });
+        },
+      }),
+      { nonRealTime: true }
+    );
+    await element.load({
+      renderType: 'non-realtime',
+      renderCharacteristics: {},
+    });
+    const update = {
+      timestamp: 100,
+      action: {
+        type: 'updateAction' as const,
+        params: { data: { text: 'X' } },
+      },
+    };
+    const play = {
+      timestamp: 100,
+      action: { type: 'playAction' as const, params: {} },
+    };
+    await element.setActionsSchedule!({
+      schedule: first ? [update, play] : [play, update],
+    });
+    for (const timestamp of [99, 100, 200, 99, 100]) {
+      expect(await element.goToTime!({ timestamp })).toEqual(
+        timestamp < 100
+          ? { statusCode: 200 }
+          : first
+            ? {
+                statusCode: 422,
+                statusMessage: 'need preparation',
+                result: { retry: true },
+              }
+            : { statusCode: 400, statusMessage: 'no take' }
+      );
+    }
+  }
+);
+
 describe('waapiElement, the cut after a refused retake', () => {
   /**
    * The `reset()` calls after the retake's takeout is built, in real time

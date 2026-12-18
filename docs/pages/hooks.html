@@ -849,6 +849,13 @@
     cancelled is checked separately.
   </p>
   <p>
+    Off air, if <code>render()</code> refuses an update, it runs again with the
+    old data and <code>prepared</code> undefined. If that render refuses too,
+    the update answers with the second refusal. If this is the first refused
+    action, <a href="#/non-real-time/what"><code>goToTime</code></a> answers
+    that refusal from the time the update runs.
+  </p>
+  <p>
     With <code>whileAnimating: 'wait'</code>, the controller asks
     <code>update()</code> once at the group's turn, with the merged data. If an
     endless animation starts with updates already waiting, the group is asked
