@@ -385,7 +385,9 @@
       To compare the frame at an action's own time, put the action on the
       clock's 20 ms grid. At 1260 ms the action begins before that frame is
       painted, as <code>goToTime()</code> draws it. An action at 1270 ms falls
-      between frames, so the next comparison is at 1280 ms.
+      between frames, so the next comparison is at 1280 ms. At the frame where a
+      stop's takeout ends, the reset has already run. A stop that starts a 400
+      ms takeout at 1500 ms shows the rest state at 1900 ms.
     </li>
     <li>
       After each action the clock stands still until the

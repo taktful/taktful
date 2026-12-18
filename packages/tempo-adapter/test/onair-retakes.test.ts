@@ -1069,7 +1069,9 @@ for (const refusal of ['take', 'render', 'known-render'] as const)
         const frames = new Map<number, string>();
         const calls: Promise<any>[] = [];
         for (const [t, type, params] of events) {
-          await live.clock.advance(t, (t) => frames.set(t, live.styles()));
+          await live.clock.advance(t, (t) => frames.set(t, live.styles()), {
+            holdFrame: true,
+          });
           calls.push(
             Promise.resolve((live.graphic as any)[type](params ?? {})).catch(
               (e) => e
