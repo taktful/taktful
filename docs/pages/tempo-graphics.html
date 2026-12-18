@@ -204,7 +204,8 @@
   <ul>
     <li>
       A render's refusal doesn't depend on <code>onAir</code> or
-      <code>currentStep</code>: the planner checks it once per data value.
+      <code>currentStep</code>: the planner checks it once per data value,
+      separately for a render whose preparation a skip cancelled.
     </li>
     <li>
       Whether the hooks have a <code>rest()</code> or <code>reset()</code> key,

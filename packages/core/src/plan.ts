@@ -255,7 +255,10 @@ export interface PlanOptions<T> {
    * if the update's first half animated; a `render` refusal does after the
    * first half in any case.
    */
-  refused?(data: T): 'prepare' | 'render' | boolean | undefined;
+  refused?(
+    data: T,
+    cancelled?: boolean
+  ): 'prepare' | 'render' | boolean | undefined;
   /**
    * What the graphic threw (an UnsupportedError) when `hold`,
    * `stepCountFor` or `update` last answered `null`, or `refused` last
@@ -372,8 +375,10 @@ export function createPlanner<T>(
   options: PlanOptions<T> & {
     waits?: boolean;
     /** An update changes the data. True if a skip drained it and
-     * cancelled a failed prepare, leaving it for a later action. */
+     * cancelled its prepare, leaving it for a later action. */
     prepareUpdate?(data: T, index: number, drained: boolean): boolean;
+    /** During set(), the entries whose prepare a skip cancelled. */
+    drainedUpdates?: Set<number>;
   }
 ): Planner<T> {
   const { stepCount } = options;
@@ -448,7 +453,7 @@ export function createPlanner<T>(
    * next play or custom action prepares it and renders it again. Only for
    * a graphic with `prepare`.
    */
-  // A failed prepare cancelled by a skip also needs a retry if the next
+  // A prepare cancelled by a skip also needs a retry if the next
   // update keeps the same data. Nothing retries while the skip drains.
   let unprepared: boolean | 'cancelled' = false;
 
@@ -628,6 +633,11 @@ export function createPlanner<T>(
    */
   const reprepare = (at: number) => {
     if (!unprepared || (unprepared === 'cancelled' && at === until)) return;
+    // A refused retry leaves the data as it was shown (#reprepare).
+    if (unprepared === 'cancelled' && options.refused?.(data) === 'prepare') {
+      unprepared = false;
+      return;
+    }
     switchData(
       supersede ? at : Math.max(at, busyUntil),
       at,
@@ -690,8 +700,13 @@ export function createPlanner<T>(
     if (supersede) cutAt(chained());
     offAir(chained(), update, afterReset);
   };
-  const updateTo = (next: T, requested: number, skip: boolean) => {
-    const refusal = options.refused?.(next);
+  const updateTo = (
+    next: T,
+    requested: number,
+    skip: boolean,
+    cancelled?: boolean
+  ) => {
+    const refusal = options.refused?.(next, cancelled);
     const refused = Boolean(refusal);
     const refusalError = refused ? options.refusal?.() : undefined;
     // Never inside an animation: when the one running ends.
@@ -922,9 +937,12 @@ export function createPlanner<T>(
             }
           }
         }
+        if (drained && options.drainedUpdates) {
+          for (let k = first; k <= i; k++) options.drainedUpdates.add(k);
+        }
         if (JSON.stringify(next) !== JSON.stringify(data)) {
           const omitted = options.prepareUpdate?.(next, i, drained);
-          updateTo(next, requested, skipMerged);
+          updateTo(next, requested, skipMerged, omitted);
           if (omitted && data === next) unprepared = 'cancelled';
         } else if (unprepared === 'cancelled' && onAir) {
           reprepare(at);

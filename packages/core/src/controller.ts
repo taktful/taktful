@@ -261,8 +261,8 @@ export interface Animator<R> {
    * reset (§7).
    */
   restAfterOffAirRender?: boolean;
-  /** Resolve a repeated update's prepare failure before accepting a
-   * schedule, by entry index and data JSON (tempo, wait mode only). */
+  /** Measure which prepares a skip cancels before accepting a schedule
+   * and check repeated failures by entry index and data JSON (tempo, wait mode only). */
   checkUpdates?(repeats: ReadonlyMap<number, string>): Promise<void>;
   /** Non-real-time frames, when the hooks have no `seek()`. */
   seek?(ms: number): void | Promise<void>;
@@ -376,8 +376,9 @@ export interface AnimatorHost<D extends GraphicDescriptor, R> {
    * Non-real time: `data` rendered, with what `prepare` made for it, and
    * off air the rest state after it (Animator.restAfterOffAirRender),
    * unless `resetFollows` (a cut, which resets right after its render).
+   * A skip draining a waiting update cancelled that render's preparation.
    */
-  showFrame(data: DataOf<D>, resetFollows?: boolean): void;
+  showFrame(data: DataOf<D>, resetFollows?: boolean, cancelled?: boolean): void;
   /**
    * Run `run` with `graphic.data` set to `data`, without rendering it (an
    * update's first half is built with the new data, as in real time).
@@ -2551,8 +2552,11 @@ export class GraphicController<
       reset: () => this.#reset(),
       setFrameState: (onAir: boolean, step: number | undefined) =>
         this.#setFrameState(onAir, step),
-      showFrame: (data: DataOf<D>, resetFollows?: boolean) =>
-        this.#showFrame(data, resetFollows),
+      showFrame: (
+        data: DataOf<D>,
+        resetFollows?: boolean,
+        cancelled?: boolean
+      ) => this.#showFrame(data, resetFollows, cancelled),
       withData: <T>(data: DataOf<D>, run: () => T): T =>
         this.#type === 'non-realtime'
           ? this.#inFrameState(
@@ -2606,10 +2610,13 @@ export class GraphicController<
    * Show `data` for a non-real-time frame: it becomes `data` and is rendered,
    * with what `prepare` made for it when the schedule was set.
    */
-  #showFrame(data: DataOf<D>, resetFollows = false): void {
+  #showFrame(data: DataOf<D>, resetFollows = false, cancelled = false): void {
     if (this.#type !== 'non-realtime') return;
     this.#data = data;
-    this.#render(data, this.#scheduleSet.prepared(data)?.value);
+    this.#render(
+      data,
+      cancelled ? undefined : this.#scheduleSet.prepared(data)?.value
+    );
     // Off air in the frame state, as real time rests after an update off
     // air. (Where a reset follows, as after the load data, it draws the
     // same; a cut's, as #offAir, has none.)
