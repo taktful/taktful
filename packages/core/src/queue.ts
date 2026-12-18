@@ -37,6 +37,23 @@ export interface AnimationHandle {
   ends?(): boolean;
 }
 
+/**
+ * A chained animator can leave after() pending when finish() throws.
+ * Distinguish that from a rejection of finished, which needn't stop the
+ * animator delivering the callback. Mark the cut before cancellation can
+ * deliver it, including when the action was already fast at the build.
+ */
+export const failedFinishes = new WeakMap<ActionContext, unknown>();
+
+function finish(ctx: ActionContext, handle: AnimationHandle): void {
+  try {
+    handle.finish();
+  } catch (error) {
+    failedFinishes.set(ctx, error);
+    throw error;
+  }
+}
+
 /** What an action can see of the queue while it runs. */
 export class ActionContext {
   private readonly controller = new AbortController();
@@ -77,7 +94,7 @@ export class ActionContext {
     this.live.set(handle, { done, fail });
     try {
       if (this.fast) {
-        handle.finish();
+        finish(this, handle);
         done();
       }
       await Promise.race([handle.finished, ended]);
@@ -106,7 +123,7 @@ export class ActionContext {
       // A finish that throws (a timeline callback) fails this action, which
       // then recovers, rather than the call that queued the newer one.
       try {
-        handle.finish();
+        finish(this, handle);
         done();
       } catch (error) {
         fail(error);

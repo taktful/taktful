@@ -69,6 +69,15 @@
       hooks have no <code>seek()</code>.
     </li>
   </ul>
+  <p>
+    When a newer action cuts an animation short, the queue calls the handle's
+    <code>finish()</code>. If it throws an error before the animation's
+    <code>finished</code> promise resolves, the interrupted action answers 500
+    and the next action runs after recovery. An animator that chains work with
+    <code>after()</code> needn't deliver the failed animation's end. A late
+    callback doesn't start the second half of an update or reset the graphic
+    after a takeout.
+  </p>
   <div data-file="docs/snippets/adapters/drawn.ts"></div>
 </section>
 
