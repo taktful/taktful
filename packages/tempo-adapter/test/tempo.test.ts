@@ -26,6 +26,7 @@ import {
   type TempoOptions,
   type TempoProbe,
 } from '../src/tempo.ts';
+import { flush, manualClock, stalls } from './support/clock.ts';
 import { seekAnswers } from './support/answers.ts';
 
 /** Every graphic a test made, disposed after it. */
@@ -51,102 +52,6 @@ function createTempoGraphic<
 // 6 to 7, yet one ran past 30 s in a full run at 10 to 20, when a worker can
 // stall for seconds. The limit only catches a hang, so it leaves room.
 vi.setConfig({ testTimeout: 120_000 });
-
-/** Lets promise continuations and posted work run. */
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-/**
- * A clock the test moves: frames on a 20 ms grid, timers at their own
- * times (before a frame at the same time), the window ended right after
- * each frame, and promise continuations run between.
- *
- * With `lateTimers`, a timer runs as setTimeout may: after the frame that
- * covers its time, not at it. `advance(to, painted, { holdWindow: true })`
- * leaves the window of the last frame open (as a page whose task after the
- * paint has not run yet), so an action can be delivered inside it;
- * `endWindow()` ends it.
- */
-/**
- * Per clock manualClock() made, a function that moves it on by `ms` at
- * once, with no frame or timer: as a task that long would.
- */
-const stalls = new WeakMap<Clock, (ms: number) => void>();
-
-function manualClock({ lateTimers = false } = {}) {
-  let now = 0;
-  const frames = new Set<(t: number) => void>();
-  let timers: { at: number; cb: () => void }[] = [];
-  let afterFrame: (() => void)[] = [];
-  const clock: Clock = {
-    now: () => now,
-    frame(cb) {
-      frames.add(cb);
-      return () => frames.delete(cb);
-    },
-    timeout(at, cb) {
-      const timer = { at, cb };
-      timers.push(timer);
-      return () => {
-        timers = timers.filter((t) => t !== timer);
-      };
-    },
-    afterFrame(cb) {
-      afterFrame.push(cb);
-    },
-  };
-  stalls.set(clock, (ms) => (now += ms));
-  const endWindow = () => {
-    const ends = afterFrame;
-    afterFrame = [];
-    for (const cb of ends) cb();
-  };
-  const runTimers = async () => {
-    const due = timers.filter((t) => t.at <= now).sort((a, b) => a.at - b.at);
-    timers = timers.filter((t) => t.at > now);
-    for (const t of due) {
-      t.cb();
-      await flush();
-    }
-  };
-  return {
-    clock,
-    get now() {
-      return now;
-    },
-    endWindow,
-    /** Move to `to`, calling `painted(t)` after each frame, as it is painted. */
-    async advance(
-      to: number,
-      painted?: (t: number) => void,
-      { holdWindow = false } = {}
-    ) {
-      // What was called before runs at the time it was called.
-      await flush();
-      let held = false;
-      for (;;) {
-        const frame = Math.floor(now / 20) * 20 + 20;
-        const timer = Math.min(...timers.map((t) => t.at));
-        const next = lateTimers ? frame : Math.min(frame, Math.max(timer, now));
-        if (next > to) break;
-        now = next;
-        if (!lateTimers) await runTimers();
-        if (now === frame) {
-          for (const cb of [...frames]) cb(now);
-          // A hook may have advanced the wall clock in this frame's
-          // drain. The frame still shows the time given to its callback.
-          painted?.(frame);
-          const last = Math.floor(now / 20) * 20 + 20 > to;
-          if (holdWindow && last) held = true;
-          else endWindow();
-        }
-        await flush();
-        if (lateTimers && !held) await runTimers();
-      }
-      now = to;
-      await flush();
-    },
-  };
-}
 
 const descriptorOf = (stepCount: number) =>
   defineGraphic({
@@ -356,7 +261,10 @@ async function liveEqualsExport(
   const schedule: ScheduledAction[] = [];
   const calls: Promise<unknown>[] = [];
   for (const [at, call, { inWindow = false } = {}] of actions) {
-    await live.clock.advance(at, painted, { holdWindow: inWindow });
+    await live.clock.advance(at, painted, {
+      holdFrame: true,
+      holdWindow: inWindow,
+    });
     const before = schedule.length;
     const recorder = new Proxy(live.graphic, {
       get(target, key) {
@@ -642,6 +550,21 @@ describe('tempo, real time', () => {
 });
 
 describe('tempo, live equals export', () => {
+  test('a stop at 1500 shows the rest state in the frame at 1900', async () => {
+    const { frames } = await liveEqualsExport(
+      [
+        [0, (g) => g.playAction({})],
+        [1500, (g) => g.stopAction({})],
+      ],
+      1920
+    );
+    const at = new Map(frames);
+    expect(at.get(1500)).toContain('opacity: 1');
+    expect(at.get(1880)).toContain('opacity: 0.05');
+    expect(at.get(1900)).toBe('div[]{-}|span[]{-}Hello');
+    expect(at.get(1920)).toBe(at.get(1900));
+  });
+
   test('take, update in place, a superseded update, a retake, takeout, a superseded takeout', async () => {
     await liveEqualsExport(
       [
@@ -2599,7 +2522,7 @@ const liveAt = async (
   const frames = new Map<number, string>();
   const painted = (t: number) => frames.set(t, live.styles());
   for (const [t, call] of actions) {
-    await live.clock.advance(t, painted);
+    await live.clock.advance(t, painted, { holdFrame: true });
     void call(live.graphic);
     await flush();
   }
@@ -5272,7 +5195,11 @@ describe('tempo, non-real time: the stage watch keeps hooks as setup() returned 
     const frames = new Map<number, string>();
     const calls: Promise<{ statusCode: number }>[] = [];
     for (const e of schedule) {
-      await live.clock.advance(e.timestamp, (t) => frames.set(t, live.frame()));
+      await live.clock.advance(
+        e.timestamp,
+        (t) => frames.set(t, live.frame()),
+        { holdFrame: true }
+      );
       calls.push(
         (
           live.graphic as never as Record<

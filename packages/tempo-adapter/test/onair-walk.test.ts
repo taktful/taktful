@@ -385,7 +385,10 @@ async function liveEqualsExportAnyStatus(
   const schedule: ScheduledAction[] = [];
   const calls: Promise<unknown>[] = [];
   for (const [at, call, { inWindow = false } = {}] of actions) {
-    await live.clock.advance(at, painted, { holdWindow: inWindow });
+    await live.clock.advance(at, painted, {
+      holdFrame: true,
+      holdWindow: inWindow,
+    });
     const before = schedule.length;
     const recorder = new Proxy(live.graphic, {
       get(target, key) {
@@ -2068,7 +2071,7 @@ describe('a refused in() under a loop, then taken again', () => {
     const painted = (t: number) => frames.push([t, live.styles()]);
     const calls: Promise<unknown>[] = [];
     for (const [t, type, params] of list) {
-      await live.clock.advance(t, painted);
+      await live.clock.advance(t, painted, { holdFrame: true });
       calls.push(
         Promise.resolve((live.graphic as any)[type](params ?? {})).catch(
           (e: unknown) => e

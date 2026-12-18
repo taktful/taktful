@@ -977,7 +977,7 @@ for (const [name, [actions, end, options, start]] of Object.entries(delayed)) {
     };
     const answers = [];
     for (const [at, call] of actions) {
-      await live.clock.advance(at, painted);
+      await live.clock.advance(at, painted, { holdFrame: true });
       answers.push(call(live.graphic));
     }
     await live.clock.advance(end, painted);

@@ -2,7 +2,26 @@ import { fromTo, type Clock } from '@taktful/tempo';
 import { UnsupportedError } from '@taktful/core';
 import { expect, test, vi } from 'vitest';
 import { flush, hosts, makeGraphic } from './support/harness.ts';
-import { at, type O } from './support/probes.ts';
+import { at, liveEqualsExport, type O } from './support/probes.ts';
+
+test('calls on a frame precede its one paint, even with late timers', async () => {
+  const { frames } = await liveEqualsExport(
+    [
+      [100, (g) => g.updateAction({ data: { text: 'B' } })],
+      [100, (g) => g.playAction({})],
+      [200, (g) => g.stopAction({})],
+    ],
+    1020,
+    { whileAnimating: 'wait', lateTimers: true }
+  );
+  const at = new Map(frames);
+  expect(frames.map(([t]) => t)).toEqual(
+    Array.from({ length: 51 }, (_, i) => (i + 1) * 20)
+  );
+  expect(at.get(100)).toBe('div[]{opacity: 0}|span[]{-}B');
+  expect(at.get(600)).toContain('opacity: 1');
+  expect(at.get(1000)).toBe('div[]{-}|span[]{-}B');
+}, 30_000);
 
 async function waiting(options: O = {}) {
   const live = makeGraphic({ ...options, whileAnimating: 'wait' });
