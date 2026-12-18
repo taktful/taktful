@@ -85,6 +85,17 @@
     </li>
   </ul>
   <p>
+    A schedule gives the time and order of calls but doesn't say which share a
+    task. By default (<code>whileAnimating: 'supersede'</code>), export treats
+    two updates at the same timestamp as separate calls. It prepares the data of
+    both updates, as a live graphic does when the calls arrive in separate
+    tasks. A second update in the same task can supersede the first before its
+    <code>prepare()</code> runs. If that hook would throw for the first update
+    alone, both live calls can answer 200 even though
+    <code>setActionsSchedule()</code> rejects. To export what one live task
+    does, give both patches in one update.
+  </p>
+  <p>
     The actions in real time (play, stop, update, custom) answer 409 on a
     graphic loaded for non-real time. On one loaded for real time,
     <code>goToTime()</code> answers 409, and
