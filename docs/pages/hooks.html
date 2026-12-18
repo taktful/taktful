@@ -853,7 +853,9 @@
     old data and <code>prepared</code> undefined. If that render refuses too,
     the update answers with the second refusal. If this is the first refused
     action, <a href="#/non-real-time/what"><code>goToTime</code></a> answers
-    that refusal from the time the update runs.
+    that refusal from the time the update runs. Even if both renders refuse, the
+    next play that goes on air or the next custom action
+    <a href="#/loading/superseded">prepares the old data again</a>.
   </p>
   <p>
     With <code>whileAnimating: 'wait'</code>, the controller asks

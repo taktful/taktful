@@ -213,6 +213,66 @@ describe('replay: an update off air whose render refuses', () => {
     expect(got.export).toEqual(got.live);
   });
 
+  // Item 287. The recovery puts back the rest state even when it
+  // refuses. The next play renders the old data over that state.
+  test('the play after both renders refuse off air', async () => {
+    const options = { prepare: true, refuseRecovery: true };
+    const live = gsapGraphic(options);
+    const nrt = gsapGraphic(options);
+    await live.element.load({
+      renderType: 'realtime',
+      renderCharacteristics: {},
+    });
+    await nrt.element.load({
+      renderType: 'non-realtime',
+      renderCharacteristics: {},
+    });
+    const fill = { id: 'fill', payload: null, skipAnimation: true };
+    const update = { data: { text: 'R' }, skipAnimation: true };
+    const play = { skipAnimation: true };
+    await nrt.element.setActionsSchedule({
+      schedule: [
+        { timestamp: 1000, action: { type: 'customAction', params: fill } },
+        { timestamp: 2000, action: { type: 'updateAction', params: update } },
+        { timestamp: 3000, action: { type: 'playAction', params: play } },
+      ],
+    });
+    const refusal = { statusCode: 400, statusMessage: 'need preparation' };
+    for (let timestamp = 0; timestamp <= 4000; timestamp += 100) {
+      if (timestamp === 1000)
+        expect(await live.element.customAction(fill)).toEqual({
+          statusCode: 200,
+        });
+      if (timestamp === 2000)
+        expect(await live.element.updateAction(update)).toEqual(refusal);
+      if (timestamp === 3000)
+        expect(await live.element.playAction(play)).toMatchObject({
+          statusCode: 200,
+        });
+      expect(await nrt.element.goToTime({ timestamp })).toEqual(
+        timestamp < 2000 ? { statusCode: 200 } : refusal
+      );
+      const { v, x, text } = live.model;
+      expect(nrt.model, `frame at ${timestamp}`).toMatchObject({ v, x, text });
+    }
+    for (const { model } of [live, nrt])
+      expect(model).toMatchObject({ prepared: 'A', seen: 'off/0', x: 20 });
+  });
+
+  test('the custom action after both renders refuse off air', async () => {
+    const got = await liveAndExport(
+      [
+        ['updateAction', { data: { text: 'R' } }],
+        ['customAction', { id: 'fill', payload: null }],
+      ],
+      { prepare: true, refuseRecovery: true }
+    );
+    expect(got.statuses).toEqual([400, 200]);
+    expect(got.prepared).toEqual(['A', 'A']);
+    expect(got.live.v).toBe(0.7);
+    expect(got.export).toEqual(got.live);
+  });
+
   // A: live renders the old data again off air, over what was rendered on
   // air; export kept what was rendered on air.
   test('after a takeout, the old data again off air (A)', async () => {
