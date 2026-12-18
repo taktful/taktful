@@ -1002,6 +1002,18 @@ test('goToTime warns about later hooks and painting during a seek without checkp
   expect(text).toContain('page can paint before goToTime() answers');
 });
 
+test('non-real time explains how the default handles updates at the same time', () => {
+  const text = unescapeHtml(
+    pageSource('non-real-time').replace(/<[^>]+>/g, '')
+  ).replace(/\s+/g, ' ');
+  expect(text).toContain("doesn't say which share a task");
+  expect(text).toMatch(
+    /export treats two updates at the same \w+ as separate calls/
+  );
+  expect(text).toContain('prepares the data of both updates');
+  expect(text).toContain('give both patches in one update');
+});
+
 test('the Video section says what to do when loadMedia() resolves false, and its example makes its target only once the clip has loaded (issue 1, item 226)', () => {
   const text = unescapeHtml(pageSource('loading').replace(/<[^>]+>/g, ''))
     .replace(/\s+/g, ' ')
