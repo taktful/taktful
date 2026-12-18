@@ -188,6 +188,64 @@ for (const lateTimers of [false, true]) {
         30_000
       );
 
+      // Item 286. During a takeout the update cuts it short by default,
+      // or waits until its end. Either way the update runs off air.
+      for (const whileAnimating of ['supersede', 'wait'] as const) {
+        const wait = whileAnimating === 'wait';
+        test.each(['data', 'data and preparation'] as const)(
+          whileAnimating + ': off air, render refuses by %s',
+          async (by) => {
+            const both = by === 'data and preparation';
+            const { results } = await liveEqualsExport(
+              [
+                [10, (g) => g.playAction({ skipAnimation: true })],
+                [60, (g) => g.stopAction({})],
+                update(120, false),
+                [500, (g) => g.updateAction({ data: { text: 'Y' } })],
+              ],
+              540,
+              {
+                ...options,
+                ...(wait && { whileAnimating }),
+                hooks: (box) => ({
+                  prepare: (data) => data.text,
+                  render(data, made) {
+                    if (data.text === 'X')
+                      throw new UnsupportedError('no X', 409);
+                    if (both && data.text === 'Hello' && made === undefined)
+                      throw new UnsupportedError('need preparation', 422);
+                    box.firstElementChild!.textContent = data.text;
+                  },
+                }),
+                statuses: [200, 200, both ? 422 : 409, 200],
+                refusedAt: wait ? 460 : 120,
+              }
+            );
+            expect(results[2]).toMatchObject({
+              statusMessage: both ? 'need preparation' : 'no X',
+            });
+          },
+          30_000
+        );
+
+        test(whileAnimating + ': both renders refuse on air', async () => {
+          await liveEqualsExport(
+            [
+              [10, (g) => g.playAction({ skipAnimation: true })],
+              update(60, false),
+            ],
+            300,
+            {
+              ...options,
+              ...(wait && { whileAnimating }),
+              hooks: hooks('render', true),
+              statuses: [200, 400],
+              refusedAt: 260,
+            }
+          );
+        });
+      }
+
       const stop: Action = [350, (g) => g.stopAction({ skipAnimation: true })];
       const drained: [string, Action[], number[]][] = [
         ['after out', [play, update(310, false), stop], [200, 400, 200]],

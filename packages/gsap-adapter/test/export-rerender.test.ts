@@ -200,6 +200,19 @@ test('the cut still resets when the old data also refuses', async () => {
 });
 
 describe('replay: an update off air whose render refuses', () => {
+  // Item 286. With no later segment the recovery runs only at the seek.
+  test('the recovery refusal answers the update', async () => {
+    const got = await liveAndExport(
+      [['updateAction', { data: { text: 'R' } }]],
+      {
+        prepare: true,
+        refuseRecovery: true,
+      }
+    );
+    expect(got.statuses).toEqual([400]);
+    expect(got.export).toEqual(got.live);
+  });
+
   // A: live renders the old data again off air, over what was rendered on
   // air; export kept what was rendered on air.
   test('after a takeout, the old data again off air (A)', async () => {

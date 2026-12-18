@@ -1,6 +1,8 @@
 import {
   createPlanner,
   planSchedule,
+  refuseRecovery,
+  type DataChange,
   type Plan,
   type PlanOptions,
   type Planner,
@@ -244,6 +246,8 @@ export interface StretchPlanning<T> {
   prepare(data: T): Promise<void>;
   /** A render refusal of `data` (an UnsupportedError), kept by its value. */
   refuseRender(data: T, error: unknown, cancelled?: boolean): void;
+  /** The old data refused on recovery: answer it for this update alone. */
+  refuseRecovery(change: DataChange<T>, error: unknown): void;
   /**
    * `#prepareFor`: each state's data prepared and its render checked where
    * it is first shown; the values found refused, in order. A prepare or
@@ -457,6 +461,7 @@ export class Schedule<T> {
           this.#refuse(JSON.stringify(data), 'prepare', error);
         }
       },
+      refuseRecovery,
       refuseRender: (data, error, cancelled) =>
         this.#refuse(renderKey(data, cancelled), 'render', error),
       check: (states, stopsAt) => this.#prepareFor(states, stopsAt),

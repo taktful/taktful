@@ -2190,10 +2190,6 @@ export function nonRealTime<D extends GraphicDescriptor>(
       try {
         show(c.next, c.again);
       } catch (error) {
-        // A refusal there leaves the data as it is, as live and the replay
-        // do (a render that refuses data it accepted before, one that
-        // reads `graphic.onAir`, say): not the data's refusal, so nothing
-        // is planned again. The next render renders it again.
         if (!isErrorOf(error, UnsupportedError)) {
           // Where it threw names the value, so the fallback tells two
           // values at one time apart.
@@ -2208,7 +2204,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
           }
           throw error;
         }
-        if (c.again) continue;
+        if (c.again) {
+          // The recovery's refusal answers this update alone. The old
+          // data stays accepted, so nothing is planned again.
+          if (c.again === 'refused') planning.refuseRecovery(c, error);
+          continue;
+        }
         planning.refuseRender(c.next, error, w.cancelled.has(c.next));
         if (w.trace) {
           w.where = {

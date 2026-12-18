@@ -211,8 +211,10 @@ export function replay<D extends GraphicDescriptor, R, P>(
       try {
         show(change.next, change.again);
       } catch (error) {
-        // As real time, where a refusal there leaves the data as it is.
         if (!isErrorOf(error, UnsupportedError)) throw error;
+        // A trailing recovery may first run at the seek, after measuring.
+        if (change.again === 'refused')
+          graphic.planning.refuseRecovery(change, error);
       }
     }
   };
