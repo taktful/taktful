@@ -203,6 +203,89 @@ describe('prepare: its signal aborts once its action has failed', () => {
     expect(g.log).toEqual(['render Hello undefined']);
   });
 
+  // Item 287. A refused recovery leaves the old data to prepare again.
+  test.each([false, true])(
+    'both renders refuse off air (rest after render %s)',
+    async (restAfterOffAirRender) => {
+      const log: string[] = [];
+      const controller = make(
+        () => ({
+          prepare(data) {
+            log.push('prepare ' + data.text);
+            return data.text;
+          },
+          render(data, made) {
+            log.push('render ' + data.text + ':' + String(made));
+            if (data.text === 'bad') throw new UnsupportedError('bad', 409);
+            if (made === undefined)
+              throw new UnsupportedError('need preparation', 422);
+          },
+          reset: () => void log.push('rest'),
+          take: () => (log.push('take'), ended()),
+        }),
+        () => ({ toHandle: (a) => a, restAfterOffAirRender })
+      );
+      await controller.load(load);
+      log.length = 0;
+      expect(await controller.updateAction({ data: { text: 'bad' } })).toEqual({
+        statusCode: 422,
+        statusMessage: 'need preparation',
+      });
+      expect(controller.data.text).toBe('Hello');
+      expect(controller.onAir).toBe(false);
+      expect(controller.currentStep).toBeUndefined();
+      expect(log).toEqual([
+        'prepare bad',
+        'render bad:bad',
+        'render Hello:undefined',
+        ...(restAfterOffAirRender ? ['rest'] : []),
+      ]);
+      log.length = 0;
+      expect(await controller.playAction({})).toEqual({
+        statusCode: 200,
+        currentStep: 0,
+      });
+      expect(log).toEqual([
+        'prepare Hello',
+        'render Hello:Hello',
+        ...(restAfterOffAirRender ? ['rest'] : []),
+        'take',
+      ]);
+    }
+  );
+
+  test('the play after a failed take whose recovery render refuses', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let first = true;
+    const g = slowPrepare({
+      render(data, made) {
+        g.log.push(`render ${data.text} ${String(made)}`);
+        if (made === undefined) throw new UnsupportedError('need preparation');
+      },
+      take() {
+        g.log.push('take');
+        if (!first) return ended();
+        first = false;
+        return failing();
+      },
+    });
+    const element = make(g.setup);
+    await element.load(load);
+    g.log.length = 0;
+    expect(await element.playAction({})).toEqual({
+      statusCode: 500,
+      statusMessage: 'Animation failed',
+    });
+    expect(element.onAir).toBe(false);
+    expect(g.log).toEqual(['take', 'render Hello undefined']);
+    g.log.length = 0;
+    expect(await element.playAction({})).toEqual({
+      statusCode: 200,
+      currentStep: 0,
+    });
+    expect(g.log).toEqual(['render Hello img:Hello', 'take']);
+  });
+
   test('a load() that fails: the signal of its prepare', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const g = slowPrepare({

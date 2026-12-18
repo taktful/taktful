@@ -2000,9 +2000,13 @@ export class GraphicController<
       // Refused: the old data shown again, as on air.
       if (isErrorOf(error, UnsupportedError)) {
         this.#data = prev;
-        this.#render(prev, undefined);
         this.#unprepared = Boolean(this.#hooks.prepare);
-        this.#restAfterOffAirRender();
+        try {
+          this.#render(prev, undefined);
+        } finally {
+          // As in #offAir, rest even when the old data refuses too.
+          this.#restAfterOffAirRender();
+        }
       }
       throw error;
     }
@@ -2300,9 +2304,9 @@ export class GraphicController<
   /** After a failure: stop everything, render the data, rest state. */
   #recover() {
     for (const error of this.#stopAll()) console.error(error);
+    this.#unprepared = Boolean(this.#hooks.prepare);
     try {
       this.#render(this.#data, undefined);
-      this.#unprepared = Boolean(this.#hooks.prepare);
     } finally {
       try {
         this.#reset();

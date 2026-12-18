@@ -228,6 +228,53 @@ for (const lateTimers of [false, true]) {
           30_000
         );
 
+        // Item 287. Write before refusing so the next play cannot
+        // pass by leaving the load's prepared text on the page.
+        for (const onAir of [false, true]) {
+          test.each(['data', 'data and preparation'] as const)(
+            whileAnimating +
+              ': play after a refusal by %s ' +
+              (onAir ? 'on air' : 'off air'),
+            async (by) => {
+              const actions: Action[] = [];
+              if (onAir)
+                actions.push([
+                  10,
+                  (g) => g.playAction({ skipAnimation: true }),
+                ]);
+              const refusedAt = onAir ? 260 : 60;
+              actions.push(update(60, false), [
+                refusedAt + 40,
+                (g) => g.playAction({ skipAnimation: true }),
+              ]);
+              const { frames } = await liveEqualsExport(
+                actions,
+                refusedAt + 80,
+                {
+                  ...options,
+                  ...(wait && { whileAnimating }),
+                  hooks: (box) => ({
+                    prepare: (data) => data.text,
+                    render(data, made) {
+                      box.firstElementChild!.textContent =
+                        data.text + ':' + String(made);
+                      if (data.text === 'X') throw new UnsupportedError('no X');
+                      if (by === 'data and preparation' && made === undefined)
+                        throw new UnsupportedError('need preparation');
+                    },
+                  }),
+                  statuses: onAir ? [200, 400, 200] : [400, 200],
+                  refusedAt,
+                }
+              );
+              const shown = new Map(frames);
+              expect(shown.get(refusedAt)).toContain('Hello:undefined');
+              expect(shown.get(refusedAt + 40)).toContain('Hello:Hello');
+            },
+            30_000
+          );
+        }
+
         test(whileAnimating + ': both renders refuse on air', async () => {
           await liveEqualsExport(
             [

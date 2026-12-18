@@ -591,7 +591,9 @@
     When a newer action supersedes an update while it prepares, the update's
     data is rendered without what <code>prepare</code> makes. So is the old data
     shown again after a refusal partway, or a failure. The next play that goes
-    on air, custom action, or update with the same data prepares it and renders
-    it again. A stop, or a play to the end, doesn't wait for that.
+    on air, custom action, or on-air update with the same data prepares it and
+    renders it again. This holds even when an update's render and the
+    <a href="#/hooks/refusals">render of the old data both refuse</a>. A stop,
+    or a play to the end, doesn't wait for that.
   </p>
 </section>
