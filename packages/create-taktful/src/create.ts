@@ -62,31 +62,27 @@ export function packageManagerOf(userAgent = ''): PackageManager {
 }
 
 /**
- * `dir` as one argument to `cd` in the shell a user of `platform` pastes
- * into. POSIX: single quotes, in which nothing expands ($, `, ~). Windows:
- * double quotes, which cmd.exe and PowerShell both read, and a path can't
- * hold `"`. A leading `-` would be an option, so `./-x`.
+ * `cd <dir>` when every shell a user may paste it into reads `dir` as it
+ * is: letters, digits, `_`, `.` and `-` (not first) in parts joined by `/`,
+ * which cmd.exe, PowerShell and Git Bash also take for `\\`. Otherwise
+ * undefined: no quoting is literal in all of POSIX shells, cmd.exe and
+ * PowerShell, so the message names the folder instead.
  */
-export function shellPath(
-  dir: string,
-  platform: NodeJS.Platform = process.platform
-): string {
-  const windows = platform === 'win32';
-  const path = dir.startsWith('-') ? `.${windows ? '\\' : '/'}${dir}` : dir;
-  if (windows) return /^[\w.\\/:@-]+$/.test(path) ? path : `"${path}"`;
-  return /^[\w./@-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
+export function cdCommand(dir: string): string | undefined {
+  if (dir === '.') return undefined;
+  const path = dir.replaceAll('\\', '/');
+  return /^[\w.][\w.-]*(\/[\w.][\w.-]*)*$/.test(path)
+    ? `cd ${path}`
+    : undefined;
 }
 
 /** The commands that install, set up and start a new project. */
-export function nextSteps(
-  dir: string,
-  pm: PackageManager,
-  platform: NodeJS.Platform = process.platform
-): string[] {
+export function nextSteps(dir: string, pm: PackageManager): string[] {
   const exec = { npm: 'npx', pnpm: 'pnpm exec', yarn: 'yarn', bun: 'bunx' }[pm];
   const run = pm === 'pnpm' || pm === 'yarn' ? pm : `${pm} run`;
+  const cd = cdCommand(dir);
   return [
-    ...(dir === '.' ? [] : [`cd ${shellPath(dir, platform)}`]),
+    ...(cd ? [cd] : []),
     `${pm} install`,
     `${exec} playwright install chromium`,
     `${run} dev`,

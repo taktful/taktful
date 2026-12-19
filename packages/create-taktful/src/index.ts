@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline/promises';
 import { relative, resolve } from 'node:path';
-import { createProject, nextSteps, packageManagerOf } from './create.ts';
+import {
+  cdCommand,
+  createProject,
+  nextSteps,
+  packageManagerOf,
+} from './create.ts';
 
 const usage = `Usage: npm create taktful [folder]
 
@@ -55,8 +60,10 @@ async function main(args: string[]): Promise<number> {
     shown,
     packageManagerOf(process.env.npm_config_user_agent)
   );
+  // No `cd` for a path a shell would read otherwise: run them in it.
+  const where = shown === '.' || cdCommand(shown) ? '' : ', in that folder';
   console.log(
-    `Made a taktful project in ${shown}. Next:\n\n${steps.map((s) => `  ${s}`).join('\n')}\n`
+    `Made a taktful project in ${shown}. Next${where}:\n\n${steps.map((s) => `  ${s}`).join('\n')}\n`
   );
   return 0;
 }
