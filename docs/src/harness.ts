@@ -551,11 +551,15 @@ function scrubbed(
   });
 
   place();
-  show(0);
+  // A scene with a composed final frame can offer it as a still.
+  const still =
+    host.dataset.reducedMotion === 'end' &&
+    matchMedia('(prefers-reduced-motion: reduce)').matches;
+  show(still ? span : 0);
 
   const io = new IntersectionObserver((entries) => {
     visible = entries.some((e) => e.isIntersecting);
-    if (visible && !played) start();
+    if (visible && !played && !still) start();
     else if (!visible && playing && !Number.isFinite(total)) stop();
   });
   io.observe(host);
