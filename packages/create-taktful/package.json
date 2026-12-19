@@ -1,6 +1,6 @@
 {
   "name": "create-taktful",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Makes a new taktful project: npm create taktful",
   "license": "UNLICENSED",
   "repository": {
