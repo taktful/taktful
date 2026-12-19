@@ -5,3 +5,4 @@ playwright-report
 *.tsbuildinfo
 .test-project-*
 soak-results
+packages/create-taktful/template
