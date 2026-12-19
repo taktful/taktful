@@ -65,7 +65,10 @@ export function packageManagerOf(userAgent = ''): PackageManager {
 export function nextSteps(dir: string, pm: PackageManager): string[] {
   const exec = { npm: 'npx', pnpm: 'pnpm exec', yarn: 'yarn', bun: 'bunx' }[pm];
   const run = pm === 'pnpm' || pm === 'yarn' ? pm : `${pm} run`;
-  const cd = /^[\w./@~-]+$/.test(dir) ? dir : JSON.stringify(dir);
+  // Single quotes, in which a POSIX shell expands nothing ($, `, ~).
+  const cd = /^[\w./@-]+$/.test(dir)
+    ? dir
+    : `'${dir.replaceAll("'", `'\\''`)}'`;
   return [
     ...(dir === '.' ? [] : [`cd ${cd}`]),
     `${pm} install`,

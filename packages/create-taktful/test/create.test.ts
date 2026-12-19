@@ -1,9 +1,10 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -138,12 +139,24 @@ test('packageManagerOf and nextSteps', () => {
     'npm run dev',
   ]);
   expect(nextSteps('My Graphics', 'pnpm')).toEqual([
-    'cd "My Graphics"',
+    "cd 'My Graphics'",
     'pnpm install',
     'pnpm exec playwright install chromium',
     'pnpm dev',
   ]);
   expect(nextSteps('.', 'npm')[0]).toBe('npm install');
+  // Pasted into a shell, each enters the folder of that name.
+  for (const dir of ['my$USER', 'a `x` $(y)', "it's", '~x~', 'A B']) {
+    mkdirSync(join(tmp, dir));
+    expect(
+      execFileSync('sh', ['-c', `${nextSteps(dir, 'npm')[0]} && pwd`], {
+        cwd: tmp,
+        encoding: 'utf8',
+        env: { ...process.env, USER: 'someone' },
+      }).trim(),
+      dir
+    ).toBe(join(realpathSync(tmp), dir));
+  }
 });
 
 describe('the command', () => {

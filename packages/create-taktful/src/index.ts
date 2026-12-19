@@ -34,6 +34,11 @@ async function main(args: string[]): Promise<number> {
     try {
       dir =
         (await rl.question('Folder (my-graphics): ')).trim() || 'my-graphics';
+    } catch (error) {
+      // Ctrl+C or Ctrl+D at the question: readline rejects it.
+      if ((error as Error).name !== 'AbortError') throw error;
+      console.error('\nNo folder given');
+      return 1;
     } finally {
       rl.close();
     }
