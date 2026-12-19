@@ -615,3 +615,13 @@ pre.code code {
   border: 1px solid var(--line);
   border-radius: 6px;
 }
+
+.postcard .stage {
+  padding: 0;
+  min-height: 0;
+}
+.postcard .stage svg {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+}

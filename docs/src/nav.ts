@@ -207,6 +207,11 @@ export const NAV: NavPart[] = [
               '@taktful/tempo/split',
             ],
           },
+          {
+            slug: 'gallery',
+            title: 'Animation gallery',
+            imports: ['@taktful/html', '@taktful/tempo', '@taktful/tempo/path'],
+          },
         ],
       },
       {

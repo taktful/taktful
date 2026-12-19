@@ -84,3 +84,29 @@ test("own element: its three graphics answer, on Lit's production build", async 
   }
   // The console fixture fails the test on "Lit is in dev mode", a warning.
 });
+
+test('gallery: reduced motion starts on a still and the scenes can be scrubbed in either direction', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/#/gallery');
+  for (const name of ['airshow', 'express', 'garden']) {
+    const demo = page.locator(`[data-demo="gallery-${name}"]`);
+    await demo.scrollIntoViewIfNeeded();
+    const range = demo.getByRole('slider');
+    const end = await range.getAttribute('max');
+    await expect(range).toHaveValue(end!);
+    await expect(demo).toHaveAttribute('data-state', 'idle');
+
+    const scene = demo.getByRole('img');
+    const mid = String(Number(end) / 2);
+    await range.fill(mid);
+    const frame = await scene.innerHTML();
+    await range.fill('0');
+    expect(await scene.innerHTML()).not.toBe(frame);
+    await range.fill(mid);
+    expect(await scene.innerHTML()).toBe(frame);
+    await demo.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect(demo).toHaveAttribute('data-state', 'playing');
+  }
+});
