@@ -1,0 +1,41 @@
+{
+  "name": "create-taktful",
+  "version": "0.0.1",
+  "description": "Makes a new taktful project: npm create taktful",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taktful/taktful.git",
+    "directory": "packages/create-taktful"
+  },
+  "type": "module",
+  "bin": {
+    "create-taktful": "./src/index.ts"
+  },
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "template"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "bin": {
+      "create-taktful": "./dist/index.js"
+    },
+    "exports": {
+      "./package.json": "./package.json"
+    }
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "build": "node scripts/template.mjs && node ../../scripts/build-package.mjs",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  }
+}

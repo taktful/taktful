@@ -1,14 +1,17 @@
 // Checks what `pnpm release:publish` would publish, on the packed packages
-// rather than the workspace: builds and packs the nine packages into a
-// folder under the system's temporary folder (outside this workspace's
+// rather than the workspace: builds and packs the packages into a folder
+// under the system's temporary folder (outside this workspace's
 // node_modules ancestry), checks the packed package.json files and what
-// they hold, installs the tarballs into a project there, and in it
+// they hold, makes a project there with the packed create-taktful, installs
+// the tarballs into it, and in it
 //
 // - loads a vite.config.ts that imports taktful/vite with Node's own loader
 //   (Node strips no types under node_modules);
-// - builds a copy of examples/starter and compares what its graphic loads
-//   in real and in non-real time with the same build in the workspace;
-// - type-checks the starter and every entry of every package against the
+// - checks that the project is examples/starter, with taktful at this
+//   version;
+// - builds it and compares what its graphic loads in real and in non-real
+//   time with the starter's build in the workspace;
+// - type-checks it and every entry of every package against the
 //   published .d.ts files;
 // - serves the dev harness;
 // - runs the starter's Playwright suite in Chromium. Its screenshots are
@@ -42,7 +45,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const workspace = dirname(dirname(fileURLToPath(import.meta.url)));
 const keep = process.argv.includes('--keep');
 
-/** The nine published packages, by folder in packages/. */
+/** The published packages, by folder in packages/. */
 const packages = readdirSync(join(workspace, 'packages')).filter((name) =>
   existsSync(join(workspace, 'packages', name, 'package.json'))
 );
@@ -108,6 +111,10 @@ try {
       tarballs,
       `${manifests[name].name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`
     );
+
+  /** The file a package's packed package.json names for a command. */
+  const bin = (name) =>
+    (manifests[name].publishConfig?.bin ?? manifests[name].bin)[name];
 
   // 2. What the tarballs hold.
   console.log('\n## The packed packages');
@@ -180,13 +187,27 @@ try {
     }
     const stray = files.filter(
       (f) =>
-        !/^(package\.json|dist\/.+\.(js|d\.ts|css)|ograf-schemas\/.+)$/.test(f)
+        !/^(package\.json|dist\/.+\.(js|d\.ts|css)|ograf-schemas\/.+)$/.test(
+          f
+        ) && !(name === 'create-taktful' && f.startsWith('template/'))
     );
+    for (const [command, path] of Object.entries(pkg.bin ?? {})) {
+      expect(
+        files.includes(path.replace(/^\.\//, '')) && path.endsWith('.js'),
+        `${label}: bin ${command} is ${path}, not JavaScript in the tarball`
+      );
+    }
     expect(stray.length === 0, `${label}: ships ${stray.join(', ')}`);
     // What is loaded at run time and is not TypeScript.
     const assets = {
       vite: ['dist/harness/harness.css'],
       schema: ['ograf-schemas/LICENSE', 'ograf-schemas/graphics/schema.json'],
+      'create-taktful': [
+        'dist/index.js',
+        'template/package.json',
+        'template/_gitignore',
+        'template/src/text-box/manifest.ts',
+      ],
     };
     for (const asset of assets[name] ?? []) {
       expect(files.includes(asset), `${label}: no ${asset}`);
@@ -197,55 +218,98 @@ try {
   // clearly.
   stopOnProblems();
 
-  // 3. A project that installs only the tarballs.
-  console.log('\n## A project on the tarballs');
+  // 3. A project that create-taktful makes, on only the tarballs.
+  console.log('\n## A project from create-taktful, on the tarballs');
   const starter = join(workspace, 'examples/starter');
   const starterPkg = readJson(join(starter, 'package.json'));
   const devVersion = (dep) =>
     starterPkg.devDependencies[dep] ?? manifests.vite.devDependencies[dep];
-  mkdirSync(project);
-  for (const entry of [
-    'src',
-    'tests',
+  run(
+    'node',
+    [
+      join(root, 'unpacked/create-taktful/package', bin('create-taktful')),
+      'project',
+    ],
+    { cwd: root }
+  );
+  // The starter's files, less its screenshots, and the project's own.
+  const filesUnder = (dir) =>
+    readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) =>
+        relative(dir, join(entry.parentPath, entry.name)).replaceAll('\\', '/')
+      );
+  const made = filesUnder(project).sort();
+  const expected = [
+    ...['src', 'tests'].flatMap((dir) =>
+      filesUnder(join(starter, dir))
+        .filter((f) => !f.includes('-snapshots/'))
+        .map((f) => `${dir}/${f}`)
+    ),
     'vite.config.ts',
     'playwright.config.ts',
-  ]) {
-    cpSync(join(starter, entry), join(project, entry), { recursive: true });
-  }
+    '.gitignore',
+    'README.md',
+    'package.json',
+    'tsconfig.json',
+  ].sort();
+  expect(
+    same(made, expected),
+    `create-taktful made ${made.join(', ')}, not ${expected.join(', ')}`
+  );
+  const madePkg = readJson(join(project, 'package.json'));
+  const pinned = Object.fromEntries(
+    Object.entries(starterPkg.devDependencies).map(([dep, range]) => [
+      dep,
+      range.startsWith('workspace:') ? version : range,
+    ])
+  );
+  expect(
+    madePkg.name === 'project' &&
+      same(madePkg.scripts, starterPkg.scripts) &&
+      same(
+        Object.entries(madePkg.devDependencies).sort(),
+        Object.entries(pinned).sort()
+      ) &&
+      madePkg.dependencies === undefined,
+    `create-taktful's package.json is ${JSON.stringify(madePkg)}`
+  );
+  stopOnProblems();
   const fileOf = (name) => `file:${tarball(name)}`;
   /**
-   * A project in `dir` with `dependencies` and the starter's tools,
-   * installed. The scoped packages that taktful and the adapters depend on
-   * come from the tarballs too, not the registry (pnpm's overrides; JSON
-   * is YAML).
+   * The project in `dir` installed: with a package.json of `dependencies`
+   * and the starter's tools, or without, the one in `dir`. The packages
+   * it and they depend on come from the tarballs, not the registry (pnpm's
+   * overrides; JSON is YAML).
    */
   const installProject = (dir, dependencies) => {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(
-      join(dir, 'package.json'),
-      JSON.stringify(
-        {
-          name: `taktful-release-check-${relative(root, dir)}`,
-          private: true,
-          type: 'module',
-          dependencies,
-          devDependencies: Object.fromEntries(
-            ['vite', '@playwright/test', 'typescript', '@types/node'].map(
-              (dep) => [dep, devVersion(dep)]
-            )
-          ),
-        },
-        null,
-        2
-      )
-    );
+    if (dependencies)
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify(
+          {
+            name: `taktful-release-check-${relative(root, dir)}`,
+            private: true,
+            type: 'module',
+            dependencies,
+            devDependencies: Object.fromEntries(
+              ['vite', '@playwright/test', 'typescript', '@types/node'].map(
+                (dep) => [dep, devVersion(dep)]
+              )
+            ),
+          },
+          null,
+          2
+        )
+      );
     writeFileSync(
       join(dir, 'pnpm-workspace.yaml'),
       JSON.stringify({
         packages: [],
         overrides: Object.fromEntries(
           packages
-            .filter((name) => name !== 'taktful')
+            .filter((name) => !(dependencies && name === 'taktful'))
             .map((name) => [manifests[name].name, fileOf(name)])
         ),
       })
@@ -259,7 +323,7 @@ try {
     if (!install('--prefer-offline')) throw new Error('pnpm install failed');
   };
   // What a project on taktful installs: taktful, Vite and Playwright.
-  installProject(project, { taktful: fileOf('taktful') });
+  installProject(project);
   for (const name of ['taktful', '@taktful/core', '@taktful/vite']) {
     const dir = realpathSync(join(project, 'node_modules', '.pnpm'));
     expect(
@@ -387,7 +451,9 @@ try {
       .filter((entry) => entry !== './package.json')
       .map((entry) => manifests[name].name + entry.slice(1))
   );
-  // The starter, as a project on taktful sees it.
+  // The project with the tsconfig.json create-taktful gives it, then as
+  // the check sees it: the published .d.ts files checked too.
+  run('pnpm', ['run', 'check'], { cwd: project });
   const tsconfig = (include) =>
     JSON.stringify(
       {
@@ -412,7 +478,7 @@ try {
     tsconfig(['src', 'tests', 'vite.config.ts', 'playwright.config.ts'])
   );
   run('pnpm', ['exec', 'tsc', '-p', 'tsconfig.json'], { cwd: project });
-  // Every entry of the nine, from a project that depends on all of them.
+  // Every entry of every package, from a project that depends on all of them.
   const typesProject = join(root, 'entries');
   installProject(typesProject, {
     ...Object.fromEntries(
@@ -467,6 +533,12 @@ try {
   // 8. The starter's specs in Chromium, on the tarballs.
   console.log("\n## The starter's Playwright suite");
   run('pnpm', ['exec', 'vite', 'build'], { cwd: project });
+  // create-taktful leaves the baselines out: a new project draws its own.
+  cpSync(
+    join(starter, 'tests/text-box.spec.ts-snapshots'),
+    join(project, 'tests/text-box.spec.ts-snapshots'),
+    { recursive: true }
+  );
   const snapshots = process.env.CI ? [] : ['--ignore-snapshots'];
   if (snapshots.length > 0) {
     console.log(

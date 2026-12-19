@@ -30,7 +30,7 @@ pnpm --filter example-starter test:e2e  # builds, then runs the tests</code></pr
     another Linux the font may differ. Write your own first, then run the tests
     to compare against it:
   </p>
-  <pre><code data-lang="sh">pnpm --filter example-starter test:e2e --update-snapshots text-box
+  <pre><code data-lang="sh">pnpm --filter example-starter test:e2e --update-snapshots=all text-box
 pnpm --filter example-starter test:e2e</code></pre>
   <p>
     The <code>text-box</code> at the end runs only the screenshot's spec, so the
