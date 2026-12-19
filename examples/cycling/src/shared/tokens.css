@@ -1,0 +1,28 @@
+:host {
+  --ink: #102e39;
+  --paper: #fff6dc;
+  --sun: #ffce47;
+  --coral: #ff633e;
+  --mint: #83dfc3;
+  --side: 96px;
+  --edge: 54px;
+  font-family: 'taktful Outfit', sans-serif;
+  color: var(--ink);
+}
+
+.frame {
+  position: absolute;
+  visibility: hidden;
+  line-height: 1;
+}
+
+.mark {
+  width: 1.65em;
+  height: 1em;
+}
+
+.crop {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

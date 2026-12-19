@@ -1,0 +1,79 @@
+.frame {
+  bottom: var(--edge);
+  left: var(--side);
+  right: var(--side);
+  display: grid;
+  grid-template-columns: 435px 1fr 205px;
+  gap: 24px;
+  align-items: center;
+  padding: 0 64px 0 80px;
+  height: 200px;
+  background: var(--ink);
+  color: var(--paper);
+  clip-path: polygon(42px 0, 100% 0, calc(100% - 42px) 100%, 0 100%);
+}
+.label,
+.average,
+.distance {
+  font-size: 28px;
+  font-weight: 550;
+}
+.label {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  color: var(--sun);
+}
+.finish {
+  margin: 12px 0;
+  font-size: 48px;
+  letter-spacing: -0.025em;
+  font-weight: 800;
+}
+.average {
+  color: var(--mint);
+}
+.profile {
+  position: relative;
+  padding: 0 20px;
+  height: 176px;
+}
+.track,
+.sections {
+  position: absolute;
+  inset: 0 20px 12px;
+  display: flex;
+}
+.sections > div {
+  flex: 1;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  padding-bottom: 9px;
+  box-shadow: inset -2px 0 var(--ink);
+  color: var(--ink);
+  font-size: 25px;
+  font-weight: 800;
+}
+.marker {
+  position: absolute;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  background: var(--ink);
+  border: 7px solid var(--paper);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--ink);
+  transform: translate(-50%, 50%);
+}
+.distance {
+  text-align: center;
+}
+.distance strong {
+  display: block;
+  font-size: 88px;
+  font-weight: 800;
+  color: var(--sun);
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
+}

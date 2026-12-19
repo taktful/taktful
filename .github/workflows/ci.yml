@@ -93,6 +93,7 @@ jobs:
           - examples/audience
           - examples/song-contest
           - examples/sports
+          - examples/cycling
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
