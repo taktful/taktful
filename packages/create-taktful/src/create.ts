@@ -61,16 +61,32 @@ export function packageManagerOf(userAgent = ''): PackageManager {
   return tool === 'pnpm' || tool === 'yarn' || tool === 'bun' ? tool : 'npm';
 }
 
+/**
+ * `dir` as one argument to `cd` in the shell a user of `platform` pastes
+ * into. POSIX: single quotes, in which nothing expands ($, `, ~). Windows:
+ * double quotes, which cmd.exe and PowerShell both read, and a path can't
+ * hold `"`. A leading `-` would be an option, so `./-x`.
+ */
+export function shellPath(
+  dir: string,
+  platform: NodeJS.Platform = process.platform
+): string {
+  const windows = platform === 'win32';
+  const path = dir.startsWith('-') ? `.${windows ? '\\' : '/'}${dir}` : dir;
+  if (windows) return /^[\w.\\/:@-]+$/.test(path) ? path : `"${path}"`;
+  return /^[\w./@-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
+}
+
 /** The commands that install, set up and start a new project. */
-export function nextSteps(dir: string, pm: PackageManager): string[] {
+export function nextSteps(
+  dir: string,
+  pm: PackageManager,
+  platform: NodeJS.Platform = process.platform
+): string[] {
   const exec = { npm: 'npx', pnpm: 'pnpm exec', yarn: 'yarn', bun: 'bunx' }[pm];
   const run = pm === 'pnpm' || pm === 'yarn' ? pm : `${pm} run`;
-  // Single quotes, in which a POSIX shell expands nothing ($, `, ~).
-  const cd = /^[\w./@-]+$/.test(dir)
-    ? dir
-    : `'${dir.replaceAll("'", `'\\''`)}'`;
   return [
-    ...(dir === '.' ? [] : [`cd ${cd}`]),
+    ...(dir === '.' ? [] : [`cd ${shellPath(dir, platform)}`]),
     `${pm} install`,
     `${exec} playwright install chromium`,
     `${run} dev`,

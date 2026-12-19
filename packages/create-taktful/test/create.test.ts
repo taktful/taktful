@@ -17,6 +17,7 @@ import {
   nextSteps,
   packageManagerOf,
   packageName,
+  shellPath,
   templateDir,
 } from '../src/create.ts';
 
@@ -127,6 +128,16 @@ test('packageName', () => {
   expect(packageName('/a/___')).toBe('taktful-project');
 });
 
+test('shellPath on Windows: double quotes, backslashes as they are', () => {
+  expect(shellPath('graphics', 'win32')).toBe('graphics');
+  expect(shellPath('sub\\proj', 'win32')).toBe('sub\\proj');
+  expect(shellPath('C:\\work\\My Graphics', 'win32')).toBe(
+    '"C:\\work\\My Graphics"'
+  );
+  expect(shellPath('-P', 'win32')).toBe('.\\-P');
+  expect(shellPath("it's", 'win32')).toBe('"it\'s"');
+});
+
 test('packageManagerOf and nextSteps', () => {
   expect(packageManagerOf('pnpm/12.14.0 npm/? node/v24.22.1')).toBe('pnpm');
   expect(packageManagerOf('yarn/4.9.0 npm/? node/v24.22.1')).toBe('yarn');
@@ -146,14 +157,18 @@ test('packageManagerOf and nextSteps', () => {
   ]);
   expect(nextSteps('.', 'npm')[0]).toBe('npm install');
   // Pasted into a shell, each enters the folder of that name.
-  for (const dir of ['my$USER', 'a `x` $(y)', "it's", '~x~', 'A B']) {
+  for (const dir of ['my$USER', 'a `x` $(y)', "it's", '~x~', 'A B', '-P']) {
     mkdirSync(join(tmp, dir));
     expect(
-      execFileSync('sh', ['-c', `${nextSteps(dir, 'npm')[0]} && pwd`], {
-        cwd: tmp,
-        encoding: 'utf8',
-        env: { ...process.env, USER: 'someone' },
-      }).trim(),
+      execFileSync(
+        'sh',
+        ['-c', `${nextSteps(dir, 'npm', 'linux')[0]} && pwd`],
+        {
+          cwd: tmp,
+          encoding: 'utf8',
+          env: { ...process.env, USER: 'someone' },
+        }
+      ).trim(),
       dir
     ).toBe(join(realpathSync(tmp), dir));
   }
