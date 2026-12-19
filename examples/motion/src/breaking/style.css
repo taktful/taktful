@@ -1,0 +1,76 @@
+.breaking {
+  /* Off air: the take shows it. */
+  opacity: 0;
+  position: absolute;
+  left: var(--safe-side);
+  right: var(--safe-side);
+  bottom: calc(var(--safe-bottom) + 40px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  --accent: #e5202e;
+}
+
+.tag {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 26px 10px 20px;
+  background: var(--accent);
+  color: var(--paper);
+  font-size: 34px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  transform-origin: left bottom;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.35);
+  /* Above the bar, which it overlaps a little. */
+  position: relative;
+  z-index: 1;
+  margin-bottom: -6px;
+}
+
+.live {
+  position: relative;
+  width: 18px;
+  height: 18px;
+
+  i {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--paper);
+  }
+}
+
+.pulse {
+  /* Seen only while the loop runs. */
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.bar {
+  align-self: stretch;
+  padding: 22px 36px 20px;
+  background: linear-gradient(90deg, var(--ink) 70%, rgb(17 23 53 / 0.85));
+  border-left: 10px solid var(--accent);
+  color: var(--paper);
+}
+
+.headline {
+  font-size: 64px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+
+.detail {
+  /* Off air until the take types it. */
+  opacity: 0;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 30px;
+  font-weight: 500;
+}
