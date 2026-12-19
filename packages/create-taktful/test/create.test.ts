@@ -154,7 +154,9 @@ test('nextSteps', () => {
 
 test('cdCommand: a plain path, or none', () => {
   // Windows' relative() gives backslashes; every Windows shell takes /.
-  expect(cdCommand('sub\\proj')).toBe('cd sub/proj');
+  expect(cdCommand('sub\\proj', '\\')).toBe('cd sub/proj');
+  // Elsewhere a backslash is part of the name: no cd.
+  expect(cdCommand('sub\\proj', '/')).toBeUndefined();
   expect(cdCommand('../x')).toBe('cd ../x');
   // What some shell would expand, split or read as an option.
   for (const dir of [
@@ -169,6 +171,7 @@ test('cdCommand: a plain path, or none', () => {
     '@acme',
     '%TEMP%',
     'C:\\work\\x',
+    'my\\graphics',
     'x;y',
   ])
     expect(cdCommand(dir), dir).toBeUndefined();

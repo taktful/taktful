@@ -6,7 +6,7 @@ import {
   renameSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
@@ -64,13 +64,14 @@ export function packageManagerOf(userAgent = ''): PackageManager {
 /**
  * `cd <dir>` when every shell a user may paste it into reads `dir` as it
  * is: letters, digits, `_`, `.` and `-` (not first) in parts joined by `/`,
- * which cmd.exe, PowerShell and Git Bash also take for `\\`. Otherwise
+ * which cmd.exe, PowerShell and Git Bash also take for Windows' `\\`. Otherwise
  * undefined: no quoting is literal in all of POSIX shells, cmd.exe and
  * PowerShell, so the message names the folder instead.
  */
-export function cdCommand(dir: string): string | undefined {
+export function cdCommand(dir: string, pathSep = sep): string | undefined {
   if (dir === '.') return undefined;
-  const path = dir.replaceAll('\\', '/');
+  // On Windows `\\` separates; elsewhere it is part of a name.
+  const path = pathSep === '\\' ? dir.replaceAll('\\', '/') : dir;
   return /^[\w.][\w.-]*(\/[\w.][\w.-]*)*$/.test(path)
     ? `cd ${path}`
     : undefined;
