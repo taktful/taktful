@@ -171,10 +171,10 @@ test('cdCommand: a plain path, or none', () => {
     '@acme',
     '%TEMP%',
     'C:\\work\\x',
-    'my\\graphics',
     'x;y',
   ])
-    expect(cdCommand(dir), dir).toBeUndefined();
+    for (const pathSep of ['/', '\\'] as const)
+      expect(cdCommand(dir, pathSep), `${dir} (${pathSep})`).toBeUndefined();
   // What it prints, sh enters as it is.
   for (const dir of ['plain', 'a.b-c_d', '.hidden']) {
     mkdirSync(join(tmp, dir));
