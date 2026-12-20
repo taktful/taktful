@@ -209,8 +209,12 @@
     </li>
     <li>
       Whether the hooks have a <code>rest()</code> or <code>reset()</code> key,
-      or <code>checkpoints: false</code>, depends only on the data. Only
-      <code>setup()</code> or a render sets one.
+      or <code>checkpoints: false</code>, depends only on the data and on
+      <code>graphic.renderType</code>, which is fixed for the load. Only
+      <code>setup()</code> or a render sets one. A <code>rest</code> or
+      <code>reset</code> key set to <code>undefined</code> still counts, so
+      leave it out:
+      <code>...(graphic.renderType === 'realtime' &amp;&amp; { reset })</code>.
     </li>
     <li>
       <code>hold()</code>, <code>update()</code> and <code>prepare()</code> are
