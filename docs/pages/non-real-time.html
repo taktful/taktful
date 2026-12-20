@@ -51,7 +51,10 @@
     <li>
       <code>goToTime({ timestamp })</code>: draw the frame at that time. A frame
       depends only on the schedule and the time, not on the frames drawn before
-      it. At or after an action the graphic refused (a hook threw an
+      it, except on GSAP or Web Animations after both renders of an off-air
+      update refuse (<a href="#/non-real-time/how"
+        >How each engine draws a frame</a
+      >). At or after an action the graphic refused (a hook threw an
       <code>UnsupportedError</code>), the seek draws the frame, which leaves the
       action out, and answers that refusal as real time answers the action: its
       status code, message and result. With several, the first. The refusal's
@@ -153,7 +156,20 @@
       Consecutive updates waiting for the same animation to end are merged into
       one update that starts at its end. The last valid value for each field
       wins, even from an update live refused. Live, an update can cut the
-      animation short.
+      animation short. Off air, when <code>render()</code> refuses an update and
+      the render with the old data refuses too (<a href="#/hooks/refusals"
+        >Refusing</a
+      >), live applies the rest state at once, so the render that prepares the
+      old data again before the next take or custom action reads the rest state.
+      Export applies it before then only when a seek lands between the refusal
+      and the take. On a seek straight past both, that render reads what was
+      drawn before, such as a custom action's fill. This changes the take only
+      when it depends on what <code>render()</code> read. Frame by frame, a seek
+      goes straight past only when the refusal and the take fall within one
+      frame. The schedule measures the take as that seek draws it, so a take
+      that follows the rest state can be shorter or longer than planned. A stop
+      called after a shorter take ends waits for the planned end, and a longer
+      take jumps to its end there.
     </li>
     <li>
       A graphic without an animation library draws its frames itself, with
