@@ -8,8 +8,10 @@
 <section id="sets">
   <h2>The example sets</h2>
   <p>
-    Nothing in one set reaches into another, so any of them can be copied to
-    start a project. Run one with
+    Nothing in one set reaches into another. To start a project of your own, use
+    <code>npm create taktful</code> (<a href="#/first-graphic"
+      >Your first graphic</a
+    >). Run a set with
     <code>pnpm --filter example-&lt;set&gt; dev</code>
     from the repository's root: the dev server shows a harness for the set's
     graphics.
@@ -31,7 +33,7 @@
             ><code>starter</code></a
           >
         </td>
-        <td>The project to copy: one text box</td>
+        <td>What <code>npm create taktful</code> makes: one text box</td>
         <td>text-box</td>
         <td>4410</td>
       </tr>
@@ -655,8 +657,19 @@
 <section id="copy">
   <h2>Starting from one</h2>
   <p>
-    Copy the set next to it in <code>examples/</code>, as
-    <a href="#/first-graphic/start">Your first graphic</a> describes for the
-    starter.
+    Make a project with <code>npm create taktful</code>, as
+    <a href="#/first-graphic/start">Your first graphic</a> describes. Put the
+    set's <code>src/</code> and <code>tests/</code> in place of the project's,
+    and its <code>public/</code> if it has one, and install the packages its
+    <code>package.json</code> lists beyond the starter's: its fonts,
+    <code>@taktful/waapi-adapter</code>, <code>lit</code> or
+    <code>flag-icons</code>.
+  </p>
+  <p>
+    Leave out the <code>*-snapshots</code> folders in <code>tests/</code>:
+    taktful's CI runner drew those screenshots with its fonts. Write your own as
+    <a href="#/first-graphic/start">Your first graphic</a> shows, with the names
+    of the specs that compare screenshots at the end, so the other specs don't
+    rewrite the thumbnails at the same time.
   </p>
 </section>

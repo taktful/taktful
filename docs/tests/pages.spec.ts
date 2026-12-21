@@ -27,12 +27,10 @@ import {
   DISPLAY_ONLY,
   entries,
   importedNames,
-  installCommands,
   packageOf,
   packageRows,
   hosts,
   pageSource,
-  proseInstalls,
   reachedSpecifiers,
   repoFile,
   repoRoot,
@@ -1252,61 +1250,6 @@ test("GRAPHIC_AT's keys name demos on their pages", () => {
     if (!PAGES.some((p) => p.slug === slug)) bad.push(`${key}: no such page`);
     else if (!hosts(pageSource(slug), 'demo').some((h) => h.value === name))
       bad.push(`${key}: no data-demo="${name}" on ${slug}`);
-  }
-  expect(bad).toEqual([]);
-});
-
-test('the install-command matcher', () => {
-  const cases: [string, boolean][] = [
-    ['pnpm install', true],
-    ['pnpm install --offline', true],
-    ['pnpm i', true],
-    ['pnpm --filter example-starter exec playwright install chromium', true],
-    [
-      'pnpm --filter example-starter test:e2e --update-snapshots text-box',
-      true,
-    ],
-    ['git clone https://github.com/taktful/taktful', true],
-    ['npm install', false],
-    ['npm install taktful', false],
-    ['npm i', false],
-    ['npm i taktful', false],
-    ['pnpm add taktful', false],
-    ['pnpm --filter x add taktful', false],
-    ['pnpm install taktful', false],
-    ['pnpm i taktful', false],
-    ['yarn add taktful', false],
-    ['npx playwright install', false],
-    ['pnpm dlx x', false],
-    ['cd x && npm i', false],
-    ['bunx x', false],
-    ['bun add taktful', false],
-    ['FOO=1 npm i taktful', false],
-    ['A=1 B=2 pnpm add taktful', false],
-    ['env CI=1 npx playwright', false],
-    ['TAKTFUL_PORT_OFFSET=348 pnpm --filter @taktful/docs test:e2e', true],
-  ];
-  for (const [command, passes] of cases)
-    expect(installCommands(command).length === 0, command).toBe(passes);
-  for (const [prose, found] of [
-    ['run npm install taktful', ['npm install']],
-    ['with npx playwright', ['npx']],
-    ['pnpm add vite', ['pnpm add']],
-    ['pnpm install installs the workspace', []],
-    ['the npm package', []],
-    ['npm is', []],
-  ] as const)
-    expect(proseInstalls(`<p>${prose}</p>`), prose).toEqual(found);
-});
-
-test('no page has an install command until the packages are published', () => {
-  const bad: string[] = [];
-  for (const { slug } of PAGES) {
-    const html = pageSource(slug);
-    for (const block of codeBlocks(html))
-      if (block.lang === 'sh')
-        for (const c of installCommands(block.text)) bad.push(`${slug}: ${c}`);
-    for (const c of proseInstalls(html)) bad.push(`${slug}: ${c}`);
   }
   expect(bad).toEqual([]);
 });
