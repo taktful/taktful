@@ -37,6 +37,11 @@ const products = document.querySelector<HTMLElement>('.products')!;
 const tagline = document.querySelector<HTMLElement>('#tagline')!;
 const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!;
 const pageBySlug = new Map(PAGES.map((p) => [p.slug, p]));
+/** Each product's icon: a lower third, and a playhead. */
+const ICONS: Record<PartName, string> = {
+  taktful: '<path d="M1 3h14v6H1z"/><path d="M1 10h9v3H1z" opacity=".6"/>',
+  tempo: '<path d="M3 1h10v5L9 10v5H7v-5L3 6z"/>',
+};
 let current: Page | undefined;
 let mounted: Mounted[] = [];
 
@@ -51,8 +56,8 @@ function showProduct(part: PartName) {
     part === 'taktful'
       ? 'broadcast graphics on OGraf'
       : 'an animation engine for any web page';
-  const colour = getComputedStyle(root).getPropertyValue('--brand-dot').trim();
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="${colour}"/></svg>`;
+  const colour = getComputedStyle(root).getPropertyValue('--plate').trim();
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="${colour}">${ICONS[part]}</svg>`;
   icon.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
   filter.placeholder = `Filter ${part} pages`;
   filter.setAttribute('aria-label', filter.placeholder);
@@ -146,7 +151,7 @@ function route() {
   const page = pageBySlug.get(slug) ?? pageBySlug.get(LANDING)!;
   const ready = page !== current ? show(page) : Promise.resolve();
   const scroll = () => {
-    if (section) document.getElementById(section)?.scrollIntoView();
+    if (section) openSection(section);
     else window.scrollTo(0, 0);
   };
   scroll();
@@ -199,6 +204,7 @@ function show(page: Page): Promise<unknown> {
   mounted = [];
   const previous = current;
   current = page;
+  opened = undefined;
   if (previous?.part !== part) showProduct(part);
   else markCurrent();
   const html = pageHtml(slug);
@@ -296,7 +302,43 @@ function show(page: Page): Promise<unknown> {
       ? `<a class="next" href="#/${next.slug}"><small>Next</small>${next.title}</a>`
       : '<span></span>');
   content.append(pager);
+  markReading();
   return Promise.allSettled(loads);
+}
+
+/**
+ * The section a link or the address opened, and its top in the window right
+ * after the jump. It stays marked until a scroll moves it from there. The
+ * reading line alone can't be trusted here: a short section near the page's
+ * end never reaches the line, so the next one would be marked instead.
+ */
+let opened: { section: HTMLElement; top: number } | undefined;
+
+function openSection(id: string) {
+  const section = document.getElementById(id);
+  if (!section) return;
+  section.scrollIntoView();
+  opened = { section, top: section.getBoundingClientRect().top };
+  markReading();
+}
+
+/** Marks the section being read in the table of contents. */
+function markReading() {
+  const heads = [...content.querySelectorAll<HTMLElement>('section[id] > h2')];
+  const root = document.documentElement;
+  const room = root.scrollHeight - window.innerHeight;
+  const atEnd = room > 0 && window.scrollY >= room - 1;
+  // Just under where a section link puts a heading, below the header.
+  const line = parseFloat(getComputedStyle(root).scrollPaddingTop) + 20;
+  let reading: HTMLElement | undefined;
+  if (opened) reading = heads.find((h) => h.parentElement === opened!.section);
+  else if (atEnd) reading = heads.at(-1);
+  else reading = heads.findLast((h) => h.getBoundingClientRect().top < line);
+  const links = toc.querySelectorAll('a');
+  heads.forEach((h, i) => {
+    if (h === reading) links[i]?.setAttribute('aria-current', 'location');
+    else links[i]?.removeAttribute('aria-current');
+  });
 }
 
 filter.addEventListener('input', renderNav);
@@ -329,5 +371,22 @@ const closeOnLink = (e: MouseEvent) => {
 };
 nav.addEventListener('click', closeOnLink);
 products.addEventListener('click', closeOnLink);
+window.addEventListener(
+  'scroll',
+  () => {
+    // Opening a section scrolls too, and so does the browser when content
+    // above it changes height. Neither moves the section in the window.
+    if (opened) {
+      const { top } = opened.section.getBoundingClientRect();
+      if (Math.abs(top - opened.top) > 1) opened = undefined;
+    }
+    markReading();
+  },
+  { passive: true }
+);
+window.addEventListener('resize', () => {
+  if (opened) openSection(opened.section.id);
+  else markReading();
+});
 window.addEventListener('hashchange', route);
 route();
