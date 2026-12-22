@@ -1,0 +1,123 @@
+.swingometer {
+  /* Off air: the take starts here. */
+  visibility: hidden;
+  position: absolute;
+  bottom: var(--safe-bottom);
+  left: 50%;
+  width: 1120px;
+  margin-left: -560px;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  padding: 40px 48px 36px;
+  border-radius: 28px;
+  background:
+    radial-gradient(
+      ellipse 50% 70% at 50% 100%,
+      rgb(255 255 255 / 6%),
+      transparent 70%
+    ),
+    var(--panel);
+  box-shadow: 0 30px 80px rgb(0 0 0 / 35%);
+  color: var(--paper);
+}
+
+.dial {
+  display: block;
+  width: 940px;
+  height: 500px;
+  margin: 8px auto 0;
+  overflow: visible;
+}
+
+/* Each half of the dial, drawn up from its end by the take. */
+.arc {
+  fill: none;
+  stroke-width: 96;
+  stroke-dasharray: 1 1;
+  stroke-dashoffset: 0;
+}
+
+.ticks {
+  line {
+    stroke: var(--muted);
+    stroke-width: 3;
+    stroke-linecap: round;
+  }
+
+  line.major {
+    stroke: var(--paper);
+    stroke-width: 5;
+  }
+
+  text {
+    fill: var(--muted);
+    font-size: 24px;
+    font-weight: 700;
+    text-anchor: middle;
+    dominant-baseline: middle;
+  }
+}
+
+/* Turned about the pivot, at (0, 0), to the angle render writes. */
+.needle {
+  rotate: var(--angle, 0deg);
+
+  polygon {
+    fill: var(--paper);
+    filter: drop-shadow(0 4px 10px rgb(0 0 0 / 50%));
+  }
+}
+
+.pivot {
+  fill: var(--gold);
+  stroke: var(--ink);
+  stroke-width: 6;
+}
+
+/* The parties at either end, and the swing between them. */
+.ends {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: start;
+  margin-top: 4px;
+  gap: 24px;
+}
+
+.end {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+
+  &:last-child {
+    text-align: right;
+  }
+}
+
+.readout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+
+  .size {
+    font-size: 84px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1;
+  }
+
+  .towards {
+    padding: 6px 16px;
+    border-radius: 999px;
+    background: var(--towards);
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+}

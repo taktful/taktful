@@ -1,0 +1,101 @@
+.counted {
+  /* Off air: the take starts here. */
+  visibility: hidden;
+  position: absolute;
+  top: var(--safe-top);
+  right: var(--safe-side);
+  display: flex;
+  align-items: stretch;
+  height: 96px;
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: 0 16px 40px rgb(0 0 0 / 30%);
+  color: var(--paper);
+}
+
+/* Live, with a light, or final. */
+.status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 22px;
+  background: var(--gold);
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.light {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #e5142b;
+  box-shadow: 0 0 0 4px rgb(229 20 43 / 25%);
+}
+
+.counted[data-final='yes'] {
+  .status {
+    background: var(--paper);
+  }
+
+  .light {
+    display: none;
+  }
+}
+
+.body {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  column-gap: 28px;
+  padding: 0 26px 6px;
+}
+
+.figures {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+
+  .share {
+    min-width: 4.2ch;
+    font-size: 44px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    text-align: right;
+  }
+
+  .label {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+}
+
+.time {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* The share counted, along the bottom of the tag. */
+.track {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 6px;
+  background: var(--line);
+}
+
+.bar {
+  width: var(--counted, 0%);
+  height: 100%;
+  background: var(--gold);
+}
