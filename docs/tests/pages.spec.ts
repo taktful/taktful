@@ -419,7 +419,7 @@ test("the tempo part's In a graphic line maps tempo's names and @taktful/html to
 const demosDir = new URL('../demos/', import.meta.url);
 const pagesDir = new URL('../pages/', import.meta.url);
 
-for (const { slug } of pages) {
+for (const { slug, part, title } of pages) {
   test(slug, async ({ page }) => {
     // Only the page with the WGSL demo may log Chromium's message for a
     // requestAdapter() that gives null.
@@ -448,6 +448,24 @@ for (const { slug } of pages) {
       'This page is not written yet'
     );
     await checkImportsLine(page, slug);
+    await expect(page).toHaveTitle(`${title} · ${part}`);
+    await expect(page.locator('html')).toHaveAttribute('data-part', part);
+    const products = page.getByRole('navigation', { name: 'Products' });
+    await expect(products.locator('a[aria-current]')).toHaveText(part);
+    await expect(products.locator('a[aria-current]')).toHaveAttribute(
+      'aria-current',
+      'true'
+    );
+    const slugs = PAGES.filter((p) => p.part === part).map((p) => p.slug);
+    const hrefs = (selector: string) =>
+      page
+        .locator(selector)
+        .evaluateAll((links) => links.map((a) => a.getAttribute('href')));
+    expect(await hrefs('#nav a')).toEqual(slugs.map((s) => `#/${s}`));
+    const i = slugs.indexOf(slug);
+    expect(await hrefs('.pager a')).toEqual(
+      [slugs[i - 1], slugs[i + 1]].filter(Boolean).map((s) => `#/${s}`)
+    );
 
     const demos = page.locator('[data-demo]');
     const n = await demos.count();
