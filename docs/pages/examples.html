@@ -1,8 +1,8 @@
 <h1>Examples</h1>
 <p class="lede">
-  The repository's <code>examples/</code> folder has six sets of graphics. Each
-  set is one Vite project that builds one OGraf folder: a show's graphics with
-  one design, the way a renderer loads them and a team ships them.
+  The repository's <code>examples/</code> folder has seven sets of graphics.
+  Each set is one Vite project that builds one OGraf folder: a show's graphics
+  with one design, the way a renderer loads them and a team ships them.
 </p>
 
 <section id="sets">
@@ -89,6 +89,16 @@
         <td>An international song contest's final</td>
         <td>running-order, act, scoreboard, twelve-points, voting</td>
         <td>4460</td>
+      </tr>
+      <tr>
+        <td>
+          <a href="https://github.com/taktful/taktful/tree/main/examples/motion"
+            ><code>motion</code></a
+          >
+        </td>
+        <td>tempo's toolkit, one graphic per family of helpers</td>
+        <td>opener, breaking, route, winner</td>
+        <td>4500</td>
       </tr>
     </tbody>
   </table>
@@ -190,6 +200,82 @@
             href="https://github.com/taktful/taktful/blob/main/examples/audience/src/shared/slab.ts"
             ><code>audience/src/shared/slab.ts</code></a
           >, any <code>tests/live-equals-export.spec.ts</code>
+        </td>
+      </tr>
+      <tr>
+        <td>draw a line, and move along it</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/motion/src/route"
+            ><code>motion/src/route</code></a
+          >
+          (<code>drawPath()</code>, <code>motionPath()</code>,
+          <code>measurePath()</code>)
+        </td>
+      </tr>
+      <tr>
+        <td>morph one shape into another</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/motion/src/opener"
+            ><code>motion/src/opener</code></a
+          >
+          (<code>morph()</code>)
+        </td>
+      </tr>
+      <tr>
+        <td>stagger over a grid</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/motion/src/opener"
+            ><code>motion/src/opener</code></a
+          >
+          (<code>stagger: { grid, from: 'center' }</code>)
+        </td>
+      </tr>
+      <tr>
+        <td>scramble text, or type it out</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/motion/src/breaking"
+            ><code>motion/src/breaking</code></a
+          >
+          (<code>scramble()</code>, <code>typewriter()</code>)
+        </td>
+      </tr>
+      <tr>
+        <td>count a number up</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/motion/src/route"
+            ><code>motion/src/route</code></a
+          >
+          (a <code>text</code> tween with a <code>format</code>)
+        </td>
+      </tr>
+      <tr>
+        <td>springs, shakes, bounces and confetti</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/motion/src/breaking"
+            ><code>motion/src/breaking</code></a
+          >
+          (<code>spring()</code>, <code>wiggle()</code>),
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/motion/src/winner"
+            ><code>motion/src/winner</code></a
+          >
+          (<code>physics()</code>, <code>squash()</code>)
+        </td>
+      </tr>
+      <tr>
+        <td>screenshot frames in the middle of an animation</td>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/blob/main/examples/motion/tests/frames.ts"
+            ><code>motion/tests/frames.ts</code></a
+          >
+          and a <code>frames:</code> test in any of the set's specs
         </td>
       </tr>
       <tr>
@@ -649,6 +735,62 @@
         <td>letters</td>
         <td></td>
         <td>split in render, Outfit</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/motion/src/opener"
+            ><code>motion/opener</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>the title</td>
+        <td></td>
+        <td>full screen, a grid stagger, a morph, Inter</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/motion/src/breaking"
+            ><code>motion/breaking</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>the text</td>
+        <td></td>
+        <td>a spring, a shake, a scramble, Inter</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/motion/src/route"
+            ><code>motion/route</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>the route</td>
+        <td></td>
+        <td>a path drawn and followed, Inter</td>
+      </tr>
+      <tr>
+        <td>
+          <a
+            href="https://github.com/taktful/taktful/tree/main/examples/motion/src/winner"
+            ><code>motion/winner</code></a
+          >
+        </td>
+        <td>tempo</td>
+        <td>1</td>
+        <td>yes</td>
+        <td>the name</td>
+        <td></td>
+        <td>confetti, bounces with a squash, Inter</td>
       </tr>
     </tbody>
   </table>
