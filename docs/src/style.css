@@ -1,5 +1,4 @@
 :root {
-  --bg: #0d0e10;
   --panel: #15171a;
   --panel-2: #1c1f23;
   --line: #2a2e34;
@@ -13,6 +12,24 @@
   --mono: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
   --sans: Inter, 'Segoe UI', system-ui, -apple-system, sans-serif;
   color-scheme: dark;
+
+  --page-bg: #0d0e10;
+  --header-bg: rgba(13, 14, 16, 0.92);
+  --drawer-bg: var(--page-bg);
+  --link: var(--accent);
+  --other-link: var(--accent-2);
+  --marker: var(--link);
+  --focus: var(--link);
+  --brand-dot: var(--tally);
+}
+
+:root[data-part='tempo'] {
+  /* Opaque, so text keeps its contrast over whatever scrolls under it. */
+  --page-bg: #101f2b;
+  --header-bg: #101f2b;
+  --link: var(--accent-2);
+  --other-link: var(--accent);
+  --brand-dot: var(--link);
 }
 
 * {
@@ -25,17 +42,33 @@ html {
 
 body {
   margin: 0;
-  background: var(--bg);
+  background: var(--page-bg);
   color: var(--text);
   font: 15px/1.6 var(--sans);
 }
 
+/* Demo controls and code keep the same colours in both products. */
+.demo,
+.file,
+pre.code {
+  --link: var(--accent);
+  --focus: var(--accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 a {
-  color: var(--accent);
+  color: var(--link);
   text-decoration: none;
 }
 a:hover {
   text-decoration: underline;
+}
+a.other-part {
+  color: var(--other-link);
 }
 
 code {
@@ -56,22 +89,31 @@ code {
   display: flex;
   align-items: center;
   padding: 0 20px;
-  background: rgba(13, 14, 16, 0.92);
+  background: var(--header-bg);
   backdrop-filter: blur(6px);
   border-bottom: 1px solid var(--line);
 }
-.brand {
+.products {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
-  color: var(--text);
-  font: 600 18px var(--mono);
+  gap: 18px;
+  margin: 0 18px 0 10px;
+  font: 18px var(--mono);
   letter-spacing: 0.02em;
 }
-.brand:hover {
-  text-decoration: none;
+.products a {
+  padding: 8px 0;
+  color: var(--dim);
+  text-underline-offset: 6px;
 }
-.brand small {
+.products a:hover {
+  color: var(--text);
+}
+.products [aria-current] {
+  color: var(--text);
+  font-weight: 700;
+  text-decoration: underline 2px var(--marker);
+}
+#tagline {
   font: 13px var(--sans);
   color: var(--dim);
 }
@@ -80,8 +122,8 @@ code {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: var(--tally);
-  box-shadow: 0 0 10px var(--tally);
+  background: var(--brand-dot);
+  box-shadow: 0 0 10px var(--brand-dot);
 }
 
 /* Layout */
@@ -113,6 +155,10 @@ code {
   color: var(--text);
   font: inherit;
 }
+#filter::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
 .side h3,
 #toc h3 {
   margin: 18px 0 6px;
@@ -120,17 +166,6 @@ code {
   text-transform: uppercase;
   letter-spacing: 0.1em;
   color: var(--dim);
-}
-/* A part of the site: taktful, then tempo. Its groups follow as h3s. */
-.side h2.part {
-  margin: 26px 0 0;
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--line);
-  font: 600 14px var(--mono);
-  color: var(--text);
-}
-.side h2.part:first-of-type {
-  margin-top: 10px;
 }
 .side ul,
 #toc ul {
@@ -152,8 +187,8 @@ code {
   color: var(--dim);
 }
 .side a.current {
-  border-left-color: var(--accent);
-  color: var(--accent);
+  border-left-color: var(--marker);
+  color: var(--link);
 }
 #toc a {
   font-size: 13px;
@@ -161,8 +196,17 @@ code {
 }
 #toc a:hover,
 .side a:hover {
-  color: var(--accent);
+  color: var(--link);
   text-decoration: none;
+}
+
+.side a.other-part {
+  margin-top: 12px;
+  color: var(--other-link);
+  font-size: 13px;
+}
+.side a.other-part:hover {
+  text-decoration: underline;
 }
 
 #content {
@@ -201,11 +245,11 @@ code {
 }
 #content h2 .anchor {
   margin-left: 8px;
-  color: var(--line);
+  color: var(--dim);
   font-weight: 400;
 }
 #content h2:hover .anchor {
-  color: var(--dim);
+  color: var(--link);
 }
 
 .note {
@@ -502,14 +546,14 @@ pre.code code {
   font: 13px var(--mono);
 }
 
-@media (max-width: 760px) {
+@media (width < 760px) {
   .layout {
     grid-template-columns: minmax(0, 1fr);
   }
   .menu {
     display: block;
   }
-  .brand small {
+  #tagline {
     display: none;
   }
   .side {
@@ -520,7 +564,7 @@ pre.code code {
     right: 0;
     z-index: 9;
     height: calc(100vh - 52px);
-    background: var(--bg);
+    background: var(--drawer-bg);
     border-right: 0;
   }
   body.menu-open .side {
@@ -528,6 +572,11 @@ pre.code code {
   }
   #content {
     padding: 20px 16px 60px;
+    overflow-wrap: anywhere;
+  }
+  #content table,
+  .demo {
+    overflow-wrap: normal;
   }
   .stage {
     padding: 20px 16px;
