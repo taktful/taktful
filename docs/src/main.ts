@@ -8,7 +8,15 @@ import {
   type Mounted,
 } from './harness.ts';
 import { highlight } from './highlight.ts';
-import { inGraphic, LANDING, NAV, needsOf, PAGES, type Page } from './nav.ts';
+import {
+  inGraphic,
+  LANDING,
+  NAV,
+  needsOf,
+  PAGES,
+  type Page,
+  type PartName,
+} from './nav.ts';
 
 const pages = import.meta.glob<string>('../pages/*.html', {
   query: '?raw',
@@ -25,6 +33,33 @@ const content = document.querySelector<HTMLElement>('#content')!;
 const toc = document.querySelector<HTMLElement>('#toc')!;
 const filter = document.querySelector<HTMLInputElement>('#filter')!;
 
+const products = document.querySelector<HTMLElement>('.products')!;
+const tagline = document.querySelector<HTMLElement>('#tagline')!;
+const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!;
+const pageBySlug = new Map(PAGES.map((p) => [p.slug, p]));
+let current: Page | undefined;
+let mounted: Mounted[] = [];
+
+function showProduct(part: PartName) {
+  const root = document.documentElement;
+  root.dataset.part = part;
+  for (const link of products.querySelectorAll('a')) {
+    if (link.dataset.part === part) link.setAttribute('aria-current', 'true');
+    else link.removeAttribute('aria-current');
+  }
+  tagline.textContent =
+    part === 'taktful'
+      ? 'broadcast graphics on OGraf'
+      : 'an animation engine for any web page';
+  const colour = getComputedStyle(root).getPropertyValue('--brand-dot').trim();
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="${colour}"/></svg>`;
+  icon.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  filter.placeholder = `Filter ${part} pages`;
+  filter.setAttribute('aria-label', filter.placeholder);
+  renderNav();
+  document.getElementById('side')!.scrollTop = 0;
+}
+
 /** Section titles of every page, for the filter. */
 const sectionIndex = new Map<string, { id: string; title: string }[]>();
 for (const { slug } of PAGES) {
@@ -39,13 +74,12 @@ for (const { slug } of PAGES) {
   );
 }
 
-function renderNav(query = '') {
-  const q = query.trim().toLowerCase();
+function renderNav() {
+  const q = filter.value.trim().toLowerCase();
+  const other: { slug: string; part: PartName }[] = [];
   nav.replaceChildren();
   for (const { part, groups } of NAV) {
-    // A part's heading is printed once, above its first group that has a
-    // page left after filtering.
-    let partShown = false;
+    if (part !== current?.part && !q) continue;
     for (const group of groups) {
       const items: HTMLElement[] = [];
       for (const page of group.pages) {
@@ -55,6 +89,10 @@ function renderNav(query = '') {
           : [];
         if (q && !page.title.toLowerCase().includes(q) && hits.length === 0)
           continue;
+        if (part !== current?.part) {
+          other.push({ slug: page.slug, part });
+          continue;
+        }
         const li = document.createElement('li');
         const a = document.createElement('a');
         a.href = `#/${page.slug}`;
@@ -76,13 +114,6 @@ function renderNav(query = '') {
         items.push(li);
       }
       if (!items.length) continue;
-      if (!partShown) {
-        const p = document.createElement('h2');
-        p.className = 'part';
-        p.textContent = part;
-        nav.append(p);
-        partShown = true;
-      }
       const h = document.createElement('h3');
       h.textContent = group.group;
       const ul = document.createElement('ul');
@@ -90,15 +121,20 @@ function renderNav(query = '') {
       nav.append(h, ul);
     }
   }
+  const first = other[0];
+  if (first) {
+    const link = document.createElement('a');
+    link.className = 'other-part';
+    link.href = `#/${first.slug}`;
+    link.textContent = `${other.length} matching ${other.length === 1 ? 'page' : 'pages'} in ${first.part}`;
+    nav.append(link);
+  }
   markCurrent();
 }
 
-let current = '';
-let mounted: Mounted[] = [];
-
 function markCurrent() {
   for (const a of nav.querySelectorAll<HTMLAnchorElement>('a[data-slug]')) {
-    a.classList.toggle('current', a.dataset.slug === current);
+    a.classList.toggle('current', a.dataset.slug === current?.slug);
   }
 }
 
@@ -107,7 +143,7 @@ function route() {
     location.hash.match(/^#\/([\w-]+)(?:\/([\w-]+))?/) ?? [];
   // Only the site's own pages; anything else, `#/constructor` too, is the
   // landing page.
-  const page = Object.hasOwn(pageTitles, slug) ? slug : LANDING;
+  const page = pageBySlug.get(slug) ?? pageBySlug.get(LANDING)!;
   const ready = page !== current ? show(page) : Promise.resolve();
   const scroll = () => {
     if (section) document.getElementById(section)?.scrollIntoView();
@@ -123,10 +159,6 @@ function route() {
       if (gen === generation && location.hash === hash) scroll();
     });
 }
-
-const pageTitles = Object.fromEntries(PAGES.map((p) => [p.slug, p.title]));
-const pageParts = Object.fromEntries(PAGES.map((p) => [p.slug, p.part]));
-const pageBySlug = new Map(PAGES.map((p) => [p.slug, p]));
 
 const codes = (names: string[]) =>
   names.map((n) => `<code>${n}</code>`).join(', ');
@@ -159,20 +191,35 @@ function importsLine(page: Page): HTMLElement | null {
 /** Counts page changes, so a mount that finishes late knows it is stale. */
 let generation = 0;
 
-function show(slug: string): Promise<unknown> {
+function show(page: Page): Promise<unknown> {
+  const { slug, title, part } = page;
   const gen = ++generation;
   const loads: Promise<unknown>[] = [];
   for (const m of mounted) m.dispose();
   mounted = [];
-  current = slug;
-  markCurrent();
+  const previous = current;
+  current = page;
+  if (previous?.part !== part) showProduct(part);
+  else markCurrent();
   const html = pageHtml(slug);
   content.innerHTML =
-    html ?? `<h1>${pageTitles[slug]}</h1><p>This page is not written yet.</p>`;
-  const line = importsLine(pageBySlug.get(slug)!);
-  if (line) content.querySelector('h1')?.after(line);
+    html ?? `<h1>${title}</h1><p>This page is not written yet.</p>`;
+  const heading = content.querySelector('h1')!;
+  heading.tabIndex = -1;
+  if (previous && previous.part !== part) {
+    setMenu(false);
+    heading.focus({ preventScroll: true });
+  }
+  const line = importsLine(page);
+  if (line) heading.after(line);
+  for (const link of content.querySelectorAll<HTMLAnchorElement>(
+    'a[href^="#/"]'
+  )) {
+    const target = pageBySlug.get(link.hash.split('/')[1]!);
+    if (target && target.part !== part) link.classList.add('other-part');
+  }
   // The suffix says which part of the site the page is in.
-  document.title = `${pageTitles[slug]} · ${pageParts[slug]}`;
+  document.title = `${title} · ${part}`;
 
   // Code written in the page itself. Shell, JSON, CSS and HTML blocks carry
   // data-lang and are shown as written; TypeScript is highlighted.
@@ -235,11 +282,12 @@ function show(slug: string): Promise<unknown> {
   }
 
   // Previous and next.
-  const i = PAGES.findIndex((p) => p.slug === slug);
+  const siblings = PAGES.filter((p) => p.part === part);
+  const i = siblings.indexOf(page);
   const pager = document.createElement('nav');
   pager.className = 'pager';
-  const prev = PAGES[i - 1];
-  const next = PAGES[i + 1];
+  const prev = siblings[i - 1];
+  const next = siblings[i + 1];
   pager.innerHTML =
     (prev
       ? `<a class="prev" href="#/${prev.slug}"><small>Previous</small>${prev.title}</a>`
@@ -251,7 +299,15 @@ function show(slug: string): Promise<unknown> {
   return Promise.allSettled(loads);
 }
 
-filter.addEventListener('input', () => renderNav(filter.value));
+filter.addEventListener('input', renderNav);
+function clearFilter(event: MouseEvent) {
+  if (!filter.value || !(event.target as Element).closest('a')) return;
+  filter.value = '';
+  renderNav();
+}
+products.addEventListener('click', clearFilter);
+content.addEventListener('click', clearFilter);
+
 // On a narrow screen the navigation is folded behind the Menu button.
 const menu = document.querySelector<HTMLButtonElement>('#menu')!;
 const setMenu = (open: boolean) => {
@@ -261,9 +317,17 @@ const setMenu = (open: boolean) => {
 menu.addEventListener('click', () =>
   setMenu(!document.body.classList.contains('menu-open'))
 );
-nav.addEventListener('click', (e) => {
-  if ((e.target as Element).closest('a')) setMenu(false);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.body.classList.contains('menu-open')) {
+    e.preventDefault();
+    setMenu(false);
+    menu.focus();
+  }
 });
+const closeOnLink = (e: MouseEvent) => {
+  if ((e.target as Element).closest('a')) setMenu(false);
+};
+nav.addEventListener('click', closeOnLink);
+products.addEventListener('click', closeOnLink);
 window.addEventListener('hashchange', route);
-renderNav();
 route();
