@@ -1,0 +1,56 @@
+.frame {
+  inset: 0;
+  overflow: hidden;
+}
+.heading,
+.finish,
+.stats {
+  position: absolute;
+  left: 120px;
+}
+.heading {
+  top: 98px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 40px;
+  letter-spacing: -0.045em;
+  font-weight: 850;
+}
+.stage {
+  margin-left: 24px;
+  padding: 12px 32px;
+  background: var(--ink);
+  color: var(--paper);
+  clip-path: polygon(12% 0, 100% 0, 88% 100%, 0 100%);
+  font-size: 28px;
+  letter-spacing: 0;
+}
+.finish {
+  top: 208px;
+  width: 820px;
+  margin-left: -8px;
+  font-weight: 900;
+  line-height: 0.88;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.stats {
+  bottom: 89px;
+  display: flex;
+  gap: 68px;
+  color: var(--sun);
+  font-size: 28px;
+  font-weight: 600;
+}
+strong {
+  display: block;
+  margin-top: 8px;
+  color: var(--paper);
+  font-size: 36px;
+  letter-spacing: -0.03em;
+}
+strong span {
+  font-size: 62px;
+  letter-spacing: -0.015em;
+}
