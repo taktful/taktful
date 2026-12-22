@@ -51,7 +51,8 @@ const pages = only ? PAGES.filter((p) => only.includes(p.slug)) : PAGES;
 const LIVE: Record<string, (demo: Locator, page: Page) => Promise<void>> = {
   // As the play() demo: read in the task of the press, the take's plate is
   // at its start and inside the stage, so every frame after a press shows
-  // it. Finish ends the take where it ends, still on the stage.
+  // it. Finish ends the take where it ends, still on the stage, which is
+  // where the plate rests before any press.
   'intro-player': async (demo) => {
     const read = (press: boolean) =>
       demo.evaluate((host, press) => {
@@ -68,6 +69,7 @@ const LIVE: Record<string, (demo: Locator, page: Page) => Promise<void>> = {
           right: stage.right - box.right,
         };
       }, press);
+    const rest = await read(false);
     const start = await read(true);
     expect(start.opacity).toBe('0');
     expect(start.left).toBeGreaterThanOrEqual(0);
@@ -78,6 +80,7 @@ const LIVE: Record<string, (demo: Locator, page: Page) => Promise<void>> = {
     expect(end.opacity).toBe('1');
     expect(end.left).toBeGreaterThan(start.left);
     expect(end.right).toBeGreaterThanOrEqual(0);
+    expect(end.left).toBeCloseTo(rest.left, 1);
   },
   // The readout listens to 'frame' only while its playback runs: it counts
   // up during the 1500 ms playback, still late in it, and once that has
