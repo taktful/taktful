@@ -422,6 +422,7 @@ export function mountGraphicDemo(
         const t = wanted;
         wanted = null;
         clock.textContent = `${Math.round(t)} / ${end} ms`;
+        range.style.setProperty('--at', String(t / end));
         try {
           const answer = await invoke(() => goToTime({ timestamp: t }));
           const { status, codeText, message, messageNote } = readStatus(answer);

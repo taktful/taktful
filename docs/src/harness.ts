@@ -49,6 +49,17 @@ export function demoNames(): string[] {
 const DEFAULT_SPAN = 4000;
 
 /**
+ * The site's fonts. A demo that measures its text (`lines()`, `split()`)
+ * waits for them, or it would measure the fallback's. One that fails to load
+ * leaves the fallback in place.
+ */
+const fonts = Promise.allSettled(
+  ["16px 'Radio Canada'", "16px 'Red Hat Mono'"].map((f) =>
+    document.fonts.load(f)
+  )
+);
+
+/**
  * The width the demos are laid out for. Demos move things by fixed pixel
  * distances, so on a narrower column the stage keeps this width and is
  * zoomed down to fit, rather than clipping what moves.
@@ -271,7 +282,7 @@ export async function mountDemo(
   const loadMod = demos[`../demos/${name}.ts`];
   const loadSrc = sources[`../demos/${name}.ts`];
   if (!loadMod || !loadSrc) throw new Error(`no demo named ${name}`);
-  const [mod, src] = await Promise.all([loadMod(), loadSrc()]);
+  const [mod, src] = await Promise.all([loadMod(), loadSrc(), fonts]);
   // The page changed while the demo loaded: build nothing.
   if (!host.isConnected) return { dispose() {} };
 
@@ -486,6 +497,7 @@ function scrubbed(
     }
     range.max = String(span);
     range.value = String(Math.min(t, span));
+    range.style.setProperty('--at', String(Math.min(t / span, 1)));
     clock.textContent = `${timecode(t)} / ${timecode(total)}`;
     return true;
   };
