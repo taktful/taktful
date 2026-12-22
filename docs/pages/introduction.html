@@ -1,24 +1,31 @@
 <h1>Introduction</h1>
-<p class="lede">
-  tempo is a seekable animation engine for any web page. Install it as
-  <code>@taktful/tempo</code>. You don't need OGraf or taktful.
-</p>
-<p>
-  To use tempo in an OGraf graphic, see
-  <a href="#/tempo-graphics">tempo graphics</a> in the taktful docs.
-</p>
-<p>
-  Every property at time <code>t</code> is a pure function of <code>t</code>.
-  There is no accumulated frame-to-frame state, so scrubbing backwards, jumping
-  straight to frame 412, or interrupting a live take-in with a take-out all
-  follow the same deterministic rules.
-</p>
-
-<div data-demo="intro-showcase" data-code="collapsed"></div>
-<p>
-  Scrub anywhere or hit Play. The entire sequence above — shaders, split text,
-  staggered grid, noise — is a single tempo timeline.
-</p>
+<div class="hero over">
+  <p class="lede">
+    tempo is a seekable animation engine for any web page. Install it as
+    <code>@taktful/tempo</code>. You don't need OGraf or taktful.
+  </p>
+  <div class="show">
+    <div data-demo="intro-showcase" data-code="collapsed"></div>
+  </div>
+  <div class="more">
+    <div>
+      <p>
+        Scrub anywhere or hit Play. The entire sequence above — shaders, split
+        text, staggered grid, noise — is a single tempo timeline.
+      </p>
+      <p>
+        To use tempo in an OGraf graphic, see
+        <a href="#/tempo-graphics">tempo graphics</a> in the taktful docs.
+      </p>
+    </div>
+    <p>
+      Every property at time <code>t</code> is a pure function of
+      <code>t</code>. There is no accumulated frame-to-frame state, so scrubbing
+      backwards, jumping straight to frame 412, or interrupting a live take-in
+      with a take-out all follow the same deterministic rules.
+    </p>
+  </div>
+</div>
 
 <section id="first-animation">
   <h2>A first animation</h2>

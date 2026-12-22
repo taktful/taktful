@@ -1,30 +1,38 @@
 <h1>Overview</h1>
-<p class="lede">
-  taktful is a set of TypeScript packages for writing OGraf graphics: the HTML
-  graphics an OGraf renderer loads and drives.
-</p>
-<p>
-  A graphic is a manifest and a web component. You write a
-  <code>setup()</code> that builds the graphic's DOM and returns its animations,
-  and taktful writes the rest of the component: the OGraf actions, steps,
-  updates, <code>skipAnimation</code>, and rendering frame by frame for a
-  renderer that exports video. A Vite plugin builds the folder a renderer opens,
-  and Playwright helpers test it.
-</p>
-<p>
-  Animations are tempo timelines by default. Each frame is a function of its
-  time, so a graphic exported frame by frame matches what it played live. tempo
-  is a separate product with its own docs in the
-  <a href="#/introduction">tempo tab</a>. GSAP and Web Animations work too.
-</p>
-
-<div data-demo="starter-text-box" data-autoplay data-code="none"></div>
-<p>
-  Above is the starter's text box, the smallest graphic in the repository. It
-  played once when it came into view. Play, Update and Stop call its OGraf
-  actions as a renderer would, and the log shows what each call answered. An
-  action that throws or returns no promise is logged as an error.
-</p>
+<div class="hero beside">
+  <div class="say">
+    <p class="lede">
+      taktful is a set of TypeScript packages for writing OGraf graphics: the
+      HTML graphics an OGraf renderer loads and drives.
+    </p>
+  </div>
+  <div class="show">
+    <div data-demo="starter-text-box" data-autoplay data-code="none"></div>
+    <p>
+      Above is the starter's text box, the smallest graphic in the repository.
+      It played once when it came into view. Play, Update and Stop call its
+      OGraf actions as a renderer would, and the log shows what each call
+      answered. An action that throws or returns no promise is logged as an
+      error.
+    </p>
+  </div>
+  <div class="more">
+    <p>
+      A graphic is a manifest and a web component. You write a
+      <code>setup()</code> that builds the graphic's DOM and returns its
+      animations, and taktful writes the rest of the component: the OGraf
+      actions, steps, updates, <code>skipAnimation</code>, and rendering frame
+      by frame for a renderer that exports video. A Vite plugin builds the
+      folder a renderer opens, and Playwright helpers test it.
+    </p>
+    <p>
+      Animations are tempo timelines by default. Each frame is a function of its
+      time, so a graphic exported frame by frame matches what it played live.
+      tempo is a separate product with its own docs in the
+      <a href="#/introduction">tempo tab</a>. GSAP and Web Animations work too.
+    </p>
+  </div>
+</div>
 
 <section id="readers">
   <h2>Where to go next</h2>
