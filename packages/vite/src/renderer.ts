@@ -39,6 +39,10 @@ export interface Mounted {
 
 let count = 0;
 
+/**
+ * Rejects when the graphic cannot be made or its `load()` fails; its layer is
+ * then removed and the element disposed of.
+ */
 export async function mountGraphic(
   graphicClass: CustomElementConstructor,
   {
@@ -69,37 +73,51 @@ export async function mountGraphic(
     shadowMode === 'none' ? layer : layer.attachShadow({ mode: shadowMode });
   container.append(layer);
 
-  const element = document.createElement(tag) as OgrafElement;
-  element.setAttribute('drawable', '');
-  Object.assign(element.style, {
-    display: 'block',
-    width: '100%',
-    height: '100%',
-  });
-  root.append(element);
+  let element: OgrafElement | undefined;
+  try {
+    element = document.createElement(tag) as OgrafElement;
+    element.setAttribute('drawable', '');
+    Object.assign(element.style, {
+      display: 'block',
+      width: '100%',
+      height: '100%',
+    });
+    root.append(element);
 
-  const loadResult = await element.load({
-    renderType,
-    data,
-    renderCharacteristics: {
-      resolution: { ...resolution },
-      v_environment: 'taktful',
-      ...(clock !== undefined && { v_clock: clock }),
-      ...characteristics,
-    },
-  });
-
-  return {
-    element,
-    loadResult,
-    // Removed first, then disposed: the spec's types say dispose() comes
-    // after the renderer has unloaded the graphic from the DOM.
-    async unmount() {
-      layer.remove();
-      await element.dispose({});
-    },
-  };
+    const loadResult = await element.load({
+      renderType,
+      data,
+      renderCharacteristics: {
+        resolution: { ...resolution },
+        v_environment: 'taktful',
+        ...(clock !== undefined && { v_clock: clock }),
+        ...characteristics,
+      },
+    });
+    return mounted(layer, element, loadResult);
+  } catch (error) {
+    layer.remove();
+    // Not waited for, and its own failure left out: the load's is the one to
+    // know about.
+    void (async () => element?.dispose({}))().catch(() => {});
+    throw error;
+  }
 }
+
+const mounted = (
+  layer: HTMLElement,
+  element: OgrafElement,
+  loadResult: unknown
+): Mounted => ({
+  element,
+  loadResult,
+  // Removed first, then disposed: the spec's types say dispose() comes
+  // after the renderer has unloaded the graphic from the DOM.
+  async unmount() {
+    layer.remove();
+    await element.dispose({});
+  },
+});
 
 /**
  * A clock a test moves by hand, in the shape of tempo's Clock: frames on a
