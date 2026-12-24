@@ -10,6 +10,26 @@ export interface ProblemsEvent {
 }
 
 /**
+ * Where `vite dev` serves the folders whose graphic it can't list, as JSON,
+ * a NotListed[].
+ */
+export const NOT_LISTED_PATH = '/__taktful/not-listed';
+/** The HMR event that carries them all, a NotListed[], when they change. */
+export const NOT_LISTED_EVENT = 'taktful:not-listed';
+
+/** A folder whose graphic the dev server can't list. */
+export interface NotListed {
+  /** As the project names it: src/news/score. */
+  folder: string;
+  /**
+   * `import`: its manifest did not import, or a file of the graphic is
+   * missing. `collision`: another graphic has its id or its output file.
+   */
+  kind: 'import' | 'collision';
+  why: string;
+}
+
+/**
  * Where `vite dev` serves placeholder pictures for the harness's data form,
  * as `<PLACEHOLDER_PATH><width>x<height>.svg`.
  */

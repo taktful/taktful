@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { defineGraphic, Type } from '@taktful/schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NOT_LISTED_PATH, PROBLEMS_PATH } from '../../src/dev-paths.ts';
 import * as renderer from '../../src/renderer.ts';
 
 // The whole page: main.ts runs when it is imported, on graphics made here.
@@ -180,6 +181,86 @@ describe('a graphic the URL asks for', () => {
   it('says there are no graphics when there are none', async () => {
     await open([], '?graphic=a');
     expect($('.panel').textContent).toContain('No graphics.');
+  });
+});
+
+describe('a graphic whose panel cannot be built', () => {
+  /** The harness throws the error again, for the console. */
+  const thrown: unknown[] = [];
+  const keep = (error: unknown) => void thrown.push(error);
+  let others: NodeJS.UnhandledRejectionListener[] = [];
+  beforeEach(() => {
+    thrown.length = 0;
+    others = process.listeners('unhandledRejection');
+    process.removeAllListeners('unhandledRejection');
+    process.on('unhandledRejection', keep);
+    const json: Record<string, unknown> = {
+      [PROBLEMS_PATH]: { bad: ['the checks stopped: no title'] },
+      [NOT_LISTED_PATH]: [
+        { folder: 'src/crash', kind: 'import', why: 'no data' },
+      ],
+    };
+    vi.stubGlobal('fetch', async (path: string) => ({
+      json: async () => json[path],
+    }));
+  });
+  afterEach(() => {
+    process.off('unhandledRejection', keep);
+    for (const other of others) process.on('unhandledRejection', other);
+  });
+
+  const nothing = {
+    type: 'object',
+    properties: { title: null },
+  } as unknown as ReturnType<typeof Type.Object>;
+  const base = { id: 'bad', name: 'BAD', schema: Type.Object({}) };
+  const descriptors = {
+    'a manifest that does not import': () => Promise.reject(new Error('no')),
+    'a schema no form can be built from': async () =>
+      defineGraphic({ ...base, schema: nothing }),
+    // Built after the data form.
+    'such a schema for an action': async () =>
+      defineGraphic({
+        ...base,
+        customActions: [{ id: 'flash', name: 'Flash', schema: nothing }],
+      }),
+    // Written by hand: the manifest can't be made.
+    'a part missing': async () => ({ id: 'bad' }) as never,
+  };
+
+  it.each(Object.entries(descriptors))(
+    'keeps the picker, the problems and the folders not listed: %s',
+    async (_, descriptor) => {
+      const bad = graphic('bad');
+      bad.descriptor.mockImplementation(descriptor as never);
+      // Asked for one it has not: the first, which fails, with the note.
+      await open([bad, graphic('b')], '?graphic=gone');
+      const text = () => $('.panel').textContent;
+      expect(text()).toContain('Cannot read the manifest of bad: ');
+      expect($('.panel .note').hidden).toBe(false);
+      expect($('.panel .problems').hidden).toBe(false);
+      expect(text()).toContain('the checks stopped: no title');
+      expect(text()).toContain('src/crash: no data');
+      expect(thrown).toHaveLength(1);
+      expect(bad.main).not.toHaveBeenCalled();
+      expect(inUrl()).toBe('gone');
+
+      pick('b');
+      await settle();
+      expect(title()).toBe('B');
+      expect(canvas()).toBe('b');
+      expect(inUrl()).toBe('b');
+      expect($('.panel .note').hidden).toBe(true);
+      expect($('.panel .problems').hidden).toBe(true);
+      expect(text()).toContain('src/crash: no data');
+      expect(thrown).toHaveLength(1);
+    }
+  );
+
+  it('shows the folders not listed with no graphic listed', async () => {
+    await open([]);
+    expect($('.panel').textContent).toContain('No graphics.');
+    expect($('.panel').textContent).toContain('src/crash: no data');
   });
 });
 

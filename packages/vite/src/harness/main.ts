@@ -16,6 +16,7 @@ import {
 import { outputName } from '../output-name.ts';
 import { callElement, succeeded, type CallOutcome } from './call.ts';
 import { buildForm, type DataForm, type ObjectSchema } from './form.ts';
+import { notListedBox } from './not-listed.ts';
 import { parseSchedule } from './schedule.ts';
 import { store, stored } from './store.ts';
 import './harness.css';
@@ -578,6 +579,22 @@ function changeSetting<K extends keyof typeof settings>(
 /** Shown until another graphic is picked. */
 const missingNote = html`<p class="note" role="status" hidden></p>`;
 
+/** The menu of the graphics the dev server lists. */
+function graphicPicker() {
+  return select(
+    'Graphic',
+    graphics.map((g) => g.id),
+    settings.graphic,
+    (id) => {
+      settings.graphic = id;
+      missing = null;
+      missingNote.hidden = true;
+      saveSettings();
+      void render();
+    }
+  );
+}
+
 /** The panel for the graphic picked, and the graphic mounted (see mount()). */
 async function render({ restore = false } = {}): Promise<void> {
   const turn = begin();
@@ -592,32 +609,45 @@ async function render({ restore = false } = {}): Promise<void> {
   const entry = entryOf(settings.graphic);
   if (!entry) {
     panel.replaceChildren(
-      html`<p>No graphics. List their directories in taktful({ graphics }).</p>`
+      html`<p>
+        No graphics. A graphic is a folder with a manifest.ts and a graphic.ts,
+        under src/ or listed in taktful({ graphics }).
+      </p>`,
+      notListedBox
     );
     return;
   }
   showProblems();
-  let desc: GraphicDescriptor;
   try {
-    desc = await entry.descriptor();
+    const desc = await entry.descriptor();
+    if (turn !== generation) return;
+    if (settings.renderType !== 'realtime' && !desc.supportsNonRealTime) {
+      settings.renderType = 'realtime';
+      saveSettings();
+    }
+    // Throws for a part missing or a schema the form can't be built from.
+    showGraphic(entry, desc);
   } catch (error) {
     if (turn !== generation) return;
+    form = undefined;
     // The problems say why, once the dev server has checked.
     panel.replaceChildren(
+      html`<header>${graphicPicker()}</header>`,
+      missingNote,
       problemsBox,
-      html`<p>Cannot import the manifest of ${entry.id}: ${String(error)}</p>`
+      html`<p>Cannot read the manifest of ${entry.id}: ${String(error)}</p>`,
+      notListedBox
     );
     throw error;
   }
-  if (turn !== generation) return;
+  fitScreen();
+  await mount(entry, { restore });
+}
+
+/** The panel of a graphic: its form, and the controls that call it. */
+function showGraphic(entry: Entry, desc: GraphicDescriptor) {
   const manifest = toManifest(desc, { main: `${outputName(desc.id)}.mjs` });
   const realtime = settings.renderType === 'realtime';
-  if (!realtime && !desc.supportsNonRealTime) {
-    settings.renderType = 'realtime';
-    saveSettings();
-    return render({ restore });
-  }
-
   const dataForm = buildForm(
     desc.schema as unknown as ObjectSchema,
     {
@@ -655,18 +685,7 @@ async function render({ restore = false } = {}): Promise<void> {
     html`<header>
       ${
         graphics.length > 1
-          ? select(
-              'Graphic',
-              graphics.map((g) => g.id),
-              settings.graphic,
-              (id) => {
-                settings.graphic = id;
-                missing = null;
-                missingNote.hidden = true;
-                saveSettings();
-                void render();
-              }
-            )
+          ? graphicPicker()
           : html`<strong>${desc.id}</strong>`
       }
       <h1>${desc.name}</h1>
@@ -677,6 +696,7 @@ async function render({ restore = false } = {}): Promise<void> {
     </header>`,
     missingNote,
     problemsBox,
+    notListedBox,
     html`<section>
       <h2>Renderer</h2>
       <div class="row">
@@ -767,8 +787,6 @@ async function render({ restore = false } = {}): Promise<void> {
       <pre>${JSON.stringify(manifest, null, 2)}</pre>
     </details>`
   );
-  fitScreen();
-  await mount(entry, { restore });
 }
 
 let autoUpdate = false;

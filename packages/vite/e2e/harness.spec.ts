@@ -254,6 +254,75 @@ test('shows what the build would refuse, from the dev server', async ({
   await expect(problems).toBeHidden();
 });
 
+test('shows the folders the dev server cannot list, with any graphic and with none', async ({
+  page,
+}) => {
+  await page.route('**/__taktful/not-listed', (route) =>
+    route.fulfill({
+      json: [
+        { folder: 'src/crash', kind: 'import', why: 'no data\n  at line 2' },
+        {
+          folder: 'src/twin',
+          kind: 'collision',
+          why: 'two graphics with id "board": src/board and src/twin',
+        },
+      ],
+    })
+  );
+  const box = page.locator('.panel .not-listed');
+  const shown = async () => {
+    await expect(box).toBeVisible();
+    await expect(box.locator('h3')).toHaveText([
+      'Could not be imported',
+      'Clash with another graphic',
+    ]);
+    await expect(box.locator('li')).toHaveText([
+      'src/crash: no data at line 2',
+      'src/twin: two graphics with id "board": src/board and src/twin',
+    ]);
+  };
+  await open(page, '?graphic=board');
+  await shown();
+  const picker = page.locator('.panel').getByLabel('Graphic');
+  await picker.selectOption('banner');
+  await expect(page.locator('.panel h1')).toHaveText('Banner');
+  await shown();
+
+  // None listed; then, once one is, that one, though the URL had none.
+  // With a ?t= after an earlier test touched a module.
+  const list = /virtual:taktful\/graphics(\?|$)/;
+  await page.route(list, (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body: 'export default [];',
+    })
+  );
+  await page.goto('/');
+  await expect(page.locator('.panel')).toContainText('No graphics.');
+  await shown();
+  await page.unroute(list);
+  await page.reload();
+  await expect(page.locator('.panel h1')).toHaveText('Banner');
+});
+
+test('the picker and the problems stay when a manifest does not import', async ({
+  page,
+}) => {
+  await page.route(/\/src\/board\/manifest\.ts(\?|$)/, (route) =>
+    route.fulfill({ status: 500 })
+  );
+  await page.route('**/__taktful/problems', (route) =>
+    route.fulfill({ json: { board: ['no data'] } })
+  );
+  await page.goto('/?graphic=board');
+  const panel = page.locator('.panel');
+  await expect(panel).toContainText('Cannot read the manifest of board');
+  await expect(panel.locator('.problems')).toContainText('no data');
+  await panel.getByLabel('Graphic').selectOption('banner');
+  await expect(panel.locator('h1')).toHaveText('Banner');
+  await expect(panel.locator('.problems')).toBeHidden();
+});
+
 test('a placeholder picture fills an image-path in an object, and loads', async ({
   page,
 }) => {
