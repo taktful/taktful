@@ -15,27 +15,28 @@ import {
   type UserConfig,
 } from 'vite';
 import {
+  NOT_LISTED_EVENT,
+  NOT_LISTED_PATH,
   PLACEHOLDER_MAX,
   PLACEHOLDER_PATH,
   PROBLEMS_EVENT,
   PROBLEMS_PATH,
+  type NotListed,
   type ProblemsEvent,
 } from './dev-paths.ts';
 import { chunkFileName } from './chunk-name.ts';
 import { graphicProblems, graphicWarnings } from './problems.ts';
 import { findGraphicDirs } from './graphic-dirs.ts';
 import {
-  checkBeside,
+  changedSince,
   fileTimes,
-  folderStamp,
+  findGraphics,
   importGraphic,
   ImportError,
   ImportTimeoutError,
-  loadGraphics,
   sameTimes,
-  stampsHold,
-  stampsNow,
   type GraphicEntry,
+  type LeftOut,
 } from './graphics.ts';
 import { GRAPHIC_LIST, type GraphicList } from './graphic-list.ts';
 import { findThumbnails } from './thumbnails.ts';
@@ -52,7 +53,8 @@ export interface TaktfulOptions {
    * depth (`src/news/lower-third`); the search does not go inside a
    * graphic's directory, nor into `node_modules` or a directory whose name
    * starts with a dot. The dev server finds them again when one is added
-   * or removed; a list given here stays as given.
+   * or removed. With a list given here it looks in these directories only;
+   * one whose graphic it can't list yet is listed once it is mended.
    */
   graphics?: string[];
   /** How the build splits npm packages into chunks. */
@@ -533,7 +535,42 @@ const previewHtml = `<!doctype html>
 `;
 
 const listed = (problems: string[]) =>
-  problems.map((problem) => `\n  - ${problem}`).join('');
+  problems
+    .map((problem) => `\n  - ${problem.replaceAll('\n', '\n    ')}`)
+    .join('');
+
+/**
+ * Everything the build refuses in the graphics found and the folders left
+ * out, imports, collisions and checks apart; undefined when nothing is. A
+ * graphic left out for a collision is checked too.
+ */
+function refusal(
+  root: string,
+  graphics: readonly GraphicEntry[],
+  leftOut: readonly LeftOut[]
+): string | undefined {
+  const parts: string[] = [];
+  const failed = leftOut.filter((left) => left.kind === 'import');
+  if (failed.length > 0) {
+    parts.push(
+      `graphics that could not be imported:${listed(failed.map((left) => `${left.folder}: ${left.why}`))}`
+    );
+  }
+  const collisions = leftOut.filter((left) => left.kind === 'collision');
+  if (collisions.length > 0) {
+    // Each names both folders.
+    parts.push(
+      `graphics that cannot be built together:${listed(collisions.map((left) => left.why))}`
+    );
+  }
+  for (const g of [...graphics, ...leftOut.flatMap((l) => l.entry ?? [])]) {
+    const problems = graphicProblems(g.descriptor, g.dir);
+    if (problems.length === 0) continue;
+    const folder = normalizePath(relative(root, g.dir));
+    parts.push(`${folder}: "${g.id}" cannot be built:${listed(problems)}`);
+  }
+  return parts.length > 0 ? `taktful: ${parts.join('\n\n')}` : undefined;
+}
 
 /**
  * Builds OGraf graphics into one folder that DevTool or any OGraf renderer
@@ -565,6 +602,24 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
     return merged.get(name) ?? packageChunkName(name);
   };
   let graphics: GraphicEntry[] = [];
+  /**
+   * Per folder, absolute, that should hold a graphic and can't be listed,
+   * why, and what its import had read. Filled at start by config(), then
+   * kept by the dev server's discovery.
+   */
+  let leftOut = new Map<string, LeftOut>();
+  /**
+   * The folders to look in, relative to `root` as the project names them:
+   * the `graphics` option's, each once, or every graphic folder under src/.
+   */
+  const folders = (root: string): string[] =>
+    options.graphics
+      ? [
+          ...new Map(
+            options.graphics.map((dir) => [resolve(root, dir), dir])
+          ).values(),
+        ]
+      : findGraphicDirs(root);
   let building = false;
   /** taktful's modules, found in buildStart. */
   let own: OwnModules = { packages: [] };
@@ -581,20 +636,13 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
 
     async config(config, { command }): Promise<UserConfig> {
       const root = resolve(config.root ?? process.cwd());
-      graphics = await loadGraphics(
-        root,
-        options.graphics ?? findGraphicDirs(root)
-      );
+      const result = await findGraphics(root, folders(root));
+      graphics = result.found;
+      leftOut = new Map(result.leftOut.map((left) => [left.dir, left]));
       building = command === 'build';
       if (building) {
-        for (const g of graphics) {
-          const problems = graphicProblems(g.descriptor, g.dir);
-          if (problems.length > 0) {
-            throw new Error(
-              `taktful: "${g.id}" cannot be built:${listed(problems)}`
-            );
-          }
-        }
+        const refused = refusal(root, graphics, result.leftOut);
+        if (refused) throw new Error(refused);
       } else {
         // The harness imports the graphics dynamically, so Vite's scan of
         // index.html would miss their dependencies (GSAP) and optimize them
@@ -880,6 +928,13 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           try {
             const fresh = await importGraphic(root, g.dir);
             if (closed) return;
+            if (fresh.id !== g.id) {
+              // Another graphic to the page, and its old id may be what
+              // kept a folder out: discovery finds both again.
+              renamed.add(g);
+              rescan();
+              return;
+            }
             g.descriptor = fresh.descriptor;
             g.dependencies = fresh.dependencies;
             // The import's own stamps, but a file's stamp as queued where
@@ -897,11 +952,6 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             for (const file of g.dependencies) server.watcher.add(file);
             found = graphicProblems(fresh.descriptor, g.dir);
             warn(g);
-            if (fresh.id !== g.id) {
-              found.unshift(
-                `the id changed from "${g.id}" to "${fresh.id}"; restart the dev server`
-              );
-            }
           } catch (error) {
             if (error instanceof ImportError && queued) {
               // The files the import had read, the one it hung in or failed
@@ -930,60 +980,58 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         report(g, graphicProblems(g.descriptor, g.dir));
         warn(g);
       }
-      // Graphics added or removed while the server runs, where the plugin
-      // finds them itself (no `graphics` option): found again as at start
-      // after a manifest.ts or graphic.ts under src/ is added or removed, a
-      // folder there is removed, a file changes anywhere under a folder
-      // that has a manifest.ts but couldn't be listed, or one outside such a
-      // folder that its failed or timed-out import had read. A new graphic is
-      // checked as at start; one that can't be listed is logged and left
-      // out, and one without its graphic.ts yet waits for it. The harness's
-      // list is built again and the page reloaded.
-      const srcDir = normalizePath(resolve(root, 'src')) + '/';
+      // Graphics added, removed or mended while the server runs: found again
+      // as at start after a manifest.ts or graphic.ts under src/ (or in a
+      // folder the `graphics` option lists) is added or removed, a folder
+      // there is removed, a file changes anywhere under a folder left out,
+      // or one outside it that its import had read, or a listed graphic gets
+      // another id. A new graphic is checked as at start; one that can't be
+      // listed is logged and left out, and one without its graphic.ts yet
+      // waits for it. The harness's list is built again and the page
+      // reloaded.
+      //
+      // A folder left out because its manifest's import did not finish in
+      // time isn't imported again until a file under it, or one outside it
+      // the import had read, changes (changedSince()): the import would most
+      // likely hang again, keeping the page waiting as long once more and
+      // one more Vite environment for good (importGraphic()). It stays left
+      // out with its message meanwhile.
+      const absRoot = normalizePath(resolve(root));
+      const srcDir = `${absRoot}/src/`;
+      /** The folders to look in, absolute, as each GraphicEntry has it. */
+      const absolute = (dirs: string[]) =>
+        dirs.map((dir) => normalizePath(resolve(root, dir)));
+      /** Listed graphics whose manifest gives another id now. */
+      const renamed = new Set<GraphicEntry>();
       /**
-       * Per folder found but not listed, the reason last logged; empty while
-       * it waits for its graphic.ts.
+       * Has the watcher report what may mend a folder left out: the files
+       * outside it that its import had read, and the folder itself when it
+       * is outside the project. Watched until the server closes, as Vite
+       * keeps watching the files the page loads: the watcher keeps one watch
+       * per path, so letting go could close one a plugin or the page still
+       * needs.
        */
-      const unlisted = new Map<string, string>();
-      /**
-       * Per folder left out because its manifest's import did not finish in
-       * time, the stamp of the files under it as that import started
-       * (folderStamp()), and each file outside it the import had read, with
-       * its stamp from just before the read: the file it hung in may be one
-       * (issue 1, item 142). It isn't imported again until one of these
-       * files changes: the import would most likely hang again, keeping the
-       * page waiting as long once more and one more Vite environment for
-       * good (importGraphic()). It stays left out with its message
-       * meanwhile.
-       */
-      const hung = new Map<
-        string,
-        { stamp: string; outside: ReadonlyMap<string, string> }
-      >();
-      /**
-       * Per folder left out because its manifest's import failed, each file
-       * outside it the import had read, with its stamp from just before the
-       * read: the one it failed in may be one (issue 1, item 145). An edit
-       * to one imports it again, as one under it does. Also, stamped as the
-       * import started, the files outside it that the folder's earlier
-       * failed or timed-out imports had read and this one did not: a file
-       * removed, which the import then fails on without reading it, is
-       * found again once it is back (ABSENT).
-       */
-      const failed = new Map<string, ReadonlyMap<string, string>>();
-      /**
-       * Whether `dir` is in `hung` and no file under it, nor one outside it
-       * its import had read, has changed.
-       */
-      const stillHung = (dir: string) => {
-        const entry = hung.get(dir);
-        if (entry === undefined) return false;
-        try {
-          return folderStamp(dir) === entry.stamp && stampsHold(entry.outside);
-        } catch {
-          return false;
+      const watch = (left: LeftOut) => {
+        for (const file of left.outside.keys()) server.watcher.add(file);
+        if (!left.dir.startsWith(absRoot + '/') && left.dir !== absRoot) {
+          server.watcher.add(left.dir);
         }
       };
+      const warnNotListed = (left: LeftOut) =>
+        logger.warn(`taktful: ${left.folder} not listed: ${left.why}`, {
+          timestamp: true,
+        });
+      const notListed = (): NotListed[] =>
+        [...leftOut.values()]
+          .map(({ folder, kind, why }) => ({ folder, kind, why }))
+          // By code unit, the same on every system.
+          .sort((a, b) =>
+            a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : 0
+          );
+      for (const left of leftOut.values()) {
+        watch(left);
+        warnNotListed(left);
+      }
       let scanning = Promise.resolve();
       /**
        * A pass is queued and has not started: it will see what a later
@@ -997,125 +1045,65 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         scanning = scanning.then(async () => {
           waiting = false;
           if (closed) return;
+          const before = JSON.stringify(notListed());
           // Relative, as at start, so messages name the folder as the
-          // project does; absolute in `dirs`, as each GraphicEntry has it.
-          const found = findGraphicDirs(root);
-          const dirs = found.map((dir) => normalizePath(resolve(root, dir)));
+          // project does.
+          const found = folders(root);
+          const dirs = absolute(found);
           let listChanged = false;
           for (const g of [...graphics]) {
-            if (dirs.includes(g.dir)) continue;
+            // A folder the option lists stays in `dirs` without its files.
+            const there = dirs.includes(g.dir) && existsSync(g.manifest);
+            if (there && !renamed.has(g)) continue;
+            renamed.delete(g);
             graphics.splice(graphics.indexOf(g), 1);
             problems.delete(g.id);
             warned.delete(g.id);
             checks.delete(g.id);
             listChanged = true;
-            logger.info(`taktful: "${g.id}" is gone`, { timestamp: true });
+            logger.info(
+              there
+                ? `taktful: "${g.id}" has another id now`
+                : `taktful: "${g.id}" is gone`,
+              { timestamp: true }
+            );
           }
-          for (const dir of unlisted.keys()) {
-            if (!dirs.includes(dir)) unlisted.delete(dir);
+          for (const dir of leftOut.keys()) {
+            if (!dirs.includes(dir)) leftOut.delete(dir);
           }
-          // A folder that stops being a graphic folder is no longer hung:
-          // one without its manifest.ts here, one without its graphic.ts in
-          // the loop below. Its stamps would not match again, so unseen()
-          // would find it changed on every page load (issue 1, item 136).
-          for (const dir of hung.keys()) {
-            if (!dirs.includes(dir)) hung.delete(dir);
-          }
-          for (const dir of failed.keys()) {
-            if (!dirs.includes(dir)) failed.delete(dir);
-          }
-          const imports: {
-            dir: string;
-            rel: string;
-            stamp: string | undefined;
-            earlier: Map<string, string>;
-          }[] = [];
-          for (const [i, dir] of dirs.entries()) {
-            if (graphics.some((g) => g.dir === dir)) continue;
-            // A manifest.ts saved before its graphic.ts: no warning, it
-            // waits for graphic.ts, whose arrival finds it again.
-            if (!existsSync(resolve(dir, 'graphic.ts'))) {
-              unlisted.set(dir, '');
-              hung.delete(dir);
-              failed.delete(dir);
-              continue;
-            }
-            if (stillHung(dir)) continue;
-            // The files outside it that its earlier imports had read, as
-            // this import starts (`failed`).
-            const earlier = stampsNow([
-              ...(hung.get(dir)?.outside.keys() ?? []),
-              ...(failed.get(dir)?.keys() ?? []),
-            ]);
-            hung.delete(dir);
-            failed.delete(dir);
-            let stamp: string | undefined;
-            try {
-              stamp = folderStamp(dir);
-            } catch {
-              // Gone: the import says so.
-            }
-            imports.push({ dir, rel: found[i]!, stamp, earlier });
-          }
-          // All at once, so n hung imports keep the pass waiting for one
-          // timeout, not n: each runs in a Vite environment of its own
-          // (runnerImport()). Listed in the order found, as one at a time.
-          const results = await Promise.all(
-            imports.map(({ rel }) =>
-              importGraphic(root, rel).then(
-                (g) => ({ g }),
-                (error: unknown) => ({ error })
-              )
-            )
-          );
+          const tried = found.filter((_, i) => {
+            const dir = dirs[i]!;
+            if (graphics.some((g) => g.dir === dir)) return false;
+            const left = leftOut.get(dir);
+            return !left?.hung || changedSince(left);
+          });
+          const result = await findGraphics(root, tried, graphics, leftOut);
           if (closed) return;
-          for (const [i, { dir, stamp, earlier }] of imports.entries()) {
-            const result = results[i]!;
-            let g: GraphicEntry;
-            try {
-              if ('error' in result) throw result.error;
-              g = result.g;
-              checkBeside(root, graphics, g);
-            } catch (error) {
-              if (error instanceof ImportError) {
-                // Those under the folder are in its stamp, or bring an
-                // event that finds it again; an edit to one outside it,
-                // which it may have hung or failed in, tries it again
-                // (issue 1, items 142 and 145). Watched until the server
-                // closes, as Vite keeps watching the files the page loads:
-                // the watcher keeps one watch per path, so letting go could
-                // close one a plugin or the page still needs.
-                const outside = new Map<string, string>();
-                for (const [file, read] of [...earlier, ...error.loaded]) {
-                  if (file.startsWith(dir + '/')) continue;
-                  outside.set(file, read);
-                  server.watcher.add(file);
-                }
-                if (!(error instanceof ImportTimeoutError)) {
-                  failed.set(dir, outside);
-                } else if (stamp !== undefined) {
-                  hung.set(dir, { stamp, outside });
-                }
-              }
-              const why = (error as Error).message.replace(/^taktful: /, '');
-              if (unlisted.get(dir) !== why) {
-                logger.warn(`taktful: not listed: ${why}`, {
-                  timestamp: true,
-                });
-              }
-              unlisted.set(dir, why);
-              continue;
+          for (const left of result.leftOut) {
+            // No warning for a manifest.ts without its graphic.ts, as there
+            // is at start: here it is most likely a graphic being added, its
+            // graphic.ts saved next (issue 1, item 110).
+            if (!left.waiting && leftOut.get(left.dir)?.why !== left.why) {
+              warnNotListed(left);
             }
-            unlisted.delete(dir);
+            leftOut.set(left.dir, left);
+            watch(left);
+          }
+          for (const g of result.found) {
+            leftOut.delete(g.dir);
             graphics.push(g);
             for (const file of g.dependencies) server.watcher.add(file);
             logger.info(
-              `taktful: found "${g.id}" in ${normalizePath(relative(root, dir))}`,
+              `taktful: found "${g.id}" in ${normalizePath(relative(root, g.dir))}`,
               { timestamp: true }
             );
             report(g, graphicProblems(g.descriptor, g.dir));
             warn(g);
             listChanged = true;
+          }
+          const now = notListed();
+          if (JSON.stringify(now) !== before) {
+            server.ws.send(NOT_LISTED_EVENT, now);
           }
           if (!listChanged) return;
           const list = server.moduleGraph.getModuleById(
@@ -1135,26 +1123,30 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       };
       /**
        * Whether a file event can change which graphics there are: one under
-       * src/, or one outside a hung or failed folder that its import had
-       * read, under src/ or not.
+       * a folder left out, or outside it that its import had read, a file
+       * added where an import failed on one that was not there, or a graphic
+       * folder added or removed.
        */
       const mayFind = (path: string, event: string) => {
-        if (options.graphics !== undefined) return false;
-        for (const { outside } of hung.values()) {
-          if (outside.has(path)) return true;
+        for (const left of leftOut.values()) {
+          // Any file under it: a file its manifest imports, in a folder of
+          // its own, may be what was broken.
+          if (path.startsWith(left.dir + '/')) return true;
+          if (left.outside.has(path)) return true;
+          if (left.missing && event === 'add') return true;
         }
-        for (const outside of failed.values()) {
-          if (outside.has(path)) return true;
+        const graphicFile =
+          event !== 'change' && /\/(manifest|graphic)\.ts$/.test(path);
+        if (options.graphics) {
+          return absolute(options.graphics).some(
+            (dir) =>
+              (graphicFile && dirname(path) === dir) ||
+              (event === 'unlinkDir' && `${dir}/`.startsWith(path + '/'))
+          );
         }
-        if (!path.startsWith(srcDir)) return false;
-        const name = path.slice(path.lastIndexOf('/') + 1);
-        if (event === 'unlinkDir') return true;
-        if (event !== 'change' && /^(manifest|graphic)\.ts$/.test(name)) {
-          return true;
-        }
-        // Any file under a folder not listed: a file its manifest imports,
-        // in a folder of its own, may be what was broken.
-        return [...unlisted.keys()].some((dir) => path.startsWith(dir + '/'));
+        return (
+          path.startsWith(srcDir) && (graphicFile || event === 'unlinkDir')
+        );
       };
       const changed = (file: string, event: string) => {
         const path = normalizePath(resolve(file));
@@ -1170,14 +1162,14 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         server.watcher.on(event, (file: string) => changed(file, event));
       }
       /**
-       * Whether the folders under src/ differ from what discovery last saw:
-       * a graphic folder neither listed nor left out, one left out while
-       * it waited for a graphic.ts that is there now, one left out for an
-       * import that did not finish in time with a file under it, or one
-       * outside it that import had read, changed since (one changed while
-       * that import ran gets no event that finds it again when it was new),
-       * one left out for an import that failed with a file outside it that
-       * the import had read changed since (`failed`), or a listed one gone.
+       * Whether the folders to look in differ from what discovery last saw:
+       * a graphic folder neither listed nor left out, a listed one gone, or
+       * one left out with a file under it, or one outside it that its import
+       * had read, changed since (one changed while that import ran gets no
+       * event that finds it again when it was new), or whose import failed
+       * on a file that was not there. While a folder has failed so, each page
+       * load imports it again, and each file added starts a new search
+       * (mayFind()), until the folder is mended.
        * Vite's watcher reports nothing written into src/ in the first
        * milliseconds after the server listens, before it watches src/, so
        * a folder copied in then gets no event at all; each watcher.add()
@@ -1185,28 +1177,23 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
        * item 121).
        */
       const unseen = () => {
-        if (options.graphics !== undefined) return false;
         let dirs: string[];
         try {
-          dirs = findGraphicDirs(root).map((dir) =>
-            normalizePath(resolve(root, dir))
-          );
+          dirs = absolute(folders(root));
         } catch {
           // A folder removed while it was read: discovery says so.
           return true;
         }
         return (
-          graphics.some((g) => !dirs.includes(g.dir)) ||
-          [...hung.keys()].some((dir) => !stillHung(dir)) ||
-          [...failed.values()].some((outside) => !stampsHold(outside)) ||
-          dirs.some((dir) => {
-            if (graphics.some((g) => g.dir === dir)) return false;
-            const why = unlisted.get(dir);
-            return (
-              why === undefined ||
-              (why === '' && existsSync(resolve(dir, 'graphic.ts')))
-            );
-          })
+          graphics.some(
+            (g) => !dirs.includes(g.dir) || !existsSync(g.manifest)
+          ) ||
+          [...leftOut.values()].some(
+            (left) => left.missing || changedSince(left)
+          ) ||
+          dirs.some(
+            (dir) => !leftOut.has(dir) && !graphics.some((g) => g.dir === dir)
+          )
         );
       };
       /**
@@ -1226,17 +1213,33 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         }
         return !sameTimes(now, g.seen);
       };
+      /**
+       * Once the checks and the pass running or queued are done, and what
+       * they started: a check that finds another id queues a pass.
+       */
+      const settled = async () => {
+        let pass;
+        do {
+          pass = scanning;
+          await pass;
+          await Promise.all(checks.values());
+        } while (pass !== scanning);
+      };
       server.middlewares.use(async (req, res, next) => {
-        if (req.url?.split('?')[0] !== PROBLEMS_PATH) return next();
+        const path = req.url?.split('?')[0];
+        if (path !== PROBLEMS_PATH && path !== NOT_LISTED_PATH) return next();
         // The harness asks on every load, so a page load checks too. Each
         // file once, though graphics share it.
         const stats = new Map<string, string | null>();
         for (const g of graphics) if (edited(g, stats)) recheck(g);
         // After the checks started by an edit, which also reloads the page.
-        await scanning;
-        await Promise.all(checks.values());
+        await settled();
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify(Object.fromEntries(problems)));
+        res.end(
+          JSON.stringify(
+            path === PROBLEMS_PATH ? Object.fromEntries(problems) : notListed()
+          )
+        );
       });
 
       // Placeholder pictures for the image-paths in the harness's data form,

@@ -349,7 +349,8 @@ textarea[aria-invalid='true'] {
   }
 }
 
-.problems {
+.problems,
+.not-listed {
   border: 1px solid var(--danger);
   border-radius: var(--radius);
   padding: 8px 12px;
@@ -359,6 +360,11 @@ textarea[aria-invalid='true'] {
     color: var(--danger);
   }
 
+  h3 {
+    margin: 8px 0 4px;
+    font-size: inherit;
+  }
+
   ul {
     margin: 0;
     padding-left: 18px;
@@ -366,5 +372,7 @@ textarea[aria-invalid='true'] {
 
   li {
     overflow-wrap: anywhere;
+    /* A syntax error comes with a frame of the code. */
+    white-space: pre-wrap;
   }
 }

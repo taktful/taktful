@@ -11,7 +11,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { findGraphicDirs } from '../src/graphic-dirs.ts';
 import {
+  changedSince,
   fileTimes,
+  findGraphics,
   folderStamp,
   graphicDirOf,
   importGraphic,
@@ -111,6 +113,71 @@ describe('importGraphic()', () => {
     expect([...loaded.keys()]).toContain(
       `${root.replaceAll('\\', '/')}/src/lib/data.ts`
     );
+  });
+});
+
+describe('findGraphics()', () => {
+  it('imports the others past a folder it cannot list, and keeps the order given', async () => {
+    graphic('src/a', 'a');
+    graphic('src/c', 'c');
+    graphic('src/twin', 'a');
+    mkdirSync(join(root, 'src/none'));
+    const { found, leftOut } = await findGraphics(root, [
+      'src/none',
+      'src/c',
+      'src/twin',
+      'src/a',
+    ]);
+    expect(found.map((g) => g.id)).toEqual(['c', 'a']);
+    expect(leftOut.map(({ folder, kind, why }) => [folder, kind, why])).toEqual(
+      [
+        ['src/none', 'import', 'has no manifest.ts'],
+        ['src/a', 'collision', 'two graphics with id "a": src/twin and src/a'],
+      ]
+    );
+    expect(leftOut[1]!.entry?.id).toBe('a');
+  });
+
+  it('leaves out one that clashes with a graphic listed already', async () => {
+    graphic('src/a', 'a');
+    graphic('src/twin', 'a');
+    const { found: listed } = await findGraphics(root, ['src/twin']);
+    const { found, leftOut } = await findGraphics(root, ['src/a'], listed);
+    expect(found).toEqual([]);
+    expect(leftOut.map(({ why }) => why)).toEqual([
+      'two graphics with id "a": src/twin and src/a',
+    ]);
+  });
+
+  it('a folder left out has changed once a file under it, or one outside it that it read, is another', async () => {
+    graphic('src/a', 'a');
+    graphic('src/twin', 'a');
+    mkdirSync(join(root, 'src/ids'));
+    const ids = join(root, 'src/ids/ids.ts');
+    writeFileSync(ids, "export const id = 'a';\n");
+    writeFileSync(
+      join(root, 'src/twin/manifest.ts'),
+      "import { id } from '../ids/ids.ts';\nexport default { id, schema: { type: 'object' } };\n"
+    );
+    const twin = async () =>
+      (await findGraphics(root, ['src/a', 'src/twin'])).leftOut[0]!;
+    let left = await twin();
+    expect(left.kind).toBe('collision');
+    expect(changedSince(left)).toBe(false);
+    // Neither is a file a graphic is made of.
+    for (const folder of ['node_modules', '.cache']) {
+      mkdirSync(join(root, 'src/twin', folder));
+      writeFileSync(join(root, 'src/twin', folder, 'x.ts'), '');
+    }
+    expect(changedSince(left)).toBe(false);
+    // Its id comes from there.
+    writeFileSync(ids, "export const id = 'b';\n");
+    expect(changedSince(left)).toBe(true);
+    writeFileSync(ids, "export const id = 'a';\n");
+    left = await twin();
+    mkdirSync(join(root, 'src/twin/lib'));
+    writeFileSync(join(root, 'src/twin/lib/x.ts'), '');
+    expect(changedSince(left)).toBe(true);
   });
 });
 

@@ -147,6 +147,30 @@ describe('graphicProblems', () => {
   });
 });
 
+describe('a descriptor written by hand with a part missing', () => {
+  it('has a problem for the check that throws, after those found before it', () => {
+    const bare = {
+      id: 'bare',
+      schema: { type: 'object', properties: { n: { type: 'x' } } },
+    } as unknown as typeof valid;
+    const refused = {
+      id: 'bare',
+      schema: {
+        type: 'object',
+        properties: { n: { type: 'string', default: 1 } },
+      },
+    } as unknown as typeof valid;
+    expect(graphicProblems(bare, tmpdir()).at(-1)).toMatch(
+      /^the checks stopped: /
+    );
+    expect(graphicProblems(refused, tmpdir())).toEqual([
+      expect.stringMatching(/^the defaults do not match the schema: n/),
+      expect.stringMatching(/^the checks stopped: /),
+    ]);
+    expect(graphicWarnings(bare)).toEqual([]);
+  });
+});
+
 describe('graphicWarnings', () => {
   it('is empty for a graphic whose schemas the checker applies in full', () => {
     expect(graphicWarnings(valid)).toEqual([]);

@@ -17,13 +17,29 @@ import { findThumbnails } from './thumbnails.ts';
  * What is wrong with a graphic that the build would refuse, one message
  * each, empty when nothing is: the defaults, patterns and examples of its
  * schemas, its thumbnails, and its manifest against the official schema.
- * The build stops on them; the dev server reports them and carries on.
+ * The build stops on them; the dev server reports them and carries on. A
+ * check that throws, as on a descriptor written by hand with a part
+ * missing, is a problem too.
  */
 export function graphicProblems(
   descriptor: GraphicDescriptor,
   dir: string
 ): string[] {
   const problems: string[] = [];
+  try {
+    findProblems(descriptor, dir, problems);
+  } catch (error) {
+    problems.push(`the checks stopped: ${(error as Error).message}`);
+  }
+  return problems;
+}
+
+/** Adds to `problems`, so those found before a check throws are kept. */
+function findProblems(
+  descriptor: GraphicDescriptor,
+  dir: string,
+  problems: string[]
+): void {
   // A default the schema itself refuses would be replaced at run time,
   // which hides the mistake.
   const schema = descriptor.schema as unknown as JsonSchema;
@@ -85,7 +101,6 @@ export function graphicProblems(
   for (const problem of validateManifest(manifest)) {
     problems.push(`${outputName(descriptor.id)}.ograf.json: ${problem}`);
   }
-  return problems;
 }
 
 /**
@@ -94,12 +109,18 @@ export function graphicProblems(
  * server validating with Ajv refuses it.
  */
 export function graphicWarnings(descriptor: GraphicDescriptor): string[] {
-  const ignored = [
-    ...ignoredKeywords(descriptor.schema),
-    ...descriptor.customActions.flatMap((action) =>
-      ignoredKeywords(action.schema, `customActions "${action.id}"`)
-    ),
-  ];
+  let ignored: string[];
+  try {
+    ignored = [
+      ...ignoredKeywords(descriptor.schema),
+      ...descriptor.customActions.flatMap((action) =>
+        ignoredKeywords(action.schema, `customActions "${action.id}"`)
+      ),
+    ];
+  } catch {
+    // graphicProblems() reports such a descriptor.
+    return [];
+  }
   return ignored.length > 0
     ? [
         `the checker ignores ${ignored.join(', ')}: data they refuse is accepted on air`,

@@ -35,11 +35,13 @@ import {
 } from 'vitest';
 import { chunkName } from '../src/chunk-name.ts';
 import {
+  NOT_LISTED_PATH,
   PLACEHOLDER_MAX,
   PLACEHOLDER_PATH,
   PROBLEMS_EVENT,
   PROBLEMS_PATH,
   placeholderPath,
+  type NotListed,
 } from '../src/dev-paths.ts';
 import {
   coreExportModules,
@@ -1403,6 +1405,411 @@ export default defineGraphic({ id: 'zz', name: 'ZZ', schema: gdd.object({}) });
         );
       }
     });
+  });
+
+  // Each waits on the dev server's file watcher, as those in dev above.
+  describe.each([
+    { mode: 'found under src/', explicit: false },
+    { mode: 'listed in the graphics option', explicit: true },
+  ])(
+    'the dev server started with graphics it cannot list, $mode',
+    { timeout: 30_000 },
+    ({ explicit }) => {
+      /** Sets the id of the graphic in src/`folder`, and makes it if new. */
+      const graphic = (folder: string, id: string, imports = '') => {
+        const dir = join(root, 'src', folder);
+        const there = existsSync(dir);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(
+          join(dir, 'manifest.ts'),
+          `import { defineGraphic, gdd } from '@taktful/schema';
+${imports}
+export default defineGraphic({ id: '${id}', name: 'A', schema: gdd.object({}) });
+`
+        );
+        if (!there) {
+          writeFileSync(
+            join(dir, 'graphic.ts'),
+            'export default class extends HTMLElement {}\n'
+          );
+        }
+      };
+      let warnings: string[];
+      let reloads: number;
+      const start = async (folders: string[]) => {
+        warnings = [];
+        reloads = 0;
+        const logger = createLogger('silent');
+        logger.warn = (message) =>
+          warnings.push(stripVTControlCharacters(message));
+        server = await createServer({
+          root,
+          configFile: false,
+          customLogger: logger,
+          plugins: [
+            taktful(
+              explicit ? { graphics: folders.map((f) => `src/${f}`) } : {}
+            ),
+          ],
+          server: { port: 0, strictPort: false },
+          optimizeDeps: { noDiscovery: true, include: [] },
+        });
+        const send = server.ws.send.bind(server.ws);
+        server.ws.send = ((...args: Parameters<typeof send>) => {
+          if ((args[0] as { type?: string }).type === 'full-reload') reloads++;
+          return send(...args);
+        }) as typeof send;
+        await server.listen();
+      };
+      /**
+       * Vite's watcher reports nothing written in the first milliseconds
+       * after listen(), before it watches src/: an edit after this gets its
+       * event.
+       */
+      const watching = () => new Promise((r) => setTimeout(r, 1000));
+      const get = (path: string) =>
+        fetch(new URL(path, server!.resolvedUrls!.local[0]!));
+      /** The harness's list, which starts no look for graphics by itself. */
+      const ids = async () =>
+        [
+          ...(
+            await (await get('/@id/__x00__virtual:taktful/graphics')).text()
+          ).matchAll(/id: "([^"]+)"/g),
+        ].map((m) => m[1]);
+      const notListed = async () =>
+        (await (await get(NOT_LISTED_PATH)).json()) as NotListed[];
+      const checked = async () =>
+        Object.keys(
+          (await (await get(PROBLEMS_PATH)).json()) as Record<string, string[]>
+        ).sort();
+
+      it('lists the others when one is broken, and that one once it is mended', async () => {
+        const data = join(root, 'src/shared/data.ts');
+        writeFileSync(data, "throw new Error('no data');\n");
+        graphic('broken', 'broken', "import '../shared/data.ts';");
+        await start(['broken', 'card']);
+        expect((await get('/')).status).toBe(200);
+        expect(await ids()).toEqual(['card']);
+        expect(await checked()).toEqual(['card']);
+        // The error names no file: the one it was thrown in is added.
+        const why = 'no data (in src/shared/data.ts)';
+        expect(await notListed()).toEqual([
+          { folder: 'src/broken', kind: 'import', why },
+        ]);
+        expect(warnings).toEqual([`taktful: src/broken not listed: ${why}`]);
+
+        // In a file outside its folder, which it had read at start.
+        await watching();
+        writeFileSync(data, 'export {};\n');
+        await expect.poll(ids, { timeout: 10_000 }).toEqual(['broken', 'card']);
+        expect(await notListed()).toEqual([]);
+        expect(await checked()).toEqual(['broken', 'card']);
+        expect(reloads).toBeGreaterThan(0);
+      });
+
+      it('finds one mended without a watcher event once the page loads', async () => {
+        const data = join(root, 'src/shared/data.ts');
+        writeFileSync(data, "throw new Error('no data');\n");
+        graphic('outside', 'outside', "import '../shared/data.ts';");
+        graphic('inside', 'inside', "throw new Error('not yet');");
+        await start(['card', 'inside', 'outside']);
+        const emit = server!.watcher.emit.bind(server!.watcher);
+        server!.watcher.emit = ((event: string, ...args: unknown[]) =>
+          args.some((a) => typeof a === 'string' && a.includes('/src/'))
+            ? false
+            : emit(event, ...args)) as typeof emit;
+        expect(await ids()).toEqual(['card']);
+        graphic('inside', 'inside');
+        await get('/');
+        expect(await ids()).toEqual(['card', 'inside']);
+        writeFileSync(data, 'export {};\n');
+        await get('/');
+        expect(await ids()).toEqual(['card', 'inside', 'outside']);
+        expect(await notListed()).toEqual([]);
+      });
+
+      it('serves the page when all are broken, and lists each once it is mended', async () => {
+        write('manifest.ts', 'export default = ;\n');
+        graphic('missing', 'missing', "import '../shared/gone.ts';");
+        graphic('no-module', 'no-module');
+        rmSync(join(root, 'src/no-module/graphic.ts'));
+        await start(['card', 'missing', 'no-module']);
+        expect((await get('/')).status).toBe(200);
+        expect(await ids()).toEqual([]);
+        expect(await checked()).toEqual([]);
+        const left = await notListed();
+        expect(left).toEqual([
+          {
+            folder: 'src/card',
+            kind: 'import',
+            why: expect.stringContaining('src/card/manifest.ts:1'),
+          },
+          {
+            folder: 'src/missing',
+            kind: 'import',
+            why: expect.stringContaining('../shared/gone.ts'),
+          },
+          { folder: 'src/no-module', kind: 'import', why: 'has no graphic.ts' },
+        ]);
+        // For the page as for a terminal without colours.
+        for (const { why } of left) {
+          expect(why).toBe(stripVTControlCharacters(why));
+        }
+
+        await watching();
+        write('manifest.ts', manifest('Hello'));
+        await expect.poll(ids, { timeout: 10_000 }).toEqual(['card']);
+        // A file no import could read, so only its arrival tells.
+        write('../shared/gone.ts', 'export {};\n');
+        await expect
+          .poll(ids, { timeout: 10_000 })
+          .toEqual(['card', 'missing']);
+        writeFileSync(
+          join(root, 'src/no-module/graphic.ts'),
+          'export default class extends HTMLElement {}\n'
+        );
+        await expect
+          .poll(ids, { timeout: 10_000 })
+          .toEqual(['card', 'missing', 'no-module']);
+        expect(await notListed()).toEqual([]);
+      });
+
+      describe.each([
+        {
+          clash: 'one id',
+          id: 'card',
+          why: 'two graphics with id "card": src/card and src/twin',
+        },
+        {
+          clash: 'one output file',
+          id: 'Card',
+          why: 'graphics "card" (src/card) and "Card" (src/twin) would both be built as Card.mjs; give one another id',
+        },
+      ])('two with $clash', ({ id, why }) => {
+        beforeEach(async () => {
+          graphic('twin', id);
+          await start(['card', 'twin']);
+          expect((await get('/')).status).toBe(200);
+          expect(await ids()).toEqual(['card']);
+          expect(await notListed()).toEqual([
+            { folder: 'src/twin', kind: 'collision', why },
+          ]);
+          await watching();
+        });
+
+        it('mended in the one left out', async () => {
+          graphic('twin', 'twin');
+          await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'twin']);
+          expect(await notListed()).toEqual([]);
+        });
+
+        it('mended in the one listed', async () => {
+          graphic('card', 'first');
+          await expect
+            .poll(ids, { timeout: 10_000 })
+            .toEqual([id, 'first'].sort());
+          expect(await notListed()).toEqual([]);
+          expect(await checked()).toEqual([id, 'first'].sort());
+          expect(reloads).toBeGreaterThan(0);
+        });
+
+        it('mended by removing the one listed', async () => {
+          rmSync(join(root, 'src/card'), { recursive: true });
+          await expect.poll(ids, { timeout: 10_000 }).toEqual([id]);
+          // The option still names the folder.
+          expect(await notListed()).toEqual(
+            explicit
+              ? [
+                  {
+                    folder: 'src/card',
+                    kind: 'import',
+                    why: 'has no manifest.ts',
+                  },
+                ]
+              : []
+          );
+        });
+
+        it('mended without a watcher event, by asking for the problems', async () => {
+          const emit = server!.watcher.emit.bind(server!.watcher);
+          server!.watcher.emit = ((event: string, ...args: unknown[]) =>
+            args.some((a) => typeof a === 'string' && a.includes('/src/'))
+              ? false
+              : emit(event, ...args)) as typeof emit;
+          graphic('card', 'first');
+          // The answer waits for the look the check starts.
+          expect(await checked()).toEqual([id, 'first'].sort());
+          expect(await ids()).toEqual([id, 'first'].sort());
+        });
+      });
+
+      it('leaves out a listed one whose id becomes another graphic’s, until it changes back', async () => {
+        graphic('twin', 'twin');
+        await start(['card', 'twin']);
+        expect(await ids()).toEqual(['card', 'twin']);
+        await watching();
+        graphic('twin', 'card');
+        await expect.poll(ids, { timeout: 10_000 }).toEqual(['card']);
+        expect(await notListed()).toEqual([
+          {
+            folder: 'src/twin',
+            kind: 'collision',
+            why: 'two graphics with id "card": src/card and src/twin',
+          },
+        ]);
+        expect(reloads).toBeGreaterThan(0);
+        graphic('twin', 'twin');
+        await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'twin']);
+        expect(await notListed()).toEqual([]);
+      });
+
+      it('waits one timeout for two that hang at start, and lists each once it is mended', async () => {
+        const hang = 'await new Promise(() => {});';
+        graphic('a', 'a', hang);
+        graphic('b', 'b', hang);
+        const from = performance.now();
+        await start(['a', 'b', 'card']);
+        expect(performance.now() - from).toBeLessThan(18_000);
+        expect(await ids()).toEqual(['card']);
+        const why = (folder: string) =>
+          `the import of ${normalizePath(root)}/src/${folder}/manifest.ts did not finish within 10 s`;
+        expect(await notListed()).toEqual([
+          { folder: 'src/a', kind: 'import', why: why('a') },
+          { folder: 'src/b', kind: 'import', why: why('b') },
+        ]);
+        // Neither changed: the page doesn't import them again.
+        const loading = performance.now();
+        await get('/');
+        expect(performance.now() - loading).toBeLessThan(5_000);
+        await watching();
+        // b hangs still, and is not imported again with a.
+        graphic('a', 'a');
+        await expect.poll(ids, { timeout: 5_000 }).toEqual(['a', 'card']);
+        graphic('b', 'b');
+        await expect.poll(ids, { timeout: 5_000 }).toEqual(['a', 'b', 'card']);
+      }, 60_000);
+
+      it('lists one whose checks throw, and says so', async () => {
+        // Written by hand, without the parts defineGraphic() fills in.
+        const dir = join(root, 'src/bare');
+        mkdirSync(dir);
+        writeFileSync(
+          join(dir, 'manifest.ts'),
+          "export default { id: 'bare', schema: { type: 'object' } };\n"
+        );
+        writeFileSync(
+          join(dir, 'graphic.ts'),
+          'export default class extends HTMLElement {}\n'
+        );
+        await start(['bare', 'card']);
+        expect(await ids()).toEqual(['bare', 'card']);
+        expect(await (await get(PROBLEMS_PATH)).json()).toEqual({
+          bare: [expect.stringMatching(/^the checks stopped: /)],
+          card: [],
+        });
+      });
+    }
+  );
+
+  describe('the graphics option in dev', { timeout: 30_000 }, () => {
+    const card = `import { defineGraphic, gdd } from '@taktful/schema';
+export default defineGraphic({ id: 'late', name: 'Late', schema: gdd.object({}) });
+`;
+    const start = async (at: string, graphics: string[]) => {
+      server = await createServer({
+        root: at,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [taktful({ graphics })],
+        server: { port: 0, strictPort: false },
+        optimizeDeps: { noDiscovery: true, include: [] },
+      });
+      await server.listen();
+      const url = server.resolvedUrls!.local[0]!;
+      await new Promise((r) => setTimeout(r, 1000));
+      return async () =>
+        [
+          ...(
+            await (
+              await fetch(new URL('/@id/__x00__virtual:taktful/graphics', url))
+            ).text()
+          ).matchAll(/id: "([^"]+)"/g),
+        ].map((m) => m[1]);
+    };
+
+    it('lists a folder made after the start, drops it when it is removed, and leaves others alone', async () => {
+      const ids = await start(root, ['src/card', 'graphics/late', 'src/card/']);
+      expect(await ids()).toEqual(['card']);
+      const add = (dir: string, text: string) => {
+        mkdirSync(join(root, dir), { recursive: true });
+        writeFileSync(join(root, dir, 'manifest.ts'), text);
+        writeFileSync(
+          join(root, dir, 'graphic.ts'),
+          'export default class extends HTMLElement {}\n'
+        );
+      };
+      add('src/other', card.replace("'late'", "'other'"));
+      add('graphics/late', card);
+      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'late']);
+      rmSync(join(root, 'graphics'), { recursive: true });
+      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card']);
+      add('graphics/late', card);
+      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'late']);
+    });
+
+    it('lists a folder outside the project once it is mended', async () => {
+      mkdirSync(join(root, 'app'));
+      write('manifest.ts', 'export default {};\n');
+      const ids = await start(join(root, 'app'), ['../src/card']);
+      expect(await ids()).toEqual([]);
+      write('manifest.ts', card);
+      await expect.poll(ids, { timeout: 10_000 }).toEqual(['late']);
+    });
+  });
+
+  it('a build lists every graphic’s problems before it fails', async () => {
+    const graphic = (folder: string, text: string) => {
+      mkdirSync(join(root, 'src', folder));
+      writeFileSync(join(root, 'src', folder, 'manifest.ts'), text);
+      writeFileSync(
+        join(root, 'src', folder, 'graphic.ts'),
+        'export default class extends HTMLElement {}\n'
+      );
+    };
+    graphic('broken', "throw new Error('no data');\n");
+    graphic('lost', "import './gone.ts';\nexport default {};\n");
+    write('manifest.ts', manifest('x'));
+    graphic('twin', manifest('y'));
+    graphic('upper', manifest('Hello').replace("id: 'card'", "id: 'Card'"));
+    const error = await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [taktful()],
+    }).then(
+      () => undefined,
+      (e: Error) => e
+    );
+    const refused = (folder: string) =>
+      new RegExp(
+        `\\n\\n${folder}: "card" cannot be built:\\n {2}- the defaults do not match the schema: title`
+      );
+    const text = stripVTControlCharacters(error!.message);
+    expect(text).toContain(
+      'taktful: graphics that could not be imported:\n  - src/broken: no data (in src/broken/manifest.ts)\n  - src/lost: Failed to load url ./gone.ts'
+    );
+    expect(text).toContain(
+      `
+
+graphics that cannot be built together:
+  - two graphics with id "card": src/card and src/twin
+  - graphics "card" (src/card) and "Card" (src/upper) would both be built as Card.mjs; give one another id
+`
+    );
+    expect(text).toMatch(refused('src/card'));
+    expect(text).toMatch(refused('src/twin'));
+    expect(text).not.toContain('src/upper: ');
+    expect(existsSync(join(root, 'dist'))).toBe(false);
   });
 
   it('has no placeholder pictures in the build or on the preview server', async () => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { idProblem, type GraphicDescriptor } from '@taktful/schema';
 import { normalizePath, runnerImport } from 'vite';
 import { findGraphicDirs } from './graphic-dirs.ts';
@@ -24,6 +25,11 @@ export interface GraphicEntry {
   descriptor: GraphicDescriptor;
   /** The files `manifest.ts` imports, itself included, normalized. */
   dependencies: Set<string>;
+  /**
+   * Each file the import read, normalized, with its stamp from just before
+   * it was read (as ImportError.loaded).
+   */
+  loaded: ReadonlyMap<string, string>;
   /**
    * The stamps of the files whose edit has the dev server check the graphic
    * again, as the last check started (fileTimes()).
@@ -175,22 +181,30 @@ export class ImportTimeoutError extends ImportError {}
 /**
  * One stamp for every file under `dir`, at any depth: each file's path and
  * stamp (fileStamp()). It differs once a file under it is added,
- * removed or changed. Throws when `dir` can't be read.
+ * removed or changed. `node_modules` and folders whose name starts with a
+ * dot are skipped, as findGraphicDirs() skips them: a `graphics` option can
+ * name the project's own folder. Throws when `dir` can't be read.
  */
 export function folderStamp(dir: string): string {
   const lines: string[] = [];
-  for (const entry of readdirSync(dir, {
-    recursive: true,
-    withFileTypes: true,
-  })) {
-    if (!entry.isFile()) continue;
-    const file = `${entry.parentPath}/${entry.name}`;
-    try {
-      lines.push(`${file} ${fileStamp(file)}`);
-    } catch {
-      // Removed while read: left out, so the stamp differs.
+  const walk = (folder: string) => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = `${folder}/${entry.name}`;
+      try {
+        if (entry.isFile()) lines.push(`${path} ${fileStamp(path)}`);
+        else if (
+          entry.isDirectory() &&
+          entry.name !== 'node_modules' &&
+          !entry.name.startsWith('.')
+        ) {
+          walk(path);
+        }
+      } catch {
+        // Removed while read: left out, so the stamp differs.
+      }
     }
-  }
+  };
+  walk(dir);
   return lines.sort().join('\n');
 }
 
@@ -250,7 +264,10 @@ export async function importGraphic(
   const { module, dependencies } = await Promise.race([
     importing.catch((error: unknown) => {
       throw new ImportError(
-        error instanceof Error ? error.message : String(error),
+        // Vite colours a syntax error's code frame for the terminal.
+        stripVTControlCharacters(
+          error instanceof Error ? error.message : String(error)
+        ),
         new Map(loaded),
         { cause: error }
       );
@@ -304,27 +321,169 @@ export async function importGraphic(
     main,
     descriptor,
     dependencies: imported,
+    loaded,
     seen,
   };
+}
+
+/** A folder that should hold a graphic and can't be listed. */
+export interface LeftOut {
+  /** The folder, absolute, with forward slashes. */
+  dir: string;
+  /** The folder as the project names it: src/news/score. */
+  folder: string;
+  /**
+   * `import`: its manifest did not import, or a file of the graphic is
+   * missing. `collision`: another graphic has its id or its output file.
+   */
+  kind: 'import' | 'collision';
+  /** Why, for people. */
+  why: string;
+  error: Error;
+  /** The import did not finish in time. */
+  hung: boolean;
+  /**
+   * The import failed on a module that is not there. That file was never
+   * read, so `outside` does not have it, and only trying again tells whether
+   * it is there now.
+   */
+  missing: boolean;
+  /** It has a manifest.ts and no graphic.ts yet. */
+  waiting: boolean;
+  /**
+   * The stamp of the files under the folder as the import started
+   * (folderStamp()), undefined when it could not be read.
+   */
+  stamp: string | undefined;
+  /**
+   * Each file outside the folder the import had read, with its stamp from
+   * just before the read: the one it hung or failed in, or the one its id
+   * comes from, may be among them (issue 1, items 142 and 145). Also,
+   * stamped as the import started, those that the folder's earlier tries had
+   * read and this one did not: a file removed, which the import then fails
+   * on without reading it, is found again once it is back (ABSENT).
+   */
+  outside: ReadonlyMap<string, string>;
+  /** The graphic, when its manifest imported (a collision). */
+  entry?: GraphicEntry;
+}
+
+/** folderStamp(), or undefined when `dir` can't be read. */
+function folderStampNow(dir: string): string | undefined {
+  try {
+    return folderStamp(dir);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a file under a folder left out, or one outside it that its import
+ * had read, was added, removed or changed since that import started.
+ */
+export function changedSince(left: LeftOut): boolean {
+  return folderStampNow(left.dir) !== left.stamp || !stampsHold(left.outside);
+}
+
+/** Why `dir`, as given to importGraphic(), can't be listed, for people. */
+function reason(root: string, dir: string, error: Error): string {
+  const why = error.message.replace(/^taktful: /, '');
+  // The folder is named beside the reason.
+  if (why.startsWith(`${dir} has no `)) return why.slice(dir.length + 1);
+  // A manifest that throws gives its own message, which may not say where:
+  // the first of the files it imports that the stack names.
+  if (!(error instanceof ImportError) || !(error.cause instanceof Error)) {
+    return why;
+  }
+  const files = [...error.loaded.keys()];
+  for (const line of error.cause.stack?.split('\n').slice(1) ?? []) {
+    const file = files.find((f) => normalizePath(line).includes(`${f}:`));
+    if (!file) continue;
+    const name = normalizePath(relative(root, file));
+    return why.includes(name) ? why : `${why} (in ${name})`;
+  }
+  return why;
+}
+
+/**
+ * The graphics in `dirs`, relative to `root`, and the folders that can't be
+ * listed: not a graphic, its manifest's import failed or did not finish (see
+ * importGraphic()), or its graphic can't be beside one in `listed` or an
+ * earlier one in `dirs` (checkBeside()). Both in the order of `dirs`. The
+ * manifests are imported all at once, each in a Vite environment of its own
+ * (runnerImport()), so n that hang take one timeout, not n. `before`: the
+ * folders left out so far, by `dir`, for LeftOut.outside.
+ */
+export async function findGraphics(
+  root: string,
+  dirs: readonly string[],
+  listed: readonly GraphicEntry[] = [],
+  before: ReadonlyMap<string, LeftOut> = new Map()
+): Promise<{ found: GraphicEntry[]; leftOut: LeftOut[] }> {
+  const tries = await Promise.all(
+    dirs.map(async (rel) => {
+      const dir = normalizePath(resolve(root, rel));
+      // Both before the import, so an edit made while it runs differs.
+      const stamp = folderStampNow(dir);
+      const earlier = stampsNow(before.get(dir)?.outside.keys() ?? []);
+      const result = await importGraphic(root, rel).then(
+        (entry) => ({ entry, error: undefined }),
+        (error: Error) => ({ entry: undefined, error })
+      );
+      return { rel, dir, stamp, earlier, ...result };
+    })
+  );
+  const found: GraphicEntry[] = [];
+  const leftOut: LeftOut[] = [];
+  for (const { rel, dir, stamp, earlier, entry, error } of tries) {
+    let refused = error;
+    if (entry) {
+      try {
+        checkBeside(root, [...listed, ...found], entry);
+        found.push(entry);
+        continue;
+      } catch (collision) {
+        refused = collision as Error;
+      }
+    }
+    const failed = refused!;
+    const loaded =
+      entry?.loaded ?? (failed instanceof ImportError ? failed.loaded : []);
+    const code = (failed.cause as { code?: unknown } | undefined)?.code;
+    leftOut.push({
+      dir,
+      folder: normalizePath(relative(root, dir)) || '.',
+      kind: entry ? 'collision' : 'import',
+      why: reason(root, rel, failed),
+      error: failed,
+      hung: failed instanceof ImportTimeoutError,
+      missing: code === 'ERR_LOAD_URL' || code === 'ERR_MODULE_NOT_FOUND',
+      waiting:
+        existsSync(resolve(dir, 'manifest.ts')) &&
+        !existsSync(resolve(dir, 'graphic.ts')),
+      stamp,
+      outside: new Map(
+        [...earlier, ...loaded].filter(([file]) => !file.startsWith(dir + '/'))
+      ),
+      entry,
+    });
+  }
+  return { found, leftOut };
 }
 
 /**
  * The graphics in `dirs`, relative to `root`, their manifests imported.
  * Throws for a folder that is not a graphic (see importGraphic()), for two
  * graphics with one id, naming both folders, and for two whose ids give one
- * output file, naming both ids and folders.
+ * output file, naming both ids and folders: the first in `dirs`.
  */
 export async function loadGraphics(
   root: string,
   dirs: string[]
 ): Promise<GraphicEntry[]> {
-  const entries: GraphicEntry[] = [];
-  for (const dir of dirs) {
-    const entry = await importGraphic(root, dir);
-    checkBeside(root, entries, entry);
-    entries.push(entry);
-  }
-  return entries;
+  const { found, leftOut } = await findGraphics(root, dirs);
+  if (leftOut[0]) throw leftOut[0].error;
+  return found;
 }
 
 /**
