@@ -60,7 +60,7 @@ export {
 export { attachStage, type Stage } from './stage.ts';
 export { ActionContext, ActionQueue, type AnimationHandle } from './queue.ts';
 export { resolveTargetStep, type StepParams } from './steps.ts';
-export { GraphicData, type MergeResult } from './data.ts';
+export { GraphicData, PayloadChecker, type MergeResult } from './data.ts';
 // The planner's types; planSchedule() itself is in `@taktful/core/plan`,
 // so real time does not load the planner.
 export type {

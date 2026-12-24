@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { gdd, Type } from '@taktful/schema';
-import { GraphicData, PayloadChecker } from '../src/data.ts';
+import { GraphicData, PayloadChecker, type MergeResult } from '../src/data.ts';
 import { UnsupportedError } from '../src/protocol.ts';
 
 const schema = Type.Object({
@@ -149,7 +149,8 @@ describe('GraphicData', () => {
     );
     const store = new GraphicData(limited);
     const one = store.merge(store.defaults, { a: 'A' });
-    expect(one).toEqual({ data: { a: 'A' }, problems: [] });
+    expect(one.data).toEqual({ a: 'A' });
+    expect(one.problems).toEqual([]);
     const two = store.merge(one.data, { b: 'B' });
     expect(two.data).toEqual({ a: 'A' });
     expect(two.problems).toEqual([
@@ -164,10 +165,12 @@ describe('GraphicData', () => {
     });
     const store = new GraphicData(optional);
     const loaded = store.merge(store.defaults, { name: 'Sam', logo: null });
-    expect(loaded).toEqual({ data: { name: 'Sam' }, problems: [] });
+    expect(loaded.data).toEqual({ name: 'Sam' });
+    expect(loaded.problems).toEqual([]);
     const set = store.merge(loaded.data, { logo: 'a.png' });
     const cleared = store.merge(set.data, { logo: null, name: 'Kim' });
-    expect(cleared).toEqual({ data: { name: 'Kim' }, problems: [] });
+    expect(cleared.data).toEqual({ name: 'Kim' });
+    expect(cleared.problems).toEqual([]);
   });
 
   test('fields named like Object members are fields', () => {
@@ -239,6 +242,127 @@ describe('GraphicData', () => {
     const { data, problems } = store.merge(store.defaults, { size: Infinity });
     expect(data).toEqual(store.defaults);
     expect(problems).toEqual(['size must be integer, kept 32']);
+  });
+});
+
+describe('GraphicData: what merge() took and refused, by key', () => {
+  const store = new GraphicData(schema);
+  const verdict = (
+    graphic: {
+      defaults: unknown;
+      merge(current: never, patch: unknown): MergeResult<unknown>;
+    },
+    patch: unknown,
+    current: unknown = graphic.defaults
+  ) => {
+    const { taken, refused, kept } = graphic.merge(current as never, patch);
+    return { taken, refused, kept };
+  };
+
+  test('keys applied are taken, keys refused or unknown are refused, in the order sent', () => {
+    expect(
+      verdict(store, { size: 99, name: 'Egil', other: 1, color: '#ffffff' })
+    ).toEqual({
+      taken: ['name', 'color'],
+      refused: ['size', 'other'],
+      kept: false,
+    });
+  });
+
+  test('a null that resets, a null that clears, and one that is a value are taken', () => {
+    const patch = { name: null, note: null, subtitle: null };
+    expect(verdict(store, patch)).toEqual({
+      taken: ['name', 'note', 'subtitle'],
+      refused: [],
+      kept: false,
+    });
+  });
+
+  test('a converted value, and one equal to what was there, are taken', () => {
+    expect(verdict(store, { size: '48', name: 'Alexandra' })).toEqual({
+      taken: ['size', 'name'],
+      refused: [],
+      kept: false,
+    });
+  });
+
+  test('a value JSON cannot carry is refused', () => {
+    expect(verdict(store, { size: 1n, name: () => {} })).toEqual({
+      taken: [],
+      refused: ['size', 'name'],
+      kept: false,
+    });
+  });
+
+  test('unknown vendor keys and undefined are in neither list', () => {
+    expect(
+      verdict(store, { v_x: 1, name: undefined, other: undefined })
+    ).toEqual({ taken: [], refused: [], kept: false });
+    // A vendor key the schema declares is a field like any other.
+    const vendor = new GraphicData(
+      Type.Object({ v_x: Type.Optional(Type.String()) })
+    );
+    expect(verdict(vendor, { v_x: 'a' }).taken).toEqual(['v_x']);
+    expect(verdict(vendor, { v_x: 1 }).refused).toEqual(['v_x']);
+  });
+
+  test('tells a bad field in an object from a bad field named with a dot', () => {
+    const dotted = new GraphicData(
+      Type.Object({
+        a: Type.Optional(Type.Object({ b: Type.Number() })),
+        'a.b': Type.Optional(Type.Number()),
+      })
+    );
+    const inside = dotted.merge(dotted.defaults, { a: { b: 'x' } });
+    const named = dotted.merge(dotted.defaults, { 'a.b': 'x' });
+    expect(inside.problems).toEqual(named.problems);
+    expect(inside.refused).toEqual(['a']);
+    expect(named.refused).toEqual(['a.b']);
+  });
+
+  test('a whole refused keeps the data before: nothing taken, every key sent refused', () => {
+    const limited = new GraphicData(
+      Type.Object(
+        {
+          a: Type.Optional(Type.Number()),
+          b: Type.Optional(Type.Number()),
+          c: Type.Optional(Type.Number()),
+        },
+        { maxProperties: 1 }
+      )
+    );
+    const before = { a: 1 };
+    const patch = { b: 2, other: 1, v_x: 1, c: 'bad', a: undefined };
+    const result = limited.merge(before, patch);
+    expect(result.data).toBe(before);
+    expect(result).toMatchObject({
+      taken: [],
+      refused: ['b', 'other', 'c'],
+      kept: true,
+    });
+    // A field refused first can leave a whole that passes.
+    expect(verdict(limited, { a: 'bad', b: 2 }, {})).toEqual({
+      taken: ['b'],
+      refused: ['a'],
+      kept: false,
+    });
+  });
+
+  test('no patch keeps nothing back; one that is not an object is refused whole', () => {
+    for (const patch of [undefined, null, {}]) {
+      expect(verdict(store, patch)).toEqual({
+        taken: [],
+        refused: [],
+        kept: false,
+      });
+    }
+    for (const patch of ['x', 5, ['a']]) {
+      expect(verdict(store, patch)).toEqual({
+        taken: [],
+        refused: [],
+        kept: true,
+      });
+    }
   });
 });
 

@@ -2,6 +2,7 @@ import { gdd, Type } from '@taktful/schema';
 import Value from 'typebox/value';
 import { describe, expect, test } from 'vitest';
 import {
+  allowsNull,
   check,
   convert,
   createDefault,
@@ -697,5 +698,32 @@ describe('ignoredKeywords', () => {
       contains: { const: 'news' },
     } as JsonSchema;
     expect(check(tags, ['sport'])).toBeUndefined();
+  });
+});
+
+describe('allowsNull()', () => {
+  test('null by type, const, enum or an alternative at any depth', () => {
+    const schemas: JsonSchema[] = [
+      { type: 'null' },
+      { type: ['string', 'null'] },
+      { const: null },
+      { enum: ['a', null] },
+      { anyOf: [{ type: 'string' }, { type: 'null' }] },
+      { oneOf: [{ type: 'string' }, { anyOf: [{ const: null }] }] },
+    ];
+    for (const s of schemas)
+      expect(allowsNull(s), JSON.stringify(s)).toBe(true);
+  });
+
+  test('not otherwise', () => {
+    const schemas: JsonSchema[] = [
+      {},
+      { type: 'string', default: null },
+      { type: ['string', 'number'] },
+      { enum: ['null'] },
+      { anyOf: [{ type: 'string' }, { type: 'number' }] },
+    ];
+    for (const s of schemas)
+      expect(allowsNull(s), JSON.stringify(s)).toBe(false);
   });
 });
