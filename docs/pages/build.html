@@ -51,6 +51,18 @@
     past the last one takes the graphic out, as OGraf has it.
   </p>
   <p>
+    The address keeps the graphic's id. When the project has no graphic with
+    that id, the harness shows the first one, with a note, and the address keeps
+    the id until you pick another, so a reload finds the graphic once it is
+    there. While another graphic loads, only the menu of graphics works until
+    its controls are up, and the controls that call it wait until it has loaded
+    and is back where it was. Each call is listed under <em>Calls</em> with its
+    answer: one that throws, that the graphic doesn't have or that it answers
+    with a status of 300 or more is in red. For non-real time, a schedule that
+    isn't a list of actions with their times gets an error below it and isn't
+    sent.
+  </p>
+  <p>
     The form shows an object or array field as JSON. An optional one with no
     value and no default starts empty, and an empty one is left out of the data
     the graphic gets, so an update keeps what the field had. Write

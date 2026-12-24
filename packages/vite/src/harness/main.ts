@@ -14,17 +14,20 @@ import {
   type ShadowMode,
 } from '../renderer.ts';
 import { outputName } from '../output-name.ts';
+import { callElement, succeeded, type CallOutcome } from './call.ts';
 import { buildForm, type DataForm, type ObjectSchema } from './form.ts';
+import { parseSchedule } from './schedule.ts';
+import { store, stored } from './store.ts';
 import './harness.css';
 
 /**
  * The page `vite dev` serves at `/`: a renderer for the graphics of the
  * project with controls for every OGraf call. Settings live in the URL so a
  * reload, which Vite does on every edit, comes back to the same place; the
- * data and whether the graphic was on air live in sessionStorage. After a
- * reload Vite makes for an edit, or a change of renderer settings, the
- * graphic is put back on air with `skipAnimation`; opened any other way (a
- * page load or reload of one's own, picked in the menu, Reload) it loads
+ * data and whether the graphic was on air live in sessionStorage (store.ts).
+ * After a reload Vite makes for an edit, or a change of renderer settings,
+ * the graphic is put back on air with `skipAnimation`; opened any other way
+ * (a page load or reload of one's own, picked in the menu, Reload) it loads
  * off air, so a Play takes it as on a fresh page. Put back on air, a Play
  * goes to the next step, which past the last one takes it out, as OGraf has
  * it (issue 1, item 113).
@@ -43,8 +46,19 @@ const setting = <T extends string>(
   return value && allowed.includes(value) ? value : fallback;
 };
 
+type Entry = (typeof graphics)[number];
+const entryOf = (id: string) => graphics.find((g) => g.id === id);
+
+const asked = url.searchParams.get('graphic');
+/**
+ * The graphic the URL asks for, when the project has others but not it: the
+ * first is shown instead. The URL keeps asking for it until another is picked,
+ * so once it is mended (a manifest that broke, say) a reload comes back to it.
+ */
+let missing = asked && graphics.length > 0 && !entryOf(asked) ? asked : null;
+
 const settings = {
-  graphic: url.searchParams.get('graphic') ?? graphics[0]?.id ?? '',
+  graphic: (missing ? null : asked) || graphics[0]?.id || '',
   renderType: setting<RenderType>(
     'render',
     ['realtime', 'non-realtime'],
@@ -59,7 +73,7 @@ const settings = {
 
 function saveSettings() {
   const params = new URLSearchParams({
-    graphic: settings.graphic,
+    graphic: missing ?? settings.graphic,
     render: settings.renderType,
     shadow: settings.shadow,
     resolution: settings.resolution,
@@ -68,32 +82,6 @@ function saveSettings() {
     skip: settings.skipAnimation ? '1' : '0',
   });
   history.replaceState(null, '', `?${params}`);
-}
-
-interface Stored {
-  data?: Record<string, unknown>;
-  onAir?: boolean;
-  step?: number;
-  schedule?: string;
-}
-
-const storageKey = () => `taktful:${settings.graphic}`;
-function stored(): Stored {
-  try {
-    return JSON.parse(sessionStorage.getItem(storageKey()) ?? '{}') as Stored;
-  } catch {
-    return {};
-  }
-}
-function store(patch: Stored) {
-  try {
-    sessionStorage.setItem(
-      storageKey(),
-      JSON.stringify({ ...stored(), ...patch })
-    );
-  } catch {
-    // Private mode or storage blocked: the harness works without it.
-  }
 }
 
 /**
@@ -187,74 +175,124 @@ import.meta.hot?.on(PROBLEMS_EVENT, ({ id, problems: list }: ProblemsEvent) => {
 
 // --------------------------------------------------------------- the graphic
 
-let mounted: Mounted | undefined;
-let descriptor: GraphicDescriptor | undefined;
-let form: DataForm | undefined;
+interface Loaded extends Mounted {
+  id: string;
+  descriptor: GraphicDescriptor;
+}
+
+/** The graphic in the canvas, once its `load()` has resolved. */
+let mounted: Loaded | undefined;
+/** Whether it takes calls: loaded, back where it was, and not being replaced. */
+let ready = false;
+/** The graphic calls go to: the one check every way to call it goes through. */
+const readyGraphic = () => (ready ? mounted : undefined);
+
+/** The data form, with the graphic it is for. */
+let form: { entry: Entry; data: DataForm } | undefined;
 
 /**
- * The buttons that call the graphic (play, stop, update, custom actions)
- * are enabled only while it is mounted, so a click before the mount or
+ * Counts the times the graphic has begun to be replaced: a graphic picked, a
+ * renderer setting changed, a reload. What is asynchronous keeps the number
+ * it started with, and stops when the number has moved on.
+ */
+let generation = 0;
+function begin(): number {
+  ready = false;
+  enableActions();
+  stopPlayback();
+  // A seek the graphic before never answers does not hold up this one's.
+  seeking = Promise.resolve();
+  return ++generation;
+}
+
+/**
+ * The controls that call the graphic (play, stop, update, custom actions, the
+ * slider) are enabled only while it is ready, so a click before the mount or
  * during a reload waits instead of being dropped.
  */
 function enableActions() {
-  for (const el of panel.querySelectorAll<HTMLButtonElement>(
-    'button[data-needs-graphic]'
+  for (const el of panel.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
+    '[data-needs-graphic]'
   )) {
-    el.disabled = !mounted;
+    el.disabled = !ready;
   }
 }
 
-function logCall(method: string, params: unknown, result: unknown, ms: number) {
-  const status = (result as { statusCode?: number } | undefined)?.statusCode;
-  const failed = status !== undefined && status >= 300;
+function asJson(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    // A cycle or a BigInt, from an element not built on taktful.
+    return String(value);
+  }
+}
+
+function outcomeText(outcome: CallOutcome): string {
+  if (outcome.done) return asJson(outcome.result);
+  if (outcome.kind === 'missing') return 'not implemented';
+  if (outcome.kind === 'not-mounted') return 'not mounted';
+  return `threw ${String(outcome.error)}`;
+}
+
+function logCall(
+  method: string,
+  params: unknown,
+  outcome: CallOutcome,
+  ms: number
+) {
   log.prepend(
-    html`<li class=${failed ? 'failed' : ''}>
-      <code
-        >${method}(${params === undefined ? '' : JSON.stringify(params)})</code
-      >
-      <span class="result">${JSON.stringify(result)}</span>
+    html`<li class=${succeeded(outcome) ? '' : 'failed'}>
+      <code>${method}(${asJson(params)})</code>
+      <span class="result">${outcomeText(outcome)}</span>
       <span class="ms">${Math.round(ms)} ms</span>
     </li>`
   );
   while (log.children.length > 50) log.lastElementChild?.remove();
+  if (!outcome.done && outcome.kind === 'threw') console.error(outcome.error);
 }
 
-async function call(method: string, params?: unknown): Promise<unknown> {
-  // A backstop: the buttons that get here are disabled while nothing is
-  // mounted.
-  if (!mounted) return;
-  const element = mounted.element as unknown as Record<
-    string,
-    (p: unknown) => Promise<unknown>
-  >;
-  const fn = element[method];
-  if (typeof fn !== 'function') {
-    logCall(method, params, 'not implemented', 0);
-    return;
-  }
+const notMounted = (message = 'No graphic is mounted'): CallOutcome => ({
+  done: false,
+  kind: 'not-mounted',
+  error: new Error(message),
+});
+
+/** Calls `target` and logs it, ready or not: mount() calls it before it is. */
+async function invoke(
+  target: Loaded,
+  method: string,
+  params?: unknown
+): Promise<CallOutcome> {
   const start = performance.now();
-  try {
-    const result = await fn.call(mounted.element, params);
-    logCall(method, params, result, performance.now() - start);
-    return result;
-  } catch (error) {
-    logCall(
-      method,
-      params,
-      `threw ${String(error)}`,
-      performance.now() - start
-    );
-    console.error(error);
-  }
+  const outcome = await callElement(target.element, method, params);
+  // The log is one for all graphics: an answer from one that has been left
+  // says whose it is.
+  const name = target === mounted ? method : `${target.id}: ${method}`;
+  logCall(name, params, outcome, performance.now() - start);
+  return outcome;
+}
+
+/** Calls the graphic when it is ready. Never rejects. */
+async function call(method: string, params?: unknown): Promise<CallOutcome> {
+  const target = readyGraphic();
+  if (target) return invoke(target, method, params);
+  const outcome = notMounted();
+  logCall(method, params, outcome, 0);
+  return outcome;
 }
 
 async function play(params: Record<string, unknown> = {}) {
-  const result = (await call('playAction', {
+  const target = readyGraphic();
+  const outcome = await call('playAction', {
     ...params,
     skipAnimation: settings.skipAnimation || undefined,
-  })) as { statusCode?: number; currentStep?: number } | undefined;
-  if (result?.statusCode === 200 && descriptor?.stepCount !== 0) {
-    store({
+  });
+  // Left or mounted again while it played: what is on air now is not this.
+  if (!target || target !== mounted) return;
+  if (!outcome.done || !succeeded(outcome)) return;
+  const result = outcome.result as { currentStep?: number } | null | undefined;
+  if (result && target.descriptor.stepCount !== 0) {
+    store(target.id, {
       onAir: result.currentStep !== undefined,
       step: result.currentStep,
     });
@@ -262,80 +300,111 @@ async function play(params: Record<string, unknown> = {}) {
 }
 
 async function stop() {
-  await call('stopAction', {
+  const target = readyGraphic();
+  const outcome = await call('stopAction', {
     skipAnimation: settings.skipAnimation || undefined,
   });
-  store({ onAir: false, step: undefined });
+  if (target && target === mounted && succeeded(outcome)) {
+    store(target.id, { onAir: false, step: undefined });
+  }
 }
 
-async function update() {
-  if (!form) return;
-  const data = form.read();
-  store({ data });
-  if (settings.renderType === 'non-realtime') {
-    await mount();
-    return;
-  }
-  await call('updateAction', {
+/** Sends the form's data: in non-real time by mounting the graphic with it. */
+async function update(): Promise<CallOutcome> {
+  if (!form) return notMounted();
+  const data = form.data.read();
+  store(form.entry.id, { data });
+  if (settings.renderType === 'non-realtime') return mount(form.entry);
+  return call('updateAction', {
     data,
     skipAnimation: settings.skipAnimation || undefined,
   });
 }
 
 /**
- * Mounts the graphic, with the data stored. `restore`: put it back on air if
- * it was (a reload for an edit, a change of renderer settings); otherwise it
- * loads off air, and is stored so.
+ * Mounts a graphic, with the data stored for it. `restore`: put it back on
+ * air if it was (a reload for an edit, a change of renderer settings);
+ * otherwise it loads off air, and is stored so. Gives the outcome of its
+ * `load()`; `not-mounted` when it began to be replaced before it was ready.
  */
-async function mount({ restore = false } = {}) {
+async function mount(
+  entry: Entry,
+  { restore = false } = {}
+): Promise<CallOutcome> {
+  const turn = begin();
+  const { id } = entry;
+  const { renderType } = settings;
+  const realtime = renderType === 'realtime';
+  if (realtime && !restore && stored(id).onAir) {
+    store(id, { onAir: false, step: undefined });
+  }
+  const replaced = () => notMounted(`${id} was replaced before it was ready`);
+
   const leaving = mounted;
   mounted = undefined;
-  enableActions();
-  await leaving?.unmount();
-  canvas.replaceChildren();
-  const entry = graphics.find((g) => g.id === settings.graphic);
-  if (!entry) return;
-  const [graphicClass, desc] = await Promise.all([
-    entry.main(),
-    entry.descriptor(),
-  ]);
-  descriptor = desc;
-  const [width, height] = settings.resolution.split('x').map(Number) as [
-    number,
-    number,
-  ];
-  const data = stored().data;
-  const start = performance.now();
-  mounted = await mountGraphic(graphicClass, {
-    container: canvas,
-    shadowMode: settings.shadow,
-    renderType: settings.renderType,
-    resolution: { width, height },
-    data,
-  });
-  logCall(
-    'load',
-    { renderType: settings.renderType, data },
-    mounted.loadResult,
-    performance.now() - start
-  );
-
   try {
-    if (settings.renderType === 'non-realtime') {
-      await applySchedule();
-    } else {
-      const { onAir, step } = stored();
-      if (!restore) {
-        if (onAir) store({ onAir: false, step: undefined });
-      } else if (onAir && descriptor.stepCount !== 0) {
-        await call('playAction', { goto: step ?? 0, skipAnimation: true });
-      }
-    }
-  } finally {
-    // Enabled once the graphic is back where it was, so a click does not
-    // race the restoring play.
-    enableActions();
+    await leaving?.unmount();
+  } catch (error) {
+    // Out of the page all the same.
+    console.error(error);
   }
+  // Before the canvas is cleared: it is a newer mount's by now.
+  if (turn !== generation) return replaced();
+  canvas.replaceChildren();
+
+  let data = stored(id).data;
+  let start = performance.now();
+  let loaded: Loaded;
+  try {
+    const [graphicClass, descriptor] = await Promise.all([
+      entry.main(),
+      entry.descriptor(),
+    ]);
+    if (turn !== generation) return replaced();
+    const [width, height] = settings.resolution.split('x').map(Number) as [
+      number,
+      number,
+    ];
+    // Read again: the form may have been edited during the import.
+    data = stored(id).data;
+    start = performance.now();
+    const graphic = await mountGraphic(graphicClass, {
+      container: canvas,
+      shadowMode: settings.shadow,
+      renderType,
+      resolution: { width, height },
+      data,
+    });
+    loaded = { ...graphic, id, descriptor };
+  } catch (error) {
+    if (turn !== generation) return replaced();
+    const outcome: CallOutcome = { done: false, kind: 'threw', error };
+    logCall('load', { renderType, data }, outcome, performance.now() - start);
+    return outcome;
+  }
+  if (turn !== generation) {
+    void loaded.unmount().catch((error: unknown) => console.error(error));
+    return replaced();
+  }
+
+  mounted = loaded;
+  const outcome: CallOutcome = { done: true, result: loaded.loadResult };
+  logCall('load', { renderType, data }, outcome, performance.now() - start);
+  if (succeeded(outcome)) {
+    const { onAir, step } = stored(id);
+    if (!realtime) {
+      await applySchedule(loaded);
+    } else if (restore && onAir && loaded.descriptor.stepCount !== 0) {
+      const params = { goto: step ?? 0, skipAnimation: true };
+      await invoke(loaded, 'playAction', params);
+    }
+  }
+  if (turn !== generation) return replaced();
+  // Ready once it is back where it was, so a click does not race the
+  // restoring play.
+  ready = true;
+  enableActions();
+  return outcome;
 }
 
 // ------------------------------------------------------------ non-real-time
@@ -344,14 +413,31 @@ const scheduleText = html`<textarea
   class="json"
   rows="8"
   spellcheck="false"
+  aria-label="Schedule"
+  aria-describedby="schedule-error"
 ></textarea>` as HTMLTextAreaElement;
+const scheduleError = html`<p
+  id="schedule-error"
+  class="error"
+  role="alert"
+  hidden
+></p>`;
 const slider = html`<input
   type="range"
   min="0"
   step="1"
+  disabled
+  data-needs-graphic
 />` as HTMLInputElement;
 const timeReadout = html`<output>0 ms</output>`;
-let playing = false;
+
+function showScheduleError(error?: string) {
+  scheduleError.hidden = error === undefined;
+  scheduleError.textContent = error ?? '';
+  if (error === undefined) scheduleText.removeAttribute('aria-invalid');
+  else scheduleText.setAttribute('aria-invalid', 'true');
+}
+scheduleText.addEventListener('input', () => showScheduleError());
 
 function defaultSchedule(desc: GraphicDescriptor) {
   const play = { type: 'playAction', params: {} };
@@ -366,40 +452,71 @@ function defaultSchedule(desc: GraphicDescriptor) {
   return JSON.stringify(schedule, null, 2);
 }
 
-async function applySchedule() {
-  let schedule: { timestamp: number }[];
-  try {
-    schedule = JSON.parse(scheduleText.value) as { timestamp: number }[];
-  } catch {
-    logCall('setActionsSchedule', undefined, 'schedule is not valid JSON', 0);
+/**
+ * Sends the schedule written, when it is one: otherwise says what is wrong.
+ * `target`: mount()'s, which is not ready until its schedule is set.
+ */
+async function applySchedule(target = readyGraphic()) {
+  if (!target) return;
+  const turn = generation;
+  const parsed = parseSchedule(scheduleText.value);
+  if ('error' in parsed) {
+    showScheduleError(parsed.error);
     return;
   }
-  store({ schedule: scheduleText.value });
-  const last = Math.max(0, ...schedule.map((s) => s.timestamp));
+  showScheduleError();
+  const { schedule } = parsed;
+  store(target.id, { schedule: scheduleText.value });
+  const last = schedule.reduce((max, s) => Math.max(max, s.timestamp), 0);
   slider.max = String(last + 10_000);
-  await call('setActionsSchedule', { schedule });
-  await seek(Number(slider.value));
+  await invoke(target, 'setActionsSchedule', { schedule });
+  // Not while another is on its way: `target` is mounted until it arrives.
+  if (turn === generation) await seek(Number(slider.value), target);
 }
 
-let seeking: Promise<unknown> = Promise.resolve();
-function seek(ms: number) {
+let seeking: Promise<void> = Promise.resolve();
+/**
+ * One seek at a time, each to the graphic that was ready when it was asked
+ * for. `target`: applySchedule()'s, which mount() may not have made ready yet.
+ */
+function seek(ms: number, target = readyGraphic()): Promise<void> {
+  if (!target) return Promise.resolve();
   timeReadout.textContent = `${Math.round(ms)} ms`;
-  seeking = seeking.then(() => mounted?.element.goToTime?.({ timestamp: ms }));
+  const turn = generation;
+  seeking = seeking.then(async () => {
+    if (turn !== generation) return;
+    const params = { timestamp: ms };
+    const start = performance.now();
+    const outcome = await callElement(target.element, 'goToTime', params);
+    if (turn !== generation || succeeded(outcome)) return;
+    // Only a failure is logged: there is a seek for every frame played.
+    logCall('goToTime', params, outcome, performance.now() - start);
+    stopPlayback();
+  });
   return seeking;
 }
 
+/** The playback running, one object for each time it is started. */
+let playback: { button: HTMLButtonElement } | undefined;
+function stopPlayback() {
+  if (playback) playback.button.textContent = 'Play';
+  playback = undefined;
+}
+
 function togglePlay(button: HTMLButtonElement) {
-  playing = !playing;
-  button.textContent = playing ? 'Pause' : 'Play';
+  if (playback) return stopPlayback();
+  if (!readyGraphic()) return;
+  const run = (playback = { button });
+  button.textContent = 'Pause';
   let last = performance.now();
   const tick = async (now: number) => {
-    if (!playing) return;
+    if (playback !== run) return;
     let ms = Number(slider.value) + (now - last);
     last = now;
     if (ms > Number(slider.max)) ms = 0;
     slider.value = String(ms);
     await seek(ms);
-    requestAnimationFrame(tick);
+    if (playback === run) requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
 }
@@ -439,9 +556,9 @@ function button(
     ${label}
   </button>` as HTMLButtonElement;
   if (graphic) {
-    // Calls the graphic: disabled until it is mounted (enableActions()).
+    // Calls the graphic: disabled until it is ready (enableActions()).
     el.dataset.needsGraphic = '';
-    el.disabled = !mounted;
+    el.disabled = !ready;
   }
   el.addEventListener('click', () => void onClick());
   return el;
@@ -458,9 +575,21 @@ function changeSetting<K extends keyof typeof settings>(
   if (remount) void render({ restore: true });
 }
 
+/** Shown until another graphic is picked. */
+const missingNote = html`<p class="note" role="status" hidden></p>`;
+
 /** The panel for the graphic picked, and the graphic mounted (see mount()). */
-async function render({ restore = false } = {}) {
-  const entry = graphics.find((g) => g.id === settings.graphic);
+async function render({ restore = false } = {}): Promise<void> {
+  const turn = begin();
+  // The panel is still the one before until the manifest is imported, which
+  // can take long: only its picker works.
+  form = undefined;
+  for (const el of panel.querySelectorAll<HTMLButtonElement>(
+    ':is(button, input, select, textarea)'
+  )) {
+    if (!el.closest('header')) el.disabled = true;
+  }
+  const entry = entryOf(settings.graphic);
   if (!entry) {
     panel.replaceChildren(
       html`<p>No graphics. List their directories in taktful({ graphics }).</p>`
@@ -472,6 +601,7 @@ async function render({ restore = false } = {}) {
   try {
     desc = await entry.descriptor();
   } catch (error) {
+    if (turn !== generation) return;
     // The problems say why, once the dev server has checked.
     panel.replaceChildren(
       problemsBox,
@@ -479,6 +609,7 @@ async function render({ restore = false } = {}) {
     );
     throw error;
   }
+  if (turn !== generation) return;
   const manifest = toManifest(desc, { main: `${outputName(desc.id)}.mjs` });
   const realtime = settings.renderType === 'realtime';
   if (!realtime && !desc.supportsNonRealTime) {
@@ -487,17 +618,21 @@ async function render({ restore = false } = {}) {
     return render({ restore });
   }
 
-  form = buildForm(
+  const dataForm = buildForm(
     desc.schema as unknown as ObjectSchema,
     {
       ...(createDefault(desc.schema as never) as Record<string, unknown>),
-      ...stored().data,
+      ...stored(entry.id).data,
     },
     () => {
       if (autoUpdate) void update();
     }
   );
-  scheduleText.value = stored().schedule ?? defaultSchedule(desc);
+  form = { entry, data: dataForm };
+  scheduleText.value = stored(entry.id).schedule ?? defaultSchedule(desc);
+  showScheduleError();
+  // The same element in every panel, so disabled with the one before.
+  scheduleText.disabled = false;
 
   const stepInput = html`<input
     type="number"
@@ -506,7 +641,9 @@ async function render({ restore = false } = {}) {
     class="step"
   />` as HTMLInputElement;
   const multiStep = desc.stepCount > 1 || desc.stepCount === -1;
-  const playButton = button('Play', () => togglePlay(playButton));
+  const playButton = button('Play', () => togglePlay(playButton), {
+    graphic: true,
+  });
   // Side by side without whitespace: their margin spaces them.
   const badges = [
     `stepCount ${desc.stepCount}`,
@@ -524,6 +661,8 @@ async function render({ restore = false } = {}) {
               settings.graphic,
               (id) => {
                 settings.graphic = id;
+                missing = null;
+                missingNote.hidden = true;
                 saveSettings();
                 void render();
               }
@@ -536,6 +675,7 @@ async function render({ restore = false } = {}) {
         ${badges.map((badge) => html`<span>${badge}</span>`)}
       </p>
     </header>`,
+    missingNote,
     problemsBox,
     html`<section>
       <h2>Renderer</h2>
@@ -567,7 +707,7 @@ async function render({ restore = false } = {}) {
       </div>
       <div class="row">
         ${checkbox('Safe areas', settings.guide, (v) => changeSetting('guide', v, false))}
-        ${button('Reload', () => mount())}
+        ${button('Reload', () => mount(entry))}
       </div>
     </section>`,
     realtime
@@ -598,16 +738,16 @@ async function render({ restore = false } = {}) {
         </section>`
       : html`<section>
           <h2>Schedule</h2>
-          ${scheduleText}
+          ${scheduleText} ${scheduleError}
           <div class="row">
-            ${button('Apply', applySchedule, { graphic: true })} ${playButton}
-            ${timeReadout}
+            ${button('Apply', () => applySchedule(), { graphic: true })}
+            ${playButton} ${timeReadout}
           </div>
           ${slider}
         </section>`,
     html`<section>
       <h2>Data</h2>
-      ${form.element}
+      ${dataForm.element}
       <div class="row">
         ${
           realtime
@@ -628,7 +768,7 @@ async function render({ restore = false } = {}) {
     </details>`
   );
   fitScreen();
-  await mount({ restore });
+  await mount(entry, { restore });
 }
 
 let autoUpdate = false;
@@ -667,4 +807,9 @@ function customActionControl(
 slider.addEventListener('input', () => void seek(Number(slider.value)));
 
 saveSettings();
-void render({ restore: editReload });
+if (missing) {
+  missingNote.textContent = `No graphic "${missing}" in this project. Showing ${settings.graphic}.`;
+  missingNote.hidden = false;
+}
+// Not put back on air when it is not the graphic that was asked for.
+void render({ restore: editReload && !missing });

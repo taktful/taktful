@@ -68,6 +68,24 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
   await expect(page.locator('.panel h1')).toHaveText('Board');
 });
 
+test('a graphic the project does not have falls back to the first, with a note', async ({
+  page,
+}) => {
+  await open(page, '?graphic=gone');
+  await expect(page.locator('.panel h1')).toHaveText('Banner');
+  // Still asked for, so a reload finds it once the project has it.
+  await expect(page).toHaveURL(/graphic=gone/);
+  const note = page.locator('.panel .note');
+  await expect(note).toHaveText(
+    'No graphic "gone" in this project. Showing banner.'
+  );
+  await expectCall(page, 'load');
+  await page.locator('.panel').getByLabel('Graphic').selectOption('board');
+  await expect(page.locator('.panel h1')).toHaveText('Board');
+  await expect(note).toBeHidden();
+  await expect(page).toHaveURL(/graphic=board/);
+});
+
 test('mounts a graphic from a nested folder', async ({ page }) => {
   // The banner is in src/promo/banner.
   const loaded = page.waitForResponse(/\/src\/promo\/banner\/graphic\.ts/);
@@ -178,6 +196,8 @@ test('non-real time: the schedule is set, and the slider seeks it', async ({
 }) => {
   await open(page, '?graphic=board&render=non-realtime');
   await expectCall(page, 'setActionsSchedule', '"timestamp":500');
+  // Once the graphic has been sought to where the slider is.
+  await expect(page.locator('.panel input[type="range"]')).toBeEnabled();
   const frame = () =>
     page.locator('.canvas .board').evaluate((el) => el.style.opacity);
   const seek = (ms: number) =>
@@ -194,6 +214,24 @@ test('non-real time: the schedule is set, and the slider seeks it', async ({
   await expect.poll(frame).toBe('1');
   await seek(8000);
   await expect.poll(frame).toBe(before);
+});
+
+test('non-real time: a schedule of the wrong shape is an error at its field, and is not sent', async ({
+  page,
+}) => {
+  await open(page, '?graphic=board&render=non-realtime');
+  await expectCall(page, 'setActionsSchedule');
+  const calls = await page.locator('.log li').count();
+  const schedule = page.locator('.panel').getByLabel('Schedule');
+  await schedule.fill('[{ "timestamp": "500" }]');
+  await button(page, 'Apply').click();
+  await expect(schedule).toHaveAttribute('aria-invalid', 'true');
+  await expect(schedule).toHaveAccessibleDescription(/Entry 1: "timestamp"/);
+  await expect(page.locator('.log li')).toHaveCount(calls);
+  await schedule.fill('[]');
+  await expect(schedule).not.toHaveAttribute('aria-invalid');
+  await button(page, 'Apply').click();
+  await expectCall(page, 'setActionsSchedule', '"schedule":[]');
 });
 
 test('shows what the build would refuse, from the dev server', async ({
