@@ -339,6 +339,17 @@ export function check(
   return undefined;
 }
 
+/**
+ * Whether `null` is a value `schema` allows. In a graphic's data, a
+ * top-level `null` for a field that does not allow it resets the field.
+ */
+export const allowsNull = (schema: JsonSchema): boolean =>
+  schema.type === 'null' ||
+  schema.const === null ||
+  (Array.isArray(schema.type) && schema.type.includes('null')) ||
+  (schema.enum?.includes(null) ?? false) ||
+  [...(schema.anyOf ?? []), ...(schema.oneOf ?? [])].some(allowsNull);
+
 const firstType = (schema: JsonSchema) =>
   Array.isArray(schema.type) ? schema.type[0] : schema.type;
 

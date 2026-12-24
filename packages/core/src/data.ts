@@ -1,6 +1,7 @@
 import type { CustomActionDefinition } from '@taktful/schema';
 import type { Static, TObject } from 'typebox';
 import {
+  allowsNull,
   check,
   convert,
   createDefault,
@@ -10,17 +11,24 @@ import {
 } from './check.ts';
 import { UnsupportedError } from './protocol.ts';
 
-const allowsNull = (schema: JsonSchema): boolean =>
-  schema.type === 'null' ||
-  schema.const === null ||
-  (Array.isArray(schema.type) && schema.type.includes('null')) ||
-  (schema.enum?.includes(null) ?? false) ||
-  [...(schema.anyOf ?? []), ...(schema.oneOf ?? [])].some(allowsNull);
-
 export interface MergeResult<T> {
   data: T;
   /** One line per field that was ignored, for `statusMessage`. */
   problems: string[];
+  /** The top-level keys applied, one reset by `null` included. */
+  taken: string[];
+  /**
+   * The top-level keys refused or ignored: a value its schema refuses, or a
+   * field the schema does not know. A vendor field (`v_`) it does not know is
+   * in neither list, nor is a key set to `undefined`, which is absent.
+   */
+  refused: string[];
+  /**
+   * The whole patch was refused, and `data` is the data before. `taken` is
+   * then empty, and `refused` has every key sent; a patch that is not an
+   * object has none.
+   */
+  kept: boolean;
 }
 
 /**
@@ -64,12 +72,17 @@ export class GraphicData<S extends TObject> {
 
   merge(current: Static<S>, patch: unknown): MergeResult<Static<S>> {
     const problems: string[] = [];
+    const taken: string[] = [];
+    const refused: string[] = [];
     if (patch === undefined || patch === null) {
-      return { data: current, problems };
+      return { data: current, problems, taken, refused, kept: false };
     }
     if (typeof patch !== 'object' || Array.isArray(patch)) {
-      return { data: current, problems: ['data is not an object, ignored'] };
+      problems.push('data is not an object, ignored');
+      return { data: current, problems, taken, refused, kept: true };
     }
+    /** The keys sent, in order, for a patch refused whole. */
+    const sent: string[] = [];
     const data: Record<string, unknown> = { ...current };
     for (const [key, raw] of Object.entries(patch)) {
       // Own properties only: "constructor" or "__proto__" is not a field.
@@ -77,11 +90,16 @@ export class GraphicData<S extends TObject> {
         ? this.properties[key]
         : undefined;
       if (!schema) {
-        if (!key.startsWith('v_')) problems.push(`${key}: unknown, ignored`);
+        if (key.startsWith('v_')) continue;
+        problems.push(`${key}: unknown, ignored`);
+        if (raw === undefined) continue;
+        sent.push(key);
+        refused.push(key);
         continue;
       }
       // Undefined is absent, as it is once the data is sent as JSON.
       if (raw === undefined) continue;
+      sent.push(key);
       if (raw === null && !allowsNull(schema)) {
         const defaults = this.#defaults as Record<string, unknown>;
         const fallback = Object.hasOwn(defaults, key)
@@ -90,6 +108,7 @@ export class GraphicData<S extends TObject> {
         // An optional field without a default is cleared.
         if (fallback === undefined) delete data[key];
         else setOwn(data, key, fallback);
+        taken.push(key);
         continue;
       }
       const kept = () =>
@@ -107,6 +126,7 @@ export class GraphicData<S extends TObject> {
         value = convert(schema, JSON.parse(text));
       } catch {
         problems.push(`${key} is not JSON, kept ${kept()}`);
+        refused.push(key);
         continue;
       }
       // A given object replaces the one before, with the defaults filled in
@@ -122,17 +142,22 @@ export class GraphicData<S extends TObject> {
           : []
       );
       const problem = check(schema, value, key);
-      if (problem) problems.push(`${problem}, kept ${kept()}`);
-      else setOwn(data, key, value);
+      if (problem) {
+        problems.push(`${problem}, kept ${kept()}`);
+        refused.push(key);
+      } else {
+        setOwn(data, key, value);
+        taken.push(key);
+      }
     }
     // The whole, too: an object schema may limit the fields together
     // (maxProperties, dependentRequired), which fields alone pass.
     const whole = check(this.schema, data, '', 'data');
     if (whole) {
       problems.push(`${whole}, kept the data before`);
-      return { data: current, problems };
+      return { data: current, problems, taken: [], refused: sent, kept: true };
     }
-    return { data: data as Static<S>, problems };
+    return { data: data as Static<S>, problems, taken, refused, kept: false };
   }
 }
 
