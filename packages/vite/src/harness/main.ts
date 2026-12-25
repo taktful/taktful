@@ -42,6 +42,7 @@ import { Sends } from './sent.ts';
 import {
   isFormInMemoryOnly,
   layoutsOf,
+  pageKey,
   store,
   storeForm,
   stored,
@@ -120,7 +121,7 @@ function saveSettings() {
  * Set just before Vite reloads the page for an edit, and taken at start: only
  * that reload puts the graphic back on air.
  */
-const EDIT_RELOAD_KEY = 'taktful:edit-reload';
+const EDIT_RELOAD_KEY = pageKey('edit-reload');
 function takeEditReload(): boolean {
   try {
     const set = sessionStorage.getItem(EDIT_RELOAD_KEY) !== null;

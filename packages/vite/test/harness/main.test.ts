@@ -227,7 +227,7 @@ afterEach(() => {
 describe('a graphic the URL asks for', () => {
   it('that the project does not have falls back to the first, with a note until another is picked', async () => {
     // Set for an edit's reload, and on air: not put back, it was not asked for.
-    sessionStorage.setItem('taktful:edit-reload', '1');
+    sessionStorage.setItem('taktful/edit-reload', '1');
     sessionStorage.setItem('taktful:a', '{"onAir":true,"step":0}');
     const a = graphic('a');
     await open([a, graphic('b')], '?graphic=gone');
@@ -1023,7 +1023,7 @@ describe('while a graphic is put back on air', () => {
   });
 
   it('and picking another then leaves the new one off air', async () => {
-    sessionStorage.setItem('taktful:edit-reload', '1');
+    sessionStorage.setItem('taktful/edit-reload', '1');
     sessionStorage.setItem('taktful:a', '{"onAir":true,"step":0}');
     const restoring = deferred();
     const a = graphic('a', { playAction: () => restoring.promise });
@@ -1076,7 +1076,7 @@ describe('a load that fails', () => {
   });
 
   it('by answering so does not put it on air', async () => {
-    sessionStorage.setItem('taktful:edit-reload', '1');
+    sessionStorage.setItem('taktful/edit-reload', '1');
     sessionStorage.setItem('taktful:a', '{"onAir":true,"step":0}');
     const a = graphic('a', { load: () => ({ statusCode: 400 }) });
     await open([a]);
@@ -1473,6 +1473,25 @@ describe('what is stored', () => {
     expect(a.of('load').at(-1)).toMatchObject({ data });
     expect(mark('name')).toBe('not sent');
   });
+});
+
+describe('a graphic with the name of something the page keeps for itself', () => {
+  it.each(['edit-reload', 'panel-width'])(
+    '%s: has its data after a reload, off air',
+    async (id) => {
+      const a = graphic(id);
+      await open([a]);
+      type('name', 'Kim');
+      button('Update').click();
+      await settle();
+      button('Play').click();
+      await settle();
+      await reload([a]);
+      expect(nameField().value).toBe('Kim');
+      expect(a.of('load').at(-1)).toMatchObject({ data: { name: 'Kim' } });
+      expect(a.of('playAction')).toHaveLength(1);
+    }
+  );
 });
 
 describe('Reset to defaults', () => {

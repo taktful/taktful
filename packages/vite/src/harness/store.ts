@@ -22,6 +22,12 @@ const memory = new Map<string, string>();
 const formInMemoryOnly = new Set<string>();
 const storageKey = (id: string) => `taktful:${id}`;
 
+/**
+ * The key of something the page keeps for itself: no graphic's, as an id has
+ * no "/" in it.
+ */
+export const pageKey = (name: string) => `taktful/${name}`;
+
 function read(id: string): string | null {
   const text = memory.get(id);
   if (text !== undefined) return text;

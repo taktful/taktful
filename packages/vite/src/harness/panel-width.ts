@@ -1,12 +1,23 @@
 import { html } from '@taktful/core';
-import { readLocal, writeLocal } from './store.ts';
+import { pageKey, readLocal, writeLocal } from './store.ts';
 
-const KEY = 'taktful:panel-width';
+const KEY = pageKey('panel-width');
+/** Where it was kept before: moved to `KEY` once. */
+const OLD_KEY = 'taktful:panel-width';
 const DEFAULT = 380;
 const MIN = 300;
 /** What is left for the graphic at least. */
 const VIEWPORT = 320;
 const STEP = 16;
+
+function readWidth(): number {
+  const old = readLocal(OLD_KEY);
+  if (old !== undefined) {
+    if (readLocal(KEY) === undefined) writeLocal(KEY, old);
+    writeLocal(OLD_KEY, undefined);
+  }
+  return Number(readLocal(KEY) ?? old) || DEFAULT;
+}
 
 /**
  * The handle on the edge of the panel at the right of the page: dragged, or
@@ -26,7 +37,7 @@ export function panelHandle(panel: HTMLElement): HTMLElement {
   ></div>`;
   const max = () => Math.max(MIN, window.innerWidth - VIEWPORT);
   /** As the user set it: a window that is too narrow for it does not change it. */
-  let wanted = Number(readLocal(KEY)) || DEFAULT;
+  let wanted = readWidth();
   const width = () => Math.round(Math.min(max(), Math.max(MIN, wanted)));
 
   function show() {
