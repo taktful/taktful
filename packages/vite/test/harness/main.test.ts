@@ -1,5 +1,10 @@
 // @vitest-environment happy-dom
-import { defineGraphic, Type } from '@taktful/schema';
+import {
+  defineGraphic,
+  Type,
+  type TObject,
+  type TSchema,
+} from '@taktful/schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NOT_LISTED_PATH, PROBLEMS_PATH } from '../../src/dev-paths.ts';
 import * as renderer from '../../src/renderer.ts';
@@ -21,7 +26,12 @@ type Method = (params: never) => unknown;
 function graphic(
   id: string,
   methods: Record<string, Method> = {},
-  { stepCount = 1, supportsNonRealTime = false } = {}
+  {
+    stepCount = 1,
+    supportsNonRealTime = false,
+    fields = {} as Record<string, TSchema>,
+    payload = undefined as TObject | undefined,
+  } = {}
 ) {
   const calls: [method: string, params: unknown][] = [];
   const answers: Record<string, Method> = {
@@ -55,8 +65,8 @@ function graphic(
     stepCount,
     supportsRealTime: true,
     supportsNonRealTime,
-    customActions: [{ id: 'flash', name: 'Flash' }],
-    schema: Type.Object({ name: Type.String({ default: id }) }),
+    customActions: [{ id: 'flash', name: 'Flash', schema: payload }],
+    schema: Type.Object({ name: Type.String({ default: id }), ...fields }),
   };
   return {
     id,
@@ -99,10 +109,42 @@ const log = () =>
 const record = (id: string) =>
   JSON.parse(sessionStorage.getItem(`taktful:${id}`) ?? 'null') as unknown;
 const inUrl = () => new URLSearchParams(location.search).get('graphic');
+// The page's timers run only when a test has them (rest()).
+const wait = setTimeout;
 /** Lets what is ready to run, run. */
 const settle = async () => {
-  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 5; i++) await new Promise((r) => wait(r, 0));
 };
+/** Lets the typing rest, so it is sent and stored. */
+const rest = async () => {
+  vi.advanceTimersByTime(200);
+  await settle();
+};
+
+const dataForm = () =>
+  [...document.querySelectorAll<HTMLElement>('.panel .form')].at(-1)!;
+/** The control of a data field, or another part of its row. */
+const part = <T extends HTMLElement = HTMLInputElement>(
+  key: string,
+  name = 'control'
+) =>
+  dataForm().querySelector<T>(
+    `.field[data-key="${key}"] [data-part="${name}"]`
+  )!;
+const type = (key: string, text: string) => change(part(key), text, 'input');
+const mark = (key: string) => {
+  const el = dataForm().querySelector<HTMLElement>(
+    `.field[data-key="${key}"] .mark`
+  )!;
+  return el.hidden ? '' : el.textContent;
+};
+/** The line under a form. */
+const status = (form = dataForm()) =>
+  form.querySelector('[role="status"]')!.textContent;
+const press = (el: HTMLElement, init: KeyboardEventInit) =>
+  el.dispatchEvent(
+    new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+  );
 
 async function open(graphics: Graphic[], query = '') {
   vi.resetModules();
@@ -115,13 +157,31 @@ async function open(graphics: Graphic[], query = '') {
   await settle();
 }
 
+/** Loads the page again, as the user or Vite does. */
+async function reload(graphics: Graphic[]) {
+  leave();
+  await open(graphics, location.search);
+}
+/** What the page last opened does when it is left. */
+let leave: () => void;
+
 let errors: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   sessionStorage.clear();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  leave = () => {};
+  const listen = window.addEventListener.bind(window);
+  vi.spyOn(globalThis, 'addEventListener').mockImplementation(
+    (type: string, listener: unknown) => {
+      if (type === 'pagehide') leave = listener as () => void;
+      else listen(type, listener as () => void);
+    }
+  );
   vi.stubGlobal('fetch', () => Promise.reject(new Error('no dev server')));
   errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -505,18 +565,18 @@ describe('while a graphic is put back on air', () => {
     for (const label of ['Play', 'Stop', 'Update', 'Flash']) {
       expect(button(label).disabled, label).toBe(true);
     }
-    // The send goes through the check the buttons and shortcuts do.
-    change(nameField(), 'Kim', 'input');
+    // The shortcut goes through the check the buttons do.
+    press(nameField(), { key: 'Enter', ctrlKey: true });
     await settle();
-    expect(a.of('updateAction')).toEqual([]);
     expect(log().at(-1)).toBe('!updateAction not mounted');
+    type('name', 'Kim');
+    await rest();
+    expect(a.of('updateAction')).toEqual([]);
 
     restoring.resolve();
     await settle();
     expect(button('Update').disabled).toBe(false);
-    change(nameField(), 'Alex', 'input');
-    await settle();
-    expect(a.of('updateAction')).toMatchObject([{ data: { name: 'Alex' } }]);
+    expect(a.of('updateAction')).toMatchObject([{ data: { name: 'Kim' } }]);
   });
 
   it('and picking another then leaves the new one off air', async () => {
@@ -729,7 +789,7 @@ describe('non-real time', () => {
     };
     const still = async (g: Graphic) => {
       const before = times(g).length;
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => wait(r, 80));
       expect(times(g).length).toBe(before);
     };
     button('Play').click();
@@ -751,5 +811,621 @@ describe('non-real time', () => {
     button('Pause').click();
     await settle();
     await still(b);
+  });
+});
+
+/** Fields beside `name`. */
+const fields = {
+  note: Type.Optional(Type.String()),
+  count: Type.Optional(Type.Number()),
+  live: Type.Optional(Type.Boolean()),
+};
+const auto = '?auto=1';
+
+describe('what is stored', () => {
+  it('adds up what the graphic took, and a field left out is still loaded', async () => {
+    const a = graphic('a', {}, { fields });
+    await open([a]);
+    type('name', 'Kim');
+    type('note', 'x');
+    button('Update').click();
+    await settle();
+    part('note', 'unset').click();
+    type('name', 'Alex');
+    button('Update').click();
+    await settle();
+    expect(a.of('updateAction').at(-1)).toMatchObject({
+      data: { name: 'Alex' },
+    });
+    expect(record('a')).toMatchObject({ data: { name: 'Alex', note: 'x' } });
+
+    await reload([a]);
+    expect(a.of('load').at(-1)).toMatchObject({
+      data: { name: 'Alex', note: 'x' },
+    });
+    // The form is as it was left, not what the graphic has.
+    expect(part('note').value).toBe('');
+    expect(dataForm().textContent).toContain(
+      'Left out: the graphic keeps its value'
+    );
+  });
+
+  it('loses what an edited schema refuses with the next update that succeeds, also one of nothing', async () => {
+    sessionStorage.setItem('taktful:a', '{"data":{"count":"old","live":true}}');
+    let statusCode = 409;
+    const a = graphic(
+      'a',
+      { updateAction: () => ({ statusCode }) },
+      { fields: { name: Type.Optional(Type.String()), ...fields } }
+    );
+    await open([a]);
+    expect(mark('count')).toBe('refused');
+    for (const key of ['count', 'live', 'name']) {
+      const unset = part<HTMLButtonElement>(key, 'unset');
+      if (!unset.disabled) unset.click();
+    }
+    const stored = () => (record('a') as { data: unknown }).data;
+    button('Update').click();
+    await settle();
+    expect(stored()).toEqual({ count: 'old', live: true });
+    statusCode = 200;
+    button('Update').click();
+    await settle();
+    expect(a.of('updateAction')).toMatchObject([{ data: {} }, { data: {} }]);
+    expect(stored()).toEqual({ live: true });
+  });
+
+  it('is not what an update that is refused, or throws in the graphic, sent', async () => {
+    let answer: unknown;
+    const a = graphic('a', { updateAction: () => answer });
+    await open([a]);
+    for (const statusCode of [409, 500]) {
+      answer = { statusCode };
+      type('name', `Kim ${statusCode}`);
+      button('Update').click();
+      await settle();
+      expect(record('a')).not.toHaveProperty('data');
+      expect(mark('name')).toBe('refused');
+      expect(status()).toBe(`{"statusCode":${statusCode}}`);
+    }
+    await reload([a]);
+    expect(a.of('load').at(-1)).toMatchObject({ data: undefined });
+    expect(nameField().value).toBe('Kim 500');
+    expect(mark('name')).toBe('not sent');
+  });
+
+  it('has the form only while it is not what the data and the defaults give', async () => {
+    const a = graphic('a', {}, { fields });
+    await open([a]);
+    await rest();
+    expect(record('a')).toBeNull();
+    type('name', 'Kim');
+    expect(record('a')).toBeNull();
+    await rest();
+    expect(record('a')).toMatchObject({ record: { value: { name: 'Kim' } } });
+    type('name', 'a');
+    await rest();
+    expect(record('a')).toEqual({});
+    type('count', '1e');
+    await rest();
+    await reload([a]);
+    expect(part('count').value).toBe('1e');
+    type('count', '1e3');
+    button('Update').click();
+    await settle();
+    expect(record('a')).toEqual({ data: { name: 'a', count: 1000 } });
+  });
+
+  it('lets a default edited in the manifest show', async () => {
+    const a = graphic('a');
+    await open([a]);
+    await rest();
+    const edited = graphic(
+      'a',
+      {},
+      {
+        fields: { name: Type.String({ default: 'new' }) },
+      }
+    );
+    await reload([edited]);
+    expect(nameField().value).toBe('new');
+  });
+
+  it('may be a record of before there was a form in it, or one that is broken', async () => {
+    for (const form of ['', ',"record":5', ',"record":{"value":[]}']) {
+      sessionStorage.setItem('taktful:a', `{"data":{"name":"Kim"}${form}}`);
+      const a = graphic('a');
+      await open([a]);
+      expect(nameField().value).toBe('Kim');
+      expect(a.of('load')).toMatchObject([{ data: { name: 'Kim' } }]);
+      expect(mark('name')).toBe('');
+    }
+  });
+
+  it('is kept as the page is left, before the typing rests', async () => {
+    const a = graphic('a');
+    await open([a]);
+    type('name', 'Kim');
+    await reload([a]);
+    expect(nameField().value).toBe('Kim');
+    expect(mark('name')).toBe('not sent');
+    expect(a.of('updateAction')).toEqual([]);
+  });
+
+  it('with storage blocked is kept while the page is there', async () => {
+    vi.spyOn(globalThis, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    const a = graphic('a');
+    await open([a, graphic('b')]);
+    type('name', 'Kim');
+    pick('b');
+    await settle();
+    pick('a');
+    await settle();
+    expect(nameField().value).toBe('Kim');
+  });
+
+  it('in non-real time is what the load took', async () => {
+    let statusCode = 200;
+    const a = graphic(
+      'a',
+      { load: () => ({ statusCode }) },
+      { fields, supportsNonRealTime: true }
+    );
+    await open([a], '?render=non-realtime');
+    type('note', 'x');
+    button('Reload with data').click();
+    await settle();
+    expect(record('a')).toMatchObject({ data: { name: 'a', note: 'x' } });
+    part('note', 'unset').click();
+    type('name', 'Kim');
+    button('Reload with data').click();
+    await settle();
+    const data = { name: 'Kim', note: 'x' };
+    expect(a.of('load').at(-1)).toMatchObject({ data });
+    expect(record('a')).toMatchObject({ data });
+    expect(mark('name')).toBe('');
+
+    statusCode = 400;
+    type('name', 'no');
+    button('Reload with data').click();
+    await settle();
+    expect(record('a')).toMatchObject({ data });
+    expect(dataForm().textContent).toContain('The graphic is not loaded');
+    statusCode = 200;
+    button('Reload').click();
+    await settle();
+    expect(a.of('load').at(-1)).toMatchObject({ data });
+    expect(mark('name')).toBe('not sent');
+  });
+});
+
+describe('Reset to defaults', () => {
+  it('without an update is gone after a page load, not after a renderer setting', async () => {
+    const a = graphic('a');
+    await open([a]);
+    type('name', 'Kim');
+    button('Update').click();
+    await settle();
+    button('Reset to defaults').click();
+    expect(nameField().value).toBe('a');
+    expect(mark('name')).toBe('not sent');
+    expect(a.of('load')).toHaveLength(1);
+
+    change(setting('Shadow root'), 'open');
+    await settle();
+    expect(nameField().value).toBe('a');
+    await rest();
+    expect(record('a')).toEqual({ data: { name: 'Kim' } });
+    await reload([a]);
+    expect(nameField().value).toBe('Kim');
+    expect(a.of('load').at(-1)).toMatchObject({ data: { name: 'Kim' } });
+  });
+
+  it('is not over with a fold or a JSON view, only with an edit', async () => {
+    const box = Type.Object({ in: Type.Object({ x: Type.String() }) });
+    const a = graphic('a', {}, { fields: { box } });
+    await open([a]);
+    type('name', 'Kim');
+    button('Update').click();
+    await settle();
+    button('Reset to defaults').click();
+    const details = dataForm().querySelector('details')!;
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+    button('JSON').click();
+    button('Cancel').click();
+    button('JSON').click();
+    button('Form').click();
+    await rest();
+    expect(record('a')).not.toHaveProperty('record');
+    button('JSON').click();
+    const view =
+      dataForm().querySelector<HTMLTextAreaElement>('[data-part="view"]')!;
+    change(view, '{"name":"Al"', 'input');
+    await rest();
+    expect(record('a')).toHaveProperty('record');
+  });
+
+  it('then an edit and an update: a field without a default stays loaded, and left out', async () => {
+    const a = graphic('a', {}, { fields });
+    await open([a]);
+    type('name', 'Kim');
+    type('note', 'x');
+    button('Update').click();
+    await settle();
+    button('Reset to defaults').click();
+    type('count', '2');
+    button('Update').click();
+    await settle();
+    expect(a.of('updateAction').at(-1)).toMatchObject({
+      data: { name: 'a', count: 2 },
+    });
+    await reload([a]);
+    expect(a.of('load').at(-1)).toMatchObject({
+      data: { name: 'a', note: 'x', count: 2 },
+    });
+    expect([nameField().value, part('note').value]).toEqual(['a', '']);
+  });
+
+  it('is sent with Update on change', async () => {
+    const a = graphic('a');
+    sessionStorage.setItem('taktful:a', '{"data":{"name":"Kim"}}');
+    await open([a], auto);
+    button('Reset to defaults').click();
+    await settle();
+    expect(a.of('updateAction')).toMatchObject([{ data: { name: 'a' } }]);
+  });
+});
+
+describe('Update on change', () => {
+  it('is in the URL', async () => {
+    const a = graphic('a');
+    await open([a]);
+    setting('Update on change').click();
+    await reload([a]);
+    expect((setting('Update on change') as HTMLInputElement).checked).toBe(
+      true
+    );
+  });
+
+  it('sends typing once it rests, and a change made in one go at once', async () => {
+    const a = graphic('a', {}, { fields });
+    await open([a], auto);
+    type('name', 'K');
+    vi.advanceTimersByTime(150);
+    type('name', 'Ki');
+    vi.advanceTimersByTime(150);
+    await settle();
+    expect(a.of('updateAction')).toEqual([]);
+    await rest();
+    expect(a.of('updateAction')).toMatchObject([{ data: { name: 'Ki' } }]);
+
+    type('name', 'Kim');
+    part('live').click();
+    await settle();
+    expect(a.of('updateAction')).toHaveLength(2);
+    await rest();
+    expect(a.of('updateAction')).toHaveLength(2);
+    expect(a.of('updateAction').at(-1)).toMatchObject({
+      data: { name: 'Kim', live: true },
+    });
+  });
+
+  it('leaves the control being typed in alone when what it sent is answered', async () => {
+    const texts = {
+      name: Type.String({ default: 'a', maxLength: 20 }),
+      count: Type.Optional(Type.Number()),
+      rows: Type.Array(Type.String(), { default: [] }),
+    };
+    const a = graphic('a', {}, { fields: texts });
+    await open([a], auto);
+    for (const [key, first, then, sent] of [
+      ['name', 'Kim', 'Kim A', 'Kim A'],
+      ['count', '1', '1e2', 100],
+      ['rows', '["x"]', '["x", "y"]', ['x', 'y']],
+    ] as const) {
+      const control = part(key);
+      control.focus();
+      for (const text of [first, then]) {
+        type(key, text);
+        control.setSelectionRange(0, 1);
+        await rest();
+        expect(part(key)).toBe(control);
+        expect(control.isConnected).toBe(true);
+        expect(document.activeElement).toBe(control);
+        expect(control.value).toBe(text);
+        expect([control.selectionStart, control.selectionEnd]).toEqual([0, 1]);
+        expect(mark(key)).toBe('');
+      }
+      expect(a.of('updateAction').at(-1)).toMatchObject({
+        data: { [key]: sent },
+      });
+    }
+    expect(a.of('updateAction')).toHaveLength(6);
+  });
+
+  it('sends nothing when no value has changed: a view opened, text that is no number, a field unset', async () => {
+    const a = graphic('a', {}, { fields });
+    await open([a], auto);
+    button('JSON').click();
+    await rest();
+    button('Form').click();
+    await rest();
+    type('count', '1e');
+    await rest();
+    type('name', 'K');
+    type('name', 'a');
+    await rest();
+    part('name', 'unset').click();
+    await rest();
+    expect(a.of('updateAction')).toEqual([]);
+    expect(status()).toBe('');
+  });
+
+  it('does not send a form brought back, until it is edited', async () => {
+    const a = graphic('a', {}, { fields });
+    sessionStorage.setItem(
+      'taktful:a',
+      '{"record":{"value":{"name":"Kim"},"pending":{},"views":{},"open":[]}}'
+    );
+    await open([a], auto);
+    await rest();
+    expect(nameField().value).toBe('Kim');
+    expect(a.of('updateAction')).toEqual([]);
+    type('count', '1');
+    await rest();
+    expect(a.of('updateAction')).toMatchObject([
+      { data: { name: 'Kim', count: 1 } },
+    ]);
+  });
+
+  it('while the graphic loads: sent once it is ready, as the form is then', async () => {
+    const loading = deferred();
+    const a = graphic('a', {
+      load: () => loading.promise.then(() => ({ statusCode: 200 })),
+    });
+    await open([a], auto);
+    type('name', 'K');
+    await rest();
+    type('name', 'Kim');
+    await rest();
+    expect(a.of('updateAction')).toEqual([]);
+    loading.resolve();
+    await settle();
+    expect(a.of('updateAction')).toMatchObject([{ data: { name: 'Kim' } }]);
+    await rest();
+    expect(a.of('updateAction')).toHaveLength(1);
+  });
+
+  it('while the graphic loads, and it is then turned off or another is picked: not sent', async () => {
+    for (const turnOff of [true, false]) {
+      const loading = deferred();
+      const a = graphic('a', {
+        load: () => loading.promise.then(() => ({ statusCode: 200 })),
+      });
+      const b = graphic('b');
+      sessionStorage.clear();
+      await open([a, b], auto);
+      type('name', 'Kim');
+      if (turnOff) setting('Update on change').click();
+      else {
+        pick('b');
+        await settle();
+        pick('a');
+      }
+      loading.resolve();
+      await settle();
+      await rest();
+      expect(a.of('updateAction')).toEqual([]);
+      expect(b.of('updateAction')).toEqual([]);
+      expect(nameField().value).toBe('Kim');
+      expect(mark('name')).toBe('not sent');
+    }
+  });
+
+  it('a renderer setting changed while the graphic loads: sent in real time only', async () => {
+    for (const [label, value, sent] of [
+      ['Shadow root', 'open', 1],
+      ['Render', 'non-realtime', 0],
+    ] as const) {
+      const loading = deferred();
+      const a = graphic(
+        'a',
+        { load: () => loading.promise.then(() => ({ statusCode: 200 })) },
+        { supportsNonRealTime: true }
+      );
+      sessionStorage.clear();
+      await open([a], auto);
+      type('name', 'Kim');
+      change(setting(label), value);
+      loading.resolve();
+      await settle();
+      await rest();
+      expect(a.of('updateAction')).toHaveLength(sent);
+      expect(a.of('load')).toHaveLength(2);
+      expect(nameField().value).toBe('Kim');
+    }
+  });
+
+  it('a reload before the typing rests: not sent, and marked', async () => {
+    const a = graphic('a');
+    await open([a], auto);
+    type('name', 'Kim');
+    button('Reload').click();
+    await rest();
+    expect(log()).toHaveLength(2);
+    expect(a.of('updateAction')).toEqual([]);
+    expect(mark('name')).toBe('not sent');
+  });
+
+  it('another graphic picked before the typing rests: sent to neither, and kept', async () => {
+    const a = graphic('a');
+    const b = graphic('b');
+    await open([a, b], auto);
+    type('name', 'Kim');
+    pick('b');
+    await rest();
+    expect(a.of('updateAction')).toEqual([]);
+    expect(b.of('updateAction')).toEqual([]);
+    expect(record('a')).toMatchObject({ record: { value: { name: 'Kim' } } });
+    expect(record('b')).toBeNull();
+  });
+});
+
+describe('an update without an answer yet', () => {
+  it('does not hold up the next, and answers in any order: the last sent is stored and shown', async () => {
+    const answers = [deferred<unknown>(), deferred<unknown>()];
+    let sent = 0;
+    const a = graphic('a', { updateAction: () => answers[sent++]!.promise });
+    await open([a]);
+    type('name', 'first');
+    button('Update').click();
+    expect(mark('name')).toBe('sending');
+    type('name', 'second');
+    button('Update').click();
+    await settle();
+    expect(a.of('updateAction')).toHaveLength(2);
+    answers[1]!.resolve({ statusCode: 200, statusMessage: 'second in' });
+    await settle();
+    expect(status()).toBe('second in');
+    answers[0]!.resolve({ statusCode: 200, statusMessage: 'first in' });
+    await settle();
+    expect(status()).toBe('second in');
+    expect(record('a')).toEqual({ data: { name: 'second' } });
+    expect(mark('name')).toBe('');
+  });
+
+  it('when another graphic is picked is stored for neither, nor shown', async () => {
+    const answer = deferred<unknown>();
+    const a = graphic('a', { updateAction: () => answer.promise });
+    await open([a, graphic('b')]);
+    type('name', 'Kim');
+    button('Update').click();
+    pick('b');
+    await settle();
+    answer.resolve({ statusCode: 200, statusMessage: 'late' });
+    await settle();
+    expect(record('a')).not.toHaveProperty('data');
+    expect(record('b')).toBeNull();
+    expect(status()).toBe('');
+  });
+});
+
+describe('Ctrl or Cmd and Enter', () => {
+  it('in the data form is Update, once for a key held down', async () => {
+    const a = graphic('a', {}, { fields });
+    await open([a]);
+    type('name', 'Kim');
+    press(nameField(), { key: 'Enter' });
+    press(nameField(), { key: 'k', ctrlKey: true });
+    expect(a.of('updateAction')).toEqual([]);
+    press(nameField(), { key: 'Enter', ctrlKey: true });
+    press(nameField(), { key: 'Enter', ctrlKey: true, repeat: true });
+    press(part('note'), { key: 'Enter', metaKey: true });
+    await settle();
+    expect(a.of('updateAction')).toMatchObject([
+      { data: { name: 'Kim' } },
+      { data: { name: 'Kim' } },
+    ]);
+  });
+
+  it('in the form of an action runs that, and in non-real time loads the data', async () => {
+    const a = graphic(
+      'a',
+      {},
+      {
+        payload: Type.Object({ team: Type.String({ default: 'home' }) }),
+        supportsNonRealTime: true,
+      }
+    );
+    await open([a]);
+    press($('.custom-action input'), { key: 'Enter', ctrlKey: true });
+    await settle();
+    expect(a.of('customAction')).toMatchObject([
+      { id: 'flash', payload: { team: 'home' } },
+    ]);
+    expect(a.of('updateAction')).toEqual([]);
+
+    change(setting('Render'), 'non-realtime');
+    await settle();
+    type('name', 'Kim');
+    press(nameField(), { key: 'Enter', ctrlKey: true });
+    await settle();
+    expect(a.of('load').at(-1)).toMatchObject({ data: { name: 'Kim' } });
+  });
+});
+
+describe('what a call says', () => {
+  it('is under the form: the statusMessage, or how it failed; and goes with the next', async () => {
+    let answer: () => unknown = () => ({});
+    const a = graphic('a', { updateAction: () => answer() });
+    await open([a]);
+    const said = async (next: typeof answer) => {
+      answer = next;
+      button('Update').click();
+      await settle();
+      return status();
+    };
+    expect(
+      await said(() => ({ statusCode: 200, statusMessage: 'name: too long' }))
+    ).toBe('name: too long');
+    expect(
+      await said(() => {
+        throw new Error('broke');
+      })
+    ).toBe('threw Error: broke');
+    expect(await said(() => undefined)).toBe('');
+  });
+
+  it('a field that is not a value is left out of an update, which says so when nothing is left', async () => {
+    const a = graphic('a', {}, { fields });
+    await open([a]);
+    type('count', '1e');
+    button('Update').click();
+    await settle();
+    expect(a.of('updateAction')).toMatchObject([{ data: { name: 'a' } }]);
+    part('name', 'unset').click();
+    button('Update').click();
+    await settle();
+    expect(a.of('updateAction')).toHaveLength(1);
+    expect(status()).toBe('Nothing sent: count (not a number)');
+  });
+
+  it('an action with a payload that is not finished is not run, and says why', async () => {
+    const a = graphic(
+      'a',
+      {
+        customAction: () => ({ statusCode: 200, statusMessage: 'flashed' }),
+      },
+      { payload: Type.Object({ times: Type.Number({ default: 1 }) }) }
+    );
+    await open([a]);
+    const form = $('.custom-action .form');
+    const times = $<HTMLInputElement>('.custom-action input');
+    change(times, '-', 'input');
+    button('Flash').click();
+    await settle();
+    expect(a.of('customAction')).toEqual([]);
+    expect(status(form)).toBe('Flash not sent: times (not a number)');
+    change(times, '-5', 'input');
+    button('Flash').click();
+    await settle();
+    expect(a.of('customAction')).toMatchObject([{ payload: { times: -5 } }]);
+    expect(status(form)).toBe('flashed');
+  });
+
+  it('a load that fails is under the form, with no field marked', async () => {
+    const a = graphic('a', {
+      load: () => {
+        throw new Error('no picture');
+      },
+    });
+    await open([a]);
+    type('name', 'Kim');
+    expect(status()).toBe('threw Error: no picture');
+    expect(dataForm().textContent).toContain('The graphic is not loaded');
+    expect(mark('name')).toBe('');
   });
 });

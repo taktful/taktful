@@ -1,29 +1,86 @@
 // @vitest-environment happy-dom
 import { gdd, Type } from '@taktful/schema';
 import { describe, expect, it, vi } from 'vitest';
-import { buildForm, type ObjectSchema } from '../../src/harness/form.ts';
+import {
+  asRecord,
+  buildForm,
+  freshRecord,
+  type ChangeKind,
+  type DataForm,
+  type FormRecord,
+  type ObjectSchema,
+  type SentState,
+} from '../../src/harness/form.ts';
 
 const form = (
   schema: unknown,
   values: Record<string, unknown> = {},
-  onChange = () => {},
-  idPrefix?: string
+  onChange: (kind: ChangeKind) => void = () => {},
+  options: { kind?: 'data' | 'payload'; state?: () => SentState } = {}
+) => fromRecord(schema, freshRecord(values), onChange, options);
+const fromRecord = (
+  schema: unknown,
+  record: FormRecord,
+  onChange: (kind: ChangeKind) => void = () => {},
+  options: { kind?: 'data' | 'payload'; state?: () => SentState } = {}
 ) => {
-  const built = buildForm(schema as ObjectSchema, values, onChange, idPrefix);
+  const built = buildForm(schema as ObjectSchema, record, onChange, {
+    kind: 'data',
+    ...options,
+  });
   document.body.replaceChildren(built.element);
   return built;
 };
+/** What the form sends, without applying anything. */
+const sent = (built: DataForm) => {
+  const data = built.read({ apply: false });
+  if ('error' in data) throw new Error(data.error);
+  return data.send;
+};
+const withheld = (built: DataForm, apply = false) => {
+  const data = built.read({ apply });
+  if ('error' in data) throw new Error(data.error);
+  return data.withheld;
+};
+/** The form a page reload builds from what this one has stored. */
+const reload = (schema: unknown, built: DataForm) =>
+  fromRecord(schema, asRecord(JSON.parse(JSON.stringify(built.record())))!);
+
+/** The row at a path: "picture/url" is `url` in `picture`. */
+const row = (path: string) => {
+  let at: ParentNode = document;
+  for (const key of path.split('/')) {
+    at = [...at.querySelectorAll<HTMLElement>('.field')].find(
+      (el) => el.dataset.key === key
+    )!;
+  }
+  return at as HTMLElement;
+};
 const control = <T extends HTMLElement>(
-  key: string,
-  selector = 'input, select, textarea'
-) =>
-  [...document.querySelectorAll<HTMLElement>('.field')]
-    .find((row) => row.dataset.key === key)!
-    .querySelector<T>(selector)!;
+  path: string,
+  selector = '[data-part="control"]'
+) => row(path).querySelector<T>(selector)!;
 const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
   el.value = value;
   el.dispatchEvent(new Event('input'));
 };
+const pick = (el: HTMLSelectElement, value: string) => {
+  el.value = value;
+  el.dispatchEvent(new Event('change'));
+};
+const button = (name: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+    (el) => (el.getAttribute('aria-label') ?? el.textContent!.trim()) === name
+  )!;
+const more = (path: string) => control<HTMLSelectElement>(path, 'select.more');
+/** The visible text of an element, on one line. */
+const text = (el: Element): string => {
+  const copy = el.cloneNode(true) as Element;
+  for (const hidden of copy.querySelectorAll('[hidden]')) hidden.remove();
+  return copy.textContent!.replace(/\s+/g, ' ').trim();
+};
+const tags = (path: string) => text(control(path, '.tags'));
+const status = () => text(document.querySelector('[role="status"]')!);
 
 const schema = gdd.object({
   name: gdd.singleLine({ label: 'Name', default: 'Sam', order: 2 }),
@@ -71,12 +128,11 @@ describe('buildForm', () => {
       rows.find((r) => r.dataset.key === key)!.querySelector('label')!;
     expect(label('name').textContent).toContain('Name');
     expect(label('bio').textContent).toContain('bio');
-    expect(label('bio').querySelector('.hint')!.textContent).toBe('multi-line');
+    expect(tags('bio')).toBe('multi-line required');
   });
 
   it('shows the values and reads them back typed', () => {
-    const { read } = form(schema, values);
-    expect(read()).toEqual(values);
+    expect(sent(form(schema, values))).toEqual(values);
     expect(
       control<HTMLSelectElement>('side').selectedOptions[0]!.textContent!.trim()
     ).toBe('Right side');
@@ -86,35 +142,50 @@ describe('buildForm', () => {
 
   it('reads what is typed, and calls onChange', () => {
     const onChange = vi.fn();
-    const { read } = form(schema, values, onChange);
+    const built = form(schema, values, onChange);
     type(control('name'), 'Kim');
     type(control('size'), '40');
     type(control('rows'), '["x"]');
-    const level = control<HTMLSelectElement>('level');
-    level.value = '3';
-    level.dispatchEvent(new Event('change'));
-    expect(read()).toMatchObject({
+    // An option's value is its index.
+    pick(control('level'), '2');
+    expect(sent(built)).toMatchObject({
       name: 'Kim',
       size: 40,
       rows: ['x'],
       level: 3,
     });
-    expect(onChange).toHaveBeenCalledTimes(4);
+    expect(onChange.mock.calls).toEqual([
+      ['typing'],
+      ['typing'],
+      ['typing'],
+      ['structure'],
+    ]);
   });
 
   it('leaves out and marks a field that does not parse, until it does', () => {
-    const { read } = form(schema, values);
-    type(control('size'), '');
+    const built = form(schema, values);
+    type(control('size'), '4x');
     type(control('rows'), '[oops');
-    const data = read();
-    expect(data).not.toHaveProperty('size');
-    expect(data).not.toHaveProperty('rows');
-    const row = (key: string) => control(key).closest('.field')!;
-    expect(row('size').classList.contains('invalid')).toBe(true);
-    expect(row('rows').classList.contains('invalid')).toBe(true);
+    expect(sent(built)).not.toHaveProperty('size');
+    expect(sent(built)).not.toHaveProperty('rows');
+    expect(withheld(built)).toEqual([
+      { key: 'size', why: 'not a number' },
+      { key: 'rows', why: 'not valid JSON' },
+    ]);
+    const invalid = () =>
+      ['size', 'rows'].map((key) => control(key).getAttribute('aria-invalid'));
+    expect(invalid()).toEqual(['true', 'true']);
+    expect(text(control('size', '.error'))).toBe('not a number');
+    expect(text(document.querySelector('.held-back')!)).toBe(
+      'Held back: size (not a number), rows (not valid JSON)'
+    );
     type(control('rows'), '[]');
-    expect(read().rows).toEqual([]);
-    expect(row('rows').classList.contains('invalid')).toBe(false);
+    type(control('size'), '4');
+    expect(sent(built)).toMatchObject({ size: 4, rows: [] });
+    expect(invalid()).toEqual([null, null]);
+    expect(document.querySelector<HTMLElement>('.held-back')!.hidden).toBe(
+      true
+    );
   });
 
   it('takes any field name, those named like Object members included', () => {
@@ -128,8 +199,8 @@ describe('buildForm', () => {
     const given = JSON.parse(
       '{"__proto__":"p","constructor":"c","a\\"b":"q","toString":"constructor"}'
     ) as Record<string, unknown>;
-    const { read } = form(odd, given);
-    const data = read();
+    const built = form(odd, given);
+    const data = sent(built);
     expect(Object.getPrototypeOf(data)).toBe(Object.prototype);
     expect(Object.keys(data).sort()).toEqual(
       ['__proto__', 'a"b', 'constructor', 'toString'].sort()
@@ -158,62 +229,725 @@ describe('buildForm', () => {
     });
     const options = [...control<HTMLSelectElement>('mode').options];
     expect(options.map((o) => o.textContent!.trim())).toEqual([
+      '— not set —',
       'constructor',
       'Ex',
     ]);
   });
 
   it('starts empty for a field without a value, not with an inherited one', () => {
-    const { read } = form(gdd.object({ constructor: gdd.singleLine({}) }), {});
-    expect(read()).toEqual({ constructor: '' });
+    const built = form(gdd.object({ constructor: gdd.singleLine({}) }), {});
+    expect(sent(built)).toEqual({});
+    expect(tags('constructor')).toBe('single-line required not set');
   });
 
-  it('leaves out a JSON field with no value and no default, until something is written; a null written is sent (issue 1, item 112)', () => {
-    const { read } = form(
-      gdd.object({
-        // Optional, as an optional field gets no value from createDefault().
-        picture: Type.Optional(gdd.object({ url: gdd.imagePath() })),
-        source: Type.Optional(gdd.list(gdd.singleLine())),
-        title: gdd.singleLine({ default: 'T' }),
-      }),
-      { title: 'T' }
-    );
-    const picture = control<HTMLTextAreaElement>('picture');
-    const row = picture.closest('.field')!;
-    expect(picture.value).toBe('');
-    expect(control<HTMLTextAreaElement>('source').value).toBe('');
-    expect(read()).toEqual({ title: 'T' });
-    expect(row.classList.contains('invalid')).toBe(false);
-
-    type(picture, 'null');
-    expect(read()).toEqual({ title: 'T', picture: null });
-    type(picture, '{ "url": "a.png" }');
-    expect(read()).toEqual({ title: 'T', picture: { url: 'a.png' } });
-    // Emptied again: left out, not an error.
-    type(picture, '  \n');
-    expect(read()).toEqual({ title: 'T' });
-    expect(row.classList.contains('invalid')).toBe(false);
-  });
-
-  it('shows a null given as a value as null, and sends it', () => {
-    const { read } = form(
-      gdd.object({
-        picture: Type.Optional(gdd.object({ url: gdd.imagePath() })),
-      }),
-      { picture: null }
-    );
-    expect(control<HTMLTextAreaElement>('picture').value).toBe('null');
-    expect(read()).toEqual({ picture: null });
-  });
-
-  it('keeps the ids of two forms on a page apart', () => {
-    const a = buildForm(schema as ObjectSchema, values, () => {}, 'data');
-    const b = buildForm(schema as ObjectSchema, values, () => {}, 'action-x');
+  it('gives every control a name and an id of its own, and every reference a target', () => {
+    const all = {
+      ...schema,
+      properties: {
+        ...schema.properties,
+        inner: gdd.object(
+          {
+            text: gdd.singleLine({ description: 'A text', maxLength: 3 }),
+            deep: gdd.object({ on: gdd.boolean() }),
+            photo: gdd.imagePath({ examples: ['a.png'] }),
+          },
+          { description: 'An object' }
+        ),
+        gone: gdd.object({ x: gdd.integer() }),
+      },
+    };
+    const value = { ...values, inner: { text: 'x', deep: {} }, side: 'up' };
+    const a = form(all, value);
+    const b = form(all, value, undefined, { kind: 'payload' });
     document.body.replaceChildren(a.element, b.element);
+    button('JSON of gone')?.click();
+    button('JSON of deep').click();
+
     const ids = [...document.querySelectorAll('[id]')].map((el) => el.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toContain('data-name');
-    expect(ids).toContain('action-x-name');
+    for (const el of document.querySelectorAll('label')) {
+      expect(ids).toContain(el.htmlFor);
+    }
+    for (const el of document.querySelectorAll(
+      '[aria-describedby], [aria-labelledby]'
+    )) {
+      for (const name of ['aria-describedby', 'aria-labelledby']) {
+        const refs = el.getAttribute(name);
+        if (refs === null) continue;
+        for (const id of refs.split(' ')) {
+          expect(ids, `${el.outerHTML.slice(0, 80)} ${name}`).toContain(id);
+        }
+      }
+    }
+    const controls = document.querySelectorAll<HTMLElement>(
+      'input, select, textarea, button'
+    );
+    expect(controls.length).toBeGreaterThan(40);
+    for (const el of controls) {
+      const label = el.id && document.querySelector(`label[for="${el.id}"]`);
+      const name =
+        el.getAttribute('aria-label') ??
+        (label ? label.textContent : undefined) ??
+        (el.tagName === 'BUTTON' ? el.textContent : '');
+      expect(name!.trim(), el.outerHTML.slice(0, 120)).not.toBe('');
+    }
+  });
+});
+
+const presence = gdd.object({
+  text: Type.Optional(gdd.singleLine()),
+  color: Type.Optional(gdd.colorRRGGBB()),
+  size: Type.Optional(gdd.integer()),
+  side: Type.Optional(gdd.select(['', 'left'])),
+  on: Type.Optional(gdd.boolean()),
+  rows: Type.Optional(gdd.list(gdd.singleLine())),
+  box: Type.Optional(gdd.object({ x: gdd.integer({ default: 3 }) })),
+});
+const nested = gdd.object({ in: presence });
+
+describe.each([
+  ['at the top level', presence, '', (v: object) => v],
+  ['in an object', nested, 'in/', (v: object) => ({ in: v })],
+])('presence %s', (_, schema, at, wrap) => {
+  const start = (value: object = {}, onChange?: (k: ChangeKind) => void) =>
+    form(schema, wrap(value) as Record<string, unknown>, onChange);
+  const isUnset = (key: string) => tags(`${at}${key}`).includes('not set');
+  const unset = (key: string) =>
+    control<HTMLButtonElement>(`${at}${key}`, '[data-part="unset"]');
+
+  it('shows what is not set, and sends none of it', () => {
+    const built = start();
+    for (const key of ['text', 'color', 'size', 'side', 'on', 'rows', 'box']) {
+      expect(isUnset(key), key).toBe(true);
+      expect(unset(key).disabled, key).toBe(true);
+    }
+    expect(control<HTMLInputElement>(`${at}text`).placeholder).toBe('not set');
+    expect(control<HTMLInputElement>(`${at}on`).indeterminate).toBe(true);
+    expect(
+      control<HTMLSelectElement>(`${at}side`).selectedOptions[0]!.textContent
+    ).toContain('— not set —');
+    expect(sent(built)).toEqual(wrap({}));
+  });
+
+  it('text: emptied is an empty text; ⊘ unsets', () => {
+    const built = start({ text: 'a' });
+    type(control(`${at}text`), '');
+    expect(sent(built)).toEqual(wrap({ text: '' }));
+    expect(isUnset('text')).toBe(false);
+    expect(control<HTMLInputElement>(`${at}text`).placeholder).toBe('');
+    unset('text').click();
+    expect(sent(built)).toEqual(wrap({}));
+    expect(isUnset('text')).toBe(true);
+    // Set straight to empty, without a value on the way.
+    pick(more(`${at}text`), '""');
+    expect(sent(built)).toEqual(wrap({ text: '' }));
+  });
+
+  it('number: emptied is unset, and what is not a number yet is held back', () => {
+    const built = start({ size: 3 });
+    type(control(`${at}size`), '');
+    expect(sent(built)).toEqual(wrap({}));
+    expect(isUnset('size')).toBe(true);
+    type(control(`${at}size`), '1e');
+    expect(sent(built)).toEqual({});
+    expect(unset('size').disabled).toBe(false);
+    unset('size').click();
+    expect(sent(built)).toEqual(wrap({}));
+    type(control(`${at}size`), '1e3');
+    expect(sent(built)).toEqual(wrap({ size: 1000 }));
+    type(control(`${at}size`), '1.5');
+    expect(withheld(built)[0]!.why).toContain('not a whole number');
+  });
+
+  it("select: '— not set —' is not the empty option", () => {
+    const built = start({ side: 'left' });
+    const select = control<HTMLSelectElement>(`${at}side`);
+    pick(select, '0');
+    expect(sent(built)).toEqual(wrap({ side: '' }));
+    pick(select, 'unset');
+    expect(sent(built)).toEqual(wrap({}));
+  });
+
+  it('true/false: ⊘ unsets, and false can be set at once', () => {
+    const built = start({ on: true });
+    unset('on').click();
+    expect(sent(built)).toEqual(wrap({}));
+    pick(more(`${at}on`), 'false');
+    expect(sent(built)).toEqual(wrap({ on: false }));
+    expect(control<HTMLInputElement>(`${at}on`).indeterminate).toBe(false);
+  });
+
+  it('list as JSON: emptied is unset, not an error', () => {
+    const built = start({ rows: [] });
+    type(control(`${at}rows`), '  \n');
+    expect(sent(built)).toEqual(wrap({}));
+    expect(control(`${at}rows`).getAttribute('aria-invalid')).toBeNull();
+    type(control(`${at}rows`), '["a"]');
+    expect(sent(built)).toEqual(wrap({ rows: ['a'] }));
+  });
+
+  it('object: Set fills in its defaults, ⊘ takes it out', () => {
+    const onChange = vi.fn();
+    const built = start({}, onChange);
+    button('Set box').click();
+    expect(sent(built)).toEqual(wrap({ box: { x: 3 } }));
+    unset('box').click();
+    expect(sent(built)).toEqual(wrap({}));
+    expect(onChange.mock.calls).toEqual([['structure'], ['structure']]);
+  });
+});
+
+describe('fields', () => {
+  it('has no ⊘ for a required field below the top level, and leaves it as it is', () => {
+    const nest = gdd.object({
+      in: gdd.object({ text: gdd.singleLine(), side: gdd.select(['a']) }),
+    });
+    const built = form(nest, { in: {} });
+    expect(control('in', ':scope > .head [data-part="unset"]')).toBeTruthy();
+    expect(control('in/text', '[data-part="unset"]')).toBeNull();
+    expect(tags('in/text')).toBe('not set');
+    const unsetOption = control<HTMLSelectElement>('in/side').options[0]!;
+    expect(unsetOption.disabled).toBe(true);
+    expect(sent(built)).toEqual({ in: {} });
+  });
+
+  it('says "required" of a field of the data, and still unsets it', () => {
+    const data = gdd.object({
+      team: gdd.singleLine({ default: 'a' }),
+      side: Type.Optional(gdd.singleLine()),
+      in: gdd.object({ size: gdd.integer({ default: 1 }) }),
+    });
+    const built = form(data, { team: 'b', in: { size: 2 } });
+    expect(tags('team')).toBe('single-line required');
+    expect(tags('side')).toBe('single-line not set');
+    expect(text(control('in', ':scope > .head .tags'))).toBe('required');
+    expect(tags('in/size')).toBe('');
+    control<HTMLButtonElement>('team', '[data-part="unset"]').click();
+    expect(tags('team')).toBe('single-line required not set');
+    // Said, not enforced: neither filled in nor stopped by the browser.
+    expect(sent(built)).toEqual({ in: { size: 2 } });
+    expect(withheld(built)).toEqual([]);
+    expect(document.querySelector('[required], [aria-required]')).toBeNull();
+    // A payload has no ⊘ for it, which says so.
+    form(data, { team: 'b' }, undefined, { kind: 'payload' });
+    expect(tags('team')).toBe('single-line');
+  });
+
+  it('has no ⊘ for a required field of a payload', () => {
+    const payload = gdd.object({
+      team: gdd.singleLine(),
+      side: Type.Optional(gdd.singleLine()),
+    });
+    form(payload, { team: 'a' }, undefined, { kind: 'payload' });
+    expect(control('team', '[data-part="unset"]')).toBeNull();
+    expect(control('side', '[data-part="unset"]')).toBeTruthy();
+    expect(document.querySelector('.views')).toBeNull();
+    expect(more('team').hidden).toBe(true);
+  });
+
+  it('says the default the graphic fills in, where it does', () => {
+    const defaults = gdd.object({
+      name: gdd.singleLine({ default: 'Sam' }),
+      side: gdd.select(['a', 'b'], { default: 'b' }),
+      in: gdd.object({ size: gdd.integer({ default: 4 }) }),
+    });
+    const state: SentState = { held: {}, data: {}, last: new Map() };
+    const built = form(defaults, { in: {} }, undefined, { state: () => state });
+    const placeholder = (path: string) =>
+      control<HTMLInputElement>(path).placeholder;
+    expect(placeholder('name')).toBe('default: Sam');
+    expect(tags('side')).toContain('not set, default: b');
+    expect(placeholder('in/size')).toBe('default: 4');
+
+    // Loaded with them: it keeps what it has.
+    state.data = { name: 'Kim', in: {} };
+    built.refresh();
+    expect(placeholder('name')).toBe('not set');
+    expect(text(row('name'))).toContain(
+      'Left out: the graphic keeps its value. Send null to clear it.'
+    );
+    expect(text(row('side'))).not.toContain('Left out');
+    expect(placeholder('in/size')).toBe('default: 4');
+  });
+
+  it('sends null from the menu, and shows it as a line', () => {
+    const schema = gdd.object({
+      size: gdd.integer({ default: 4 }),
+      either: Type.Union([Type.String(), Type.Null()]),
+    });
+    const built = form(schema, { size: 1 });
+    const labels = (key: string) =>
+      [...more(key).options].slice(1).map((o) => o.textContent!.trim());
+    expect(labels('size')).toEqual(['Send null (back to default, or cleared)']);
+    expect(labels('either')).toEqual(['Send null']);
+    pick(more('size'), 'null');
+    pick(more('either'), 'null');
+    expect(sent(built)).toEqual({ size: null, either: null });
+    expect(text(row('size'))).toContain('null: back to default at each Update');
+    expect(control<HTMLTextAreaElement>('either').value).toBe('null');
+    button('Set size').click();
+    expect(sent(built)).toEqual({ size: 4, either: null });
+    expect(control<HTMLInputElement>('size').value).toBe('4');
+  });
+
+  it('shows a null below the top level, or in a payload, as JSON', () => {
+    const schema = gdd.object({
+      in: gdd.object({ size: gdd.integer() }),
+      size: gdd.integer(),
+    });
+    form(schema, { in: { size: null }, size: null }, undefined, {
+      kind: 'payload',
+    });
+    for (const path of ['in/size', 'size']) {
+      expect(control<HTMLTextAreaElement>(path).value, path).toBe('null');
+      expect(text(row(path)), path).toContain('Not a number: edited as JSON');
+    }
+  });
+
+  it('shows an enum value that is no option as one, not allowed, and keeps it', () => {
+    const schema = gdd.object({ side: gdd.select(['a', 'b']) });
+    const built = form(schema, { side: 'c' });
+    const select = control<HTMLSelectElement>('side');
+    expect(select.selectedOptions[0]!.textContent!.trim()).toBe(
+      'c (not allowed)'
+    );
+    expect(sent(built)).toEqual({ side: 'c' });
+    pick(select, '1');
+    expect(sent(built)).toEqual({ side: 'b' });
+    pick(select, 'other');
+    expect(sent(built)).toEqual({ side: 'c' });
+  });
+
+  it('counts the characters of a text with a maxLength, and stops none', () => {
+    const schema = gdd.object({ t: gdd.singleLine({ maxLength: 3 }) });
+    const built = form(schema, { t: 'ab' });
+    const counter = control('t', '.counter');
+    expect(counter.textContent).toBe('2 / 3');
+    type(control('t'), '👍👍👍');
+    expect(counter.textContent).toBe('3 / 3');
+    expect(counter.classList.contains('over')).toBe(false);
+    type(control('t'), 'abcd');
+    expect(counter.textContent).toBe('4 / 3');
+    expect(counter.classList.contains('over')).toBe(true);
+    expect(sent(built)).toEqual({ t: 'abcd' });
+  });
+
+  it('keeps the alpha of a colour when another is picked', () => {
+    const built = form(gdd.object({ c: gdd.colorRRGGBBAA() }), {
+      c: '#11223380',
+    });
+    type(control('c', '[data-part="picker"]'), '#aabbcc');
+    expect(sent(built)).toEqual({ c: '#aabbcc80' });
+  });
+
+  it('shows hidden fields last, tagged, and keys the schema does not have', () => {
+    const schema = gdd.object({
+      secret: { ...gdd.singleLine({ order: 1 }), hidden: true } as never,
+      name: gdd.singleLine({ order: 2 }),
+      in: gdd.object({ a: gdd.singleLine() }),
+    });
+    const value = {
+      secret: 's',
+      name: 'n',
+      in: { a: 'x', b: 1 },
+      old: 1,
+      v_x: 2,
+    };
+    const built = form(schema, value);
+    const rows = [...document.querySelectorAll<HTMLElement>('.field')];
+    expect(rows.map((el) => el.dataset.key)).toEqual([
+      'name',
+      'in',
+      'a',
+      'secret',
+    ]);
+    expect(tags('secret')).toContain('hidden');
+    const lines = [...document.querySelectorAll('.more-keys')].map(text);
+    expect(lines).toEqual([
+      '1 more key: b',
+      '2 more keys: old, v_x unknown, ignored: old',
+    ]);
+    expect(sent(built)).toEqual(value);
+  });
+
+  it('puts an object in an object in a <details> with its first texts, and keeps it open over a reload', () => {
+    const schema = gdd.object({
+      a: gdd.object({
+        b: gdd.object({
+          name: gdd.singleLine(),
+          on: gdd.boolean(),
+          rank: gdd.integer(),
+        }),
+      }),
+    });
+    const built = form(schema, { a: { b: { name: 'Sam', rank: 2 } } });
+    const details = control<HTMLDetailsElement>('a/b', 'details');
+    expect(details.open).toBe(false);
+    expect(text(details.querySelector('summary')!)).toBe('Sam · 2');
+    type(control('a/b/name', '[data-part="control"]'), 'Kim');
+    expect(text(details.querySelector('summary')!)).toBe('Kim · 2');
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+    reload(schema, built);
+    expect(control<HTMLDetailsElement>('a/b', 'details').open).toBe(true);
+  });
+
+  it('keeps a form for an object with constraints over its fields', () => {
+    form(
+      {
+        type: 'object',
+        properties: { name: { type: 'string' }, title: { type: 'string' } },
+        anyOf: [{ required: ['name'] }, { required: ['title'] }],
+      },
+      { name: 'a' }
+    );
+    expect(control('name').tagName).toBe('INPUT');
+  });
+
+  it.each([
+    ['an object without fields', { type: 'object', properties: {} }],
+    ['a tuple', { type: 'array', items: [{ type: 'string' }] }],
+    ['a union', { type: ['string', 'null'] }],
+    ['no type', { anyOf: [{ type: 'string' }] }],
+  ])('edits %s as JSON, and says why', (_, prop) => {
+    const built = form({ properties: { x: prop } }, { x: ['a'] });
+    expect(control('x').tagName).toBe('TEXTAREA');
+    expect(text(row('x'))).toContain('edited as JSON');
+    type(control('x'), '{"b":1}');
+    expect(sent(built)).toEqual({ x: { b: 1 } });
+  });
+
+  it('shows the field again for a value that did not fit it, on request', () => {
+    const built = form(gdd.object({ size: gdd.integer() }), { size: [1] });
+    const back = button('Show the field size');
+    expect(back.disabled).toBe(true);
+    type(control('size'), '5');
+    expect(back.disabled).toBe(false);
+    back.click();
+    expect(control('size').tagName).toBe('INPUT');
+    expect(sent(built)).toEqual({ size: 5 });
+  });
+
+  describe.each(['data', 'payload'] as const)(
+    'JSON that is unfinished again after it fit its field, in a %s form',
+    (kind) => {
+      const box = gdd.object(
+        { n: gdd.integer() },
+        { examples: [{ n: 1 }], default: { n: 0 } }
+      );
+      const both = gdd.object({ o: box, in: gdd.object({ o: box }) });
+      const start = { o: [], in: { o: [] } };
+
+      it.each([
+        ['at the top level', 'o', 'o', 'not valid JSON'],
+        ['in an object', 'in/o', 'in', 'o: not valid JSON'],
+      ])('%s: is held back, also after a reload', (_, path, key, why) => {
+        const onChange = vi.fn();
+        let built = form(both, start, onChange, { kind });
+        type(control(path), '{"n":7}');
+        expect(withheld(built)).toEqual([]);
+        type(control(path), '{"n":');
+        const isHeldBack = () => {
+          expect(control<HTMLTextAreaElement>(path).value).toBe('{"n":');
+          expect(control(path).getAttribute('aria-invalid')).toBe('true');
+          expect(text(control(path, '.error'))).toBe('not valid JSON');
+          for (const apply of [false, true]) {
+            expect(sent(built)).not.toHaveProperty(key);
+            expect(withheld(built, apply)).toEqual([{ key, why }]);
+          }
+          // A menu does not take the text away either.
+          onChange.mockClear();
+          pick(control(path, 'select.example'), '0');
+          expect(status()).toBe('The example was not put in o: not valid JSON');
+          expect(onChange).not.toHaveBeenCalled();
+          expect(control<HTMLTextAreaElement>(path).value).toBe('{"n":');
+        };
+        isHeldBack();
+
+        built = fromRecord(
+          both,
+          asRecord(JSON.parse(JSON.stringify(built.record())))!,
+          onChange,
+          { kind }
+        );
+        isHeldBack();
+        expect(text(row(path))).toContain('Unfinished JSON: edited as JSON');
+        const show = control<HTMLButtonElement>(path, '[data-part="form"]');
+        expect(show.disabled).toBe(true);
+
+        type(control(path), '{"n":8}');
+        expect(withheld(built)).toEqual([]);
+        expect(show.disabled).toBe(false);
+        show.click();
+        expect(control<HTMLInputElement>(`${path}/n`).value).toBe('8');
+        expect(sent(built)[key]).toEqual(
+          key === 'o' ? { n: 8 } : { o: { n: 8 } }
+        );
+      });
+    }
+  );
+
+  it('keeps the JSON editor of unfinished text whose last value was a null', () => {
+    let built = form(gdd.object({ size: gdd.integer() }), { size: 'x' });
+    type(control('size'), 'null');
+    type(control('size'), 'nul');
+    built = reload(gdd.object({ size: gdd.integer() }), built);
+    expect(control<HTMLTextAreaElement>('size').value).toBe('nul');
+    expect(withheld(built)).toEqual([{ key: 'size', why: 'not valid JSON' }]);
+  });
+
+  it('keeps the focus in a row it builds again', () => {
+    form(presence, { text: 'a' });
+    const unset = control<HTMLButtonElement>('text', '[data-part="unset"]');
+    unset.focus();
+    unset.click();
+    // ⊘ is off now, so the control has it.
+    expect(document.activeElement).toBe(control('text'));
+  });
+});
+
+describe('JSON views', () => {
+  const schema = gdd.object({
+    in: gdd.object({
+      size: gdd.integer(),
+      deep: gdd.object({ size: gdd.integer() }),
+    }),
+    rows: gdd.list(gdd.singleLine()),
+  });
+  const value = { in: { size: 1, deep: { size: 2 } }, rows: ['a'] };
+  const view = (path: string) =>
+    control<HTMLTextAreaElement>(path, '[data-part="view"]');
+  const whole = () =>
+    document.querySelector<HTMLTextAreaElement>('[data-part="view"]')!;
+
+  it('Apply puts the text in the draft; before it nothing of the field is sent', () => {
+    const onChange = vi.fn();
+    const built = form(schema, value, onChange);
+    button('JSON of in').click();
+    expect(view('in').value).toBe(JSON.stringify(value.in, null, 2));
+    // Open and not edited holds nothing back.
+    expect(sent(built)).toEqual(value);
+    type(view('in'), '{"size":5}');
+    expect(sent(built)).toEqual({ rows: ['a'] });
+    expect(withheld(built)).toEqual([
+      { key: 'in', why: 'JSON with edits, not applied' },
+    ]);
+    expect(onChange).not.toHaveBeenCalledWith('structure');
+    button('Apply the JSON of in').click();
+    expect(onChange).toHaveBeenLastCalledWith('structure');
+    expect(sent(built)).toEqual({ in: { size: 5 }, rows: ['a'] });
+    expect(control<HTMLInputElement>('in/size').value).toBe('5');
+  });
+
+  it('marks text that does not parse, and does not apply it', () => {
+    const built = form(schema, value);
+    button('JSON of in').click();
+    type(view('in'), '{"size":');
+    expect(view('in').getAttribute('aria-invalid')).toBe('true');
+    expect(button('Apply the JSON of in').disabled).toBe(true);
+    expect(withheld(built, true)).toEqual([
+      { key: 'in', why: 'not valid JSON' },
+    ]);
+    expect(view('in').value).toBe('{"size":');
+  });
+
+  it('brings back what was typed below it at Cancel, also after a reload', () => {
+    let built = form(schema, value);
+    type(control('in/size'), '1e');
+    button('JSON of in').click();
+    expect(withheld(built)[0]!.why).toBe(
+      'size: not a number, behind the open JSON view'
+    );
+    type(view('in'), '{}');
+    built = reload(schema, built);
+    expect(view('in').value).toBe('{}');
+    button('Cancel the JSON of in').click();
+    expect(control<HTMLInputElement>('in/size').value).toBe('1e');
+    expect(built.record().value).toEqual(value);
+
+    built = reload(schema, built);
+    expect(control<HTMLInputElement>('in/size').value).toBe('1e');
+    // The list beside it still goes.
+    expect(sent(built)).toEqual({ rows: ['a'] });
+  });
+
+  it('a manual Update applies views that parse, the outer before the inner', () => {
+    const built = form(schema, value);
+    button('JSON of deep').click();
+    type(view('in/deep'), '{"size":7}');
+    expect(built.read({ apply: true })).toEqual({
+      send: { in: { size: 1, deep: { size: 7 } }, rows: ['a'] },
+      withheld: [],
+    });
+    // Still open, and Cancel goes back to what was sent.
+    expect(view('in/deep').value).toBe('{"size":7}');
+    type(view('in/deep'), '{"size":8}');
+    button('JSON of in').click();
+    type(view('in'), '{"size":9}');
+    expect(built.read({ apply: true })).toEqual({
+      send: { in: { size: 9 }, rows: ['a'] },
+      withheld: [],
+    });
+    button('Cancel the JSON of in').click();
+    expect(sent(built)).toEqual({ in: { size: 9 }, rows: ['a'] });
+  });
+
+  it('edits the whole; what is not an object is not sent', () => {
+    const built = form(schema, value);
+    const views = () =>
+      ['Form', 'JSON'].map((n) => button(n).getAttribute('aria-pressed'));
+    expect(views()).toEqual(['true', 'false']);
+    button('JSON').click();
+    expect(views()).toEqual(['false', 'true']);
+    for (const wrong of ['[1]', 'null', '3']) {
+      type(whole(), wrong);
+      for (const apply of [true, false]) {
+        expect(built.read({ apply })).toEqual({
+          error: 'the data must be a JSON object',
+        });
+      }
+      expect(button('Apply the JSON of the data').disabled).toBe(true);
+    }
+    type(whole(), '');
+    expect(built.read({ apply: true })).toEqual({ error: 'not valid JSON' });
+    type(whole(), '{"rows":[]}');
+    expect(built.read({ apply: false })).toHaveProperty('error');
+    // Not with edits in it.
+    button('Form').click();
+    expect(status()).toContain('Apply or Cancel');
+    expect(built.read({ apply: true })).toEqual({
+      send: { rows: [] },
+      withheld: [],
+    });
+    button('Form').click();
+    expect(control<HTMLTextAreaElement>('rows').value).toBe('[]');
+    expect(tags('in')).toBe('required not set');
+  });
+
+  it('gives back every JSON value as it was, in order', () => {
+    const odd = JSON.parse(
+      '{"z":null,"in":{"zz":{},"size":"","a":[],"__proto__":{"x":false}},"rows":[null,[],{}],"b":false}'
+    ) as Record<string, unknown>;
+    const built = form(schema, odd);
+    button('JSON').click();
+    type(whole(), ` ${whole().value}`);
+    button('Apply the JSON of the data').click();
+    expect(JSON.stringify(sent(built))).toBe(JSON.stringify(odd));
+    button('JSON of in').click();
+    type(view('in'), ` ${view('in').value}`);
+    button('Apply the JSON of in').click();
+    expect(JSON.stringify(sent(built))).toBe(JSON.stringify(odd));
+  });
+
+  it('copies its text', async () => {
+    const writeText = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue();
+    form(schema, value);
+    button('JSON of in').click();
+    button('Copy the JSON of in').click();
+    await vi.waitFor(() => expect(status()).toBe('Copied'));
+    expect(writeText).toHaveBeenCalledWith(JSON.stringify(value.in, null, 2));
+    writeText.mockRejectedValue(new Error('no'));
+    button('Copy the JSON of in').click();
+    await vi.waitFor(() => expect(status()).toContain('Not copied'));
+  });
+});
+
+describe('the record', () => {
+  it('keeps text that is not a value yet over a reload', () => {
+    let built = form(schema, values);
+    type(control('size'), '-');
+    type(control('rows'), '["x"');
+    built = reload(schema, built);
+    expect(control<HTMLInputElement>('size').value).toBe('-');
+    expect(control('size').getAttribute('aria-invalid')).toBe('true');
+    expect(control<HTMLTextAreaElement>('rows').value).toBe('["x"');
+    type(control('size'), '-5');
+    expect(sent(built).size).toBe(-5);
+  });
+
+  it('shows what an edited schema has no place for, and holds nothing back for it', () => {
+    let built = form(gdd.object({ a: gdd.integer(), b: gdd.singleLine() }), {
+      a: 1,
+      b: 'x',
+    });
+    type(control('a'), '1e');
+    // `a` is gone, `b` is a number and `c` is new.
+    built = reload(
+      gdd.object({ b: gdd.integer(), c: gdd.singleLine({ default: 'n' }) }),
+      built
+    );
+    expect(text(document.querySelector('.more-keys')!)).toContain(
+      '1 more key: a'
+    );
+    expect(text(row('b'))).toContain('Not a number: edited as JSON');
+    expect(control<HTMLTextAreaElement>('b').value).toBe('"x"');
+    expect(tags('c')).toContain('not set');
+    expect(built.read({ apply: false })).toEqual({
+      send: { a: 1, b: 'x' },
+      withheld: [],
+    });
+  });
+
+  it('shows text that an edited schema has another field for as JSON, held back', () => {
+    let built = form(gdd.object({ a: gdd.integer() }), { a: 1 });
+    type(control('a'), '1e');
+    built = reload(gdd.object({ a: gdd.singleLine() }), built);
+    expect(control<HTMLTextAreaElement>('a').value).toBe('1e');
+    expect(withheld(built)).toEqual([{ key: 'a', why: 'not valid JSON' }]);
+    control<HTMLButtonElement>('a', '[data-part="unset"]').click();
+    expect(control('a').tagName).toBe('INPUT');
+    expect(withheld(built)).toEqual([]);
+  });
+
+  it('write() shows another, without onChange', () => {
+    const onChange = vi.fn();
+    const built = form(schema, values, onChange);
+    type(control('size'), '1e');
+    onChange.mockClear();
+    built.write(freshRecord({ name: 'Kim' }));
+    expect(control<HTMLInputElement>('name').value).toBe('Kim');
+    expect(control<HTMLInputElement>('size').value).toBe('');
+    expect(built.record()).toEqual(freshRecord({ name: 'Kim' }));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe('marks', () => {
+  const schema = gdd.object({
+    a: gdd.integer({ default: 1 }),
+    b: gdd.object({ c: gdd.integer({ default: 2 }) }),
+  });
+
+  it('marks what the graphic does not hold, by its last call', () => {
+    const state: SentState = {
+      held: { a: 1, b: { c: 2 } },
+      data: {},
+      last: new Map(),
+    };
+    const built = form(schema, { a: 1, b: {}, zz: 1 }, undefined, {
+      state: () => state,
+    });
+    // An object it filled a default in is the same to it.
+    expect(document.querySelectorAll('.mark:not([hidden])')).toHaveLength(0);
+    type(control('a'), '5');
+    expect(tags('a')).toContain('not sent');
+    state.last = new Map([['a', { value: 5, verdict: 'in flight' }]]);
+    built.refresh();
+    expect(tags('a')).toContain('sending');
+    state.last = new Map([['a', { value: 5, verdict: 'refused' }]]);
+    built.refresh();
+    expect(tags('a')).toContain('refused');
+    type(control('a'), '6');
+    expect(tags('a')).toContain('not sent');
+    // Not loaded: nothing to compare to, and the form says so.
+    state.held = undefined;
+    state.note = 'The graphic isn’t loaded';
+    built.refresh();
+    expect(document.querySelectorAll('.mark:not([hidden])')).toHaveLength(0);
+    expect(text(built.element)).toContain('The graphic isn’t loaded');
   });
 });
 
@@ -251,11 +985,7 @@ describe('placeholder pictures', () => {
   };
   const menu = (key: string) =>
     control<HTMLSelectElement>(key, 'select.placeholder');
-  const pick = (key: string, size: string) => {
-    const el = menu(key);
-    el.value = size;
-    el.dispatchEvent(new Event('change'));
-  };
+  const fill = (key: string, size: string) => pick(menu(key), size);
   const at = (size: string) =>
     `${location.origin}/__taktful/placeholder/${size}.svg`;
 
@@ -278,12 +1008,12 @@ describe('placeholder pictures', () => {
 
   it('fills an image-path at the top level, in an object and in each item of an array, then calls onChange', () => {
     const onChange = vi.fn();
-    const { read } = form(pictures, defaults, onChange);
-    pick('photo', '1080x1080');
-    pick('picture', '1920x1080');
-    pick('credits', '800x450');
+    const built = form(pictures, defaults, onChange);
+    fill('photo', '1080x1080');
+    fill('picture', '1920x1080');
+    fill('credits', '800x450');
     expect(onChange).toHaveBeenCalledTimes(3);
-    expect(read()).toEqual({
+    expect(sent(built)).toEqual({
       ...defaults,
       photo: at('1080x1080'),
       picture: { url: at('1920x1080'), alt: 'Alt' },
@@ -299,20 +1029,31 @@ describe('placeholder pictures', () => {
   });
 
   it('picks again over an earlier pick', () => {
-    const { read } = form(pictures, defaults);
-    pick('photo', '1080x1080');
-    pick('photo', '1080x1920');
-    expect(read().photo).toBe(at('1080x1920'));
+    const built = form(pictures, defaults);
+    fill('photo', '1080x1080');
+    fill('photo', '1080x1920');
+    expect(sent(built).photo).toBe(at('1080x1920'));
   });
 
-  it('leaves JSON that does not parse as it is', () => {
+  it('leaves an absent list absent, and calls nothing', () => {
+    const onChange = vi.fn();
+    const built = form(pictures, {}, onChange);
+    fill('credits', '800x450');
+    expect(sent(built)).toEqual({});
+    expect(onChange).not.toHaveBeenCalled();
+    fill('picture', '800x450');
+    expect(sent(built)).toEqual({ picture: { url: at('800x450') } });
+  });
+
+  it('is refused over text that does not parse, and says why', () => {
     const onChange = vi.fn();
     form(pictures, defaults, onChange);
-    type(control('picture'), '{oops');
+    type(control('credits'), '{oops');
     onChange.mockClear();
-    pick('picture', '1920x1080');
-    expect(control<HTMLTextAreaElement>('picture').value).toBe('{oops');
+    fill('credits', '1920x1080');
+    expect(control<HTMLTextAreaElement>('credits').value).toBe('{oops');
     expect(onChange).not.toHaveBeenCalled();
+    expect(status()).toBe('The picture was not put in credits: not valid JSON');
   });
 });
 
@@ -338,13 +1079,9 @@ describe('examples', () => {
   });
   const menu = (key: string) =>
     control<HTMLSelectElement>(key, 'select.example');
-  const pick = (key: string, index: number) => {
-    const el = menu(key);
-    el.value = String(index);
-    el.dispatchEvent(new Event('change'));
-  };
+  const fill = (key: string, index: number) => pick(menu(key), String(index));
 
-  it('offers a menu on each text or JSON field with examples, labelled with them', () => {
+  it('offers a menu on each field with examples, labelled with them', () => {
     form(withExamples);
     expect(menu('name').getAttribute('aria-label')).toBe('Example for Name');
     expect([...menu('name').options].map((o) => o.textContent?.trim())).toEqual(
@@ -357,9 +1094,9 @@ describe('examples', () => {
     expect(menu('long').options[1]!.textContent?.trim()).toBe(
       `${'x'.repeat(59)}…`
     );
-    // No menu without examples, nor where the form cannot write a value.
-    for (const key of ['size', 'plain', 'none'])
-      expect(menu(key), key).toBeNull();
+    expect(menu('size').options[1]!.textContent?.trim()).toBe('3');
+    // No menu without examples.
+    for (const key of ['plain', 'none']) expect(menu(key), key).toBeNull();
   });
 
   it('labels an example as picking it writes it in the field', () => {
@@ -384,20 +1121,22 @@ describe('examples', () => {
       '5',
       'null',
     ]);
-    pick('title', 0);
+    fill('title', 0);
     expect(control<HTMLInputElement>('title').value).toBe('"Title"');
-    pick('either', 0);
+    fill('either', 0);
     expect(control<HTMLTextAreaElement>('either').value).toBe('"Title"');
   });
 
   it('fills the field with the example picked, then calls onChange', () => {
     const onChange = vi.fn();
-    const { read } = form(withExamples, {}, onChange);
-    pick('name', 1);
-    pick('rows', 0);
-    pick('long', 0);
-    expect(onChange).toHaveBeenCalledTimes(3);
-    expect(read()).toMatchObject({
+    const built = form(withExamples, {}, onChange);
+    fill('name', 1);
+    fill('rows', 0);
+    fill('long', 0);
+    fill('size', 0);
+    expect(onChange).toHaveBeenCalledTimes(4);
+    expect(sent(built)).toEqual({
+      size: 3,
       name: 'Alex',
       rows: [
         { name: 'A', rank: 1 },
@@ -421,11 +1160,9 @@ describe('examples', () => {
 
   it('leaves the field alone when the prompt is picked', () => {
     const onChange = vi.fn();
-    const { read } = form(withExamples, { name: 'Kim' }, onChange);
-    const el = menu('name');
-    el.value = '';
-    el.dispatchEvent(new Event('change'));
+    const built = form(withExamples, { name: 'Kim' }, onChange);
+    pick(menu('name'), '');
     expect(onChange).not.toHaveBeenCalled();
-    expect(read()).toMatchObject({ name: 'Kim' });
+    expect(sent(built)).toMatchObject({ name: 'Kim' });
   });
 });

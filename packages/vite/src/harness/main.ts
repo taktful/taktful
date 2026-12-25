@@ -15,17 +15,28 @@ import {
 } from '../renderer.ts';
 import { outputName } from '../output-name.ts';
 import { callElement, succeeded, type CallOutcome } from './call.ts';
-import { buildForm, type DataForm, type ObjectSchema } from './form.ts';
+import {
+  asRecord,
+  buildForm,
+  freshRecord,
+  withheldText,
+  type ChangeKind,
+  type DataForm,
+  type ObjectSchema,
+} from './form.ts';
+import { jsonEqual } from './form/model.ts';
 import { notListedBox } from './not-listed.ts';
 import { parseSchedule } from './schedule.ts';
-import { store, stored } from './store.ts';
+import { Sends } from './sent.ts';
+import { isFormInMemoryOnly, store, storeForm, stored } from './store.ts';
 import './harness.css';
 
 /**
  * The page `vite dev` serves at `/`: a renderer for the graphics of the
  * project with controls for every OGraf call. Settings live in the URL so a
  * reload, which Vite does on every edit, comes back to the same place; the
- * data and whether the graphic was on air live in sessionStorage (store.ts).
+ * data, the form's edits and whether the graphic was on air live in
+ * sessionStorage (store.ts).
  * After a reload Vite makes for an edit, or a change of renderer settings,
  * the graphic is put back on air with `skipAnimation`; opened any other way
  * (a page load or reload of one's own, picked in the menu, Reload) it loads
@@ -70,6 +81,8 @@ const settings = {
   background: setting('background', backgrounds, 'checker'),
   guide: url.searchParams.get('guide') !== '0',
   skipAnimation: url.searchParams.get('skip') === '1',
+  /** Update on change, in real time. */
+  auto: url.searchParams.get('auto') === '1',
 };
 
 function saveSettings() {
@@ -81,6 +94,7 @@ function saveSettings() {
     background: settings.background,
     guide: settings.guide ? '1' : '0',
     skip: settings.skipAnimation ? '1' : '0',
+    auto: settings.auto ? '1' : '0',
   });
   history.replaceState(null, '', `?${params}`);
 }
@@ -189,7 +203,18 @@ let ready = false;
 const readyGraphic = () => (ready ? mounted : undefined);
 
 /** The data form, with the graphic it is for. */
-let form: { entry: Entry; data: DataForm } | undefined;
+interface Form {
+  entry: Entry;
+  schema: ObjectSchema;
+  data: DataForm;
+  /** What the graphic mounted holds. */
+  sends: Sends;
+  /** The values last sent; before that those the form was built with. */
+  seen: Record<string, unknown>;
+  /** Reset to the defaults and not edited since: a page reload drops it. */
+  reset: boolean;
+}
+let form: Form | undefined;
 
 /**
  * Counts the times the graphic has begun to be replaced: a graphic picked, a
@@ -201,6 +226,7 @@ function begin(): number {
   ready = false;
   enableActions();
   stopPlayback();
+  clearTimeout(sendTimer);
   // A seek the graphic before never answers does not hold up this one's.
   seeking = Promise.resolve();
   return ++generation;
@@ -310,29 +336,200 @@ async function stop() {
   }
 }
 
-/** Sends the form's data: in non-real time by mounting the graphic with it. */
-async function update(): Promise<CallOutcome> {
-  if (!form) return notMounted();
-  const data = form.data.read();
-  store(form.entry.id, { data });
-  if (settings.renderType === 'non-realtime') return mount(form.entry);
-  return call('updateAction', {
-    data,
+// ------------------------------------------------------------------ the data
+
+const defaultsOf = (schema: ObjectSchema) =>
+  createDefault(schema as never) as Record<string, unknown>;
+
+/** What a form shows without a record of its own. */
+const baseline = (id: string, schema: ObjectSchema) => ({
+  ...defaultsOf(schema),
+  ...stored(id).data,
+});
+
+const DEBOUNCE_MS = 200;
+let sendTimer: ReturnType<typeof setTimeout> | undefined;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * Keeps the form for the next time it is built, while it is not the baseline:
+ * then an edit of the manifest's defaults shows.
+ */
+function saveForm() {
+  clearTimeout(saveTimer);
+  if (!form) return;
+  const { entry, schema, data, reset } = form;
+  const record = data.record();
+  const { value, pending, views, open } = record;
+  const isBaseline =
+    [pending, views, open].every(
+      (beside) => Object.keys(beside).length === 0
+    ) && jsonEqual(value, baseline(entry.id, schema));
+  storeForm(entry.id, isBaseline ? undefined : record, { forReload: !reset });
+}
+addEventListener('pagehide', saveForm);
+
+/**
+ * The graphic whose form was edited with Update on change while it took no
+ * calls: once it does, it is sent the data as it is then.
+ */
+let waiting: string | undefined;
+
+function formChanged(kind: ChangeKind) {
+  if (!form) return;
+  if (kind !== 'view') form.reset = false;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveForm, DEBOUNCE_MS);
+  sendOnChange(kind);
+}
+
+/** Update on change: text once the typing rests, anything else at once. */
+function sendOnChange(kind: ChangeKind) {
+  if (!settings.auto || settings.renderType !== 'realtime') return;
+  clearTimeout(sendTimer);
+  if (!ready) {
+    if (form && hasNews(form)) waiting = form.entry.id;
+  } else if (kind === 'structure') {
+    sendNews();
+  } else {
+    sendTimer = setTimeout(sendNews, DEBOUNCE_MS);
+  }
+}
+
+/** Not for an open view, a field unset or text that is not a value yet. */
+function sendNews() {
+  if (form && hasNews(form)) void update({ manual: false });
+}
+
+function hasNews({ data, seen }: Form): boolean {
+  const now = data.read({ apply: false });
+  return (
+    'send' in now &&
+    Object.entries(now.send).some(
+      ([key, value]) =>
+        !Object.hasOwn(seen, key) || !jsonEqual(seen[key], value)
+    )
+  );
+}
+
+function setAuto(on: boolean) {
+  changeSetting('auto', on, false);
+  if (on) return;
+  clearTimeout(sendTimer);
+  waiting = undefined;
+}
+
+/** Shows the defaults; the graphic keeps what it has until they are sent. */
+function resetForm() {
+  if (!form) return;
+  form.data.write(freshRecord(defaultsOf(form.schema)));
+  form.data.say();
+  form.reset = true;
+  saveForm();
+  sendOnChange('structure');
+}
+
+/** Shows how a call for a form went, under it. */
+function sayOutcome(data: DataForm, outcome: CallOutcome) {
+  const failed = !succeeded(outcome);
+  const message = outcome.done
+    ? (outcome.result as { statusMessage?: unknown } | undefined | null)
+        ?.statusMessage
+    : undefined;
+  data.say(
+    typeof message === 'string' && message !== ''
+      ? message
+      : failed
+        ? outcomeText(outcome)
+        : '',
+    failed
+  );
+}
+
+/** Counts the updates: only the last one's outcome is shown. */
+let updates = 0;
+
+/**
+ * Sends the form's data, less the fields with something unfinished: in
+ * non-real time by mounting the graphic with it.
+ */
+async function update({ manual = true } = {}): Promise<void> {
+  const at = form;
+  if (!at) return;
+  clearTimeout(sendTimer);
+  const number = ++updates;
+  const data = at.data.read({ apply: manual });
+  saveForm();
+  if ('error' in data) {
+    at.data.say(`Nothing sent: ${data.error}`, true);
+    return;
+  }
+  if (Object.keys(data.send).length === 0) {
+    // With nothing set, the button still sends: the graphic answers it.
+    const why = withheldText(data.withheld);
+    if (why) at.data.say(`Nothing sent: ${why}`, true);
+    if (why || !manual) return;
+  }
+  if (settings.renderType === 'non-realtime') {
+    await mount(at.entry, { send: data.send });
+    return;
+  }
+  const turn = generation;
+  const sent = readyGraphic() && at.sends.send(data.send);
+  if (sent) at.seen = { ...at.seen, ...data.send };
+  at.data.refresh();
+  const outcome = await call('updateAction', {
+    // A copy: a graphic may change what it is given.
+    data: structuredClone(data.send),
     skipAnimation: settings.skipAnimation || undefined,
+  });
+  // The graphic it was for is gone, or loaded again.
+  if (turn !== generation) return;
+  if (sent) at.sends.settle(sent, succeeded(outcome));
+  dataTaken(at);
+  if (number === updates) sayOutcome(at.data, outcome);
+}
+
+/** Stores what the graphic took, and marks the fields again. */
+function dataTaken(at: Form) {
+  const data = at.sends.toStore;
+  if (data) store(at.entry.id, { data });
+  saveForm();
+  at.data.refresh();
+}
+
+/** Ctrl or Cmd and Enter in a form is its button. */
+function onSubmitKey(element: HTMLElement, submit: () => unknown) {
+  element.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    if (!event.repeat) void submit();
   });
 }
 
 /**
- * Mounts a graphic, with the data stored for it. `restore`: put it back on
- * air if it was (a reload for an edit, a change of renderer settings);
- * otherwise it loads off air, and is stored so. Gives the outcome of its
- * `load()`; `not-mounted` when it began to be replaced before it was ready.
+ * Mounts a graphic, with the data stored for it, and `send` over that.
+ * `restore`: put it back on air if it was (a reload for an edit, a change of
+ * renderer settings); otherwise it loads off air, and is stored so. Gives the
+ * outcome of its `load()`; `not-mounted` when it began to be replaced before
+ * it was ready.
  */
 async function mount(
   entry: Entry,
-  { restore = false } = {}
+  {
+    restore = false,
+    send,
+  }: { restore?: boolean; send?: Record<string, unknown> } = {}
 ): Promise<CallOutcome> {
   const turn = begin();
+  const at = form;
+  // What was refused of the data stored is not in what updates add to.
+  const base = (send && at?.sends.state.data) ?? stored(entry.id).data ?? {};
+  const setSends = (sends: Sends) => {
+    if (at) at.sends = sends;
+    at?.data.refresh();
+  };
+  if (at) setSends(Sends.none(at.schema, base));
   const { id } = entry;
   const { renderType } = settings;
   const realtime = renderType === 'realtime';
@@ -353,7 +550,8 @@ async function mount(
   if (turn !== generation) return replaced();
   canvas.replaceChildren();
 
-  let data = stored(id).data;
+  // None stored, none sent: the graphic's defaults.
+  const data = send ? { ...base, ...send } : stored(id).data;
   let start = performance.now();
   let loaded: Loaded;
   try {
@@ -366,21 +564,24 @@ async function mount(
       number,
       number,
     ];
-    // Read again: the form may have been edited during the import.
-    data = stored(id).data;
     start = performance.now();
     const graphic = await mountGraphic(graphicClass, {
       container: canvas,
       shadowMode: settings.shadow,
       renderType,
       resolution: { width, height },
-      data,
+      // A copy: a graphic may change what it is given.
+      data: structuredClone(data),
     });
     loaded = { ...graphic, id, descriptor };
   } catch (error) {
     if (turn !== generation) return replaced();
     const outcome: CallOutcome = { done: false, kind: 'threw', error };
     logCall('load', { renderType, data }, outcome, performance.now() - start);
+    if (at) {
+      setSends(Sends.none(at.schema, base, { failed: true }));
+      sayOutcome(at.data, outcome);
+    }
     return outcome;
   }
   if (turn !== generation) {
@@ -391,6 +592,15 @@ async function mount(
   mounted = loaded;
   const outcome: CallOutcome = { done: true, result: loaded.loadResult };
   logCall('load', { renderType, data }, outcome, performance.now() - start);
+  if (at) {
+    at.sends = !succeeded(outcome)
+      ? Sends.none(at.schema, base, { failed: true })
+      : send
+        ? Sends.loadedWith(at.schema, base, send)
+        : Sends.loaded(at.schema, base);
+    dataTaken(at);
+    sayOutcome(at.data, outcome);
+  }
   if (succeeded(outcome)) {
     const { onAir, step } = stored(id);
     if (!realtime) {
@@ -405,6 +615,10 @@ async function mount(
   // restoring play.
   ready = true;
   enableActions();
+  if (waiting === id) {
+    waiting = undefined;
+    if (realtime) void update({ manual: false });
+  }
   return outcome;
 }
 
@@ -587,6 +801,7 @@ function graphicPicker() {
     settings.graphic,
     (id) => {
       settings.graphic = id;
+      waiting = undefined;
       missing = null;
       missingNote.hidden = true;
       saveSettings();
@@ -597,6 +812,8 @@ function graphicPicker() {
 
 /** The panel for the graphic picked, and the graphic mounted (see mount()). */
 async function render({ restore = false } = {}): Promise<void> {
+  // As it is now, for this graphic's next form.
+  saveForm();
   const turn = begin();
   // The panel is still the one before until the manifest is imported, which
   // can take long: only its picker works.
@@ -648,17 +865,24 @@ async function render({ restore = false } = {}): Promise<void> {
 function showGraphic(entry: Entry, desc: GraphicDescriptor) {
   const manifest = toManifest(desc, { main: `${outputName(desc.id)}.mjs` });
   const realtime = settings.renderType === 'realtime';
-  const dataForm = buildForm(
-    desc.schema as unknown as ObjectSchema,
-    {
-      ...(createDefault(desc.schema as never) as Record<string, unknown>),
-      ...stored(entry.id).data,
-    },
-    () => {
-      if (autoUpdate) void update();
-    }
-  );
-  form = { entry, data: dataForm };
+  const schema = desc.schema as unknown as ObjectSchema;
+  const record =
+    asRecord(stored(entry.id).record) ??
+    freshRecord(baseline(entry.id, schema));
+  const sends = Sends.none(schema, stored(entry.id).data ?? {});
+  const dataForm = buildForm(schema, record, formChanged, {
+    kind: 'data',
+    state: () => form?.sends.state,
+  });
+  onSubmitKey(dataForm.element, () => update());
+  form = {
+    entry,
+    schema,
+    data: dataForm,
+    sends,
+    seen: record.value,
+    reset: isFormInMemoryOnly(entry.id),
+  };
   scheduleText.value = stored(entry.id).schedule ?? defaultSchedule(desc);
   showScheduleError();
   // The same element in every panel, so disabled with the one before.
@@ -771,11 +995,17 @@ function showGraphic(entry: Entry, desc: GraphicDescriptor) {
       <div class="row">
         ${
           realtime
-            ? button('Update', update, { className: 'primary', graphic: true })
+            ? button('Update', () => update(), {
+                className: 'primary',
+                graphic: true,
+              })
             : // Mounts the graphic again: works without one.
-              button('Reload with data', update, { className: 'primary' })
+              button('Reload with data', () => update(), {
+                className: 'primary',
+              })
         }
-        ${realtime && checkbox('Update on change', autoUpdate, (v) => (autoUpdate = v))}
+        ${realtime && checkbox('Update on change', settings.auto, setAuto)}
+        ${button('Reset to defaults', resetForm)}
       </div>
     </section>`,
     html`<section>
@@ -789,8 +1019,6 @@ function showGraphic(entry: Entry, desc: GraphicDescriptor) {
   );
 }
 
-let autoUpdate = false;
-
 /**
  * A button per custom action. An action with a payload schema gets a form
  * for the payload, generated like the data form.
@@ -798,25 +1026,39 @@ let autoUpdate = false;
 function customActionControl(
   action: GraphicDescriptor['customActions'][number]
 ) {
-  const payloadForm = action.schema
-    ? buildForm(
-        action.schema as unknown as ObjectSchema,
-        createDefault(action.schema as never) as Record<string, unknown>,
-        () => {},
-        `action-${action.id}`
-      )
-    : undefined;
+  const schema = action.schema as unknown as ObjectSchema | null;
+  const payloadForm =
+    schema &&
+    buildForm(schema, freshRecord(defaultsOf(schema)), () => {}, {
+      kind: 'payload',
+    });
+  let calls = 0;
+  const run = async () => {
+    const number = ++calls;
+    let payload: Record<string, unknown> | null = null;
+    if (payloadForm) {
+      const data = payloadForm.read({ apply: true });
+      const why = 'error' in data ? data.error : withheldText(data.withheld);
+      if ('error' in data || why !== '') {
+        // The graphic would run it with a default in place of the field.
+        payloadForm.say(`${action.name} not sent: ${why}`, true);
+        return;
+      }
+      payload = structuredClone(data.send);
+    }
+    const turn = generation;
+    const outcome = await call('customAction', {
+      id: action.id,
+      payload,
+      skipAnimation: settings.skipAnimation || undefined,
+    });
+    if (payloadForm && turn === generation && number === calls) {
+      sayOutcome(payloadForm, outcome);
+    }
+  };
+  if (payloadForm) onSubmitKey(payloadForm.element, run);
   return html`<div class="custom-action">
-    ${button(
-      action.name,
-      () =>
-        call('customAction', {
-          id: action.id,
-          payload: payloadForm ? payloadForm.read() : null,
-          skipAnimation: settings.skipAnimation || undefined,
-        }),
-      { graphic: true }
-    )}
+    ${button(action.name, run, { graphic: true })}
     ${action.description && html`<p class="hint">${action.description}</p>`}
     ${payloadForm?.element}
   </div>`;
