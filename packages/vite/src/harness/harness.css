@@ -42,8 +42,36 @@ body {
 
 .harness {
   display: grid;
-  grid-template-columns: 1fr 380px;
+  /* The width is set in panel-width.ts. */
+  grid-template-columns: minmax(0, 1fr) var(--panel-width, 380px);
   height: 100vh;
+}
+
+/* Over the panel's edge, and wider than it, to be easy to hit. */
+.panel-handle {
+  grid-column: 2;
+  grid-row: 1;
+  z-index: 2;
+  width: 9px;
+  margin-left: -4px;
+  cursor: col-resize;
+  touch-action: none;
+
+  &::before {
+    content: '';
+    display: block;
+    width: 3px;
+    height: 100%;
+    margin: 0 auto;
+  }
+  &:hover::before,
+  &:focus-visible::before,
+  &:active::before {
+    background: var(--accent);
+  }
+  &:focus-visible {
+    outline: none;
+  }
 }
 
 .viewport {
@@ -107,7 +135,11 @@ body {
 }
 
 .panel {
+  grid-column: 2;
+  grid-row: 1;
   overflow-y: auto;
+  /* A list shown as a table is shorter: the width is not to depend on it. */
+  scrollbar-gutter: stable;
   border-left: 1px solid var(--line);
   background: var(--panel);
   padding: 16px;
@@ -234,6 +266,18 @@ body {
   align-items: center;
   gap: 8px;
   margin: 8px 0;
+}
+
+/* For a screen reader: the page has it in another way for the eye. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .inline {
@@ -478,7 +522,7 @@ input.step {
   .rows {
     display: grid;
     gap: 6px;
-    margin: 0;
+    margin: 4px 0 0;
     padding: 0;
     list-style: none;
 
@@ -572,6 +616,134 @@ input.step {
       > .field:last-child {
         margin-bottom: 4px;
       }
+    }
+  }
+
+  .switch {
+    display: inline-flex;
+
+    .small:first-child {
+      border-start-end-radius: 0;
+      border-end-end-radius: 0;
+    }
+    .small:last-child {
+      margin-left: -1px;
+      border-start-start-radius: 0;
+      border-end-start-radius: 0;
+    }
+    .small[aria-pressed='true'] {
+      z-index: 1;
+    }
+  }
+
+  /* Shown in a panel that is too narrow for it, a table scrolls in this. */
+  .scroll {
+    position: relative;
+    margin-top: 4px;
+    overflow-x: auto;
+    /* Clear of the "…" at its end, for the field that gets the focus. */
+    scroll-padding-inline-end: 40px;
+  }
+  table.rows {
+    display: table;
+    width: 100%;
+    margin: 0;
+    table-layout: fixed;
+    border-collapse: collapse;
+
+    :is(th, td) {
+      padding: 3px;
+      text-align: start;
+      vertical-align: top;
+    }
+    th {
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+    thead th {
+      vertical-align: bottom;
+      font-weight: 600;
+    }
+    .row-name {
+      width: 48px;
+    }
+    .row-menu {
+      width: 36px;
+    }
+    tbody th {
+      padding: 14px 3px 3px 0;
+    }
+    /* In view at the end of a table that scrolls. */
+    td.row-menu {
+      position: sticky;
+      right: 0;
+      padding: 12px 0 3px 4px;
+      background: var(--panel);
+    }
+    .small[data-part='menu'] {
+      min-width: 28px;
+    }
+    .small[aria-expanded='true'] {
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .table-row {
+      display: table-row-group;
+      border-top: 1px solid var(--line);
+      scroll-margin: 8px;
+
+      &[aria-invalid='true'] > .cells > th {
+        color: var(--danger);
+      }
+      &:not(.open) .cell-tools,
+      > .notes:not(:has(td > :not([hidden]))) {
+        display: none;
+      }
+    }
+    td.field {
+      display: table-cell;
+
+      > * + * {
+        margin-top: 4px;
+      }
+      :is(input, select) {
+        padding-inline: 5px;
+      }
+      .color {
+        gap: 3px;
+
+        input[type='color'] {
+          width: 24px;
+          padding: 1px;
+        }
+      }
+      input[type='checkbox'] {
+        display: block;
+        margin-top: 13px;
+      }
+      /* Said when it is too long. */
+      .counter:not(.over) {
+        display: none;
+      }
+      .cell-tools {
+        select {
+          width: 100%;
+          max-width: 100%;
+        }
+        > * + * {
+          margin-top: 4px;
+        }
+      }
+    }
+    .menu .line {
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+    .more-keys {
+      margin: 0 0 4px;
     }
   }
 
@@ -692,7 +864,8 @@ input.step {
 
 @media (max-width: 800px) {
   .harness {
-    grid-template-columns: 1fr;
+    /* Never wider than the window, whatever is in the panel. */
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 50vh 1fr;
     height: auto;
   }
@@ -700,7 +873,12 @@ input.step {
   html {
     scroll-padding-bottom: min(240px, 40vh);
   }
+  .panel-handle {
+    display: none;
+  }
   .panel {
+    grid-column: 1;
+    grid-row: 2;
     overflow: visible;
     border-left: 0;
     border-top: 1px solid var(--line);

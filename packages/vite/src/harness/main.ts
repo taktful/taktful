@@ -28,10 +28,17 @@ import {
 } from './form.ts';
 import { jsonEqual } from './form/model.ts';
 import { notListedBox } from './not-listed.ts';
+import { panelHandle } from './panel-width.ts';
 import { graphicPicker } from './picker.ts';
 import { parseSchedule } from './schedule.ts';
 import { Sends } from './sent.ts';
-import { isFormInMemoryOnly, store, storeForm, stored } from './store.ts';
+import {
+  isFormInMemoryOnly,
+  layoutsOf,
+  store,
+  storeForm,
+  stored,
+} from './store.ts';
 import './harness.css';
 
 /**
@@ -138,9 +145,13 @@ const screen = html`<div class="screen">${canvas}${guide}</div>`;
 const viewport = html`<main class="viewport">${screen}</main>`;
 /** What the panel shows of the graphic picked, below the picker. */
 const controls = html`<div></div>`;
-const panel = html`<aside class="panel">${controls}</aside>`;
+const panel = html`<aside class="panel" id="panel">${controls}</aside>`;
 const log = html`<ol class="log"></ol>`;
-document.body.append(html`<div class="harness">${viewport}${panel}</div>`);
+document.body.append(
+  html`<div class="harness">${viewport}${panelHandle(panel)}${panel}</div>`
+);
+/** The width between the panel's paddings. */
+const panelInner = () => panel.clientWidth - 32;
 
 function fitScreen() {
   const [w, h] = settings.resolution.split('x').map(Number) as [number, number];
@@ -991,6 +1002,8 @@ function showGraphic(entry: Entry, desc: GraphicDescriptor) {
           : 'update',
     paused: () => form?.paused ?? false,
     start: baseline(entry.id, schema),
+    width: panelInner,
+    layouts: layoutsOf(entry.id),
     actions: html`<div class="row">
       ${
         realtime
@@ -1146,6 +1159,9 @@ function customActionControl(
     schema &&
     buildForm(schema, freshRecord(defaultsOf(schema)), () => {}, {
       kind: 'payload',
+      // Without the border and the padding of the action's box.
+      width: () => panelInner() - 18,
+      layouts: layoutsOf(`${settings.graphic}/${action.id}`),
     });
   let calls = 0;
   const run = async () => {

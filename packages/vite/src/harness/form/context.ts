@@ -8,6 +8,9 @@ import { getAt, type Draft, type Path, type Renumber } from './model.ts';
 import type { Problem } from './problems.ts';
 import type { ObjectSchema, PropertySchema } from './schema.ts';
 
+/** How a list of objects is shown. */
+export type Layout = 'table' | 'cards';
+
 /**
  * `typing`: more may follow at once. `structure`: a change made in one go (a
  * box, a menu, a button). `view`: no edit, only what is shown (a JSON view, a
@@ -32,6 +35,10 @@ export interface FormContext {
   field(path: Path, prop: PropertySchema, required: boolean): HTMLElement;
   /** The element field() made for `path`. */
   element(path: Path): HTMLElement | undefined;
+  /** Whether the list at `path` is shown as a table, when it is set. */
+  isTable(path: Path): boolean;
+  /** Shows the list at `path`, and those in its place in other rows, so. */
+  showAs(path: Path, layout: Layout): void;
   /** Runs now and after each change; for as long as the row at `path` lasts. */
   onRefresh(path: Path, refresh: () => void): void;
   /** Builds the row at `path` again; focus stays, or goes to `part` in it. */
@@ -62,6 +69,17 @@ export interface FormContext {
 export function changed(ctx: FormContext, path: Path, part?: string): void {
   ctx.rebuild(path, part);
   ctx.edited(path, 'structure');
+}
+
+/**
+ * Where the row is that the property at `path` is a cell of: the length of
+ * the row's path. None for one that is not in a table, or is its row.
+ */
+export function rowOfCell(ctx: FormContext, path: Path): number | undefined {
+  const at = path.findLastIndex((key) => typeof key === 'number');
+  return at >= 0 && at < path.length - 1 && ctx.isTable(path.slice(0, at))
+    ? at + 1
+    : undefined;
 }
 
 /** A field of the data itself, which an update may leave out or set to null. */

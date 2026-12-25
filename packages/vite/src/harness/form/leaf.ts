@@ -41,7 +41,7 @@ export function leafField(
           : kind === 'color'
             ? colorControl(options)
             : textControl(options);
-  return fieldRow(path, parts, id, control);
+  return fieldRow(ctx, path, parts, id, control);
 }
 
 /** "not set", or the default the graphic fills in, in an empty control. */

@@ -3,9 +3,15 @@ import { gdd, Type } from '@taktful/schema';
 import { describe, expect, it, vi } from 'vitest';
 import type { ChangeKind } from '../../src/harness/form.ts';
 import {
+  alt,
   button,
+  click,
   control,
+  focus,
   form,
+  layouts,
+  names,
+  part,
   pick,
   reload,
   row,
@@ -37,29 +43,6 @@ const alex = { name: 'Alex', rank: 2, club: club('S'), goals: [] };
 const sam = { name: 'Sam', rank: 3, club: club('E'), goals: [7] };
 const squad = { title: 'A', players: [kim, alex, sam], sizes: [1, 2, 3] };
 
-const part = <T extends HTMLElement = HTMLButtonElement>(
-  path: string,
-  name: string
-) => {
-  const at = row(path);
-  // Its own first: a card has rows of its own in it.
-  const all = [...at.querySelectorAll<T>(`[data-part="${name}"]`)];
-  return all.find((el) => el.closest('.field') === at) ?? all[0]!;
-};
-const click = (path: string, name: string) => part(path, name).click();
-const names = (players: unknown) =>
-  (players as { name: string }[]).map((p) => p.name).join(' ');
-const alt = (el: Element, key: 'ArrowUp' | 'ArrowDown', more = {}) => {
-  const event = new KeyboardEvent('keydown', {
-    key,
-    altKey: true,
-    bubbles: true,
-    cancelable: true,
-    ...more,
-  });
-  el.dispatchEvent(event);
-  return event.defaultPrevented;
-};
 const summary = (path: string) =>
   text(row(path).querySelector(':scope > .head summary')!);
 /** Whether a card shows its fields. */
@@ -78,7 +61,6 @@ const toggle = (path: string) => {
   details.open = !details.open;
   details.dispatchEvent(new Event('toggle'));
 };
-const focus = () => document.activeElement as HTMLElement;
 
 describe('the rows of a list', () => {
   it('gives an object a card, by its first texts, and anything else one line', () => {
@@ -656,7 +638,7 @@ describe('limits', () => {
   });
 });
 
-describe('menus of a list', () => {
+describe.each(layouts)('menus of a list, $name', ({ width }) => {
   const row1 = { name: 'A', photo: '' };
   const schema = gdd.object({
     people: Type.Optional(
@@ -683,7 +665,7 @@ describe('menus of a list', () => {
     [...part<HTMLSelectElement>(path, name).options].map((o) => text(o));
 
   it('starts one that is not set with a row or an example, on one line', () => {
-    const built = form(schema, { group: {} });
+    const built = form(schema, { group: {} }, undefined, { width });
     const line = row('people').querySelector(':scope > .line')!;
     expect(
       [...line.children].map((el) => el.getAttribute('aria-label'))
@@ -693,7 +675,7 @@ describe('menus of a list', () => {
   });
 
   it('names the examples by their rows, with the first where two have as many', () => {
-    form(schema, {});
+    form(schema, {}, undefined, { width });
     expect(options('people', 'example')).toEqual([
       'Example…',
       'Example 1: 1 row',
@@ -704,7 +686,9 @@ describe('menus of a list', () => {
   });
 
   it('fills all pictures of the list, or the one of a row', () => {
-    const built = form(schema, { people: [row1, row1], group: {} });
+    const built = form(schema, { people: [row1, row1], group: {} }, undefined, {
+      width,
+    });
     expect(options('people', 'placeholder')[0]).toBe('Fill all pictures…');
     pick(part('people/1/photo', 'placeholder') as never, '800x450');
     const photos = () =>
@@ -717,7 +701,7 @@ describe('menus of a list', () => {
   });
 
   it('sends null for a field of the data only', () => {
-    form(schema, { people: [row1], group: { tags: [] } });
+    form(schema, { people: [row1], group: { tags: [] } }, undefined, { width });
     expect(options('people', 'more')).toEqual([
       'More…',
       'Send null (back to default, or cleared)',
@@ -726,7 +710,9 @@ describe('menus of a list', () => {
   });
 
   it('puts the JSON of a list, or of a row, in the form', () => {
-    const built = form(schema, { people: [row1, row1], group: {} });
+    const built = form(schema, { people: [row1, row1], group: {} }, undefined, {
+      width,
+    });
     click('people', 'json');
     type(control('people', '[data-part="view"]'), '[{"name":"Z"}]');
     button('Apply the JSON of people').click();
@@ -735,11 +721,11 @@ describe('menus of a list', () => {
     type(control('people/0', '[data-part="view"]'), '{"name":"Y"}');
     button('Apply the JSON of row 1').click();
     expect(sent(built).people).toEqual([{ name: 'Y' }]);
-    expect(row('people/0').matches('.card')).toBe(true);
+    expect(row('people/0').matches('.card, .table-row')).toBe(true);
   });
 });
 
-describe('undo', () => {
+describe.each(layouts)('undo, $name', ({ width }) => {
   const pictures = gdd.object({
     people: gdd.list(gdd.object({ photo: gdd.imagePath() }), {
       examples: [[{ photo: 'x.png' }]],
@@ -769,7 +755,7 @@ describe('undo', () => {
     ],
   ])('%s', (message, act) => {
     const onChange = vi.fn<(kind: ChangeKind) => void>();
-    const built = form(pictures, value, onChange);
+    const built = form(pictures, value, onChange, { width });
     act();
     expect(sent(built)).not.toEqual(value);
     expect(status()).toBe(`${message}. Undo`);
@@ -794,7 +780,7 @@ describe('undo', () => {
   });
 
   it('of an Apply shows the JSON again, with its edits', () => {
-    const built = form(pictures, value);
+    const built = form(pictures, value, undefined, { width });
     click('people', 'json');
     type(control('people', '[data-part="view"]'), '[]');
     button('Apply the JSON of people').click();
@@ -810,7 +796,7 @@ describe('undo', () => {
 
   it('of an Update that applied JSON with edits shows them again', () => {
     const onChange = vi.fn<(kind: ChangeKind) => void>();
-    const built = form(pictures, value, onChange);
+    const built = form(pictures, value, onChange, { width });
     click('people', 'json');
     type(control('people', '[data-part="view"]'), '[]');
     expect(built.read({ apply: false })).toMatchObject({

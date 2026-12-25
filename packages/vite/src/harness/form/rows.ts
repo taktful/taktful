@@ -26,12 +26,17 @@ const OPEN_ROWS = 3;
 const listOf = (path: Path): Path => path.slice(0, -1);
 const indexOf = (path: Path): number => path.at(-1) as number;
 
-/** The `<ol>` of the list at `path`; none while it is not set. */
-const rowsIn = (ctx: FormContext, path: Path) =>
-  ctx.element(path)?.querySelector(':scope > .rows');
+/** Whether `path` is a row of a list that is shown as a table. */
+export const isTableRow = (ctx: FormContext, path: Path): boolean =>
+  typeof path.at(-1) === 'number' && ctx.isTable(listOf(path));
 
+/** The `<ol>` or `<table>` of the list at `path`; none while it is not set. */
+const rowsIn = (ctx: FormContext, path: Path) =>
+  ctx.element(path)?.querySelector(':scope > .rows, :scope > .scroll > .rows');
+
+/** The element of a row among the others. */
 const itemOf = (ctx: FormContext, path: Path): Element | null | undefined =>
-  ctx.element(path)?.closest('li');
+  ctx.element(path)?.closest('li, .table-row');
 
 const cardAt = (ctx: FormContext, path: Path) =>
   ctx
@@ -39,6 +44,7 @@ const cardAt = (ctx: FormContext, path: Path) =>
     ?.querySelector<HTMLDetailsElement>(':scope.card > .head > details');
 
 const isCard = (ctx: FormContext, path: Path): boolean =>
+  !isTableRow(ctx, path) &&
   kindOf(schemaAt(ctx.schema, path) ?? {}).kind === 'object';
 
 /**
@@ -53,11 +59,15 @@ function keepCards(ctx: FormContext, list: Path, open: boolean): void {
   }
 }
 
-export const listItem = (
+/** A row as its list has it: in an `<ol>`, or as part of a table. */
+export function listItem(
   ctx: FormContext,
   path: Path,
   items: PropertySchema
-): HTMLElement => html`<li>${ctx.field(path, items, true)}</li>`;
+): HTMLElement {
+  const row = ctx.field(path, items, true);
+  return isTableRow(ctx, path) ? row : html`<li>${row}</li>`;
+}
 
 /** Adds a row at the end; the list is made when it is not set. */
 export function addRow(ctx: FormContext, list: Path): void {
@@ -94,13 +104,11 @@ function insertRow(
     draft.insertRow(list, index, value);
     if (isCard(ctx, path)) draft.setOpen(path, true);
     const rows = rowsIn(ctx, list);
+    const next = itemOf(ctx, path);
     if (rows) {
       ctx.renumber(list, rowInserted(index));
       const items = itemsOf(schemaAt(ctx.schema, list)) ?? {};
-      rows.insertBefore(
-        listItem(ctx, path, items),
-        rows.children[index] ?? null
-      );
+      rows.insertBefore(listItem(ctx, path, items), next ?? null);
     } else {
       ctx.rebuild(list);
     }
@@ -109,7 +117,7 @@ function insertRow(
   const first = ctx
     .element(path)
     ?.querySelector<HTMLElement>(
-      ':scope > .fields :is([data-part=control], [data-part=add]):not(:disabled)'
+      ':scope > :is(.fields, .cells) :is([data-part=control], [data-part=add]):not(:disabled)'
     );
   if (first) first.focus();
   else ctx.focus(path);

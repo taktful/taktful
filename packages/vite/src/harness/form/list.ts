@@ -19,8 +19,9 @@ import {
   rowsText,
   type PropertySchema,
 } from './schema.ts';
+import { columnCount, layoutSwitch, tableOf } from './table.ts';
 
-/** A list with a row for each item, cards for objects. */
+/** A list with a row for each item; objects as cards, or in a table. */
 export function listField(
   ctx: FormContext,
   path: Path,
@@ -67,13 +68,19 @@ export function listField(
     ctx.onRefresh(path, () => showCount(problems, problemsUnder(ctx, path)));
   });
   parts.tools.prepend(jsonButton(ctx, path));
+  if (columnCount(prop) > 0) parts.tools.prepend(layoutSwitch(ctx, path));
+  const rows = draft
+    .rows(path)
+    .map((_, i) => listItem(ctx, [...path, i], items));
   const body = groupRow(
     ctx,
     path,
     parts,
-    html`<ol class="rows">
-      ${draft.rows(path).map((_, i) => listItem(ctx, [...path, i], items))}
-    </ol>`
+    ctx.isTable(path)
+      ? tableOf(ctx, path, prop, rows)
+      : html`<ol class="rows">
+          ${rows}
+        </ol>`
   );
   const { description } = items;
   if (description) {

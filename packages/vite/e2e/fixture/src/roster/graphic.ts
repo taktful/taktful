@@ -9,7 +9,7 @@ export default ografElement(descriptor, {
     const roster = html`<div class="roster"></div>`;
     graphic.stage.append(roster);
     return {
-      render({ title, offset, note, coach, players }) {
+      render({ title, offset, note, coach, players, staff }) {
         roster.style.marginTop = `${offset}px`;
         roster.replaceChildren(
           html`<h1>${title}</h1>`,
@@ -20,6 +20,10 @@ export default ografElement(descriptor, {
               html`<p class="player">
                 ${name} (${club.short}) ${goals.join(' ')}
               </p>`
+          ),
+          ...staff.map(
+            ({ name, role, home }) =>
+              html`<p class="staff">${name}, ${role}, ${home.town}</p>`
           )
         );
       },

@@ -5,6 +5,7 @@ import {
   fieldParts,
   fieldRow,
   groupRow,
+  moreKeys,
   problemsUnder,
   setsToDefault,
   smallButton,
@@ -13,10 +14,9 @@ import {
 import { jsonButton, jsonField, viewField } from './json.ts';
 import { leafField } from './leaf.ts';
 import { listField, multiField } from './list.ts';
-import { asObject } from './marks.ts';
 import type { Path } from './model.ts';
 import { countText } from './problems.ts';
-import { cardField, rowActions, rowKeys } from './rows.ts';
+import { cardField, isTableRow, rowActions, rowKeys } from './rows.ts';
 import {
   kindOf,
   misfit,
@@ -25,6 +25,7 @@ import {
   type ObjectSchema,
   type PropertySchema,
 } from './schema.ts';
+import { jsonTableRow, tableRow } from './table.ts';
 
 /**
  * The row of the property at `path`, by its schema and its value. A row of a
@@ -36,10 +37,14 @@ export function field(
   prop: PropertySchema,
   required: boolean
 ): HTMLElement {
-  const row = rowOf(ctx, path, prop, required);
+  let row = rowOf(ctx, path, prop, required);
   if (typeof path.at(-1) !== 'number') return row;
-  // A card has them beside its summary.
-  if (!row.matches('.card')) row.append(rowActions(ctx, path));
+  if (isTableRow(ctx, path)) {
+    if (!row.matches('.table-row')) row = jsonTableRow(ctx, path, prop, row);
+  } else if (!row.matches('.card')) {
+    // A card has them beside its summary.
+    row.append(rowActions(ctx, path));
+  }
   rowKeys(ctx, path, row);
   return row;
 }
@@ -71,9 +76,12 @@ function rowOf(
   }
   switch (kind) {
     case 'object':
-      return typeof path.at(-1) === 'number'
-        ? cardField(ctx, path, prop, objectFields(ctx, path, prop))
-        : objectField(ctx, path, prop, required);
+      if (typeof path.at(-1) !== 'number') {
+        return objectField(ctx, path, prop, required);
+      }
+      return isTableRow(ctx, path)
+        ? tableRow(ctx, path, prop)
+        : cardField(ctx, path, prop, objectFields(ctx, path, prop));
     case 'list':
       return listField(ctx, path, prop, required);
     case 'multi':
@@ -110,6 +118,7 @@ function nullField(
   const parts = fieldParts(ctx, path, prop, required);
   const id = ctx.id();
   return fieldRow(
+    ctx,
     path,
     parts,
     id,
@@ -181,24 +190,6 @@ export function objectFields(
   const rows = ordered(schema).map(([key, prop]) =>
     ctx.field([...path, key], prop, required.has(key))
   );
-  const more = Object.keys(asObject(ctx.draft.get(path)?.value)).filter(
-    (key) => !Object.hasOwn(schema.properties ?? {}, key)
-  );
-  if (more.length === 0) return rows;
-  // The graphic ignores them at the top level; vendor fields silently.
-  const unknown =
-    ctx.kind === 'data' && path.length === 0
-      ? more.filter((key) => !key.startsWith('v_'))
-      : [];
-  const line = html`<p class="hint more-keys">
-    ${more.length} more ${more.length === 1 ? 'key' : 'keys'}:
-    ${more.join(', ')}
-    ${unknown.length > 0 && html`<span class="tag">unknown, ignored: ${unknown.join(', ')}</span>`}
-  </p>`;
-  if (path.length === 0) {
-    // Focused to go to a problem with one of them: they have no row.
-    line.tabIndex = -1;
-    line.dataset.part = 'more-keys';
-  }
-  return [...rows, line];
+  const more = moreKeys(ctx, path, schema);
+  return more ? [...rows, more] : rows;
 }
