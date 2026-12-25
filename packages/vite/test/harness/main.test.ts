@@ -75,6 +75,8 @@ function graphic(
   };
   return {
     id,
+    name: manifest.name,
+    folder: `src/${id}`,
     calls,
     /** The params of each call of `method`. */
     of: (method: string) =>
@@ -93,13 +95,16 @@ const button = (label: string) =>
   )!;
 const title = () => $('.panel h1')?.textContent;
 const canvas = () => $('.canvas').textContent;
-const picker = () => $<HTMLSelectElement>('.panel header select');
+const picker = () => $<HTMLInputElement>('.picker input');
 const nameField = () => $<HTMLInputElement>('.field[data-key="name"] input');
 const change = (el: HTMLElement, value: string, type = 'change') => {
   (el as HTMLInputElement).value = value;
   el.dispatchEvent(new Event(type));
 };
-const pick = (id: string) => change(picker(), id);
+const pick = (id: string) => {
+  change(picker(), id, 'input');
+  press(picker(), { key: 'Enter' });
+};
 const setting = (label: string) =>
   [...document.querySelectorAll('.panel label')]
     .find((el) => el.textContent.trim().startsWith(label))!
@@ -379,6 +384,78 @@ describe('the outcome of a call', () => {
     expect(await press('Stop')).toEqual({ onAir: true, step: 0 });
     status = 200;
     expect(await press('Stop')).toEqual({ onAir: false });
+  });
+});
+
+describe('the picker', () => {
+  it('stays, with the focus and what is typed in it, while the panel changes below', async () => {
+    const b = graphic('b');
+    const manifest = deferred();
+    const descriptor = b.descriptor.getMockImplementation()!;
+    b.descriptor.mockImplementation(() => manifest.promise.then(descriptor));
+    await open([graphic('a'), b, graphic('c')]);
+    const field = picker();
+    field.focus();
+    pick('b');
+    change(field, 'src/c', 'input');
+    manifest.resolve();
+    await settle();
+    expect(title()).toBe('B');
+    expect(picker()).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe('src/c');
+    press(field, { key: 'Enter' });
+    await settle();
+    expect(title()).toBe('C');
+    expect(field.value).toBe('c');
+  });
+
+  it('imports only the graphic shown', async () => {
+    const [a, b] = [graphic('a'), graphic('b')];
+    await open([a, b]);
+    picker().click();
+    expect($('.picker ul').textContent).toContain('B · src/b');
+    expect(a.descriptor).toHaveBeenCalled();
+    expect(b.descriptor).not.toHaveBeenCalled();
+    expect(b.main).not.toHaveBeenCalled();
+  });
+
+  it('mounts nothing again for the graphic shown, but puts it in the URL when another was asked for', async () => {
+    const a = graphic('a');
+    await open([a, graphic('b')]);
+    pick('a');
+    await settle();
+    expect(a.of('load')).toHaveLength(1);
+
+    await open([graphic('a'), graphic('b')], '?graphic=gone');
+    pick('a');
+    await settle();
+    expect(inUrl()).toBe('a');
+    expect($('.panel .note').hidden).toBe(true);
+  });
+
+  it('counts the problems the dev server has found, also while it is open', async () => {
+    const answer = deferred<Response>();
+    vi.stubGlobal('fetch', (path: string) =>
+      path === PROBLEMS_PATH
+        ? answer.promise
+        : Promise.reject(new Error('no dev server'))
+    );
+    await open([graphic('a'), graphic('b')]);
+    picker().click();
+    expect($('.picker .tag')).toBeNull();
+    answer.resolve(Response.json({ a: [], b: ['no data', 'no step'] }));
+    await settle();
+    expect($('.picker [data-id="a"] .tag')).toBeNull();
+    expect($('.picker [data-id="b"] .tag').textContent.trim()).toMatch(
+      /^2\s+problems$/
+    );
+  });
+
+  it('is left out for a project with one graphic', async () => {
+    await open([graphic('a')]);
+    expect(picker()).toBeNull();
+    expect($('.panel header strong').textContent).toBe('a');
   });
 });
 

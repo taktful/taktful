@@ -221,6 +221,50 @@ export default defineGraphic({ id: '${id}', name: '${id}', schema: gdd.object({}
       ]);
     });
 
+    it("lists each graphic's name and folder for the harness, new after an edit of the name", async () => {
+      nested();
+      const problems = await start();
+      const listed = async () => {
+        const list = await (
+          await fetch(
+            new URL(
+              '/@id/__x00__virtual:taktful/graphics',
+              server!.resolvedUrls!.local[0]!
+            )
+          )
+        ).text();
+        // Its modules only as import()s, for the one shown.
+        expect(list).not.toMatch(/^import .*manifest/m);
+        return [
+          ...list.matchAll(
+            /id: "([^"]+)",\s+name: "([^"]+)",\s+folder: "([^"]+)"/g
+          ),
+        ].map((m) => m.slice(1));
+      };
+      expect(await listed()).toEqual([
+        ['card', 'Card', 'src/card'],
+        ['lower-third', 'Lower third', 'src/news/lower-third'],
+      ]);
+
+      const reported: unknown[] = [];
+      const send = server!.ws.send.bind(server!.ws);
+      server!.ws.send = ((...args: Parameters<typeof send>) => {
+        if (args[0] === PROBLEMS_EVENT) reported.push(args[1]);
+        return send(...args);
+      }) as typeof send;
+      write(
+        'manifest.ts',
+        manifest('Hello').replace("name: 'Card'", "name: 'Score card'")
+      );
+      expect(await problems()).toEqual([]);
+      expect(reported).toContainEqual({
+        id: 'card',
+        name: 'Score card',
+        problems: [],
+      });
+      expect((await listed())[0]).toEqual(['card', 'Score card', 'src/card']);
+    });
+
     it('starts with a graphic the build would refuse, and says why', async () => {
       write('manifest.ts', manifest('x'));
       const problems = await start();
