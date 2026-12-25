@@ -150,7 +150,10 @@ function objectField(
   );
 }
 
-/** An object's fields; from the second level down in a `<details>`. */
+/**
+ * An object's fields; from the second level down in a `<details>`. In a
+ * schedule that is from the row down: an action shows, its params are folded.
+ */
 function objectBody(
   ctx: FormContext,
   path: Path,
@@ -158,7 +161,8 @@ function objectBody(
 ): HTMLElement {
   const { draft } = ctx;
   const fields = objectFields(ctx, path, prop);
-  if (path.length < 2) return html`<div class="fields">${fields}</div>`;
+  const level = ctx.kind === 'schedule' ? path.length - 2 : path.length;
+  if (level < 2) return html`<div class="fields">${fields}</div>`;
   const summary = html`<summary data-part="control"></summary>`;
   ctx.onRefresh(path, () => {
     const now = textsOf(prop, draft.get(path)?.value) || 'Fields';

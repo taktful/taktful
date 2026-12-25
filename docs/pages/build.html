@@ -70,8 +70,17 @@
     many times it came. One that comes again, the same error from the same
     place, moves its entry to the top, so the log isn't strictly in the order of
     time. It can be the harness's as well as the graphic's: the browser's
-    console has its stack. For non-real time, a schedule that isn't a list of
-    actions with their times gets an error below it and isn't sent.
+    console has its stack.
+  </p>
+  <p>
+    For non-real time, <em>Schedule</em> is a list of actions, each with its
+    time in ms, its type and, folded, its params. The params are those of all
+    the types, each saying which action it is for; a custom action's payload and
+    an update's data are JSON. <em>JSON</em> on the list is the schedule as the
+    graphic gets it. <em>Apply</em>, or Ctrl+Enter in the form, sets it, keeps
+    it for the graphic and seeks to where the slider is. A list with unfinished
+    text, or an entry without a time or a type, isn't set, and the line above
+    <em>Apply</em> says why.
   </p>
   <p>
     The form shows the fields of an object under its name, those of an object in

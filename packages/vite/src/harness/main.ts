@@ -30,7 +30,13 @@ import { jsonEqual } from './form/model.ts';
 import { notListedBox } from './not-listed.ts';
 import { panelHandle } from './panel-width.ts';
 import { graphicPicker } from './picker.ts';
-import { parseSchedule } from './schedule.ts';
+import {
+  entryText,
+  scheduleSchema,
+  storedSchedule,
+  unwrapSchedule,
+  wrapSchedule,
+} from './schedule.ts';
 import { Sends } from './sent.ts';
 import {
   isFormInMemoryOnly,
@@ -741,19 +747,10 @@ async function mount(
 
 // ------------------------------------------------------------ non-real-time
 
-const scheduleText = html`<textarea
-  class="json"
-  rows="8"
-  spellcheck="false"
-  aria-label="Schedule"
-  aria-describedby="schedule-error"
-></textarea>` as HTMLTextAreaElement;
-const scheduleError = html`<p
-  id="schedule-error"
-  class="error"
-  role="alert"
-  hidden
-></p>`;
+/** The schedule of the graphic the panel is for; none in real time. */
+let scheduleForm: DataForm | undefined;
+/** Whether the form says why the schedule was not set. */
+let scheduleRefused = false;
 const slider = html`<input
   type="range"
   min="0"
@@ -763,25 +760,37 @@ const slider = html`<input
 />` as HTMLInputElement;
 const timeReadout = html`<output>0 ms</output>`;
 
-function showScheduleError(error?: string) {
-  scheduleError.hidden = error === undefined;
-  scheduleError.textContent = error ?? '';
-  if (error === undefined) scheduleText.removeAttribute('aria-invalid');
-  else scheduleText.setAttribute('aria-invalid', 'true');
-}
-scheduleText.addEventListener('input', () => showScheduleError());
-
 function defaultSchedule(desc: GraphicDescriptor) {
   const play = { type: 'playAction', params: {} };
   const stop = { type: 'stopAction', params: {} };
-  const schedule =
-    desc.stepCount === 0
-      ? [{ timestamp: 500, action: play }]
-      : [
-          { timestamp: 500, action: play },
-          { timestamp: 5000, action: stop },
-        ];
-  return JSON.stringify(schedule, null, 2);
+  return desc.stepCount === 0
+    ? [{ timestamp: 500, action: play }]
+    : [
+        { timestamp: 500, action: play },
+        { timestamp: 5000, action: stop },
+      ];
+}
+
+function buildScheduleForm({ id }: Entry, desc: GraphicDescriptor) {
+  const schedule = storedSchedule(stored(id).schedule) ?? defaultSchedule(desc);
+  const built = buildForm(
+    scheduleSchema(desc.customActions.map((action) => action.id)),
+    freshRecord(wrapSchedule(schedule)),
+    () => {
+      // Why it was not set may no longer hold.
+      if (scheduleRefused) built.say();
+      scheduleRefused = false;
+    },
+    {
+      kind: 'schedule',
+      rowText: entryText,
+      actions: html`<div class="row">
+        ${button('Apply', () => applySchedule(), { className: 'primary', graphic: true })}
+      </div>`,
+    }
+  );
+  onSubmitKey(built.element, () => applySchedule());
+  return built;
 }
 
 /**
@@ -789,21 +798,28 @@ function defaultSchedule(desc: GraphicDescriptor) {
  * `target`: mount()'s, which is not ready until its schedule is set.
  */
 async function applySchedule(target = readyGraphic()) {
-  if (!target) return;
+  const at = scheduleForm;
+  if (!target || !at) return;
   const turn = generation;
-  const parsed = parseSchedule(scheduleText.value);
-  if ('error' in parsed) {
-    showScheduleError(parsed.error);
+  const data = at.read({ apply: true });
+  const why = 'error' in data ? data.error : withheldText(data.withheld);
+  const found =
+    'error' in data || why ? { error: why } : unwrapSchedule(data.send);
+  if ('error' in found) {
+    at.say(`Not set: ${found.error}`, true);
+    scheduleRefused = true;
     return;
   }
-  showScheduleError();
-  const { schedule } = parsed;
-  store(target.id, { schedule: scheduleText.value });
+  scheduleRefused = false;
+  const schedule = structuredClone(found.schedule);
+  store(target.id, { schedule: JSON.stringify(schedule) });
   const last = schedule.reduce((max, s) => Math.max(max, s.timestamp), 0);
   slider.max = String(last + 10_000);
-  await invoke(target, 'setActionsSchedule', { schedule });
+  const outcome = await invoke(target, 'setActionsSchedule', { schedule });
   // Not while another is on its way: `target` is mounted until it arrives.
-  if (turn === generation) await seek(Number(slider.value), target);
+  if (turn !== generation) return;
+  sayOutcome(at, outcome);
+  await seek(Number(slider.value), target);
 }
 
 let seeking: Promise<void> = Promise.resolve();
@@ -937,6 +953,7 @@ async function render({ restore = false } = {}): Promise<void> {
   // The panel is still the one before until the manifest is imported, which
   // can take long: only its picker works.
   form = undefined;
+  scheduleForm = undefined;
   for (const el of controls.querySelectorAll<HTMLButtonElement>(
     ':is(button, input, select, textarea)'
   )) {
@@ -968,6 +985,7 @@ async function render({ restore = false } = {}): Promise<void> {
   } catch (error) {
     if (turn !== generation) return;
     form = undefined;
+    scheduleForm = undefined;
     // The problems say why, once the dev server has checked.
     controls.replaceChildren(
       missingNote,
@@ -1030,10 +1048,8 @@ function showGraphic(entry: Entry, desc: GraphicDescriptor) {
     paused: false,
     reset: isFormInMemoryOnly(entry.id),
   };
-  scheduleText.value = stored(entry.id).schedule ?? defaultSchedule(desc);
-  showScheduleError();
-  // The same element in every panel, so disabled with the one before.
-  scheduleText.disabled = false;
+  scheduleRefused = false;
+  scheduleForm = realtime ? undefined : buildScheduleForm(entry, desc);
 
   const stepInput = html`<input
     type="number"
@@ -1125,12 +1141,8 @@ function showGraphic(entry: Entry, desc: GraphicDescriptor) {
         </section>`
       : html`<section>
           <h2>Schedule</h2>
-          ${scheduleText} ${scheduleError}
-          <div class="row">
-            ${button('Apply', () => applySchedule(), { graphic: true })}
-            ${playButton} ${timeReadout}
-          </div>
-          ${slider}
+          <div class="row">${playButton} ${timeReadout}</div>
+          ${slider} ${scheduleForm?.element}
         </section>`,
     html`<section>
       <h2>Data</h2>

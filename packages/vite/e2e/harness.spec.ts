@@ -608,45 +608,112 @@ test('Update on change sends what is typed once it rests, and is kept in the URL
   await expect(page.locator('.log li')).toHaveCount(3);
 });
 
+/** The field `key` of the schedule's action `index`. */
+const scheduled = (page: Page, index: number, key: string) =>
+  page
+    .locator('.panel .field[data-key="schedule"]')
+    .locator(`.field[data-key="${index}"]`)
+    .locator(`.field[data-key="${key}"]`);
+
 test('non-real time: the schedule is set, and the slider seeks it', async ({
   page,
 }) => {
   await open(page, '?graphic=board&render=non-realtime');
   await expectCall(page, 'setActionsSchedule', '"timestamp":500');
   // Once the graphic has been sought to where the slider is.
-  await expect(page.locator('.panel input[type="range"]')).toBeEnabled();
+  const slider = page.locator('.panel input[type="range"]');
+  await expect(slider).toBeEnabled();
   const frame = () =>
     page.locator('.canvas .board').evaluate((el) => el.style.opacity);
-  const seek = (ms: number) =>
-    page.locator('.panel input[type="range"]').evaluate((el, value) => {
+  const seek = async (ms: number) => {
+    await slider.evaluate((el, value) => {
       (el as HTMLInputElement).value = String(value);
       el.dispatchEvent(new Event('input'));
     }, ms);
+    await expect(page.locator('.panel output')).toHaveText(`${ms} ms`);
+  };
   // Before the play at 500 ms, then on air, then after the stop at 5000.
   await seek(0);
-  await expect(page.locator('.panel output')).toHaveText('0 ms');
   const before = await frame();
   await seek(2000);
-  await expect(page.locator('.panel output')).toHaveText('2000 ms');
   await expect.poll(frame).toBe('1');
   await seek(8000);
   await expect.poll(frame).toBe(before);
+
+  // With the stop later, it is on air there.
+  const stop = scheduled(page, 1, 'timestamp').locator('input');
+  await expect(stop).toHaveValue('5000');
+  await stop.fill('9000');
+  await button(page, 'Apply').click();
+  await expectCall(page, 'setActionsSchedule', '"timestamp":9000');
+  await expect.poll(frame).toBe('1');
+
+  await page.reload();
+  await expectCall(page, 'setActionsSchedule', '"timestamp":9000');
+  await expect(stop).toHaveValue('9000');
 });
 
-test('non-real time: a schedule of the wrong shape is an error at its field, and is not sent', async ({
+test("non-real time: an action's params are edited in the form", async ({
+  page,
+}) => {
+  await open(page, '?graphic=board&render=non-realtime');
+  await expectCall(page, 'setActionsSchedule');
+  await scheduled(page, 0, 'params').locator('summary').click();
+  await scheduled(page, 0, 'goto').locator('input').fill('1');
+  await button(page, 'Apply').click();
+  await expectCall(
+    page,
+    'setActionsSchedule',
+    '{"type":"playAction","params":{"goto":1}}'
+  );
+
+  await button(page, 'Add a row to Actions').click();
+  await scheduled(page, 2, 'timestamp').locator('input').fill('2000');
+  await scheduled(page, 2, 'type')
+    .locator('select[data-part="control"]')
+    .selectOption({ label: 'customAction' });
+  await scheduled(page, 2, 'params').locator('summary').click();
+  await scheduled(page, 2, 'id')
+    .locator('select[data-part="control"]')
+    .selectOption({ label: 'flash' });
+  await scheduled(page, 2, 'payload')
+    .locator('textarea')
+    .fill('{ "team": "away" }');
+  await expect(
+    page.locator('.panel .field[data-key="schedule"]')
+  ).toContainText('2000 ms · customAction flash');
+  await button(page, 'Apply').click();
+  await expectCall(
+    page,
+    'setActionsSchedule',
+    '"timestamp":2000',
+    '"id":"flash"',
+    '"payload":{"team":"away"}'
+  );
+});
+
+test('non-real time: a schedule of the wrong shape is an error in its form, and is not sent', async ({
   page,
 }) => {
   await open(page, '?graphic=board&render=non-realtime');
   await expectCall(page, 'setActionsSchedule');
   const calls = await page.locator('.log li').count();
-  const schedule = page.locator('.panel').getByLabel('Schedule');
+  await button(page, 'JSON of Actions').click();
+  const schedule = page.getByRole('textbox', { name: 'JSON of Actions' });
   await schedule.fill('[{ "timestamp": "500" }]');
   await button(page, 'Apply').click();
+  const status = page.locator('.panel .form').first().getByRole('status');
+  await expect(status).toContainText('Not set: Entry 1: "timestamp"');
+  // And at its field.
   await expect(schedule).toHaveAttribute('aria-invalid', 'true');
-  await expect(schedule).toHaveAccessibleDescription(/Entry 1: "timestamp"/);
+  await expect(schedule).toHaveAccessibleDescription(
+    /timestamp must be number/
+  );
   await expect(page.locator('.log li')).toHaveCount(calls);
+
   await schedule.fill('[]');
-  await expect(schedule).not.toHaveAttribute('aria-invalid');
+  await expect(status).not.toContainText('Not set');
+  await expect(schedule).not.toHaveAttribute('aria-invalid', 'true');
   await button(page, 'Apply').click();
   await expectCall(page, 'setActionsSchedule', '"schedule":[]');
 });

@@ -18,11 +18,20 @@ export type Layout = 'table' | 'cards';
  */
 export type ChangeKind = 'typing' | 'structure' | 'view';
 
+/**
+ * What a form is for: a graphic's data, which an update may have a part of, a
+ * custom action's payload, which the graphic fills in, or the schedule of
+ * non-real time, which it gets as it is.
+ */
+export type FormKind = 'data' | 'payload' | 'schedule';
+
 /** What the parts of a form share. */
 export interface FormContext {
   draft: Draft;
   schema: ObjectSchema;
-  kind: 'data' | 'payload';
+  kind: FormKind;
+  /** What tells a row of a list from the others while its card is closed. */
+  rowText(prop: PropertySchema, value: unknown): string;
   state(): SentState | undefined;
   /** How a top-level field with this value stands against the graphic. */
   markOf(key: string, value: unknown): Mark | undefined;
