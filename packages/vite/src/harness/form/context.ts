@@ -5,6 +5,7 @@ import {
 } from '@taktful/core/check';
 import { asObject, wasSent, type Mark, type SentState } from './marks.ts';
 import { getAt, type Draft, type Path } from './model.ts';
+import type { Problem } from './problems.ts';
 import type { ObjectSchema, PropertySchema } from './schema.ts';
 
 /**
@@ -32,6 +33,13 @@ export interface FormContext {
   rebuild(path: Path, part?: string): void;
   /** The draft or what is beside it changed, and the page shows it. */
   edited(path: Path, kind: ChangeKind): void;
+  /**
+   * What the graphic will find wrong that the row at `path` is to show: at
+   * its value, or in it where no row is nearer.
+   */
+  problemsAt(path: Path): Problem[];
+  /** How many the rows below `path` show. */
+  problemsUnder(path: Path): number;
   /** Tells the user, in the form's status line. */
   say(message: string): void;
 }

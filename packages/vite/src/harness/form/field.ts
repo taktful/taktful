@@ -10,6 +10,7 @@ import {
 } from './context.ts';
 import { cut, cutText, wasSent } from './marks.ts';
 import { parseView, type Path } from './model.ts';
+import { countText, problemText } from './problems.ts';
 import {
   asWalk,
   kindOf,
@@ -43,6 +44,16 @@ export function smallButton(
 export function showText(el: HTMLElement, text: string | undefined): void {
   el.textContent = text ?? '';
   el.hidden = !text;
+}
+
+/** What the graphic will find wrong at `path`, for its row. */
+export function problemsText(ctx: FormContext, path: Path): string | undefined {
+  const problems = ctx.problemsAt(path);
+  const lines = problems.slice(0, 3).map((p) => problemText(p, path));
+  const more = problems.length - lines.length;
+  return [...lines, ...(more > 0 ? [`${countText(more)} more`] : [])].join(
+    '; '
+  );
 }
 
 /**
@@ -302,6 +313,7 @@ export function fieldParts(
   const mark = html`<span id=${ctx.id()} class="tag mark" hidden></span>`;
   const leftOut = html`<p id=${ctx.id()} class="hint" hidden></p>`;
   const error = html`<p id=${ctx.id()} class="error" hidden></p>`;
+  const problem = html`<p id=${ctx.id()} class="error problem" hidden></p>`;
   const description =
     prop.description &&
     html`<p id=${ctx.id()} class="hint">${prop.description}</p>`;
@@ -344,6 +356,7 @@ export function fieldParts(
         ? `${own ? '' : 'Held back: '}${reasons.join(', ')}`
         : undefined
     );
+    showText(problem, problemsText(ctx, path));
   });
 
   const examples = Array.isArray(prop.examples) ? prop.examples : [];
@@ -361,9 +374,17 @@ export function fieldParts(
     below: html`<div class="below">
       ${hasImagePath(asWalk(prop)) && placeholderMenu(ctx, path, prop, name)}
       ${examples.length > 0 && exampleMenu(ctx, path, prop, name, examples)}
-      ${description}${leftOut}${error}
+      ${description}${leftOut}${error}${problem}
     </div>`,
-    describedBy: [requiredTag, unsetTag, mark, description, leftOut, error]
+    describedBy: [
+      requiredTag,
+      unsetTag,
+      mark,
+      description,
+      leftOut,
+      error,
+      problem,
+    ]
       .flatMap((el) => (el ? [el.id] : []))
       .join(' '),
   };

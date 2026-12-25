@@ -12,6 +12,12 @@ import {
   type Path,
 } from './form/model.ts';
 import { field, objectFields } from './form/object.ts';
+import {
+  countText,
+  problemsOf,
+  wholeOf,
+  type Problem,
+} from './form/problems.ts';
 import type { ObjectSchema, PropertySchema } from './form/schema.ts';
 
 export type { ChangeKind } from './form/context.ts';
@@ -28,10 +34,22 @@ export type FormData =
     }
   | { error: string };
 
+/**
+ * How the form's data goes to the graphic: in an update at the button, also
+ * in updates as it changes, or in a load (non-real time).
+ */
+export type Sending = 'update' | 'auto' | 'load';
+
 export interface DataForm {
   element: HTMLElement;
   /** `apply`: first applies the JSON views with edits that parse. */
   read(options: { apply: boolean }): FormData;
+  /**
+   * What Update on change may send now: read() without the fields that have
+   * problems. `paused` while the graphic would refuse all of that.
+   */
+  readAuto():
+    { send: Record<string, unknown>; paused: boolean } | { error: string };
   record(): FormRecord;
   /** Shows another record, without calling `onChange`. */
   write(record: FormRecord): void;
@@ -52,12 +70,21 @@ export function buildForm(
   schema: ObjectSchema,
   record: FormRecord,
   onChange: (kind: ChangeKind) => void,
-  options: { kind: 'data' | 'payload'; state?: () => SentState | undefined }
+  options: {
+    kind: 'data' | 'payload';
+    state?: () => SentState | undefined;
+    how?: () => Sending;
+    /** Whether Update on change waits, as all it would send would be refused. */
+    paused?: () => boolean;
+    /** The values without the edits that `record` may have. */
+    start?: Record<string, unknown>;
+  }
 ): DataForm {
   const { kind } = options;
   const draft = new Draft(record);
   const merger = new GraphicData(schema as never);
   const state = () => options.state?.();
+  const how = () => options.how?.() ?? 'update';
 
   interface Row {
     path: Path;
@@ -68,6 +95,32 @@ export function buildForm(
   const rows = new Map<string, Row>();
   let refreshers: { path: Path; refresh: () => void }[] = [];
   const isUnder = (at: Path, path: Path) => path.every((k, i) => at[i] === k);
+
+  let start = options.start ?? record.value;
+  let checked: { value: unknown; problems: Problem[] } | undefined;
+  /** By the row that shows them. */
+  let problems = new Map<string, { row: Path; problems: Problem[] }>();
+  const allProblems = () => [...problems.values()].flatMap((p) => p.problems);
+
+  function findProblems() {
+    const { value } = draft;
+    if (checked?.value !== value) {
+      checked = { value, problems: problemsOf(schema, value, { kind, start }) };
+    }
+    // What the draft has there is not what is written.
+    const { pending, edits } = unfinished(ctx, []);
+    const stale = [...pending, ...edits];
+    problems = new Map();
+    for (const problem of checked.problems) {
+      const { path } = problem;
+      if (stale.some((at) => isUnder(path, at))) continue;
+      let row = path;
+      while (row.length > 0 && !rows.has(pathKey(row))) row = row.slice(0, -1);
+      const at = problems.get(pathKey(row));
+      if (at) at.problems.push(problem);
+      else problems.set(pathKey(row), { row, problems: [problem] });
+    }
+  }
 
   const ctx: FormContext = {
     draft,
@@ -106,6 +159,11 @@ export function buildForm(
       refreshPath(path);
       onChange(change);
     },
+    problemsAt: (path) => problems.get(pathKey(path))?.problems ?? [],
+    problemsUnder: (path) =>
+      [...problems.values()]
+        .filter(({ row }) => row.length > path.length && isUnder(row, path))
+        .reduce((count, p) => count + p.problems.length, 0),
     say,
   };
 
@@ -122,6 +180,10 @@ export function buildForm(
 
   function restoreFocus(path: Path, part?: string) {
     const root = rows.get(pathKey(path))?.element ?? element;
+    if (part !== undefined && root.dataset.part === part) {
+      root.focus();
+      return;
+    }
     const parts = [
       ...root.querySelectorAll<HTMLElement & { disabled?: boolean }>(
         '[data-part]'
@@ -134,6 +196,13 @@ export function buildForm(
 
   const body = html`<div class="fields"></div>`;
   const held = html`<p class="error held-back" hidden></p>`;
+  const count = html`<button type="button" class="small"></button>`;
+  count.addEventListener('click', showFirstProblem);
+  const effect = html`<span></span>`;
+  const counted = html`<p class="error counted-problems" hidden>
+    ${count} ${effect}
+  </p>`;
+  const whole = html`<p class="error whole" hidden></p>`;
   const note = html`<p class="hint" hidden></p>`;
   const status = html`<p class="status" role="status"></p>`;
 
@@ -203,8 +272,86 @@ export function buildForm(
     };
   }
 
+  /** Goes to the first problem, as the page has them. */
+  function showFirstProblem() {
+    const first = [...element.querySelectorAll('.field')].flatMap((el) => {
+      const row = [...rows.values()].find((r) => r.element === el);
+      return row && problems.has(pathKey(row.path)) ? [row] : [];
+    })[0];
+    if (!first) {
+      // A key the schema does not declare.
+      restoreFocus([], draft.view([]) ? 'view' : 'more-keys');
+      return;
+    }
+    let details = first.element.parentElement?.closest('details');
+    while (details && element.contains(details)) {
+      details.open = true;
+      details = details.parentElement?.closest('details');
+    }
+    // An object's own are the group's, not those of its first field.
+    restoreFocus(
+      first.path,
+      draft.view(first.path)
+        ? 'view'
+        : (first.element.dataset.part ?? 'control')
+    );
+  }
+
+  function readAuto(): ReturnType<DataForm['readAuto']> {
+    const now = data();
+    if ('error' in now) return now;
+    const wrong = new Set(allProblems().map(({ path }) => String(path[0])));
+    const send = Object.fromEntries(
+      Object.entries(now.send).filter(([key]) => !wrong.has(key))
+    );
+    return { send, paused: predicted(send).refused };
+  }
+
+  /** Whether the graphic will refuse all of `send`. */
+  const predicted = (send: Record<string, unknown>) =>
+    wholeOf(schema, send, {
+      kind,
+      mode: how() === 'load' ? 'non-realtime' : 'realtime',
+      held: state()?.held,
+      data: state()?.data,
+    });
+
+  function effectOf(problems: Problem[]): string | undefined {
+    if (kind === 'payload') return 'The graphic will refuse it';
+    const keys = [...new Set(problems.map(({ path }) => String(path[0])))];
+    if (how() === 'auto') {
+      return `Held back from Update on change: ${keys.join(', ')}`;
+    }
+    // Of a key it does not know it has none, and its tag says so.
+    const known = keys.filter((key) =>
+      Object.hasOwn(schema.properties ?? {}, key)
+    );
+    if (known.length === 0) return undefined;
+    return how() === 'load'
+      ? `The graphic will load without ${known.join(', ')}`
+      : `The graphic will keep its last good ${known.join(', ')}`;
+  }
+
+  function wholeText(now: FormData): string | undefined {
+    if ('error' in now) return undefined;
+    const isSent =
+      kind === 'payload'
+        ? now.withheld.length === 0
+        : Object.keys(now.send).length > 0;
+    const { refused, message } = predicted(now.send);
+    if (!isSent || !refused) return undefined;
+    if (kind === 'payload') return `The graphic will refuse it: ${message}`;
+    const sending = how();
+    return {
+      update: `The graphic will refuse all of it: ${message}`,
+      auto: `Update on change is paused: the graphic would refuse all of it: ${message}`,
+      load: `The graphic will refuse all of it and load its defaults: ${message}`,
+    }[sending === 'auto' && !options.paused?.() ? 'update' : sending];
+  }
+
   /** `path`'s top-level field; all of them for an empty path. */
   function refreshPath(path: Path) {
+    findProblems();
     for (const r of refreshers) {
       if (path.length === 0 || r.path.length === 0 || r.path[0] === path[0]) {
         r.refresh();
@@ -219,6 +366,11 @@ export function buildForm(
           ? `Held back: ${withheldText(now.withheld)}`
           : undefined
     );
+    const found = allProblems();
+    counted.hidden = found.length === 0;
+    count.textContent = countText(found.length);
+    effect.textContent = effectOf(found) ?? '';
+    showText(whole, wholeText(now));
     showText(note, state()?.note);
   }
 
@@ -229,7 +381,7 @@ export function buildForm(
         ${showForm}${showJson}
       </div>`
     }
-    ${body} ${held} ${note} ${status}
+    ${body} ${held} ${counted} ${whole} ${note} ${status}
   </div>`;
   buildBody();
   refreshPath([]);
@@ -249,9 +401,12 @@ export function buildForm(
       }
       return data();
     },
+    readAuto,
     record: () => draft.record(),
     write(next) {
       draft.write(next);
+      start = next.value;
+      checked = undefined;
       ctx.rebuild([]);
       refreshPath([]);
     },
