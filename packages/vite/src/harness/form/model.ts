@@ -15,8 +15,10 @@ export interface FormRecord {
   pending: Record<string, string>;
   /** Open JSON views, by pathKey(), with the text Cancel compares to. */
   views: Record<string, JsonView>;
-  /** The pathKey() of each open `<details>`. */
+  /** The pathKey() of each node opened that is closed by default. */
   open: string[];
+  /** And of each one closed that is open by default. */
+  closed: string[];
 }
 
 export interface JsonView {
@@ -30,6 +32,7 @@ export const freshRecord = (value: Record<string, unknown>): FormRecord => ({
   pending: {},
   views: {},
   open: [],
+  closed: [],
 });
 
 const isPathKey = (key: string): boolean => {
@@ -45,6 +48,10 @@ export function asRecord(stored: unknown): FormRecord | undefined {
   if (!isRecord(stored) || !isRecord(stored.value)) return undefined;
   const entries = (part: unknown) =>
     Object.entries(isRecord(part) ? part : {}).filter(([k]) => isPathKey(k));
+  const keys = (part: unknown) =>
+    (Array.isArray(part) ? part : []).filter(
+      (key): key is string => typeof key === 'string' && isPathKey(key)
+    );
   return {
     value: stored.value,
     pending: Object.fromEntries(
@@ -60,9 +67,8 @@ export function asRecord(stored: unknown): FormRecord | undefined {
           typeof entry[1].opened === 'string'
       )
     ),
-    open: (Array.isArray(stored.open) ? stored.open : []).filter(
-      (key): key is string => typeof key === 'string' && isPathKey(key)
-    ),
+    open: keys(stored.open),
+    closed: keys(stored.closed),
   };
 }
 
@@ -149,6 +155,27 @@ export function removeAt(root: unknown, path: Path): unknown {
   return setAt(root, path.slice(0, -1), next);
 }
 
+/** Where each row of a list goes; nowhere for one that is taken out. */
+export type Renumber = (index: number) => number | undefined;
+
+export const rowInserted =
+  (at: number): Renumber =>
+  (i) =>
+    i < at ? i : i + 1;
+
+export const rowRemoved =
+  (at: number): Renumber =>
+  (i) =>
+    i === at ? undefined : i < at ? i : i - 1;
+
+export const rowMoved =
+  (from: number, to: number): Renumber =>
+  (i) => {
+    if (i === from) return to;
+    if (from < i && i <= to) return i - 1;
+    return to <= i && i < from ? i + 1 : i;
+  };
+
 /** A place in the draft. Its id stays when its path changes. */
 interface Place {
   id: number;
@@ -169,7 +196,8 @@ export class Draft {
   #places = new Map<number, Place>();
   #pending = new Map<number, string>();
   #views = new Map<number, JsonView>();
-  #open = new Set<number>();
+  /** Whether a node is open, where that is not as it is by default. */
+  #open = new Map<number, boolean>();
 
   constructor(record: FormRecord) {
     this.write(record);
@@ -193,8 +221,13 @@ export class Draft {
     for (const [key, view] of Object.entries(record.views)) {
       this.#views.set(this.#place(JSON.parse(key) as Path).id, { ...view });
     }
-    for (const key of record.open) {
-      this.#open.add(this.#place(JSON.parse(key) as Path).id);
+    for (const [keys, open] of [
+      [record.open, true],
+      [record.closed, false],
+    ] as const) {
+      for (const key of keys) {
+        this.#open.set(this.#place(JSON.parse(key) as Path).id, open);
+      }
     }
   }
 
@@ -203,11 +236,19 @@ export class Draft {
       Object.fromEntries(
         [...map].map(([id, item]) => [pathKey(this.#pathOf(id)), item])
       );
+    const keysOf = (open: boolean) =>
+      [...this.#open]
+        .filter(([, is]) => is === open)
+        .map(([id]) => pathKey(this.#pathOf(id)));
     return {
       value: this.#value,
       pending: byPath(this.#pending),
-      views: byPath(this.#views),
-      open: [...this.#open].map((id) => pathKey(this.#pathOf(id))),
+      // Copies: editView() changes a view in place.
+      views: byPath(
+        new Map([...this.#views].map(([id, view]) => [id, { ...view }]))
+      ),
+      open: keysOf(true),
+      closed: keysOf(false),
     };
   }
 
@@ -231,6 +272,52 @@ export class Draft {
   unset(path: Path): void {
     this.#forget(path);
     this.#value = removeAt(this.#value, path) as Record<string, unknown>;
+  }
+
+  /** The rows of the list at `path`; none when there is no list. */
+  rows(path: Path): readonly unknown[] {
+    const value = this.get(path)?.value;
+    return Array.isArray(value) ? value : [];
+  }
+
+  /**
+   * Puts a row in the list at `path`, which is made when it is not set. What
+   * is beside the draft at the other rows goes with them, here and below.
+   */
+  insertRow(path: Path, index: number, value: unknown): void {
+    const rows = this.rows(path);
+    this.#setRows(path, rowInserted(index), [
+      ...rows.slice(0, index),
+      value,
+      ...rows.slice(index),
+    ]);
+  }
+
+  removeRow(path: Path, index: number): void {
+    const rows = this.rows(path).filter((_, i) => i !== index);
+    this.#setRows(path, rowRemoved(index), rows);
+  }
+
+  moveRow(path: Path, from: number, to: number): void {
+    const rows = this.rows(path).filter((_, i) => i !== from);
+    rows.splice(to, 0, this.rows(path)[from]);
+    this.#setRows(path, rowMoved(from, to), rows);
+  }
+
+  #setRows(path: Path, to: Renumber, rows: unknown[]): void {
+    const list = this.#place(path);
+    const places = [...list.children];
+    list.children.clear();
+    for (const [key, place] of places) {
+      const next = typeof key === 'number' ? to(key) : key;
+      if (next === undefined) {
+        this.#drop(place);
+      } else {
+        place.key = next;
+        list.children.set(next, place);
+      }
+    }
+    this.#value = setAt(this.#value, path, rows) as Record<string, unknown>;
   }
 
   /** Text that is not a value yet; the draft keeps the value it has. */
@@ -282,14 +369,15 @@ export class Draft {
     return true;
   }
 
-  isOpen(path: Path): boolean {
-    return this.#open.has(this.#place(path).id);
+  isOpen(path: Path, byDefault = false): boolean {
+    return this.#open.get(this.#place(path).id) ?? byDefault;
   }
 
-  setOpen(path: Path, open: boolean): void {
+  /** Kept only where it is not the default. */
+  setOpen(path: Path, open: boolean, byDefault = false): void {
     const { id } = this.#place(path);
-    if (open) this.#open.add(id);
-    else this.#open.delete(id);
+    if (open === byDefault) this.#open.delete(id);
+    else this.#open.set(id, open);
   }
 
   /** The paths of the pending text at and below `path`. */
@@ -337,6 +425,14 @@ export class Draft {
     return [...map.keys()]
       .map((id) => this.#pathOf(id))
       .filter((at) => path.every((key, i) => at[i] === key));
+  }
+
+  /** Forgets a place, with all that is beside the draft at and below it. */
+  #drop(place: Place): void {
+    for (const child of place.children.values()) this.#drop(child);
+    for (const map of [this.#pending, this.#views, this.#open, this.#places]) {
+      map.delete(place.id);
+    }
   }
 
   /** Drops the pending text and the views at and below `path`. */

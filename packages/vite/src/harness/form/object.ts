@@ -1,12 +1,22 @@
 import { html } from '@taktful/core';
 import { createDefault, type JsonSchema } from '@taktful/core/check';
 import { changed, isDataField, type FormContext } from './context.ts';
-import { fieldParts, fieldRow, setsToDefault, smallButton } from './field.ts';
-import { jsonField, openView, viewField } from './json.ts';
-import { leafField, markInvalid } from './leaf.ts';
-import { asObject, cutText } from './marks.ts';
+import {
+  fieldParts,
+  fieldRow,
+  groupRow,
+  problemsUnder,
+  setsToDefault,
+  smallButton,
+  textsOf,
+} from './field.ts';
+import { jsonButton, jsonField, viewField } from './json.ts';
+import { leafField } from './leaf.ts';
+import { listField, multiField } from './list.ts';
+import { asObject } from './marks.ts';
 import type { Path } from './model.ts';
 import { countText } from './problems.ts';
+import { cardField, rowActions, rowKeys } from './rows.ts';
 import {
   kindOf,
   misfit,
@@ -16,8 +26,25 @@ import {
   type PropertySchema,
 } from './schema.ts';
 
-/** The row of the property at `path`, by its schema and its value. */
+/**
+ * The row of the property at `path`, by its schema and its value. A row of a
+ * list has the list's buttons for it too.
+ */
 export function field(
+  ctx: FormContext,
+  path: Path,
+  prop: PropertySchema,
+  required: boolean
+): HTMLElement {
+  const row = rowOf(ctx, path, prop, required);
+  if (typeof path.at(-1) !== 'number') return row;
+  // A card has them beside its summary.
+  if (!row.matches('.card')) row.append(rowActions(ctx, path));
+  rowKeys(ctx, path, row);
+  return row;
+}
+
+function rowOf(
   ctx: FormContext,
   path: Path,
   prop: PropertySchema,
@@ -42,9 +69,18 @@ export function field(
   if (kind === 'json' || wrong || (isPending && kind !== 'number')) {
     return jsonField(ctx, path, prop, required, wrong ?? why);
   }
-  return kind === 'object'
-    ? objectField(ctx, path, prop, required)
-    : leafField(ctx, path, prop, required);
+  switch (kind) {
+    case 'object':
+      return typeof path.at(-1) === 'number'
+        ? cardField(ctx, path, prop, objectFields(ctx, path, prop))
+        : objectField(ctx, path, prop, required);
+    case 'list':
+      return listField(ctx, path, prop, required);
+    case 'multi':
+      return multiField(ctx, path, prop, required);
+    default:
+      return leafField(ctx, path, prop, required);
+  }
 }
 
 function setButton(
@@ -90,41 +126,19 @@ function objectField(
   prop: PropertySchema,
   required: boolean
 ): HTMLElement {
-  const { draft } = ctx;
   const parts = fieldParts(ctx, path, prop, required);
-  const nameId = ctx.id();
-  const isSet = draft.has(path);
-  if (isSet) {
-    parts.tools.prepend(
-      smallButton('JSON', `JSON of ${parts.name}`, 'json', () =>
-        openView(ctx, path)
-      )
-    );
-  }
-  // Focused to go to what is wrong with the object itself.
-  const row = html`<fieldset
-    class="field object"
-    tabindex="-1"
-    data-part="object"
-    data-key=${String(path.at(-1))}
-    aria-labelledby=${nameId}
-    aria-describedby=${parts.describedBy}
-  >
-    <legend class="head">
-      <span id=${nameId} class="name">${parts.name}</span
-      >${parts.tags}${parts.tools}
-    </legend>
-    ${parts.below}
-    ${
-      isSet
-        ? objectBody(ctx, path, prop)
-        : html`<p class="line">
-            not set ${setButton(ctx, path, prop, ctx.id(), parts.describedBy)}
-          </p>`
-    }
-  </fieldset>`;
-  markInvalid(ctx, path, row);
-  return row;
+  const isSet = ctx.draft.has(path);
+  if (isSet) parts.tools.prepend(jsonButton(ctx, path));
+  return groupRow(
+    ctx,
+    path,
+    parts,
+    isSet
+      ? objectBody(ctx, path, prop)
+      : html`<p class="line">
+          not set ${setButton(ctx, path, prop, ctx.id(), parts.describedBy)}
+        </p>`
+  );
 }
 
 /** An object's fields; from the second level down in a `<details>`. */
@@ -138,11 +152,11 @@ function objectBody(
   if (path.length < 2) return html`<div class="fields">${fields}</div>`;
   const summary = html`<summary data-part="control"></summary>`;
   ctx.onRefresh(path, () => {
-    const texts = summaryOf(prop, draft.get(path)?.value);
-    const count = draft.isOpen(path) ? 0 : ctx.problemsUnder(path);
+    const now = textsOf(prop, draft.get(path)?.value) || 'Fields';
+    const count = draft.isOpen(path) ? 0 : problemsUnder(ctx, path);
     const tag =
       count > 0 && html`<span class="tag wrong">${countText(count)}</span>`;
-    summary.replaceChildren(texts, ...(tag ? [' ', tag] : []));
+    summary.replaceChildren(now, ...(tag ? [' ', tag] : []));
   });
   const details = html`<details class="fields">
     ${summary}${fields}
@@ -155,18 +169,6 @@ function objectBody(
     ctx.edited(path, 'view');
   });
   return details;
-}
-
-/** An object's first texts and numbers, to tell it by while it is closed. */
-function summaryOf(prop: PropertySchema, value: unknown): string {
-  const object = asObject(value);
-  const texts = ordered(prop)
-    .filter(([key, sub]) => !sub.hidden && Object.hasOwn(object, key))
-    .map(([key]) => object[key])
-    .filter((v) => (typeof v === 'string' && v !== '') || typeof v === 'number')
-    .slice(0, 3)
-    .map((v) => cutText(String(v), 24));
-  return texts.join(' · ') || 'Fields';
 }
 
 /** The fields an object's schema declares, then the keys it does not. */

@@ -1122,14 +1122,14 @@ describe('Update on change', () => {
     const texts = {
       name: Type.String({ default: 'a', maxLength: 20 }),
       count: Type.Optional(Type.Number()),
-      rows: Type.Array(Type.String(), { default: [] }),
+      any: Type.Unknown({ default: [] }),
     };
     const a = graphic('a', {}, { fields: texts });
     await open([a], auto);
     for (const [key, first, then, sent] of [
       ['name', 'Kim', 'Kim A', 'Kim A'],
       ['count', '1', '1e2', 100],
-      ['rows', '["x"]', '["x", "y"]', ['x', 'y']],
+      ['any', '["x"]', '["x", "y"]', ['x', 'y']],
     ] as const) {
       const control = part(key);
       control.focus();
@@ -1298,7 +1298,9 @@ describe('Update on change with problems', () => {
     };
     const a = graphic('a', {}, { fields: { ...xy, ...list } });
     await open([a], auto);
-    type('list', '[1, 2, 3]');
+    part('list', 'json').click();
+    change(part('list', 'view'), '[1, 2, 3]', 'input');
+    part('list', 'apply').click();
     await rest();
     expect(sent(a)).toEqual([]);
     expect(mark('list')).toBe('not sent');
@@ -1308,9 +1310,9 @@ describe('Update on change with problems', () => {
     type('x', '1');
     await rest();
     expect(sent(a)).toEqual([{ name: 'a', x: 1 }]);
-    type('list', '[1, 2]');
+    part('list', 'remove').click();
     await rest();
-    expect(sent(a).at(-1)).toEqual({ name: 'a', x: 1, list: [1, 2] });
+    expect(sent(a).at(-1)).toEqual({ name: 'a', x: 1, list: [2, 3] });
     expect(line('counted-problems')).toBe('');
   });
 

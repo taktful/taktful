@@ -4,7 +4,7 @@ import {
   type JsonSchema,
 } from '@taktful/core/check';
 import { asObject, wasSent, type Mark, type SentState } from './marks.ts';
-import { getAt, type Draft, type Path } from './model.ts';
+import { getAt, type Draft, type Path, type Renumber } from './model.ts';
 import type { Problem } from './problems.ts';
 import type { ObjectSchema, PropertySchema } from './schema.ts';
 
@@ -25,12 +25,26 @@ export interface FormContext {
   markOf(key: string, value: unknown): Mark | undefined;
   /** An id no other element of the page has. */
   id(): string;
-  /** The row of the property at `path`. */
+  /**
+   * The row of the property at `path`. It is built with a path of its own,
+   * which renumber() changes: read it when it is needed, and keep no copy.
+   */
   field(path: Path, prop: PropertySchema, required: boolean): HTMLElement;
+  /** The element field() made for `path`. */
+  element(path: Path): HTMLElement | undefined;
   /** Runs now and after each change; for as long as the row at `path` lasts. */
   onRefresh(path: Path, refresh: () => void): void;
   /** Builds the row at `path` again; focus stays, or goes to `part` in it. */
   rebuild(path: Path, part?: string): void;
+  /** The rows of the list at `path` have other places now; their paths follow. */
+  renumber(path: Path, to: Renumber): void;
+  /** Puts the focus on `part` of the row at `path`, else on its control. */
+  focus(path: Path, part?: string): void;
+  /**
+   * Makes a change that the status line then offers to undo, until the next
+   * one: "Row 3 removed. Undo".
+   */
+  undoable(message: string, act: () => void): void;
   /** The draft or what is beside it changed, and the page shows it. */
   edited(path: Path, kind: ChangeKind): void;
   /**
@@ -59,6 +73,8 @@ export const isDataField = (ctx: FormContext, path: Path): boolean =>
  * left out. None for a field of the data it has been sent: it keeps that.
  */
 export function filledDefault(ctx: FormContext, path: Path): unknown {
+  // The graphic fills in nothing in the rows of a list.
+  if (path.some((key) => typeof key === 'number')) return undefined;
   const top = String(path[0]);
   const schema = ctx.schema as JsonSchema;
   if (path.length === 1) {

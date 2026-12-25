@@ -1,9 +1,15 @@
 import { html } from '@taktful/core';
 import { filledDefault, type FormContext } from './context.ts';
-import { fieldParts, fieldRow, type FieldParts } from './field.ts';
+import {
+  fieldParts,
+  fieldRow,
+  markInvalid,
+  named,
+  type FieldParts,
+} from './field.ts';
 import { cut } from './marks.ts';
 import type { Path } from './model.ts';
-import { kindOf, parseNumber, type PropertySchema } from './schema.ts';
+import { kindOf, labelOf, parseNumber, type PropertySchema } from './schema.ts';
 
 interface LeafOptions {
   ctx: FormContext;
@@ -110,7 +116,8 @@ function numberControl(options: LeafOptions): HTMLElement {
   const now = draft.get(path);
   control.value = draft.pending(path) ?? (now ? String(now.value) : '');
   control.addEventListener('input', () => {
-    if (control.value.trim() === '') {
+    // A row can't be unset: the list would have a hole.
+    if (control.value.trim() === '' && typeof path.at(-1) !== 'number') {
       draft.unset(path);
     } else {
       const parsed = parseNumber(control.value, prop.type === 'integer');
@@ -124,23 +131,6 @@ function numberControl(options: LeafOptions): HTMLElement {
   return control;
 }
 
-/**
- * Marks a control whose text is not a value, and a control or an object whose
- * value has problems.
- */
-export function markInvalid(
-  ctx: FormContext,
-  path: Path,
-  control: HTMLElement
-): void {
-  ctx.onRefresh(path, () => {
-    const isWrong =
-      ctx.draft.pending(path) !== undefined || ctx.problemsAt(path).length > 0;
-    if (isWrong) control.setAttribute('aria-invalid', 'true');
-    else control.removeAttribute('aria-invalid');
-  });
-}
-
 function colorControl(options: LeafOptions): HTMLElement {
   const { ctx, path, prop, parts, id } = options;
   const alpha = prop.gddType === 'color-rrggbbaa';
@@ -151,11 +141,12 @@ function colorControl(options: LeafOptions): HTMLElement {
     data-part="control"
     aria-describedby=${parts.describedBy}
   />` as HTMLInputElement;
-  const picker = html`<input
-    type="color"
-    data-part="picker"
-    aria-label=${`Pick ${parts.name}`}
-  />` as HTMLInputElement;
+  const picker = named(
+    ctx,
+    path,
+    html`<input type="color" data-part="picker" />` as HTMLInputElement,
+    (field) => `Pick ${field}`
+  );
   const showPicked = () => {
     if (/^#[0-9a-f]{6}/i.test(text.value)) {
       picker.value = text.value.slice(0, 7);
@@ -212,11 +203,6 @@ function selectControl({
 }: LeafOptions): HTMLElement {
   const { draft } = ctx;
   const options = prop.enum ?? [];
-  const labels = prop.gddOptions?.labels ?? {};
-  const label = (value: unknown) => {
-    const key = String(value);
-    return (Object.hasOwn(labels, key) ? labels[key] : undefined) ?? key;
-  };
   const now = draft.get(path);
   const index = now ? options.indexOf(now.value) : -1;
   const select = html`<select
@@ -231,7 +217,8 @@ function selectControl({
       </option>`
     }
     ${options.map(
-      (value, i) => html`<option value=${String(i)}>${label(value)}</option>`
+      (value, i) =>
+        html`<option value=${String(i)}>${labelOf(prop, value)}</option>`
     )}
     ${
       now &&

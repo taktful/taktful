@@ -237,33 +237,112 @@ test('a list, and an object in an object, are edited in the form and reach the g
   await expectCall(page, 'load');
   const form = page.locator('.panel .form');
   const status = form.getByRole('status');
-  const players = form.getByLabel('Players', { exact: true });
   const shown = page.locator('.canvas .player');
   await expect(shown).toHaveText(['Kim (N) 12 80', 'Alex (S)']);
-  const list = JSON.parse(await players.inputValue()) as {
-    name: string;
-    goals: number[];
-  }[];
-  list[1]!.goals.push(33);
-  await players.fill(JSON.stringify(list));
+
+  // A cell of a row, and a row in a list in a row.
+  const alex = form.getByRole('group', { name: 'Row 2 Alex', exact: true });
+  await alex.getByLabel('Name', { exact: true }).fill('Robin');
+  const robin = form.getByRole('group', { name: 'Row 2 Robin', exact: true });
+  await robin.getByRole('button', { name: 'Add a row to goals' }).click();
+  const goal = robin
+    .getByRole('group', { name: 'goals', exact: true })
+    .getByLabel('Row 1', { exact: true });
+  await expect(goal).toBeFocused();
+  await goal.fill('33');
 
   // Two levels down, in a <details>.
   const coach = form.getByRole('group', { name: 'Coach', exact: true });
   await coach.locator('summary').click();
   await coach.getByLabel('Town', { exact: true }).fill('Moss');
   await expect(coach.locator('.mark').first()).toHaveText('not sent');
-  await players.press('Control+Enter');
+  await goal.press('Control+Enter');
   await expectCall(page, 'updateAction', '"town":"Moss"');
-  await expect(shown).toHaveText(['Kim (N) 12 80', 'Alex (S) 33']);
+  await expect(shown).toHaveText(['Kim (N) 12 80', 'Robin (S) 33']);
   await expect(page.locator('.canvas .coach')).toHaveText('Bo, Moss');
   await expect(coach.locator('.mark').first()).toBeHidden();
   await expect(status).toHaveText('');
+});
 
-  // One more than the list takes: the graphic keeps the last, and says so.
-  await players.fill(JSON.stringify([...list, ...list]));
-  const row = form.locator('.field[data-key="players"]');
+test('Alt and an arrow key move a row of a list, which keeps the focus and its unfinished text', async ({
+  page,
+}) => {
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  const form = page.locator('.panel .form');
+  const status = form.getByRole('status');
+  const shown = page.locator('.canvas .player');
+  const card = (name: string) => form.getByRole('group', { name, exact: true });
+
+  const name = card('Row 2 Alex').getByLabel('Name', { exact: true });
+  await name.click();
+  await name.press('End');
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(status).toContainText('Row 2 moved up.');
+  const moved = card('Row 1 Alex').getByLabel('Name', { exact: true });
+  await expect(moved).toBeFocused();
+  // The caret too.
+  await page.keyboard.type('a');
+  // The card is named after what is typed.
+  await expect(
+    card('Row 1 Alexa').getByLabel('Name', { exact: true })
+  ).toHaveValue('Alexa');
+  await button(page, 'Update').click();
+  await expectCall(page, 'updateAction', '"name":"Alexa"');
+  await expect(shown).toHaveText(['Alexa (S)', 'Kim (N) 12 80']);
+
+  // The innermost row: a goal of Kim's, half typed.
+  const goals = card('Row 2 Kim').getByRole('group', {
+    name: 'goals',
+    exact: true,
+  });
+  await goals.getByLabel('Row 1', { exact: true }).fill('1e');
+  await page.keyboard.press('Alt+ArrowDown');
+  const goal = goals.getByLabel('Row 2', { exact: true });
+  await expect(goal).toBeFocused();
+  await expect(goal).toHaveValue('1e');
+  await edit(page, 'roster');
+  await expect(goal).toHaveValue('1e');
+  await expect(goal).toHaveAttribute('aria-invalid', 'true');
+  await goal.press('End');
+  await goal.pressSequentially('1');
+  await expectCall(page, 'load');
+  await button(page, 'Update').click();
+  await expectCall(page, 'updateAction', '"goals":[80,10]');
+  await expect(shown).toHaveText(['Alexa (S)', 'Kim (N) 80 10']);
+});
+
+test('a row of a list is removed and brought back, and a list that is too long is refused', async ({
+  page,
+}) => {
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  const form = page.locator('.panel .form');
+  const status = form.getByRole('status');
+  const shown = page.locator('.canvas .player');
+  const players = form.locator('.field[data-key="players"]');
+  const cards = players.locator('.card');
+
+  await button(page, 'Remove row 1').first().click();
+  await expect(cards).toHaveCount(1);
+  await button(page, 'Undo').click();
+  await expect(cards).toHaveCount(2);
+  await button(page, 'Remove row 1').first().click();
+  await button(page, 'Update').click();
+  await expect(shown).toHaveText(['Alex (S)']);
+
+  // More than the list takes: kept whole in the form, and the graphic keeps
+  // the last it took, and says so.
+  await button(page, 'JSON of Players').click();
+  const text = players.getByRole('textbox', { name: 'JSON of Players' });
+  const [alex] = JSON.parse(await text.inputValue()) as unknown[];
+  await text.fill(JSON.stringify([alex, alex, alex, alex]));
+  await button(page, 'Apply the JSON of Players').click();
+  await expect(cards).toHaveCount(4);
+  await expect(players.getByText('4 rows · 0–3')).toHaveClass(/wrong/);
+  await expect(button(page, 'Add a row to Players')).toBeDisabled();
   const problem = 'must have at most 3 items';
-  await expect(row.locator('.problem')).toHaveText(problem);
+  await expect(players.locator('> .problem')).toHaveText(problem);
   await expect(players).toHaveAccessibleDescription(new RegExp(problem));
   await expect(form.locator('.counted-problems')).toContainText(
     'The graphic will keep its last good players'
@@ -273,10 +352,11 @@ test('a list, and an object in an object, are edited in the form and reach the g
   await expect(players).toBeFocused();
   await button(page, 'Update').click();
   await expectCall(page, 'updateAction');
-  await expect(status).toContainText('players');
-  await expect(shown).toHaveCount(2);
-  await expect(row.locator('.mark')).toHaveText('refused');
-  await expect(row.locator('.problem')).toHaveText(problem);
+  await expect(status).toContainText('players must have at most 3 items');
+  await expect(players.locator('.mark').first()).toHaveText('refused');
+  await expect(players.locator('> .problem')).toHaveText(problem);
+  await expect(shown).toHaveCount(1);
+  await expect(cards).toHaveCount(4);
 });
 
 test('Update on change sends what is typed once it rests, and is kept in the URL', async ({

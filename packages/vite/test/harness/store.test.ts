@@ -67,7 +67,13 @@ describe('store(id, …)', () => {
 });
 
 describe('storeForm(id, …)', () => {
-  const record = { value: { x: 1 }, pending: {}, views: {}, open: [] };
+  const record = {
+    value: { x: 1 },
+    pending: {},
+    views: {},
+    open: [],
+    closed: [],
+  };
 
   it('keeps the form beside the rest, and takes it out again', async () => {
     const { store, storeForm, stored } = await pageLoad();
