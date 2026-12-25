@@ -1,0 +1,364 @@
+import { setOwn } from '@taktful/core/check';
+
+/**
+ * The form's data without the page: one JSON value, the draft, edited by
+ * path. What a control shows and the draft cannot hold, text that is not a
+ * value yet, is kept beside it.
+ */
+
+export type Path = readonly (string | number)[];
+
+/** What the form keeps for a page reload. */
+export interface FormRecord {
+  value: Record<string, unknown>;
+  /** Text that is not a value yet, by pathKey(). */
+  pending: Record<string, string>;
+  /** Open JSON views, by pathKey(), with the text Cancel compares to. */
+  views: Record<string, JsonView>;
+  /** The pathKey() of each open `<details>`. */
+  open: string[];
+}
+
+export interface JsonView {
+  text: string;
+  /** The text when it was opened, or last applied. */
+  opened: string;
+}
+
+export const freshRecord = (value: Record<string, unknown>): FormRecord => ({
+  value,
+  pending: {},
+  views: {},
+  open: [],
+});
+
+const isPathKey = (key: string): boolean => {
+  const path = parseJson(key)?.value;
+  return (
+    Array.isArray(path) &&
+    path.every((k) => typeof k === 'string' || typeof k === 'number')
+  );
+};
+
+/** A record as it was stored; none when it is not one. */
+export function asRecord(stored: unknown): FormRecord | undefined {
+  if (!isRecord(stored) || !isRecord(stored.value)) return undefined;
+  const entries = (part: unknown) =>
+    Object.entries(isRecord(part) ? part : {}).filter(([k]) => isPathKey(k));
+  return {
+    value: stored.value,
+    pending: Object.fromEntries(
+      entries(stored.pending).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string'
+      )
+    ),
+    views: Object.fromEntries(
+      entries(stored.views).filter(
+        (entry): entry is [string, JsonView] =>
+          isRecord(entry[1]) &&
+          typeof entry[1].text === 'string' &&
+          typeof entry[1].opened === 'string'
+      )
+    ),
+    open: (Array.isArray(stored.open) ? stored.open : []).filter(
+      (key): key is string => typeof key === 'string' && isPathKey(key)
+    ),
+  };
+}
+
+export const pathKey = (path: Path): string => JSON.stringify(path);
+
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Whether two JSON values are equal, the order of an object's keys apart. */
+export function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a)) {
+    return (
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, i) => jsonEqual(item, b[i]))
+    );
+  }
+  if (!isRecord(a) || !isRecord(b)) return false;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && jsonEqual(a[key], b[key]))
+  );
+}
+
+export const jsonText = (value: unknown): string =>
+  JSON.stringify(value, null, 2) ?? '';
+
+/** The value of a JSON text; none when it does not parse. */
+export function parseJson(text: string): { value: unknown } | undefined {
+  try {
+    return { value: JSON.parse(text) as unknown };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The value at `path`; none when a key on the way is not there. */
+export function getAt(
+  root: unknown,
+  path: Path
+): { value: unknown } | undefined {
+  let value = root;
+  for (const key of path) {
+    if (typeof value !== 'object' || value === null) return undefined;
+    // Own properties only: "constructor" is not in every object.
+    if (!Object.hasOwn(value, key)) return undefined;
+    value = (value as Record<string | number, unknown>)[key];
+  }
+  return { value };
+}
+
+/**
+ * A copy of `root` with `value` at `path`, sharing what is not on the way. An
+ * object that is missing on the way is made. A key already there keeps its
+ * place; a new one goes last.
+ */
+export function setAt(root: unknown, path: Path, value: unknown): unknown {
+  const [key, ...rest] = path;
+  if (key === undefined) return value;
+  const child = setAt(getAt(root, [key])?.value, rest, value);
+  if (Array.isArray(root) && typeof key === 'number') {
+    const list = [...(root as unknown[])];
+    list[key] = child;
+    return list;
+  }
+  // Spread copies a key named "__proto__" as a key.
+  const object = isRecord(root) ? { ...root } : {};
+  setOwn(object, String(key), child);
+  return object;
+}
+
+/** A copy of `root` without the key at `path`. */
+export function removeAt(root: unknown, path: Path): unknown {
+  const key = path.at(-1);
+  const parent = getAt(root, path.slice(0, -1))?.value;
+  if (key === undefined || !getAt(parent, [key])) return root;
+  const next = Array.isArray(parent)
+    ? parent.filter((_, i) => i !== key)
+    : Object.fromEntries(
+        Object.entries(parent as object).filter(([k]) => k !== key)
+      );
+  return setAt(root, path.slice(0, -1), next);
+}
+
+/** A place in the draft. Its id stays when its path changes. */
+interface Place {
+  id: number;
+  parent?: Place;
+  key?: string | number;
+  children: Map<string | number, Place>;
+}
+
+/**
+ * The draft, and what is kept beside it by the id of the place it is at: the
+ * pending text, the open JSON views and the open nodes. A record has them by
+ * path.
+ */
+export class Draft {
+  #value: Record<string, unknown> = {};
+  #ids = 0;
+  #root: Place = { id: 0, children: new Map() };
+  #places = new Map<number, Place>();
+  #pending = new Map<number, string>();
+  #views = new Map<number, JsonView>();
+  #open = new Set<number>();
+
+  constructor(record: FormRecord) {
+    this.write(record);
+  }
+
+  /** The data, never changed in place: an edit makes a new one. */
+  get value(): Record<string, unknown> {
+    return this.#value;
+  }
+
+  write(record: FormRecord): void {
+    this.#value = record.value;
+    this.#root = { id: 0, children: new Map() };
+    this.#places = new Map([[0, this.#root]]);
+    this.#pending.clear();
+    this.#views.clear();
+    this.#open.clear();
+    for (const [key, text] of Object.entries(record.pending)) {
+      this.#pending.set(this.#place(JSON.parse(key) as Path).id, text);
+    }
+    for (const [key, view] of Object.entries(record.views)) {
+      this.#views.set(this.#place(JSON.parse(key) as Path).id, { ...view });
+    }
+    for (const key of record.open) {
+      this.#open.add(this.#place(JSON.parse(key) as Path).id);
+    }
+  }
+
+  record(): FormRecord {
+    const byPath = <T>(map: Map<number, T>) =>
+      Object.fromEntries(
+        [...map].map(([id, item]) => [pathKey(this.#pathOf(id)), item])
+      );
+    return {
+      value: this.#value,
+      pending: byPath(this.#pending),
+      views: byPath(this.#views),
+      open: [...this.#open].map((id) => pathKey(this.#pathOf(id))),
+    };
+  }
+
+  get(path: Path): { value: unknown } | undefined {
+    return getAt(this.#value, path);
+  }
+
+  has(path: Path): boolean {
+    return this.get(path) !== undefined;
+  }
+
+  /** Puts a value at `path`; what was beside the draft there and below goes. */
+  set(path: Path, value: unknown): void {
+    this.#forget(path);
+    const now = this.get(path);
+    if (now && Object.is(now.value, value)) return;
+    this.#value = setAt(this.#value, path, value) as Record<string, unknown>;
+  }
+
+  /** Takes the key at `path` out, with what was beside the draft there. */
+  unset(path: Path): void {
+    this.#forget(path);
+    this.#value = removeAt(this.#value, path) as Record<string, unknown>;
+  }
+
+  /** Text that is not a value yet; the draft keeps the value it has. */
+  setPending(path: Path, text: string): void {
+    this.#pending.set(this.#place(path).id, text);
+  }
+
+  clearPending(path: Path): void {
+    this.#pending.delete(this.#place(path).id);
+  }
+
+  pending(path: Path): string | undefined {
+    return this.#pending.get(this.#place(path).id);
+  }
+
+  view(path: Path): JsonView | undefined {
+    return this.#views.get(this.#place(path).id);
+  }
+
+  openView(path: Path): void {
+    const text = jsonText(this.get(path)?.value);
+    this.#views.set(this.#place(path).id, { text, opened: text });
+  }
+
+  editView(path: Path, text: string): void {
+    const view = this.view(path);
+    if (view) view.text = text;
+  }
+
+  /** Closes a view; what was beside the draft below it shows again. */
+  closeView(path: Path): void {
+    this.#views.delete(this.#place(path).id);
+  }
+
+  /**
+   * Puts a view's text in the draft and keeps the view, its Cancel point
+   * moved there. False when the text does not parse, or is not an object at
+   * the root.
+   */
+  applyView(path: Path): boolean {
+    const view = this.view(path);
+    const parsed = view && parseView(path, view.text);
+    if (!view || !parsed || 'error' in parsed) return false;
+    this.set(path, parsed.value);
+    this.#views.set(this.#place(path).id, {
+      text: view.text,
+      opened: view.text,
+    });
+    return true;
+  }
+
+  isOpen(path: Path): boolean {
+    return this.#open.has(this.#place(path).id);
+  }
+
+  setOpen(path: Path, open: boolean): void {
+    const { id } = this.#place(path);
+    if (open) this.#open.add(id);
+    else this.#open.delete(id);
+  }
+
+  /** The paths of the pending text at and below `path`. */
+  pendingUnder(path: Path): Path[] {
+    return this.#under(this.#pending, path);
+  }
+
+  /** The paths of the views with edits at and below `path`, outermost first. */
+  editsUnder(path: Path): Path[] {
+    return this.#under(this.#views, path)
+      .filter((at) => isEdited(this.view(at)))
+      .sort((a, b) => a.length - b.length);
+  }
+
+  /** Whether a view is open above `path`, and so the editor of it. */
+  underView(path: Path): boolean {
+    return path.some((_, i) => this.view(path.slice(0, i)) !== undefined);
+  }
+
+  #place(path: Path): Place {
+    let place = this.#root;
+    for (const key of path) {
+      let child = place.children.get(key);
+      if (!child) {
+        child = { id: ++this.#ids, parent: place, key, children: new Map() };
+        place.children.set(key, child);
+        this.#places.set(child.id, child);
+      }
+      place = child;
+    }
+    return place;
+  }
+
+  #pathOf(id: number): Path {
+    const path: (string | number)[] = [];
+    let place = this.#places.get(id);
+    while (place?.key !== undefined) {
+      path.unshift(place.key);
+      place = place.parent;
+    }
+    return path;
+  }
+
+  #under(map: Map<number, unknown>, path: Path): Path[] {
+    return [...map.keys()]
+      .map((id) => this.#pathOf(id))
+      .filter((at) => path.every((key, i) => at[i] === key));
+  }
+
+  /** Drops the pending text and the views at and below `path`. */
+  #forget(path: Path): void {
+    for (const map of [this.#pending, this.#views]) {
+      for (const at of this.#under(map, path)) map.delete(this.#place(at).id);
+    }
+  }
+}
+
+export const isEdited = (view: JsonView | undefined): boolean =>
+  view !== undefined && view.text !== view.opened;
+
+/** A view's text as a value; the root's must be an object. */
+export function parseView(
+  path: Path,
+  text: string
+): { value: unknown } | { error: string } {
+  const parsed = parseJson(text);
+  if (!parsed) return { error: 'not valid JSON' };
+  if (path.length === 0 && !isRecord(parsed.value)) {
+    return { error: 'the data must be a JSON object' };
+  }
+  return parsed;
+}
