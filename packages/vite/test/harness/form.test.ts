@@ -1408,6 +1408,53 @@ describe('problems', () => {
     expect(problem('name')).toBe(message);
   });
 
+  it('are not blamed on the default once the field is edited, also back to it', () => {
+    const cause = ' (the default is the cause)';
+    const schema = Type.Object({
+      name: Type.String({ minLength: 1 }),
+      club: Type.String({ default: '', minLength: 1 }),
+      rank: Type.Number({ default: 0, minimum: 1 }),
+      list: Type.Array(Type.String(), { minItems: 1 }),
+    });
+    const start = { name: '', club: '', rank: 0, list: [] };
+    const short = 'must be at least 1 characters';
+    let built = form(schema, start, undefined, { start });
+    expect(problem('name')).toBe(short + cause);
+    expect(problem('club')).toBe(short + cause);
+    expect(problem('rank')).toBe(`must be >= 1${cause}`);
+    expect(problem('list')).toBe(`must have at least 1 items${cause}`);
+    for (const key of ['name', 'club']) {
+      type(control(key), 'a');
+      type(control(key), '');
+      expect(problem(key)).toBe(short);
+    }
+    // Not a value on the way, so the draft had the 0 all the time.
+    type(control('rank'), '-');
+    type(control('rank'), '0');
+    expect(problem('rank')).toBe('must be >= 1');
+    // Another field is not edited by that.
+    expect(problem('list')).toBe(`must have at least 1 items${cause}`);
+    button('Add a row to list').click();
+    button('Undo').click();
+    expect(problem('list')).toBe(`must have at least 1 items${cause}`);
+    button('Add a row to list').click();
+    button('JSON of list').click();
+    type(control('list', '[data-part="view"]'), '[]');
+    button('Apply the JSON of list').click();
+    expect(problem('list')).toBe('must have at least 1 items');
+
+    // A page reload keeps it, and other values for the form do not.
+    built = fromRecord(
+      schema,
+      asRecord(JSON.parse(JSON.stringify(built.record())))!,
+      undefined,
+      { start }
+    );
+    expect(problem('name')).toBe(short);
+    built.write(freshRecord(start));
+    expect(problem('name')).toBe(short + cause);
+  });
+
   it('are none of a required field that nothing is made up for: it opens as JSON', () => {
     const value = { anyOf: [{ type: 'string' }, { type: 'number' }] };
     const schema = {

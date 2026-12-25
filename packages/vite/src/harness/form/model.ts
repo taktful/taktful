@@ -19,6 +19,8 @@ export interface FormRecord {
   open: string[];
   /** And of each one closed that is open by default. */
   closed: string[];
+  /** And of each value the user has changed, also back to what it was. */
+  edited: string[];
 }
 
 export interface JsonView {
@@ -33,6 +35,7 @@ export const freshRecord = (value: Record<string, unknown>): FormRecord => ({
   views: {},
   open: [],
   closed: [],
+  edited: [],
 });
 
 const isPathKey = (key: string): boolean => {
@@ -69,6 +72,7 @@ export function asRecord(stored: unknown): FormRecord | undefined {
     ),
     open: keys(stored.open),
     closed: keys(stored.closed),
+    edited: keys(stored.edited),
   };
 }
 
@@ -142,6 +146,25 @@ export function setAt(root: unknown, path: Path, value: unknown): unknown {
   return object;
 }
 
+/**
+ * Where a value at `path` that becomes `next` is another: the innermost
+ * places, in objects and in lists with as many rows.
+ */
+function changedPaths(now: unknown, next: unknown, path: Path): Path[] {
+  if (jsonEqual(now, next)) return [];
+  const isList = Array.isArray(now) && Array.isArray(next);
+  if (isList ? now.length !== next.length : !(isRecord(now) && isRecord(next)))
+    return [path];
+  const keys: (string | number)[] = isList
+    ? [...now.keys()]
+    : [...new Set([now, next].flatMap((o) => Object.keys(o as object)))];
+  return keys.flatMap((key) => {
+    const [a, b] = [getAt(now, [key]), getAt(next, [key])];
+    const at = [...path, key];
+    return a && b ? changedPaths(a.value, b.value, at) : [at];
+  });
+}
+
 /** A copy of `root` without the key at `path`. */
 export function removeAt(root: unknown, path: Path): unknown {
   const key = path.at(-1);
@@ -198,6 +221,8 @@ export class Draft {
   #views = new Map<number, JsonView>();
   /** Whether a node is open, where that is not as it is by default. */
   #open = new Map<number, boolean>();
+  /** The places with a value the user has changed. */
+  #edited = new Map<number, true>();
 
   constructor(record: FormRecord) {
     this.write(record);
@@ -215,6 +240,8 @@ export class Draft {
     this.#pending.clear();
     this.#views.clear();
     this.#open.clear();
+    this.#edited.clear();
+    for (const key of record.edited) this.#markEdited(JSON.parse(key) as Path);
     for (const [key, text] of Object.entries(record.pending)) {
       this.#pending.set(this.#place(JSON.parse(key) as Path).id, text);
     }
@@ -249,6 +276,7 @@ export class Draft {
       ),
       open: keysOf(true),
       closed: keysOf(false),
+      edited: this.#under(this.#edited, []).map(pathKey),
     };
   }
 
@@ -264,6 +292,10 @@ export class Draft {
   set(path: Path, value: unknown): void {
     this.#forget(path);
     const now = this.get(path);
+    // A single value put there again is an edit too; of others, what differs.
+    const isWhole = !now || typeof value !== 'object' || value === null;
+    const edited = isWhole ? [path] : changedPaths(now.value, value, path);
+    for (const at of edited) this.#markEdited(at);
     if (now && Object.is(now.value, value)) return;
     this.#value = setAt(this.#value, path, value) as Record<string, unknown>;
   }
@@ -271,6 +303,7 @@ export class Draft {
   /** Takes the key at `path` out, with what was beside the draft there. */
   unset(path: Path): void {
     this.#forget(path);
+    this.#markEdited(path);
     this.#value = removeAt(this.#value, path) as Record<string, unknown>;
   }
 
@@ -317,11 +350,22 @@ export class Draft {
         list.children.set(next, place);
       }
     }
+    this.#markEdited(path);
     this.#value = setAt(this.#value, path, rows) as Record<string, unknown>;
+  }
+
+  /** Whether the user has changed the value at `path`, or one in it. */
+  wasEdited(path: Path): boolean {
+    return this.#under(this.#edited, path).length > 0;
+  }
+
+  #markEdited(path: Path): void {
+    this.#edited.set(this.#place(path).id, true);
   }
 
   /** Text that is not a value yet; the draft keeps the value it has. */
   setPending(path: Path, text: string): void {
+    this.#markEdited(path);
     this.#pending.set(this.#place(path).id, text);
   }
 
@@ -430,7 +474,13 @@ export class Draft {
   /** Forgets a place, with all that is beside the draft at and below it. */
   #drop(place: Place): void {
     for (const child of place.children.values()) this.#drop(child);
-    for (const map of [this.#pending, this.#views, this.#open, this.#places]) {
+    for (const map of [
+      this.#pending,
+      this.#views,
+      this.#open,
+      this.#edited,
+      this.#places,
+    ]) {
       map.delete(place.id);
     }
   }

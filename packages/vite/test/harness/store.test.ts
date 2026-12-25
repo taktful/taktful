@@ -73,6 +73,7 @@ describe('storeForm(id, …)', () => {
     views: {},
     open: [],
     closed: [],
+    edited: [],
   };
 
   it('keeps the form beside the rest, and takes it out again', async () => {

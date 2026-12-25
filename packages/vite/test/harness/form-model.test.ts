@@ -229,6 +229,35 @@ describe('Draft', () => {
     expect(draft.record().closed).toEqual([]);
   });
 
+  it('knows what the user has changed, also back to what it was', () => {
+    const value = { a: '', b: { c: 1, d: [1, 2] }, e: 1, l: [{ n: 1 }] };
+    let draft = new Draft(freshRecord(value));
+    const edited = () => draft.record().edited.map((key) => JSON.parse(key));
+    expect(edited()).toEqual([]);
+    draft.set(['a'], 'x');
+    draft.set(['a'], '');
+    expect(edited()).toEqual([['a']]);
+    // The JSON of the whole: what differs in it.
+    draft.set([], { ...value, b: { c: 1, d: [1, 3], x: 1 }, l: [] });
+    expect(edited()).toEqual([['a'], ['b', 'd', 1], ['b', 'x'], ['l']]);
+    expect(draft.wasEdited(['b'])).toBe(true);
+    expect(draft.wasEdited(['b', 'c'])).toBe(false);
+    expect(draft.wasEdited(['b', 'd', 0])).toBe(false);
+    draft.unset(['e']);
+    expect(draft.wasEdited(['e'])).toBe(true);
+
+    // Goes with its row.
+    draft = new Draft(freshRecord({ l: [{ n: 1 }, { n: 2 }, { n: 3 }] }));
+    draft.setPending(['l', 1, 'n'], '-');
+    draft.moveRow(['l'], 1, 2);
+    expect(edited()).toEqual([['l', 2, 'n'], ['l']]);
+    draft = new Draft(asRecord(JSON.parse(JSON.stringify(draft.record())))!);
+    expect(draft.wasEdited(['l', 2])).toBe(true);
+    expect(draft.wasEdited(['l', 1])).toBe(false);
+    draft.removeRow(['l'], 2);
+    expect(edited()).toEqual([['l']]);
+  });
+
   it('applies the JSON of the whole only when it is an object', () => {
     const draft = new Draft(freshRecord({ a: 1 }));
     draft.openView([]);
@@ -255,6 +284,7 @@ describe('asRecord', () => {
         views: { '["a"]': { text: 'x' }, '["b"]': { text: '', opened: '' } },
         open: ['["a"]', 'x', 3],
         closed: ['["b"]', 'x'],
+        edited: ['["a",0]', '[{}]'],
       })
     ).toEqual({
       value: { a: 1 },
@@ -262,6 +292,7 @@ describe('asRecord', () => {
       views: { '["b"]': { text: '', opened: '' } },
       open: ['["a"]'],
       closed: ['["b"]'],
+      edited: ['["a",0]'],
     });
   });
 });
