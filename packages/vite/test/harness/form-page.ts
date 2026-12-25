@@ -11,12 +11,14 @@ import {
   type SentState,
 } from '../../src/harness/form.ts';
 
+import type { FormKind } from '../../src/harness/form/context.ts';
 import { isInClosedMenu } from '../../src/harness/form/table.ts';
 
 /** A form on the page, and what a user finds and does in it. */
 
 interface Options {
-  kind?: 'data' | 'payload';
+  kind?: FormKind;
+  rowText?: (value: unknown) => string;
   state?: () => SentState;
   how?: () => Sending;
   paused?: () => boolean;

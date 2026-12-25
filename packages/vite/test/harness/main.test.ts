@@ -890,42 +890,73 @@ describe('a load that fails', () => {
 describe('non-real time', () => {
   const nonRealTime = (id: string, methods: Record<string, Method> = {}) =>
     graphic(id, methods, { supportsNonRealTime: true });
-  const text = () => $<HTMLTextAreaElement>('.panel textarea');
+  const list = () => $('.panel .field[data-key="schedule"]');
   const slider = () => $<HTMLInputElement>('.panel input[type="range"]');
   const times = (g: Graphic) =>
     g.of('goToTime').map((p) => (p as { timestamp: number }).timestamp);
 
-  it('a schedule of the wrong shape is an error at its field, neither stored nor sent', async () => {
+  it('a schedule of the wrong shape is an error in its form, neither stored nor sent', async () => {
     const a = nonRealTime('a');
     await open([a], '?render=non-realtime');
     const stored = record('a');
     expect(a.of('setActionsSchedule')).toHaveLength(1);
-    const error = $('#schedule-error');
-    expect(error.hidden).toBe(true);
-    expect(text().getAttribute('aria-describedby')).toBe(error.id);
+    list().querySelector<HTMLButtonElement>('[data-part="json"]')!.click();
+    const text = () => list().querySelector('textarea')!;
+    const status = () => $('.panel .form [role="status"]').textContent;
 
     for (const [wrong, says] of [
-      ['{}', 'Not a list'],
-      ['[null]', 'Entry 1 is not an object'],
-      ['[', 'Not valid JSON'],
+      ['[', 'Not set: schedule'],
+      ['{}', 'Not set: Not a list'],
+      ['[null]', 'Not set: Entry 1 is not an object'],
     ] as const) {
       change(text(), wrong, 'input');
-      expect(error.hidden).toBe(true);
-      button('Apply').click();
+      expect(status()).not.toContain('Not set');
+      // Not the one of the JSON, which is above it.
+      $('.panel .form .foot .primary').click();
       await settle();
-      expect(error.hidden).toBe(false);
-      expect(error.textContent).toContain(says);
-      expect(text().getAttribute('aria-invalid')).toBe('true');
+      expect(status()).toContain(says);
     }
     expect(a.of('setActionsSchedule')).toHaveLength(1);
     expect(record('a')).toEqual(stored);
+  });
 
-    change(text(), '[]', 'input');
-    expect(text().hasAttribute('aria-invalid')).toBe(false);
-    button('Apply').click();
+  it('sets, stores and brings back the schedule of the form', async () => {
+    const a = nonRealTime('a');
+    await open([a], '?render=non-realtime');
+    const [play, stop] = [500, 5000].map((timestamp, i) => ({
+      timestamp,
+      action: { type: i ? 'stopAction' : 'playAction', params: {} },
+    }));
+    expect(a.of('setActionsSchedule')).toEqual([{ schedule: [play, stop] }]);
+    expect(slider().max).toBe('15000');
+
+    const time = () =>
+      list().querySelector<HTMLInputElement>('[data-key="timestamp"] input')!;
+    change(time(), '7000', 'input');
+    // Not before Apply.
     await settle();
-    expect(a.of('setActionsSchedule').at(-1)).toEqual({ schedule: [] });
-    expect(record('a')).toEqual({ schedule: '[]' });
+    expect(a.of('setActionsSchedule')).toHaveLength(1);
+    time().dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+    await settle();
+    const schedule = [{ ...play, timestamp: 7000 }, stop];
+    expect(a.of('setActionsSchedule').at(-1)).toEqual({ schedule });
+    expect(slider().max).toBe('17000');
+    expect(record('a')).toEqual({ schedule: JSON.stringify(schedule) });
+
+    button('Reload').click();
+    await settle();
+    expect(a.of('setActionsSchedule').at(-1)).toEqual({ schedule });
+    const again = nonRealTime('a');
+    await open([again], '?render=non-realtime');
+    expect(again.of('setActionsSchedule')).toEqual([{ schedule }]);
+    expect(time().value).toBe('7000');
   });
 
   it('a seek asked for before another graphic is picked never reaches the new one', async () => {
@@ -942,7 +973,7 @@ describe('non-real time', () => {
     expect(times(a)).toEqual([0, 1000]);
     pick('b');
     await settle();
-    expect(slider().disabled || text().disabled).toBe(false);
+    expect(slider().disabled || button('Apply').disabled).toBe(false);
     // Not held up by the seek the one before has not answered.
     expect(times(b)).toEqual([2000]);
     first.resolve();

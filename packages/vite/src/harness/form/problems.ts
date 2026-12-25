@@ -7,6 +7,7 @@ import {
   fillDefaults,
   type JsonSchema,
 } from '@taktful/core/check';
+import type { FormKind } from './context.ts';
 import { asObject } from './marks.ts';
 import { getAt, isRecord, jsonEqual, type Path } from './model.ts';
 import type { ObjectSchema } from './schema.ts';
@@ -152,7 +153,8 @@ function declaredDefault(
  * together is wholeOf()'s.
  *
  * In data a field left out is none, as an update leaves the graphic what it
- * has, nor is a null that resets one. A payload is checked with its defaults.
+ * has, nor is a null that resets one. A payload is checked with its defaults,
+ * a schedule as it is.
  *
  * `start`: the values the form began with, to tell a value made up for a
  * required field from the same one put there by an edit. `wasEdited`: whether
@@ -167,13 +169,14 @@ export function problemsOf(
     start,
     wasEdited = () => false,
   }: {
-    kind: 'data' | 'payload';
+    kind: FormKind;
     start?: Data;
     wasEdited?: (path: Path) => boolean;
   }
 ): Problem[] {
   const json = schema as JsonSchema;
   const given = copy(draft);
+  if (kind === 'schedule') return walkChildren(json, given, []);
   const defaults = createDefault(json);
   /** Says so of a default that breaks its own schema, not of an edit. */
   const blame = (problem: Problem, prepared: unknown): Problem => {
@@ -233,12 +236,14 @@ export function wholeOf(
     held,
     data,
   }: {
-    kind: 'data' | 'payload';
+    kind: FormKind;
     mode: 'realtime' | 'non-realtime';
     held?: Data;
     data?: Data;
   }
 ): Whole {
+  // Its schema has nothing to ask of the fields together.
+  if (kind === 'schedule') return { refused: false };
   if (kind === 'payload') {
     const json = schema as JsonSchema;
     const prepared = preparedPayload(json, send);

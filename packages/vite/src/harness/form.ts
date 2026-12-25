@@ -3,6 +3,7 @@ import {
   rowOfCell,
   type ChangeKind,
   type FormContext,
+  type FormKind,
   type Layout,
 } from './form/context.ts';
 import {
@@ -10,6 +11,7 @@ import {
   reasonsUnder,
   showText,
   smallButton,
+  textsOf,
   unfinished,
 } from './form/field.ts';
 import { openView, rootView } from './form/json.ts';
@@ -98,13 +100,15 @@ export const withheldText = (withheld: { key: string; why: string }[]) =>
 
 let ids = 0;
 
-/** A form for the data of a graphic, or the payload of a custom action. */
+/** A form for one of FormKind. */
 export function buildForm(
   schema: ObjectSchema,
   record: FormRecord,
   onChange: (kind: ChangeKind) => void,
   options: {
-    kind: 'data' | 'payload';
+    kind: FormKind;
+    /** For a closed card; without it the row's first texts and numbers. */
+    rowText?: (value: unknown) => string;
     state?: () => SentState | undefined;
     how?: () => Sending;
     /** Whether Update on change waits, as all it would send would be refused. */
@@ -183,6 +187,7 @@ export function buildForm(
     draft,
     schema,
     kind,
+    rowText: (prop, value) => options.rowText?.(value) ?? textsOf(prop, value),
     state,
     markOf(key, value) {
       const now = state();
@@ -529,6 +534,8 @@ export function buildForm(
 
   function effectOf(problems: Problem[]): string | undefined {
     if (kind === 'payload') return 'The graphic will refuse it';
+    // It may take one that is not as OGraf has it; Apply checks the shape.
+    if (kind === 'schedule') return undefined;
     const keys = [...new Set(problems.map(({ path }) => String(path[0])))];
     if (how() === 'auto') {
       return `Held back from Update on change: ${keys.join(', ')}`;

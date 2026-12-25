@@ -44,7 +44,7 @@ export function jsonField(
     class="json"
     rows="6"
     spellcheck="false"
-    placeholder="Not set: left out of the data"
+    placeholder="Not set: left out"
     data-part="control"
     aria-describedby=${`${whyId} ${parts.describedBy}`}
   ></textarea>` as HTMLTextAreaElement;

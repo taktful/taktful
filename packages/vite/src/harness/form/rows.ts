@@ -8,7 +8,6 @@ import {
   reasonsUnder,
   showCount,
   smallButton,
-  textsOf,
 } from './field.ts';
 import { jsonButton } from './json.ts';
 import { rowInserted, rowMoved, rowRemoved, type Path } from './model.ts';
@@ -268,7 +267,7 @@ export function cardField(
   show(draft.isOpen(path, byDefault()));
   let wasWrong = isWrong();
   ctx.onRefresh(path, () => {
-    texts.textContent = textsOf(prop, draft.get(path)?.value);
+    texts.textContent = ctx.rowText(prop, draft.get(path)?.value);
     const wrong = isWrong();
     // One that got a problem opens, unless it was closed by hand.
     if (wrong && !wasWrong && draft.isOpen(path, true)) show(true);
