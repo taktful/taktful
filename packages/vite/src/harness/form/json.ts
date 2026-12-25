@@ -1,4 +1,5 @@
 import { html } from '@taktful/core';
+import { copyText } from '../clipboard.ts';
 import { changed, type FormContext } from './context.ts';
 import {
   controlName,
@@ -12,16 +13,6 @@ import {
 } from './field.ts';
 import { jsonText, parseJson, parseView, type Path } from './model.ts';
 import { kindOf, misfit, type PropertySchema } from './schema.ts';
-
-/** Puts `text` on the clipboard, and says whether it did. */
-async function copy(ctx: FormContext, text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-    ctx.say('Copied');
-  } catch {
-    ctx.say('Not copied: the browser gives this page no clipboard');
-  }
-}
 
 /**
  * The row of a property with no better control than JSON, or whose value or
@@ -135,7 +126,7 @@ export function viewEditor(
     'Copy',
     '',
     'copy',
-    () => void copy(ctx, text.value)
+    () => void copyText(text.value).then((how) => ctx.say(how))
   );
   named(ctx, path, apply, (field) => `Apply the JSON of ${field}`);
   named(ctx, path, cancel, (field) => `Cancel the JSON of ${field}`);

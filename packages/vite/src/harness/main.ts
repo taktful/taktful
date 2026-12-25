@@ -15,7 +15,7 @@ import {
   type ShadowMode,
 } from '../renderer.ts';
 import { outputName } from '../output-name.ts';
-import { callElement, succeeded, type CallOutcome } from './call.ts';
+import { callElement, messageOf, succeeded, type CallOutcome } from './call.ts';
 import { Results } from './checked.ts';
 import {
   asRecord,
@@ -27,6 +27,7 @@ import {
   type ObjectSchema,
 } from './form.ts';
 import { jsonEqual } from './form/model.ts';
+import { asJson, callLog, outcomeText, thrownText } from './log.ts';
 import { notListedBox } from './not-listed.ts';
 import { panelHandle } from './panel-width.ts';
 import { graphicPicker } from './picker.ts';
@@ -152,7 +153,10 @@ const viewport = html`<main class="viewport">${screen}</main>`;
 /** What the panel shows of the graphic picked, below the picker. */
 const controls = html`<div></div>`;
 const panel = html`<aside class="panel" id="panel">${controls}</aside>`;
-const log = html`<ol class="log"></ol>`;
+const log = callLog({
+  shown: () => form?.entry.id,
+  loadData: loadIntoForm,
+});
 document.body.append(
   html`<div class="harness">${viewport}${panelHandle(panel)}${panel}</div>`
 );
@@ -285,56 +289,6 @@ function enableActions() {
   }
 }
 
-function asJson(value: unknown): string {
-  try {
-    return JSON.stringify(value) ?? '';
-  } catch {
-    // A cycle or a BigInt, from an element not built on taktful.
-    return String(value);
-  }
-}
-
-function outcomeText(outcome: CallOutcome): string {
-  if (outcome.done) return asJson(outcome.result);
-  if (outcome.kind === 'missing') return 'not implemented';
-  if (outcome.kind === 'not-mounted') return 'not mounted';
-  return `threw ${String(outcome.error)}`;
-}
-
-function addToLog(entry: HTMLElement) {
-  log.prepend(entry);
-  while (log.children.length > 50) log.lastElementChild?.remove();
-}
-
-/** The log's page errors: what tells each from another, and how often it came. */
-const pageErrors = new WeakMap<Element, { key: string; times: number }>();
-
-/**
- * Logs an error nothing caught, of the graphic or of the harness itself: the
- * page can't tell which. One that comes again, with the same text from the
- * same place (`from`), is counted in its entry, moved to the top, so a graphic
- * that throws in every frame doesn't push the calls out of the log. The
- * browser has each in the console, with its stack.
- */
-function logPageError(text: string, from: string) {
-  const key = JSON.stringify([text, from]);
-  const last = [...log.children].find((el) => pageErrors.get(el)?.key === key);
-  const entry = (last ??
-    html`<li class="failed">
-      <code>page error</code>
-      <span class="result">${text}</span>
-      <span class="ms"></span>
-    </li>`) as HTMLElement;
-  const times = (pageErrors.get(entry)?.times ?? 0) + 1;
-  pageErrors.set(entry, { key, times });
-  if (times > 1) entry.querySelector('.ms')!.textContent = `${times} times`;
-  if (entry !== log.firstElementChild) addToLog(entry);
-}
-/** What was thrown: anything, though most often an Error. */
-const thrownText = (thrown: unknown) =>
-  typeof thrown === 'object' && thrown !== null && !(thrown instanceof Error)
-    ? asJson(thrown)
-    : String(thrown);
 const stackOf = (thrown: unknown) => {
   const stack = (thrown as { stack?: unknown } | null | undefined)?.stack;
   return typeof stack === 'string' ? stack : '';
@@ -351,31 +305,15 @@ addEventListener('error', (event) => {
   // Not all of it on a plain Event.
   const { error, message, filename, lineno, colno }: Partial<ErrorEvent> =
     event;
-  logPageError(
+  log.pageError(
     // A script of another origin gives the message only.
     error == null ? message || eventText(event) : thrownText(error),
     stackOf(error) || [filename, lineno, colno].join(':')
   );
 });
 addEventListener('unhandledrejection', ({ reason }) =>
-  logPageError(thrownText(reason), stackOf(reason))
+  log.pageError(thrownText(reason), stackOf(reason))
 );
-
-function logCall(
-  method: string,
-  params: unknown,
-  outcome: CallOutcome,
-  ms: number
-) {
-  addToLog(
-    html`<li class=${succeeded(outcome) ? '' : 'failed'}>
-      <code>${method}(${asJson(params)})</code>
-      <span class="result">${outcomeText(outcome)}</span>
-      <span class="ms">${Math.round(ms)} ms</span>
-    </li>`
-  );
-  if (!outcome.done && outcome.kind === 'threw') console.error(outcome.error);
-}
 
 const notMounted = (message = 'No graphic is mounted'): CallOutcome => ({
   done: false,
@@ -389,12 +327,14 @@ async function invoke(
   method: string,
   params?: unknown
 ): Promise<CallOutcome> {
+  const { id: graphic, element } = target;
+  // Before the call: the graphic may change them.
+  const given = asJson(params);
   const start = performance.now();
-  const outcome = await callElement(target.element, method, params);
-  // The log is one for all graphics: an answer from one that has been left
-  // says whose it is.
-  const name = target === mounted ? method : `${target.id}: ${method}`;
-  logCall(name, params, outcome, performance.now() - start);
+  const outcome = await callElement(element, method, params);
+  const ms = performance.now() - start;
+  const left = target !== mounted;
+  log.call({ graphic, left, method, params: given, outcome, ms });
   return outcome;
 }
 
@@ -403,7 +343,8 @@ async function call(method: string, params?: unknown): Promise<CallOutcome> {
   const target = readyGraphic();
   if (target) return invoke(target, method, params);
   const outcome = notMounted();
-  logCall(method, params, outcome, 0);
+  const graphic = settings.graphic;
+  log.call({ graphic, method, params: asJson(params), outcome, ms: 0 });
   return outcome;
 }
 
@@ -543,21 +484,22 @@ function resetForm() {
   sendOnChange('structure');
 }
 
+/**
+ * Puts the data an update sent, or a load, in place of the form's: a field it
+ * left out is not set. As any edit, it is sent at once with Update on change.
+ */
+function loadIntoForm(value: Record<string, unknown>) {
+  if (!form) return;
+  const { data } = form;
+  // What is folded stays so.
+  const beside = { pending: {}, pasted: [], views: {} };
+  data.write({ ...data.record(), ...beside, value }, 'The data of the call');
+}
+
 /** Shows how a call for a form went, under it. */
 function sayOutcome(data: DataForm, outcome: CallOutcome) {
   const failed = !succeeded(outcome);
-  const message = outcome.done
-    ? (outcome.result as { statusMessage?: unknown } | undefined | null)
-        ?.statusMessage
-    : undefined;
-  data.say(
-    typeof message === 'string' && message !== ''
-      ? message
-      : failed
-        ? outcomeText(outcome)
-        : '',
-    failed
-  );
+  data.say(messageOf(outcome) ?? (failed ? outcomeText(outcome) : ''), failed);
 }
 
 /** Counts the updates: only the last one's outcome is shown. */
@@ -671,6 +613,10 @@ async function mount(
 
   // None stored, none sent: the graphic's defaults.
   const data = send ? { ...base, ...send } : stored(id).data;
+  const logLoad = (outcome: CallOutcome, ms: number) => {
+    const params = asJson({ renderType, data });
+    log.call({ graphic: id, method: 'load', params, outcome, ms });
+  };
   let start = performance.now();
   let loaded: Loaded;
   try {
@@ -696,7 +642,7 @@ async function mount(
   } catch (error) {
     if (turn !== generation) return replaced();
     const outcome: CallOutcome = { done: false, kind: 'threw', error };
-    logCall('load', { renderType, data }, outcome, performance.now() - start);
+    logLoad(outcome, performance.now() - start);
     if (at) {
       setSends(Sends.none(at.schema, base, { failed: true }));
       sayOutcome(at.data, outcome);
@@ -710,7 +656,7 @@ async function mount(
 
   mounted = loaded;
   const outcome: CallOutcome = { done: true, result: loaded.loadResult };
-  logCall('load', { renderType, data }, outcome, performance.now() - start);
+  logLoad(outcome, performance.now() - start);
   if (at) {
     at.sends = !succeeded(outcome)
       ? Sends.none(at.schema, base, { failed: true })
@@ -833,12 +779,19 @@ function seek(ms: number, target = readyGraphic()): Promise<void> {
   const turn = generation;
   seeking = seeking.then(async () => {
     if (turn !== generation) return;
-    const params = { timestamp: ms };
     const start = performance.now();
-    const outcome = await callElement(target.element, 'goToTime', params);
+    const outcome = await callElement(target.element, 'goToTime', {
+      timestamp: ms,
+    });
     if (turn !== generation || succeeded(outcome)) return;
     // Only a failure is logged: there is a seek for every frame played.
-    logCall('goToTime', params, outcome, performance.now() - start);
+    log.call({
+      graphic: target.id,
+      method: 'goToTime',
+      params: asJson({ timestamp: ms }),
+      outcome,
+      ms: performance.now() - start,
+    });
     stopPlayback();
   });
   return seeking;
@@ -1150,13 +1103,15 @@ function showGraphic(entry: Entry, desc: GraphicDescriptor) {
     </section>`,
     html`<section>
       <h2>Calls</h2>
-      ${log}
+      ${log.element}
     </section>`,
     html`<details>
       <summary>Manifest</summary>
       <pre>${JSON.stringify(manifest, null, 2)}</pre>
     </details>`
   );
+  // render() disabled its buttons too, and it may be another graphic's now.
+  log.refresh();
 }
 
 /**

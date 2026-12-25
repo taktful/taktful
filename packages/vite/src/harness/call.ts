@@ -25,6 +25,15 @@ export function succeeded(outcome: CallOutcome): boolean {
   return status === undefined || status < 300;
 }
 
+/** The `statusMessage` of a result, when it has one with something in it. */
+export function messageOf(outcome: CallOutcome): string | undefined {
+  if (!outcome.done) return undefined;
+  const message = (
+    outcome.result as { statusMessage?: unknown } | null | undefined
+  )?.statusMessage;
+  return typeof message === 'string' && message !== '' ? message : undefined;
+}
+
 /** Calls `element[method](params)`. Never rejects. */
 export async function callElement(
   element: object,

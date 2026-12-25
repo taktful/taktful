@@ -126,12 +126,14 @@ const checked = (
     ])
   ),
 });
-/** The log, oldest first: `method result`, a failed call with `!` before. */
+/** The log, oldest first: `method mark result`, `!` before a failed call. */
 const log = () =>
   [...document.querySelectorAll('.log li')].reverse().map((li) => {
     const method = li.querySelector('code')!.textContent.split('(')[0]!;
-    const result = li.querySelector('.result')!.textContent;
-    return `${li.classList.contains('failed') ? '!' : ''}${method} ${result}`.trim();
+    const how = [...li.querySelectorAll('.outcome, .result')]
+      .map((el) => el.textContent)
+      .filter(Boolean);
+    return `${li.classList.contains('failed') ? '!' : ''}${[method, ...how].join(' ')}`;
   });
 const record = (id: string) =>
   JSON.parse(sessionStorage.getItem(`taktful:${id}`) ?? 'null') as unknown;
@@ -365,7 +367,7 @@ describe('the outcome of a call', () => {
     expect(log()).toEqual([
       'load {"statusCode":200}',
       'playAction {"statusCode":200,"currentStep":0}',
-      '!updateAction {"statusCode":400,"statusMessage":"no"}',
+      '!updateAction status 400 no',
       '!stopAction threw Error: broke',
       '!customAction not implemented',
     ]);
@@ -611,6 +613,210 @@ describe('an error nothing caught', () => {
       '!page error an error event from <div>',
       '!page error an error event',
     ]);
+  });
+});
+
+describe('an entry of the log', () => {
+  const entry = (at = 0) =>
+    document.querySelectorAll<HTMLElement>('.log > li')[at]!;
+  /** Opens an entry, the newest first, and gives it. */
+  const opened = async (at = 0) => {
+    const el = entry(at);
+    const details = el.querySelector('details')!;
+    if (!details.open) el.querySelector('summary')!.click();
+    await settle();
+    expect(details.open).toBe(true);
+    return el;
+  };
+  const inEntry = (el: HTMLElement, name: string) =>
+    el.querySelector<HTMLButtonElement>(`[data-part="${name}"]`)!;
+  const update = async (name: string) => {
+    type('name', name);
+    button('Update').click();
+    await settle();
+  };
+  const names = (a: Graphic) =>
+    a
+      .of('updateAction')
+      .map((params) => (params as { data: { name?: string } }).data.name);
+
+  it('is one line, and has the call and its answer in full once opened', async () => {
+    const a = graphic('a');
+    await open([a]);
+    await update('Kim '.repeat(200));
+    expect(entry().querySelector('code')!.textContent.length).toBeLessThan(500);
+    expect(entry().querySelector('pre')).toBeNull();
+    const [given, answer] = (await opened()).querySelectorAll('pre');
+    expect(JSON.parse(given!.textContent)).toEqual({
+      method: 'updateAction',
+      params: { data: { name: 'Kim '.repeat(200) } },
+    });
+    expect(answer!.textContent).toBe('{\n  "statusCode": 200\n}');
+    // Closed and opened again, it has them once.
+    entry().querySelector('summary')!.click();
+    await settle();
+    expect((await opened()).querySelectorAll('pre')).toHaveLength(2);
+  });
+
+  it('marks a success with a message, and not as failed', async () => {
+    const a = graphic('a', {
+      updateAction: () => ({ statusCode: 200, statusMessage: 'no such team' }),
+    });
+    await open([a]);
+    await update('Kim');
+    expect(log().at(-1)).toBe('updateAction message no such team');
+    expect(entry().querySelector('.outcome')!.className).toContain('warning');
+    expect((await opened()).querySelectorAll('pre')[1]!.textContent).toContain(
+      '"statusCode": 200'
+    );
+  });
+
+  it('says what was thrown, also when it is no Error', async () => {
+    const a = graphic('a', { stopAction: () => Promise.reject({ code: 4 }) });
+    await open([a]);
+    button('Stop').click();
+    await settle();
+    expect(log().at(-1)).toBe('!stopAction threw {"code":4}');
+    expect((await opened()).querySelectorAll('pre')[1]!.textContent).toBe(
+      '{"code":4}'
+    );
+  });
+
+  it('has the params as they were given, whatever the graphic does to them', async () => {
+    const a = graphic('a', {
+      updateAction: ({ data }: { data: Record<string, unknown> }) => {
+        data.name = 'changed';
+      },
+    });
+    await open([a]);
+    await update('Kim');
+    expect(entry().querySelector('code')!.textContent).toContain('"Kim"');
+    const [given, answer] = (await opened()).querySelectorAll('pre');
+    expect(given!.textContent).toContain('"name": "Kim"');
+    expect(answer!.textContent).toBe('Nothing');
+  });
+
+  it('is copied as JSON, its method and params, and says when it cannot be', async () => {
+    const writeText = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue();
+    await open([graphic('a')]);
+    button('Play').click();
+    await settle();
+    const el = await opened();
+    inEntry(el, 'copy').click();
+    await settle();
+    expect(el.querySelector('[role="status"]')!.textContent).toBe('Copied');
+    const copied = writeText.mock.calls[0]![0];
+    expect(copied).toBe(el.querySelector('pre')!.textContent);
+    expect(JSON.parse(copied)).toEqual({ method: 'playAction', params: {} });
+    writeText.mockRejectedValue(new Error('no'));
+    inEntry(el, 'copy').click();
+    await settle();
+    expect(el.querySelector('[role="status"]')!.textContent).toContain(
+      'Not copied'
+    );
+    // Only data can be loaded.
+    expect(inEntry(el, 'load')).toBeNull();
+  });
+
+  it('of an update puts its data in the form, which can be undone', async () => {
+    const a = graphic(
+      'a',
+      {},
+      { fields: { note: Type.Optional(Type.String()) } }
+    );
+    await open([a]);
+    await update('Kim');
+    type('note', 'x');
+    await update('Alex');
+    const first = await opened(1);
+    inEntry(first, 'load').click();
+    expect(part('name').value).toBe('Kim');
+    // The whole form is that update's: it had no note.
+    expect(part('note').value).toBe('');
+    expect(status()).toContain('The data of the call put in the form.');
+    expect(names(a)).toEqual(['Kim', 'Alex']);
+
+    dataForm().querySelector<HTMLButtonElement>('[data-part="undo"]')!.click();
+    expect(part('name').value).toBe('Alex');
+    expect(part('note').value).toBe('x');
+
+    // Again after an edit: the entry has what was sent, not the edit.
+    inEntry(first, 'load').click();
+    type('name', 'Kim B');
+    inEntry(first, 'load').click();
+    expect(part('name').value).toBe('Kim');
+    button('Update').click();
+    await settle();
+    expect(names(a)).toEqual(['Kim', 'Alex', 'Kim']);
+  });
+
+  it('does not put its data over text that is not a value yet', async () => {
+    const a = graphic(
+      'a',
+      {},
+      { fields: { count: Type.Number({ default: 1 }) } }
+    );
+    await open([a]);
+    await update('Kim');
+    type('name', 'Alex');
+    type('count', '1e');
+    inEntry(await opened(), 'load').click();
+    expect(status()).toBe(
+      'The data of the call was not put in the form: count: not a number'
+    );
+    expect(part('name').value).toBe('Alex');
+    expect(part('count').value).toBe('1e');
+  });
+
+  it('of an update is sent as it is loaded, with Update on change', async () => {
+    const a = graphic('a');
+    await open([a]);
+    await update('Kim');
+    await update('Alex');
+    setting('Update on change').click();
+    await settle();
+    inEntry(await opened(1), 'load').click();
+    await settle();
+    expect(names(a)).toEqual(['Kim', 'Alex', 'Kim']);
+  });
+
+  it('of another graphic can be copied, not loaded, until that one is shown', async () => {
+    const [a, b] = [graphic('a'), graphic('b')];
+    await open([a, b]);
+    await update('Kim');
+    const el = await opened();
+    expect(inEntry(el, 'load').disabled).toBe(false);
+    pick('b');
+    await settle();
+    expect(title()).toBe('B');
+    expect(inEntry(el, 'copy').disabled).toBe(false);
+    expect(inEntry(el, 'load').disabled).toBe(true);
+    const why = [...el.querySelectorAll<HTMLElement>('.hint')].find(
+      (hint) => hint.textContent === 'Data of a'
+    )!;
+    expect(why.hidden).toBe(false);
+    // The same for one opened now: the load of a.
+    const load = await opened([...$('.log').children].length - 1);
+    expect(inEntry(load, 'copy').disabled).toBe(false);
+    pick('a');
+    await settle();
+    expect(inEntry(el, 'load').disabled).toBe(false);
+    expect(why.hidden).toBe(true);
+    await update('Alex');
+    inEntry(el, 'load').click();
+    expect(part('name').value).toBe('Kim');
+  });
+
+  it('goes when 50 newer have come', async () => {
+    await open([graphic('a')]);
+    for (let i = 0; i < 55; i++) {
+      button('Play').click();
+      await settle();
+    }
+    expect(log()).toHaveLength(50);
+    expect(log().every((text) => text.startsWith('playAction'))).toBe(true);
   });
 });
 
@@ -874,7 +1080,7 @@ describe('a load that fails', () => {
     sessionStorage.setItem('taktful:a', '{"onAir":true,"step":0}');
     const a = graphic('a', { load: () => ({ statusCode: 400 }) });
     await open([a]);
-    expect(log()).toEqual(['!load {"statusCode":400}']);
+    expect(log()).toEqual(['!load status 400 {"statusCode":400}']);
     expect(a.of('playAction')).toEqual([]);
   });
 

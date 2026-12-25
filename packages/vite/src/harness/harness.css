@@ -795,6 +795,10 @@ input.step {
     border-color: var(--danger);
     color: var(--danger);
   }
+  &.warning {
+    border-color: var(--warning);
+    color: var(--warning);
+  }
 }
 
 :is(input, select, textarea)[aria-invalid='true'] {
@@ -843,22 +847,87 @@ input.step {
     monospace;
 
   li {
-    display: grid;
-    gap: 2px;
-    padding: 6px 0;
     border-bottom: 1px solid var(--line);
     overflow-wrap: anywhere;
+  }
+  details {
+    margin: 0;
+  }
+  /* The call and its time on one line, how it went on the next. */
+  summary,
+  .page-error {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 8px;
+    padding: 6px 0;
+  }
+  summary {
+    cursor: pointer;
 
-    &.failed .result {
-      color: var(--danger);
+    /* A grid has no marker of its own. */
+    code::before {
+      content: '▸ ' / '';
+      color: var(--muted);
     }
   }
-  .result {
-    color: var(--muted);
+  details[open] > summary code::before {
+    content: '▾ ' / '';
   }
+  code,
+  .result {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .answered,
+  .page-error .result {
+    grid-column: 1 / -1;
+  }
+  .answered {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+  .outcome {
+    flex: none;
+  }
+  .result,
   .ms {
     color: var(--muted);
-    justify-self: end;
+  }
+  /* A reason is to be read: more than a line of it. */
+  .page-error .result,
+  .outcome + .result {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    white-space: normal;
+  }
+  .failed .result {
+    color: var(--danger);
+  }
+
+  .opened {
+    padding: 0 0 8px 14px;
+
+    .row {
+      margin: 0 0 6px;
+    }
+    .small {
+      padding: 2px 6px;
+      font-size: 12px;
+    }
+    pre {
+      max-height: 320px;
+      margin: 0 0 6px;
+      padding: 6px 8px;
+      overflow-y: auto;
+      border-radius: var(--radius);
+      background: var(--bg);
+      font: inherit;
+      white-space: pre-wrap;
+    }
   }
 }
 

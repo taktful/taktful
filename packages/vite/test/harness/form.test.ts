@@ -912,6 +912,27 @@ describe('the record', () => {
     expect(built.record()).toEqual(freshRecord({ name: 'Kim' }));
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it('write() of something with a name is an edit: undone, and not over what is unfinished', () => {
+    const onChange = vi.fn();
+    const built = form(schema, values, onChange);
+    const before = built.record();
+    built.write(freshRecord({ name: 'Kim' }), 'A call');
+    expect(control<HTMLInputElement>('name').value).toBe('Kim');
+    expect(status()).toBe('A call put in the form. Undo');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('structure');
+    document.querySelector<HTMLButtonElement>('[data-part="undo"]')!.click();
+    expect(built.record().value).toEqual(before.value);
+
+    type(control('size'), '1e');
+    onChange.mockClear();
+    built.write(freshRecord({ name: 'Kim' }), 'A call');
+    expect(status()).toMatch(
+      /^A call was not put in the form: \w+: not a number$/i
+    );
+    expect(control<HTMLInputElement>('size').value).toBe('1e');
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });
 
 describe('marks', () => {
