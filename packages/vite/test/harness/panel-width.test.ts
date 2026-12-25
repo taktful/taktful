@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const KEY = 'taktful:panel-width';
+const KEY = 'taktful/panel-width';
 
 /** The handle of a page with this width, as it is loaded. */
 const load = async (width = 1600) => {
@@ -100,6 +100,18 @@ describe('the handle of the panel', () => {
     vi.stubGlobal('innerWidth', 1600);
     window.dispatchEvent(new Event('resize'));
     expect(now(handle)).toBe(800);
+  });
+
+  it('is read once from where it was kept before', async () => {
+    const OLD_KEY = 'taktful:panel-width';
+    localStorage.setItem(OLD_KEY, '800');
+    const handle = await load();
+    expect(now(handle)).toBe(800);
+    expect(localStorage.getItem(OLD_KEY)).toBeNull();
+    expect(now(await load())).toBe(800);
+    // The first width again: the old one does not come back.
+    handle.dispatchEvent(new MouseEvent('dblclick'));
+    expect(now(await load())).toBe(380);
   });
 
   it('starts with its first width when what is stored is no width', async () => {
