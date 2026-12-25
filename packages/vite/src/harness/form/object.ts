@@ -70,8 +70,10 @@ function rowOf(
   const { kind, why = 'Unfinished JSON' } = kindOf(prop);
   const wrong = now && misfit(prop, now.value);
   // Unfinished text is for the editor it was typed in, also when the last
-  // value it parsed as fits the field. A number's control keeps its own.
-  if (kind === 'json' || wrong || (isPending && kind !== 'number')) {
+  // value it parsed as fits the field. A number's control keeps its own, and
+  // text pasted in a table is for the control of its cell.
+  const showsPending = kind === 'number' || draft.isPasted(path);
+  if (kind === 'json' || wrong || (isPending && !showsPending)) {
     return jsonField(ctx, path, prop, required, wrong ?? why);
   }
   switch (kind) {

@@ -1,5 +1,5 @@
 import { html } from '@taktful/core';
-import { filledDefault, type FormContext } from './context.ts';
+import { changed, filledDefault, type FormContext } from './context.ts';
 import {
   fieldParts,
   fieldRow,
@@ -35,7 +35,13 @@ export function leafField(
     kind === 'select'
       ? selectControl(options)
       : kind === 'boolean'
-        ? booleanControl(options)
+        ? ctx.draft.pending(path) === undefined
+          ? booleanControl(options)
+          : // A box can't show a text.
+            selectControl({
+              ...options,
+              prop: { ...prop, enum: [true, false] },
+            })
         : kind === 'number'
           ? numberControl(options)
           : kind === 'color'
@@ -193,7 +199,10 @@ function booleanControl({ ctx, path, parts, id }: LeafOptions): HTMLElement {
 
 const NOT_SET = '— not set —';
 
-/** The options have their index as value: an enum may have '' or a "1". */
+/**
+ * The options have their index as value: an enum may have '' or a "1". Text
+ * that is none of them, from a paste, is an option until another is picked.
+ */
 function selectControl({
   ctx,
   path,
@@ -205,6 +214,7 @@ function selectControl({
   const options = prop.enum ?? [];
   const now = draft.get(path);
   const index = now ? options.indexOf(now.value) : -1;
+  const pending = draft.pending(path);
   const select = html`<select
     id=${id}
     data-part="control"
@@ -225,13 +235,27 @@ function selectControl({
       index < 0 &&
       html`<option value="other">${`${cut(now.value)} (not allowed)`}</option>`
     }
+    ${
+      pending !== undefined &&
+      html`<option value="pending">${`${cut(pending)} (not allowed)`}</option>`
+    }
   </select>` as HTMLSelectElement;
-  select.value = now ? (index < 0 ? 'other' : String(index)) : 'unset';
+  select.value =
+    pending !== undefined
+      ? 'pending'
+      : now
+        ? index < 0
+          ? 'other'
+          : String(index)
+        : 'unset';
   select.addEventListener('change', () => {
+    if (select.value === 'pending') return;
     if (select.value === 'unset') draft.unset(path);
     else if (select.value === 'other') draft.set(path, now?.value);
     else draft.set(path, options[Number(select.value)]);
-    ctx.edited(path, 'structure');
+    // The control without the text.
+    if (pending !== undefined) changed(ctx, path, 'control');
+    else ctx.edited(path, 'structure');
   });
   markInvalid(ctx, path, select);
   return select;

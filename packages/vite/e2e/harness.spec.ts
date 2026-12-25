@@ -528,6 +528,77 @@ test('a list is a table once the panel is wide enough, and its cells reach the g
   ]);
 });
 
+test('cells copied in a spreadsheet are pasted in a table, and undone, in one change', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  await button(page, 'Show Staff as a table').click();
+  const form = page.locator('.panel .form');
+  const table = form.getByRole('table', { name: 'Staff', exact: true });
+  const cell = (name: string) => table.getByLabel(name, { exact: true });
+  const paste = async (rows: string[][]) => {
+    const text = rows.map((cells) => cells.join('\t')).join('\r\n') + '\r\n';
+    await page.evaluate(
+      (copied) => navigator.clipboard.writeText(copied),
+      text
+    );
+    await page.keyboard.press('ControlOrMeta+V');
+  };
+  const shown = page.locator('.canvas .staff');
+
+  await cell('Name, row 1').focus();
+  const staff = [
+    ['"Bo ""B"" Berg"', 'Doctor', '2020', 'TRUE'],
+    ['Cy', 'coach', '2021', 'FALSE'],
+    ['Di', 'Doctor', '2022', 'TRUE'],
+  ];
+  await paste(staff);
+  await expect(cell('Travels, row 3')).toBeFocused();
+  await expect(cell('Travels, row 3')).toBeChecked();
+  await expect(cell('Travels, row 2')).not.toBeChecked();
+  await expect(cell('Since, row 3')).toHaveValue('2022');
+  await expect(cell('Home · Town, row 2')).toHaveValue('Lund');
+  await expect(form.getByRole('status')).toContainText(
+    '3 rows pasted, 1 of them new.'
+  );
+  await button(page, 'Undo').click();
+  await expect(cell('Name, row 3')).toHaveCount(0);
+  await expect(cell('Name, row 2')).toHaveValue('Ben');
+  await expect(cell('Name, row 1')).toHaveValue('Ada');
+  await expect(cell('Name, row 1')).toBeFocused();
+
+  await paste(staff);
+  // A new row has no colour yet, and the graphic refuses it without.
+  await cell('Colour, row 3').fill('#112233');
+  await button(page, 'Update').click();
+  await expectCall(page, 'updateAction', '"since":2022');
+  await expect(shown).toHaveText([
+    /^Bo "B" Berg, doctor, Hamar$/,
+    /^Cy, coach, Lund$/,
+    /^Di, doctor, /,
+  ]);
+
+  // With the focus on a menu and on a box, which take no text themselves.
+  await cell('Role, row 2').focus();
+  await paste([['Doctor', '1999']]);
+  await expect(cell('Since, row 2')).toBeFocused();
+  await expect(cell('Since, row 2')).toHaveValue('1999');
+  await cell('Travels, row 2').dblclick();
+  await paste([['TRUE', '#112233', 'Oslo']]);
+  await expect(cell('Travels, row 2')).toBeChecked();
+  await expect(cell('Home · Town, row 2')).toHaveValue('Oslo');
+  await button(page, 'Undo').click();
+  await expect(cell('Travels, row 2')).not.toBeChecked();
+  await expect(cell('Home · Town, row 2')).toHaveValue('Lund');
+  // One cell is text like any other, at the caret.
+  await cell('Name, row 2').press('End');
+  await paste([['ril']]);
+  await expect(cell('Name, row 2')).toHaveValue('Cyril');
+});
+
 test('the width of the panel, and Table or Cards, are kept over a reload', async ({
   page,
 }) => {

@@ -289,10 +289,14 @@ describe('asRecord', () => {
     ).toEqual({
       value: { a: 1 },
       pending: { '["a"]': '-' },
+      // Not in a record stored before there was one.
+      pasted: [],
       views: { '["b"]': { text: '', opened: '' } },
       open: ['["a"]'],
       closed: ['["b"]'],
       edited: ['["a",0]'],
     });
+    const pasted = ['["a"]', 'x', 3];
+    expect(asRecord({ value: {}, pasted })?.pasted).toEqual(['["a"]']);
   });
 });

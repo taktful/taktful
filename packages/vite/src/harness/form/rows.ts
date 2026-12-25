@@ -70,11 +70,27 @@ export function listItem(
 
 /** Adds a row at the end; the list is made when it is not set. */
 export function addRow(ctx: FormContext, list: Path): void {
-  const items = itemsOf(schemaAt(ctx.schema, list)) ?? {};
   const index = ctx.draft.rows(list).length;
+  insertRow(ctx, [...list, index], newRow(ctx, list), `Row ${index + 1} added`);
+}
+
+/** The value of a row that is added to a list. */
+export function newRow(ctx: FormContext, list: Path): unknown {
+  const items = itemsOf(schemaAt(ctx.schema, list)) ?? {};
   // Not undefined: the draft is JSON.
-  const value = createDefault(items as JsonSchema) ?? null;
-  insertRow(ctx, [...list, index], value, `Row ${index + 1} added`);
+  return createDefault(items as JsonSchema) ?? null;
+}
+
+/**
+ * Puts the row at `path`, new in the draft, on the page among the others. Not
+ * in a list that was not set: that has no rows on the page.
+ */
+export function showNewRow(ctx: FormContext, path: Path): void {
+  const list = listOf(path);
+  const next = itemOf(ctx, path);
+  ctx.renumber(list, rowInserted(indexOf(path)));
+  const items = itemsOf(schemaAt(ctx.schema, list)) ?? {};
+  rowsIn(ctx, list)?.insertBefore(listItem(ctx, path, items), next ?? null);
 }
 
 function duplicateRow(ctx: FormContext, path: Path): void {
@@ -102,15 +118,8 @@ function insertRow(
     }
     draft.insertRow(list, index, value);
     if (isCard(ctx, path)) draft.setOpen(path, true);
-    const rows = rowsIn(ctx, list);
-    const next = itemOf(ctx, path);
-    if (rows) {
-      ctx.renumber(list, rowInserted(index));
-      const items = itemsOf(schemaAt(ctx.schema, list)) ?? {};
-      rows.insertBefore(listItem(ctx, path, items), next ?? null);
-    } else {
-      ctx.rebuild(list);
-    }
+    if (rowsIn(ctx, list)) showNewRow(ctx, path);
+    else ctx.rebuild(list);
     ctx.edited(list, 'structure');
   });
   const first = ctx

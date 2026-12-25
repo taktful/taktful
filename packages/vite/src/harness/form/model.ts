@@ -13,6 +13,8 @@ export interface FormRecord {
   value: Record<string, unknown>;
   /** Text that is not a value yet, by pathKey(). */
   pending: Record<string, string>;
+  /** The pathKey() of each such text that was pasted in a table. */
+  pasted: string[];
   /** Open JSON views, by pathKey(), with the text Cancel compares to. */
   views: Record<string, JsonView>;
   /** The pathKey() of each node opened that is closed by default. */
@@ -32,6 +34,7 @@ export interface JsonView {
 export const freshRecord = (value: Record<string, unknown>): FormRecord => ({
   value,
   pending: {},
+  pasted: [],
   views: {},
   open: [],
   closed: [],
@@ -62,6 +65,7 @@ export function asRecord(stored: unknown): FormRecord | undefined {
         (entry): entry is [string, string] => typeof entry[1] === 'string'
       )
     ),
+    pasted: keys(stored.pasted),
     views: Object.fromEntries(
       entries(stored.views).filter(
         (entry): entry is [string, JsonView] =>
@@ -218,6 +222,8 @@ export class Draft {
   #root: Place = { id: 0, children: new Map() };
   #places = new Map<number, Place>();
   #pending = new Map<number, string>();
+  /** The places whose pending text was pasted in a table. */
+  #pasted = new Map<number, true>();
   #views = new Map<number, JsonView>();
   /** Whether a node is open, where that is not as it is by default. */
   #open = new Map<number, boolean>();
@@ -238,12 +244,16 @@ export class Draft {
     this.#root = { id: 0, children: new Map() };
     this.#places = new Map([[0, this.#root]]);
     this.#pending.clear();
+    this.#pasted.clear();
     this.#views.clear();
     this.#open.clear();
     this.#edited.clear();
     for (const key of record.edited) this.#markEdited(JSON.parse(key) as Path);
     for (const [key, text] of Object.entries(record.pending)) {
       this.#pending.set(this.#place(JSON.parse(key) as Path).id, text);
+    }
+    for (const key of record.pasted) {
+      this.#pasted.set(this.#place(JSON.parse(key) as Path).id, true);
     }
     for (const [key, view] of Object.entries(record.views)) {
       this.#views.set(this.#place(JSON.parse(key) as Path).id, { ...view });
@@ -270,6 +280,7 @@ export class Draft {
     return {
       value: this.#value,
       pending: byPath(this.#pending),
+      pasted: this.#under(this.#pasted, []).map(pathKey),
       // Copies: editView() changes a view in place.
       views: byPath(
         new Map([...this.#views].map(([id, view]) => [id, { ...view }]))
@@ -363,18 +374,31 @@ export class Draft {
     this.#edited.set(this.#place(path).id, true);
   }
 
-  /** Text that is not a value yet; the draft keeps the value it has. */
-  setPending(path: Path, text: string): void {
+  /**
+   * Text that is not a value yet; the draft keeps the value it has. Pasted in
+   * a table, it is for the field's control, else for the editor it is typed in.
+   */
+  setPending(path: Path, text: string, isPasted = false): void {
     this.#markEdited(path);
-    this.#pending.set(this.#place(path).id, text);
+    const { id } = this.#place(path);
+    this.#pending.set(id, text);
+    if (isPasted) this.#pasted.set(id, true);
+    else this.#pasted.delete(id);
   }
 
   clearPending(path: Path): void {
-    this.#pending.delete(this.#place(path).id);
+    const { id } = this.#place(path);
+    this.#pending.delete(id);
+    this.#pasted.delete(id);
   }
 
   pending(path: Path): string | undefined {
     return this.#pending.get(this.#place(path).id);
+  }
+
+  /** Whether the pending text at `path` was pasted in a table. */
+  isPasted(path: Path): boolean {
+    return this.#pasted.has(this.#place(path).id);
   }
 
   view(path: Path): JsonView | undefined {
@@ -476,6 +500,7 @@ export class Draft {
     for (const child of place.children.values()) this.#drop(child);
     for (const map of [
       this.#pending,
+      this.#pasted,
       this.#views,
       this.#open,
       this.#edited,
@@ -487,7 +512,7 @@ export class Draft {
 
   /** Drops the pending text and the views at and below `path`. */
   #forget(path: Path): void {
-    for (const map of [this.#pending, this.#views]) {
+    for (const map of [this.#pending, this.#pasted, this.#views]) {
       for (const at of this.#under(map, path)) map.delete(this.#place(at).id);
     }
   }
