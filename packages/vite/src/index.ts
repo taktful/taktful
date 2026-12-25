@@ -534,6 +534,10 @@ const previewHtml = `<!doctype html>
 </html>
 `;
 
+/** A graphic's name; its id for a descriptor written by hand without one. */
+const nameOf = ({ id, descriptor }: GraphicEntry): string =>
+  typeof descriptor.name === 'string' ? descriptor.name : id;
+
 const listed = (problems: string[]) =>
   problems
     .map((problem) => `\n  - ${problem.replaceAll('\n', '\n    ')}`)
@@ -822,9 +826,12 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       const byId = [...graphics].sort((a, b) =>
         a.id < b.id ? -1 : a.id > b.id ? 1 : 0
       );
+      const { root } = this.environment.config;
       const items = byId.map(
         (g) => `  {
     id: ${JSON.stringify(g.id)},
+    name: ${JSON.stringify(nameOf(g))},
+    folder: ${JSON.stringify(normalizePath(relative(root, g.dir)) || '.')},
     descriptor: () => import(${JSON.stringify(g.manifest)}).then((m) => m.default),
     main: () => import(${JSON.stringify(g.main)}).then((m) => m.default),
   }`
@@ -880,6 +887,13 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         }
         warned.set(g.id, text);
       };
+      /** Has the next page load build the harness's list again. */
+      const dropList = () => {
+        const list = server.moduleGraph.getModuleById(
+          RESOLVED_VIRTUAL_GRAPHICS
+        );
+        if (list) server.moduleGraph.invalidateModule(list);
+      };
       const report = (g: GraphicEntry, found: string[]) => {
         const before = problems.get(g.id) ?? [];
         problems.set(g.id, found);
@@ -896,6 +910,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         }
         server.ws.send(PROBLEMS_EVENT, {
           id: g.id,
+          name: nameOf(g),
           problems: found,
         } satisfies ProblemsEvent);
       };
@@ -935,7 +950,9 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
               rescan();
               return;
             }
+            const name = nameOf(g);
             g.descriptor = fresh.descriptor;
+            if (nameOf(g) !== name) dropList();
             g.dependencies = fresh.dependencies;
             // The import's own stamps, but a file's stamp as queued where
             // both have it: the import marks each file it imports outside
@@ -1106,10 +1123,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             server.ws.send(NOT_LISTED_EVENT, now);
           }
           if (!listChanged) return;
-          const list = server.moduleGraph.getModuleById(
-            RESOLVED_VIRTUAL_GRAPHICS
-          );
-          if (list) server.moduleGraph.invalidateModule(list);
+          dropList();
           server.ws.send({ type: 'full-reload' });
         });
         // A folder removed while it was read: the next event finds again.

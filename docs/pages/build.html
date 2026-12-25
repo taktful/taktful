@@ -41,26 +41,32 @@
   <h2>The dev server</h2>
   <p>
     <code>vite dev</code> shows a harness for the project's graphics at its
-    root, listed by id. It mounts a graphic the way OGraf DevTool does, with
-    controls for every OGraf call, a form for its data, and a choice of
-    resolution and backdrop. It reloads on every edit, and comes back with the
-    same data, and on air if the graphic was, without animating; so does a
-    change of a renderer setting. Opened any other way (a reload of your own,
-    picked in the menu, <em>Reload</em>) it comes back with the data, off air,
-    so <em>Play</em> takes it. On air, <em>Play</em> goes to the next step, and
+    root. It mounts a graphic the way OGraf DevTool does, with controls for
+    every OGraf call, a form for its data, and a choice of resolution and
+    backdrop. It reloads on every edit, and comes back with the same data, and
+    on air if the graphic was, without animating; so does a change of a renderer
+    setting. Opened any other way (a reload of your own, picked in the list,
+    <em>Reload</em>) it comes back with the data, off air, so
+    <em>Play</em> takes it. On air, <em>Play</em> goes to the next step, and
     past the last one takes the graphic out, as OGraf has it.
+  </p>
+  <p>
+    The picker at the top of the panel lists the graphics by id, each with its
+    name, its folder and how many problems the dev server has found in it. Press
+    <kbd>/</kbd> anywhere but in a field to open it. What you type filters the
+    list: every word has to be in the id, the name or the folder. The arrow keys
+    and <kbd>Enter</kbd> pick a graphic, and <kbd>Escape</kbd> closes the list.
   </p>
   <p>
     The address keeps the graphic's id. When the project has no graphic with
     that id, the harness shows the first one, with a note, and the address keeps
     the id until you pick another, so a reload finds the graphic once it is
-    there. While another graphic loads, only the menu of graphics works until
-    its controls are up, and the controls that call it wait until it has loaded
-    and is back where it was. Each call is listed under <em>Calls</em> with its
-    answer: one that throws, that the graphic doesn't have or that it answers
-    with a status of 300 or more is in red. For non-real time, a schedule that
-    isn't a list of actions with their times gets an error below it and isn't
-    sent.
+    there. While another graphic loads, only the picker works until its controls
+    are up, and the controls that call it wait until it has loaded and is back
+    where it was. Each call is listed under <em>Calls</em> with its answer: one
+    that throws, that the graphic doesn't have or that it answers with a status
+    of 300 or more is in red. For non-real time, a schedule that isn't a list of
+    actions with their times gets an error below it and isn't sent.
   </p>
   <p>
     The form shows the fields of an object under its name, those of an object in

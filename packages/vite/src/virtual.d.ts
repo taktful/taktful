@@ -3,6 +3,9 @@ declare module 'virtual:taktful/graphics' {
 
   interface HarnessGraphic {
     id: string;
+    name: string;
+    /** As the project names it: src/news/score. */
+    folder: string;
     descriptor(): Promise<GraphicDescriptor>;
     main(): Promise<CustomElementConstructor>;
   }

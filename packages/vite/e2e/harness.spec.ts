@@ -35,6 +35,16 @@ async function edit(page: Page, graphic: string) {
   utimesSync(fileURLToPath(module), now, now);
   await reloaded;
 }
+const picker = (page: Page) =>
+  page
+    .locator('.panel')
+    .getByRole('combobox', { name: 'Graphic', exact: true });
+/** The graphics the picker lists. */
+const options = (page: Page) => page.locator('.picker').getByRole('option');
+async function pick(page: Page, id: string) {
+  await picker(page).fill(id);
+  await picker(page).press('Enter');
+}
 const button = (page: Page, name: string) =>
   page.locator('.panel').getByRole('button', { name, exact: true });
 const skipAnimation = (page: Page) =>
@@ -44,9 +54,9 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
   page,
 }) => {
   await open(page);
-  const picker = page.locator('.panel').getByLabel('Graphic');
+  await picker(page).click();
   // By id, not by folder: the banner's is src/promo/banner.
-  await expect(picker.locator('option')).toHaveText([
+  await expect(options(page).locator('strong')).toHaveText([
     'banner',
     'blend',
     'board',
@@ -72,11 +82,76 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
     'ticket',
     'veto',
   ]);
-  await picker.selectOption('board');
+  await pick(page, 'board');
   await expect(page.locator('.panel h1')).toHaveText('Board');
   await expect(page).toHaveURL(/graphic=board/);
   await page.reload();
   await expect(page.locator('.panel h1')).toHaveText('Board');
+});
+
+test('the picker filters on id, name and folder, opens on "/", and counts the problems', async ({
+  page,
+}) => {
+  await page.route('**/__taktful/problems', (route) =>
+    route.fulfill({ json: { banner: [], board: ['no data', 'no step'] } })
+  );
+  // Low, so the list scrolls down to the graphic shown; the panel must not.
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  const popup = page.locator('.picker .popup');
+  await expect(popup).toBeHidden();
+
+  // From anywhere on the page, at the graphic shown.
+  await page.keyboard.press('/');
+  await expect(picker(page)).toBeFocused();
+  await expect(picker(page)).toHaveValue('roster');
+  await expect(options(page)).toHaveCount(24);
+  await expect(popup.getByRole('option', { selected: true })).toContainText(
+    'roster'
+  );
+  const board = popup.locator('[data-id="board"]');
+  await expect(board.locator('.tag')).toHaveText('2 problems');
+  await expect(popup.locator('.tag')).toHaveCount(1);
+  // On top of the panel, and inside it, with the field above.
+  await expect(picker(page)).toBeInViewport({ ratio: 1 });
+  await expect(popup.getByRole('option', { selected: true })).toBeInViewport({
+    ratio: 1,
+  });
+  const inside = await popup.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const around = el.closest('.panel')!.getBoundingClientRect();
+    const at = document.elementFromPoint(box.x + box.width / 2, box.bottom - 8);
+    return (
+      box.left >= around.left &&
+      box.right <= around.right &&
+      box.bottom <= innerHeight &&
+      el.contains(at)
+    );
+  });
+  expect(inside).toBe(true);
+
+  // By folder: the banner's is src/promo/banner.
+  await page.keyboard.type('promo');
+  await expect(options(page).locator('strong')).toHaveText(['banner']);
+  await expect(popup.getByRole('status')).toHaveText('1 of 24');
+  await page.keyboard.press('Escape');
+  await expect(popup).toBeHidden();
+  await expect(picker(page)).toHaveValue('roster');
+  await expect(page.locator('.panel h1')).toHaveText('Roster');
+
+  await page.keyboard.type('board');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.panel h1')).toHaveText('Board');
+  await expect(page).toHaveURL(/graphic=board/);
+  await expect(picker(page)).toBeFocused();
+
+  // In a field, "/" is text.
+  const text = page.locator('.panel .form input[type="text"]').first();
+  await text.fill('1');
+  await text.press('/');
+  await expect(text).toHaveValue('1/');
+  await expect(popup).toBeHidden();
 });
 
 test('a graphic the project does not have falls back to the first, with a note', async ({
@@ -91,7 +166,7 @@ test('a graphic the project does not have falls back to the first, with a note',
     'No graphic "gone" in this project. Showing banner.'
   );
   await expectCall(page, 'load');
-  await page.locator('.panel').getByLabel('Graphic').selectOption('board');
+  await pick(page, 'board');
   await expect(page.locator('.panel h1')).toHaveText('Board');
   await expect(note).toBeHidden();
   await expect(page).toHaveURL(/graphic=board/);
@@ -191,10 +266,9 @@ test('a reload of its own, or picking the graphic again, loads it off air, and P
   await expect(page.locator('.canvas [data-ref="score"]')).toHaveText('0');
 
   // Away to another graphic and back, on air when it left.
-  const picker = page.locator('.panel').getByLabel('Graphic');
-  await picker.selectOption('slate');
+  await pick(page, 'slate');
   await expect(page.locator('.panel h1')).toHaveText('Slate');
-  await picker.selectOption('board');
+  await pick(page, 'board');
   await expect(page.locator('.panel h1')).toHaveText('Board');
   await expectCall(page, 'load');
   await button(page, 'Play').click();
@@ -439,7 +513,7 @@ test('shows what the build would refuse, from the dev server', async ({
     'the defaults do not match the schema: score'
   );
   // Another graphic, without problems: hidden.
-  await page.locator('.panel').getByLabel('Graphic').selectOption('banner');
+  await pick(page, 'banner');
   await expect(problems).toBeHidden();
 });
 
@@ -472,8 +546,7 @@ test('shows the folders the dev server cannot list, with any graphic and with no
   };
   await open(page, '?graphic=board');
   await shown();
-  const picker = page.locator('.panel').getByLabel('Graphic');
-  await picker.selectOption('banner');
+  await pick(page, 'banner');
   await expect(page.locator('.panel h1')).toHaveText('Banner');
   await shown();
 
@@ -507,7 +580,7 @@ test('the picker and the problems stay when a manifest does not import', async (
   const panel = page.locator('.panel');
   await expect(panel).toContainText('Cannot read the manifest of board');
   await expect(panel.locator('.problems')).toContainText('no data');
-  await panel.getByLabel('Graphic').selectOption('banner');
+  await pick(page, 'banner');
   await expect(panel.locator('h1')).toHaveText('Banner');
   await expect(panel.locator('.problems')).toBeHidden();
 });

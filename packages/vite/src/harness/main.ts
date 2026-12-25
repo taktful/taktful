@@ -26,6 +26,7 @@ import {
 } from './form.ts';
 import { jsonEqual } from './form/model.ts';
 import { notListedBox } from './not-listed.ts';
+import { graphicPicker } from './picker.ts';
 import { parseSchedule } from './schedule.ts';
 import { Sends } from './sent.ts';
 import { isFormInMemoryOnly, store, storeForm, stored } from './store.ts';
@@ -133,7 +134,9 @@ const guide = html`<div class="guide">
 </div>`;
 const screen = html`<div class="screen">${canvas}${guide}</div>`;
 const viewport = html`<main class="viewport">${screen}</main>`;
-const panel = html`<aside class="panel"></aside>`;
+/** What the panel shows of the graphic picked, below the picker. */
+const controls = html`<div></div>`;
+const panel = html`<aside class="panel">${controls}</aside>`;
 const log = html`<ol class="log"></ol>`;
 document.body.append(html`<div class="harness">${viewport}${panel}</div>`);
 
@@ -163,7 +166,9 @@ new ResizeObserver(fitScreen).observe(viewport);
 let problems: Record<string, string[]> = {};
 const problemsBox = html`<section class="problems" hidden></section>`;
 
+/** Problems, or a name, have changed. */
 function showProblems() {
+  picker.refresh();
   const list = problems[settings.graphic] ?? [];
   problemsBox.hidden = list.length === 0;
   problemsBox.replaceChildren(
@@ -183,8 +188,10 @@ void fetch(PROBLEMS_PATH)
   .catch(() => {
     // Served by the plugin's dev server only.
   });
-import.meta.hot?.on(PROBLEMS_EVENT, ({ id, problems: list }: ProblemsEvent) => {
-  problems[id] = list;
+import.meta.hot?.on(PROBLEMS_EVENT, (event: ProblemsEvent) => {
+  problems[event.id] = event.problems;
+  const entry = entryOf(event.id);
+  if (entry) entry.name = event.name;
   showProblems();
 });
 
@@ -823,22 +830,24 @@ function changeSetting<K extends keyof typeof settings>(
 /** Shown until another graphic is picked. */
 const missingNote = html`<p class="note" role="status" hidden></p>`;
 
-/** The menu of the graphics the dev server lists. */
-function graphicPicker() {
-  return select(
-    'Graphic',
-    graphics.map((g) => g.id),
-    settings.graphic,
-    (id) => {
-      settings.graphic = id;
-      waiting = undefined;
-      missing = null;
-      missingNote.hidden = true;
-      saveSettings();
-      void render();
-    }
-  );
-}
+/**
+ * The menu of the graphics the dev server lists. Not in what render()
+ * replaces, so it keeps the focus and what is typed in it.
+ */
+const picker = graphicPicker(graphics, {
+  current: () => settings.graphic,
+  problems: (id) => problems[id]?.length ?? 0,
+  onPick(id) {
+    if (id === settings.graphic && !missing) return;
+    settings.graphic = id;
+    waiting = undefined;
+    missing = null;
+    missingNote.hidden = true;
+    saveSettings();
+    void render();
+  },
+});
+if (graphics.length > 1) panel.prepend(picker.element);
 
 /** The panel for the graphic picked, and the graphic mounted (see mount()). */
 async function render({ restore = false } = {}): Promise<void> {
@@ -848,14 +857,14 @@ async function render({ restore = false } = {}): Promise<void> {
   // The panel is still the one before until the manifest is imported, which
   // can take long: only its picker works.
   form = undefined;
-  for (const el of panel.querySelectorAll<HTMLButtonElement>(
+  for (const el of controls.querySelectorAll<HTMLButtonElement>(
     ':is(button, input, select, textarea)'
   )) {
-    if (!el.closest('header')) el.disabled = true;
+    el.disabled = true;
   }
   const entry = entryOf(settings.graphic);
   if (!entry) {
-    panel.replaceChildren(
+    controls.replaceChildren(
       html`<p>
         No graphics. A graphic is a folder with a manifest.ts and a graphic.ts,
         under src/ or listed in taktful({ graphics }).
@@ -868,6 +877,8 @@ async function render({ restore = false } = {}): Promise<void> {
   try {
     const desc = await entry.descriptor();
     if (turn !== generation) return;
+    // Newer than the list's after an edit.
+    if (desc.name) entry.name = desc.name;
     if (settings.renderType !== 'realtime' && !desc.supportsNonRealTime) {
       settings.renderType = 'realtime';
       saveSettings();
@@ -878,8 +889,7 @@ async function render({ restore = false } = {}): Promise<void> {
     if (turn !== generation) return;
     form = undefined;
     // The problems say why, once the dev server has checked.
-    panel.replaceChildren(
-      html`<header>${graphicPicker()}</header>`,
+    controls.replaceChildren(
       missingNote,
       problemsBox,
       html`<p>Cannot read the manifest of ${entry.id}: ${String(error)}</p>`,
@@ -959,13 +969,9 @@ function showGraphic(entry: Entry, desc: GraphicDescriptor) {
     desc.supportsNonRealTime && 'non-real-time',
   ].filter((badge) => typeof badge === 'string');
 
-  panel.replaceChildren(
+  controls.replaceChildren(
     html`<header>
-      ${
-        graphics.length > 1
-          ? graphicPicker()
-          : html`<strong>${desc.id}</strong>`
-      }
+      ${graphics.length === 1 && html`<strong>${desc.id}</strong>`}
       <h1>${desc.name}</h1>
       ${desc.description && html`<p>${desc.description}</p>`}
       <p class="badges">
