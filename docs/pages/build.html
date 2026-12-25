@@ -289,21 +289,26 @@
     removed without one first, and waits for a look already running. The harness
     then asks for the problems, which first check again each graphic with a file
     in its folder, or one its manifest imports, added, removed or changed since
-    its last check. A look gives up on a manifest whose import hasn't finished
-    after 10 seconds (a top-level <code>await</code> that never settles): that
-    folder is left out, the terminal says so, and the page loads; one usually
-    imports in well under a second. That folder isn't imported again until a
-    file under it changes, or a file outside it that the import had read, such
-    as the one it hung in. A look imports the folders it hasn't listed all at
-    once, so several such manifests keep the page waiting 10 seconds, not 10
-    each. A check of a listed graphic gives up the same way and reports it as a
-    problem; the dev server's start leaves the folder out, and the build stops
-    on it. After a check that gave up, the dev server checks that graphic again
-    only once one of its files changes: one in its folder, one its manifest
-    imported at the last check that finished, or one the check that gave up had
-    read, the file it hung in among them. Edits made while a check runs make one
-    check after it, not one each. With the plugin's <code>graphics</code> option
-    the dev server looks in the folders given and nowhere else.
+    its last check. A graphic whose manifest imports a file or a package that
+    isn't there, listed or left out, is tried again whenever a file is added
+    under the watched folders and whenever the page loads; a missing package
+    under <code>node_modules</code>, which Vite doesn't watch, is tried again
+    only when the page loads. A look gives up on a manifest whose import hasn't
+    finished after 10 seconds (a top-level <code>await</code> that never
+    settles): that folder is left out, the terminal says so, and the page loads;
+    one usually imports in well under a second. That folder isn't imported again
+    until a file under it changes, or a file outside it that the import had
+    read, such as the one it hung in. A look imports the folders it hasn't
+    listed all at once, so several such manifests keep the page waiting 10
+    seconds, not 10 each. A check of a listed graphic gives up the same way and
+    reports it as a problem; the dev server's start leaves the folder out, and
+    the build stops on it. After a check that gave up, the dev server checks
+    that graphic again only once one of its files changes: one in its folder,
+    one its manifest imported at the last check that finished, or one the check
+    that gave up had read, the file it hung in among them. Edits made while a
+    check runs make one check after it, not one each. With the plugin's
+    <code>graphics</code> option the dev server looks in the folders given and
+    nowhere else.
   </p>
   <p>
     The packages the graphics import, such as GSAP, are bundled for the browser

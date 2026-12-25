@@ -36,6 +36,7 @@ import {
   importGraphic,
   ImportError,
   ImportTimeoutError,
+  isMissingModule,
   sameTimes,
   type GraphicEntry,
   type LeftOut,
@@ -880,6 +881,12 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
        * once more (issue 1, item 131; for discovery, `hung`, item 127).
        */
       const hungChecks = new WeakMap<GraphicEntry, Map<string, string>>();
+      /**
+       * The graphics whose last check failed on a module that was not there:
+       * any file added, or a page load, checks them again, as it does a
+       * folder left out for that (LeftOut.missing).
+       */
+      const missingChecks = new WeakSet<GraphicEntry>();
       /** Per graphic, the warnings last logged. */
       const warned = new Map<string, string>();
       const warn = (g: GraphicEntry, warnings: string[]) => {
@@ -957,6 +964,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           try {
             const fresh = await importGraphic(root, g.dir);
             if (closed) return;
+            missingChecks.delete(g);
             if (fresh.id !== g.id) {
               // Another graphic to the page, and its old id may be what
               // kept a folder out: discovery finds both again.
@@ -985,6 +993,8 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             warnings = graphicWarnings(fresh.descriptor);
             warn(g, warnings);
           } catch (error) {
+            if (isMissingModule(error)) missingChecks.add(g);
+            else missingChecks.delete(g);
             if (error instanceof ImportError && queued) {
               // The files the import had read, the one it hung in or failed
               // in perhaps among them, imported for the first time: an edit
@@ -1181,7 +1191,8 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           const inDir =
             path.startsWith(g.dir + '/') &&
             !path.slice(g.dir.length + 1).includes('/');
-          if (inDir || g.dependencies.has(path)) recheck(g);
+          const mayMend = event === 'add' && missingChecks.has(g);
+          if (inDir || g.dependencies.has(path) || mayMend) recheck(g);
         }
         if (mayFind(path, event)) rescan();
       };
@@ -1256,9 +1267,13 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         const path = req.url?.split('?')[0];
         if (path !== PROBLEMS_PATH && path !== NOT_LISTED_PATH) return next();
         // The harness asks on every load, so a page load checks too. Each
-        // file once, though graphics share it.
+        // file once, though graphics share it. One that failed on a missing
+        // module at one of its two requests only: that import runs each time.
         const stats = new Map<string, string | null>();
-        for (const g of graphics) if (edited(g, stats)) recheck(g);
+        for (const g of graphics) {
+          const mayMend = path === PROBLEMS_PATH && missingChecks.has(g);
+          if (mayMend || edited(g, stats)) recheck(g);
+        }
         // After the checks started by an edit, which also reloads the page.
         await settled();
         res.setHeader('Content-Type', 'application/json');

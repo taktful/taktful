@@ -312,6 +312,54 @@ export default defineGraphic({ id: '${id}', name: '${id}', schema: gdd.object({}
       await expect.poll(problems, { timeout: 10_000 }).toEqual([]);
     });
 
+    describe('a listed graphic whose manifest imports a file that is not there', () => {
+      const importing = (file: string) =>
+        `import ${JSON.stringify(file)};\n${manifest('Hello')}`;
+
+      it.each([
+        ['outside its folder', '../shared/later/data.ts'],
+        // Only files right in the folder are its own.
+        ['in a folder in it', './lib/data.ts'],
+      ])('is checked again once it is added %s', async (_, file) => {
+        const problems = await start();
+        mkdirSync(join(root, 'src/card', file, '..'), { recursive: true });
+        // Vite's watcher reports nothing written in the first milliseconds
+        // after listen(), before it watches src/.
+        await new Promise((r) => setTimeout(r, 1000));
+        write('manifest.ts', importing(file));
+        // By the events alone: asking for the problems would check it again.
+        const told: string[][] = [];
+        const send = server!.ws.send.bind(server!.ws);
+        server!.ws.send = ((...args: Parameters<typeof send>) => {
+          if (args[0] === PROBLEMS_EVENT) {
+            told.push((args[1] as ProblemsEvent).problems);
+          }
+          return send(...args);
+        }) as typeof send;
+        await expect
+          .poll(() => told.at(-1), { timeout: 10_000 })
+          .toEqual([expect.stringContaining(file)]);
+        write(file, 'export {};\n');
+        await expect.poll(() => told.at(-1), { timeout: 10_000 }).toEqual([]);
+        expect(await problems()).toEqual([]);
+      });
+
+      it('is checked again as the page loads, where the watcher saw nothing', async () => {
+        const problems = await start();
+        const emit = server!.watcher.emit.bind(server!.watcher);
+        server!.watcher.emit = ((event: string, ...args: unknown[]) =>
+          args.some((a) => typeof a === 'string' && a.includes('/src/'))
+            ? false
+            : emit(event, ...args)) as typeof emit;
+        write('manifest.ts', importing('../shared/later.ts'));
+        const failed = [expect.stringContaining('../shared/later.ts')];
+        expect(await problems()).toEqual(failed);
+        expect(await problems()).toEqual(failed);
+        write('../shared/later.ts', 'export {};\n');
+        expect(await problems()).toEqual([]);
+      });
+    });
+
     it('lists a graphic added while it runs, and drops one removed (issue 1, item 110)', async () => {
       const problems = await start();
       const url = server!.resolvedUrls!.local[0]!;
