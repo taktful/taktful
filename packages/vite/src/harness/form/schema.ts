@@ -179,6 +179,60 @@ export function parseNumber(
   return { value };
 }
 
+// Not with three digits after it: "1,500" may be 1500 as well.
+const DECIMAL_COMMA = /^([^.,]*),(?!\d{3}(?!\d))([^.,]*)$/;
+
+/** The option a text is: by its label or its value, in any case if only one. */
+function optionOf(prop: PropertySchema, word: string): number {
+  // By its label first: that is what the control shows.
+  const texts = (prop.enum ?? []).map((v) =>
+    [labelOf(prop, v), String(v)].map((text) => text.trim())
+  );
+  for (const i of [0, 1]) {
+    const index = texts.findIndex((of) => of[i] === word);
+    if (index >= 0) return index;
+  }
+  const lower = word.toLowerCase();
+  const isLike = (of: string[]) => of.some((t) => t.toLowerCase() === lower);
+  const index = texts.findIndex(isLike);
+  return index === texts.findLastIndex(isLike) ? index : -1;
+}
+
+/**
+ * What a text pasted in a cell is to the control for `prop`: the value, or why
+ * it is none. Nothing for an empty one that is not a value either.
+ */
+export function parseText(
+  prop: PropertySchema,
+  text: string
+): { value: unknown } | { error: string } | undefined {
+  const word = text.trim();
+  switch (kindOf(prop).kind) {
+    case 'number':
+      return word
+        ? parseNumber(
+            word.replace(DECIMAL_COMMA, '$1.$2'),
+            prop.type === 'integer'
+          )
+        : undefined;
+    case 'boolean': {
+      if (!word) return undefined;
+      const isTrue = /^(true|1)$/i.test(word);
+      return isTrue || /^(false|0)$/i.test(word)
+        ? { value: isTrue }
+        : { error: 'not true or false' };
+    }
+    case 'select': {
+      const index = optionOf(prop, word);
+      if (index >= 0) return { value: prop.enum?.[index] };
+      return word ? { error: 'not one of the options' } : undefined;
+    }
+    default:
+      // As a browser pastes them in a text field.
+      return { value: text.replace(/\r\n|[\r\n]/g, ' ') };
+  }
+}
+
 export const rowsText = (count: number): string =>
   `${count} ${count === 1 ? 'row' : 'rows'}`;
 

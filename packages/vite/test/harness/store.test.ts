@@ -70,6 +70,7 @@ describe('storeForm(id, …)', () => {
   const record = {
     value: { x: 1 },
     pending: {},
+    pasted: [],
     views: {},
     open: [],
     closed: [],

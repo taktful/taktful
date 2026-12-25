@@ -119,6 +119,17 @@
     examples, JSON and ⊘ of an object in the row itself, show the list as cards.
   </p>
   <p>
+    Cells copied in a spreadsheet can be pasted in a table. They fill it from
+    the cell with the focus, to the right and down, and add the rows that are
+    missing. A choice is read by its label or its value, whatever the capitals
+    when only one option fits, and true or false also as 1 or 0. A number may
+    have a decimal comma, but not with three digits after it, since 1,500 may be
+    1500 too. A cell that isn't a value for its column stays there as text with
+    its problem, and an empty one unsets a number, a choice or true or false.
+    What there is no place for, past the last column or the most rows the list
+    may have, is left out, and the message beside <em>Undo</em> says so.
+  </p>
+  <p>
     Drag the panel's edge to make it wider or narrower, or move the focus to it
     and press ← or →; Home and End go to the narrowest and the widest, and a
     double-click to the first width. The browser remembers the width, for all
@@ -126,10 +137,10 @@
   </p>
   <p>
     <em>Undo</em>, beside <em>Update</em>, takes back the last change to the
-    rows of a list, an applied JSON (also one that <em>Update</em> applied), a
-    picture or an example put in, and a list or an object that was unset. It is
-    there until the next edit. These buttons and their messages stay in view
-    while the form scrolls.
+    rows of a list, cells pasted in a table, an applied JSON (also one that
+    <em>Update</em> applied), a picture or an example put in, and a list or an
+    object that was unset. It is there until the next edit. These buttons and
+    their messages stay in view while the form scrolls.
   </p>
   <p>
     A field without a value says <em>not set</em> and is left out of what

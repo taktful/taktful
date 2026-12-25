@@ -9,6 +9,7 @@ import {
 } from './field.ts';
 import { jsonButton } from './json.ts';
 import type { Path } from './model.ts';
+import { pasteCells } from './paste.ts';
 import { rowActions } from './rows.ts';
 import {
   itemsOf,
@@ -24,7 +25,7 @@ import {
  * value in place of a card.
  */
 
-interface Column {
+export interface Column {
   /** From the row: one key, or two for a value in an object in it. */
   path: string[];
   prop: PropertySchema;
@@ -167,6 +168,9 @@ export function tableOf(
     ${rows}
   </table>`;
   table.style.minWidth = `${least}px`;
+  table.addEventListener('paste', (event) =>
+    pasteCells(ctx, path, columns, event)
+  );
   return html`<div class="scroll">${table}</div>`;
 }
 

@@ -20,6 +20,7 @@ import {
   nameOf,
   ordered,
   parseNumber,
+  parseText,
   rowsText,
   schemaAt,
   type ObjectSchema,
@@ -199,12 +200,16 @@ export function markInvalid(
 function pendingWhy({ draft, schema }: FormContext, at: Path): string {
   const prop = schemaAt(schema, at) ?? {};
   const now = draft.get(at);
-  if (kindOf(prop).kind !== 'number' || (now && misfit(prop, now.value))) {
+  const isNumber = kindOf(prop).kind === 'number';
+  if ((now && misfit(prop, now.value)) || !(isNumber || draft.isPasted(at))) {
     return 'not valid JSON';
   }
-  const parsed = parseNumber(draft.pending(at) ?? '', prop.type === 'integer');
+  const text = draft.pending(at) ?? '';
+  const parsed = draft.isPasted(at)
+    ? parseText(prop, text)
+    : parseNumber(text, prop.type === 'integer');
   // A number to the number's control, typed in the JSON editor: ".5".
-  return 'error' in parsed ? parsed.error : 'not valid JSON';
+  return parsed && 'error' in parsed ? parsed.error : 'not valid JSON';
 }
 
 /**
