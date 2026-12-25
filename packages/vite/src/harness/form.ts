@@ -118,7 +118,11 @@ export function buildForm(
   function findProblems() {
     const { value } = draft;
     if (checked?.value !== value) {
-      checked = { value, problems: problemsOf(schema, value, { kind, start }) };
+      const wasEdited = (path: Path) => draft.wasEdited(path);
+      checked = {
+        value,
+        problems: problemsOf(schema, value, { kind, start, wasEdited }),
+      };
     }
     // What the draft has there is not what is written.
     const { pending, edits } = unfinished(ctx, []);
@@ -205,7 +209,11 @@ export function buildForm(
       );
     },
     edited(path, change) {
-      if (change !== 'view') endUndo();
+      if (change !== 'view') {
+        endUndo();
+        // Also when the value is the same again: it is the user's now.
+        checked = undefined;
+      }
       refreshPath(path);
       onChange(change);
     },
@@ -260,6 +268,7 @@ export function buildForm(
     const { record: last, focus } = before;
     endUndo();
     draft.write(last);
+    checked = undefined;
     ctx.rebuild([]);
     refreshPath([]);
     restoreFocus(focus?.path ?? [], focus?.part);

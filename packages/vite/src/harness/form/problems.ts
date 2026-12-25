@@ -155,12 +155,22 @@ function declaredDefault(
  * has, nor is a null that resets one. A payload is checked with its defaults.
  *
  * `start`: the values the form began with, to tell a value made up for a
- * required field from the same one put there by an edit.
+ * required field from the same one put there by an edit. `wasEdited`: whether
+ * the user has changed what is at a path; then no default is the cause of it,
+ * also when it is the same again.
  */
 export function problemsOf(
   schema: ObjectSchema,
   draft: Data,
-  { kind, start }: { kind: 'data' | 'payload'; start?: Data }
+  {
+    kind,
+    start,
+    wasEdited = () => false,
+  }: {
+    kind: 'data' | 'payload';
+    start?: Data;
+    wasEdited?: (path: Path) => boolean;
+  }
 ): Problem[] {
   const json = schema as JsonSchema;
   const given = copy(draft);
@@ -174,8 +184,9 @@ export function problemsOf(
       other !== undefined && jsonEqual(now.value, other.value);
     const isDefault =
       !getAt(given, path) ||
-      isAt(declaredDefault(json, path)) ||
-      (isAt(getAt(start, path)) && isAt(getAt(defaults, path)));
+      ((isAt(declaredDefault(json, path)) ||
+        (isAt(getAt(start, path)) && isAt(getAt(defaults, path)))) &&
+        !wasEdited(path));
     return isDefault
       ? { path, message: `${message} (the default is the cause)` }
       : problem;
