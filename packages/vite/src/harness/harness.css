@@ -7,6 +7,7 @@
   --muted: #9aa1aa;
   --accent: #2dd17d;
   --danger: #ff6b6b;
+  --warning: #f0b429;
   --radius: 6px;
 }
 
@@ -20,6 +21,7 @@
     --muted: #5f6772;
     --accent: #0a8a4a;
     --danger: #c62828;
+    --warning: #8a5a00;
   }
 }
 
@@ -708,15 +710,14 @@ input.step {
   }
 }
 
-.problems,
-.not-listed {
-  border: 1px solid var(--danger);
+.panel :is(.problems, .warnings, .not-listed) {
+  border: 1px solid;
   border-radius: var(--radius);
   padding: 8px 12px;
   color: var(--danger);
 
   h2 {
-    color: var(--danger);
+    color: inherit;
   }
 
   h3 {
@@ -734,4 +735,8 @@ input.step {
     /* A syntax error comes with a frame of the code. */
     white-space: pre-wrap;
   }
+}
+
+.panel .warnings {
+  color: var(--warning);
 }

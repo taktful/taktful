@@ -21,8 +21,10 @@ import {
   PLACEHOLDER_PATH,
   PROBLEMS_EVENT,
   PROBLEMS_PATH,
+  type Checked,
   type NotListed,
   type ProblemsEvent,
+  type ProblemsSnapshot,
 } from './dev-paths.ts';
 import { chunkFileName } from './chunk-name.ts';
 import { graphicProblems, graphicWarnings } from './problems.ts';
@@ -854,8 +856,11 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
 
       // The checks the build makes, run at start and again after an edit to
       // a manifest, a file it imports, or a file next to it (a thumbnail).
-      // Problems go to the terminal and the harness; the server carries on.
-      const problems = new Map<string, string[]>();
+      // What they find goes to the terminal and the harness; the server
+      // carries on.
+      const results = new Map<string, Checked>();
+      /** Counts the results sent, so the page can tell which is newer. */
+      let revision = 0;
       /** Per graphic, the check running, so results land in order. */
       const checks = new Map<string, Promise<void>>();
       /**
@@ -877,8 +882,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
       const hungChecks = new WeakMap<GraphicEntry, Map<string, string>>();
       /** Per graphic, the warnings last logged. */
       const warned = new Map<string, string>();
-      const warn = (g: GraphicEntry) => {
-        const warnings = graphicWarnings(g.descriptor);
+      const warn = (g: GraphicEntry, warnings: string[]) => {
         const text = warnings.join('\n');
         if (text && text !== warned.get(g.id)) {
           logger.warn(`taktful: "${g.id}":${listed(warnings)}`, {
@@ -894,9 +898,9 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         );
         if (list) server.moduleGraph.invalidateModule(list);
       };
-      const report = (g: GraphicEntry, found: string[]) => {
-        const before = problems.get(g.id) ?? [];
-        problems.set(g.id, found);
+      const report = (g: GraphicEntry, found: string[], warnings: string[]) => {
+        const before = results.get(g.id)?.problems ?? [];
+        results.set(g.id, { problems: found, warnings });
         if (found.length > 0) {
           if (found.join('\n') !== before.join('\n')) {
             logger.warn(`taktful: "${g.id}" would not build:${listed(found)}`, {
@@ -909,10 +913,18 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           });
         }
         server.ws.send(PROBLEMS_EVENT, {
+          revision: ++revision,
           id: g.id,
           name: nameOf(g),
           problems: found,
+          warnings,
         } satisfies ProblemsEvent);
+      };
+      /** Checks a graphic just imported. */
+      const check = (g: GraphicEntry) => {
+        const warnings = graphicWarnings(g.descriptor);
+        report(g, graphicProblems(g.descriptor, g.dir), warnings);
+        warn(g, warnings);
       };
       const recheck = (g: GraphicEntry) => {
         // As queued, so edited() doesn't queue it again; an edit between
@@ -940,6 +952,8 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           if (hung && queued && sameTimes(hung, queued)) return;
           hungChecks.delete(g);
           let found: string[];
+          // None when the import fails: the last ones may not hold.
+          let warnings: string[] = [];
           try {
             const fresh = await importGraphic(root, g.dir);
             if (closed) return;
@@ -968,7 +982,8 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             }
             for (const file of g.dependencies) server.watcher.add(file);
             found = graphicProblems(fresh.descriptor, g.dir);
-            warn(g);
+            warnings = graphicWarnings(fresh.descriptor);
+            warn(g, warnings);
           } catch (error) {
             if (error instanceof ImportError && queued) {
               // The files the import had read, the one it hung in or failed
@@ -988,14 +1003,13 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             }
             found = [(error as Error).message.replace(/^taktful: /, '')];
           }
-          if (!closed && graphics.includes(g)) report(g, found);
+          if (!closed && graphics.includes(g)) report(g, found, warnings);
         };
         checks.set(g.id, (checks.get(g.id) ?? Promise.resolve()).then(run));
       };
       for (const g of graphics) {
         for (const file of g.dependencies) server.watcher.add(file);
-        report(g, graphicProblems(g.descriptor, g.dir));
-        warn(g);
+        check(g);
       }
       // Graphics added, removed or mended while the server runs: found again
       // as at start after a manifest.ts or graphic.ts under src/ (or in a
@@ -1074,7 +1088,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
             if (there && !renamed.has(g)) continue;
             renamed.delete(g);
             graphics.splice(graphics.indexOf(g), 1);
-            problems.delete(g.id);
+            results.delete(g.id);
             warned.delete(g.id);
             checks.delete(g.id);
             listChanged = true;
@@ -1114,8 +1128,7 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
               `taktful: found "${g.id}" in ${normalizePath(relative(root, g.dir))}`,
               { timestamp: true }
             );
-            report(g, graphicProblems(g.descriptor, g.dir));
-            warn(g);
+            check(g);
             listChanged = true;
           }
           const now = notListed();
@@ -1251,7 +1264,12 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
         res.setHeader('Content-Type', 'application/json');
         res.end(
           JSON.stringify(
-            path === PROBLEMS_PATH ? Object.fromEntries(problems) : notListed()
+            path === PROBLEMS_PATH
+              ? ({
+                  revision,
+                  graphics: Object.fromEntries(results),
+                } satisfies ProblemsSnapshot)
+              : notListed()
           )
         );
       });

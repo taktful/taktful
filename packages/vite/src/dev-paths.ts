@@ -1,13 +1,33 @@
-/** Where `vite dev` serves the problems of every graphic, as JSON. */
+/** What the dev server's last check of a graphic found. */
+export interface Checked {
+  /** What the build would refuse. */
+  problems: string[];
+  /** What it builds with, but may go wrong. */
+  warnings: string[];
+}
+
+/**
+ * Where `vite dev` serves what it has found in every graphic, as JSON, a
+ * ProblemsSnapshot.
+ */
 export const PROBLEMS_PATH = '/__taktful/problems';
-/** The HMR event that carries one graphic's name and problems after a check. */
+/** The HMR event that carries one graphic's after a check, a ProblemsEvent. */
 export const PROBLEMS_EVENT = 'taktful:problems';
 
+/** The answer at PROBLEMS_PATH. */
+export interface ProblemsSnapshot {
+  /** That of the last event sent before it: a later event is newer. */
+  revision: number;
+  /** By id. */
+  graphics: Record<string, Checked>;
+}
+
 /** The payload of PROBLEMS_EVENT. */
-export interface ProblemsEvent {
+export interface ProblemsEvent extends Checked {
+  /** One more than that of the event before, whichever graphic it was for. */
+  revision: number;
   id: string;
   name: string;
-  problems: string[];
 }
 
 /**

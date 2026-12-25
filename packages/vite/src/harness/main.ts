@@ -6,6 +6,7 @@ import {
   PROBLEMS_EVENT,
   PROBLEMS_PATH,
   type ProblemsEvent,
+  type ProblemsSnapshot,
 } from '../dev-paths.ts';
 import {
   mountGraphic,
@@ -15,6 +16,7 @@ import {
 } from '../renderer.ts';
 import { outputName } from '../output-name.ts';
 import { callElement, succeeded, type CallOutcome } from './call.ts';
+import { Results } from './checked.ts';
 import {
   asRecord,
   buildForm,
@@ -160,36 +162,44 @@ new ResizeObserver(fitScreen).observe(viewport);
 // ---------------------------------------------------------------- problems
 
 /**
- * What the build would refuse in each graphic, checked by the dev server at
- * start and after each edit. Shown above the controls of the graphic.
+ * What the dev server found in each graphic, at start and after each edit.
+ * Shown above the controls of the graphic.
  */
-let problems: Record<string, string[]> = {};
-const problemsBox = html`<section class="problems" hidden></section>`;
+const results = new Results();
+/** What the build would refuse. */
+const refusedBox = html`<section class="problems" hidden></section>`;
+const warningsBox = html`<section class="warnings" hidden></section>`;
+const problemsBox = html`<div>${refusedBox}${warningsBox}</div>`;
 
-/** Problems, or a name, have changed. */
-function showProblems() {
-  picker.refresh();
-  const list = problems[settings.graphic] ?? [];
-  problemsBox.hidden = list.length === 0;
-  problemsBox.replaceChildren(
-    html`<h2>Would not build</h2>`,
+function fillBox(box: HTMLElement, title: string, messages: string[]) {
+  box.hidden = messages.length === 0;
+  box.replaceChildren(
+    html`<h2>${title}</h2>`,
     html`<ul>
-      ${list.map((problem) => html`<li>${problem}</li>`)}
+      ${messages.map((message) => html`<li>${message}</li>`)}
     </ul>`
   );
 }
 
+/** Problems, warnings or a name have changed. */
+function showProblems() {
+  picker.refresh();
+  const { problems, warnings } = results.of(settings.graphic);
+  fillBox(refusedBox, 'Would not build', problems);
+  fillBox(warningsBox, 'Warnings', warnings);
+}
+
 void fetch(PROBLEMS_PATH)
-  .then((response) => response.json() as Promise<typeof problems>)
+  .then((response) => response.json() as Promise<ProblemsSnapshot>)
   .then((all) => {
-    problems = all;
+    results.snapshot(all);
     showProblems();
   })
   .catch(() => {
     // Served by the plugin's dev server only.
   });
 import.meta.hot?.on(PROBLEMS_EVENT, (event: ProblemsEvent) => {
-  problems[event.id] = event.problems;
+  if (!results.event(event)) return;
   const entry = entryOf(event.id);
   if (entry) entry.name = event.name;
   showProblems();
@@ -274,20 +284,79 @@ function outcomeText(outcome: CallOutcome): string {
   return `threw ${String(outcome.error)}`;
 }
 
+function addToLog(entry: HTMLElement) {
+  log.prepend(entry);
+  while (log.children.length > 50) log.lastElementChild?.remove();
+}
+
+/** The log's page errors: what tells each from another, and how often it came. */
+const pageErrors = new WeakMap<Element, { key: string; times: number }>();
+
+/**
+ * Logs an error nothing caught, of the graphic or of the harness itself: the
+ * page can't tell which. One that comes again, with the same text from the
+ * same place (`from`), is counted in its entry, moved to the top, so a graphic
+ * that throws in every frame doesn't push the calls out of the log. The
+ * browser has each in the console, with its stack.
+ */
+function logPageError(text: string, from: string) {
+  const key = JSON.stringify([text, from]);
+  const last = [...log.children].find((el) => pageErrors.get(el)?.key === key);
+  const entry = (last ??
+    html`<li class="failed">
+      <code>page error</code>
+      <span class="result">${text}</span>
+      <span class="ms"></span>
+    </li>`) as HTMLElement;
+  const times = (pageErrors.get(entry)?.times ?? 0) + 1;
+  pageErrors.set(entry, { key, times });
+  if (times > 1) entry.querySelector('.ms')!.textContent = `${times} times`;
+  if (entry !== log.firstElementChild) addToLog(entry);
+}
+/** What was thrown: anything, though most often an Error. */
+const thrownText = (thrown: unknown) =>
+  typeof thrown === 'object' && thrown !== null && !(thrown instanceof Error)
+    ? asJson(thrown)
+    : String(thrown);
+const stackOf = (thrown: unknown) => {
+  const stack = (thrown as { stack?: unknown } | null | undefined)?.stack;
+  return typeof stack === 'string' ? stack : '';
+};
+/** An `error` event with no error in it, sent by an element and bubbling. */
+const eventText = ({ target }: Event) => {
+  if (!(target instanceof Element)) return 'an error event';
+  const src = target.getAttribute('src');
+  const attribute = src === null ? '' : ` src="${src}"`;
+  return `an error event from <${target.localName}${attribute}>`;
+};
+// Here, before any graphic's module is imported.
+addEventListener('error', (event) => {
+  // Not all of it on a plain Event.
+  const { error, message, filename, lineno, colno }: Partial<ErrorEvent> =
+    event;
+  logPageError(
+    // A script of another origin gives the message only.
+    error == null ? message || eventText(event) : thrownText(error),
+    stackOf(error) || [filename, lineno, colno].join(':')
+  );
+});
+addEventListener('unhandledrejection', ({ reason }) =>
+  logPageError(thrownText(reason), stackOf(reason))
+);
+
 function logCall(
   method: string,
   params: unknown,
   outcome: CallOutcome,
   ms: number
 ) {
-  log.prepend(
+  addToLog(
     html`<li class=${succeeded(outcome) ? '' : 'failed'}>
       <code>${method}(${asJson(params)})</code>
       <span class="result">${outcomeText(outcome)}</span>
       <span class="ms">${Math.round(ms)} ms</span>
     </li>`
   );
-  while (log.children.length > 50) log.lastElementChild?.remove();
   if (!outcome.done && outcome.kind === 'threw') console.error(outcome.error);
 }
 
@@ -836,7 +905,7 @@ const missingNote = html`<p class="note" role="status" hidden></p>`;
  */
 const picker = graphicPicker(graphics, {
   current: () => settings.graphic,
-  problems: (id) => problems[id]?.length ?? 0,
+  problems: (id) => results.of(id).problems.length,
   onPick(id) {
     if (id === settings.graphic && !missing) return;
     settings.graphic = id;
@@ -895,7 +964,8 @@ async function render({ restore = false } = {}): Promise<void> {
       html`<p>Cannot read the manifest of ${entry.id}: ${String(error)}</p>`,
       notListedBox
     );
-    throw error;
+    console.error(error);
+    return;
   }
   fitScreen();
   await mount(entry, { restore });

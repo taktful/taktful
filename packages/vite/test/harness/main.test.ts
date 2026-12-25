@@ -6,7 +6,11 @@ import {
   type TSchema,
 } from '@taktful/schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NOT_LISTED_PATH, PROBLEMS_PATH } from '../../src/dev-paths.ts';
+import {
+  NOT_LISTED_PATH,
+  PROBLEMS_PATH,
+  type ProblemsSnapshot,
+} from '../../src/dev-paths.ts';
 import * as renderer from '../../src/renderer.ts';
 
 // The whole page: main.ts runs when it is imported, on graphics made here.
@@ -109,6 +113,19 @@ const setting = (label: string) =>
   [...document.querySelectorAll('.panel label')]
     .find((el) => el.textContent.trim().startsWith(label))!
     .querySelector<HTMLSelectElement | HTMLInputElement>('select, input')!;
+/** What the dev server answers with: the problems and warnings, by id. */
+const checked = (
+  problems: Record<string, string[]>,
+  warnings: Record<string, string[]> = {}
+): ProblemsSnapshot => ({
+  revision: 1,
+  graphics: Object.fromEntries(
+    Object.entries(problems).map(([id, found]) => [
+      id,
+      { problems: found, warnings: warnings[id] ?? [] },
+    ])
+  ),
+});
 /** The log, oldest first: `method result`, a failed call with `!` before. */
 const log = () =>
   [...document.querySelectorAll('.log li')].reverse().map((li) => {
@@ -175,6 +192,9 @@ async function reload(graphics: Graphic[]) {
 /** What the page last opened does when it is left. */
 let leave: () => void;
 
+/** What the pages opened in a test listen to on the window. */
+const listening: [type: string, listener: () => void][] = [];
+
 let errors: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   sessionStorage.clear();
@@ -184,13 +204,19 @@ beforeEach(() => {
   vi.spyOn(globalThis, 'addEventListener').mockImplementation(
     (type: string, listener: unknown) => {
       if (type === 'pagehide') leave = listener as () => void;
-      else listen(type, listener as () => void);
+      else {
+        listen(type, listener as () => void);
+        listening.push([type, listener as () => void]);
+      }
     }
   );
   vi.stubGlobal('fetch', () => Promise.reject(new Error('no dev server')));
   errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 afterEach(() => {
+  for (const [type, listener] of listening.splice(0)) {
+    window.removeEventListener(type, listener);
+  }
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -255,17 +281,9 @@ describe('a graphic the URL asks for', () => {
 });
 
 describe('a graphic whose panel cannot be built', () => {
-  /** The harness throws the error again, for the console. */
-  const thrown: unknown[] = [];
-  const keep = (error: unknown) => void thrown.push(error);
-  let others: NodeJS.UnhandledRejectionListener[] = [];
   beforeEach(() => {
-    thrown.length = 0;
-    others = process.listeners('unhandledRejection');
-    process.removeAllListeners('unhandledRejection');
-    process.on('unhandledRejection', keep);
     const json: Record<string, unknown> = {
-      [PROBLEMS_PATH]: { bad: ['the checks stopped: no title'] },
+      [PROBLEMS_PATH]: checked({ bad: ['the checks stopped: no title'] }),
       [NOT_LISTED_PATH]: [
         { folder: 'src/crash', kind: 'import', why: 'no data' },
       ],
@@ -273,10 +291,6 @@ describe('a graphic whose panel cannot be built', () => {
     vi.stubGlobal('fetch', async (path: string) => ({
       json: async () => json[path],
     }));
-  });
-  afterEach(() => {
-    process.off('unhandledRejection', keep);
-    for (const other of others) process.on('unhandledRejection', other);
   });
 
   const nothing = {
@@ -311,7 +325,8 @@ describe('a graphic whose panel cannot be built', () => {
       expect($('.panel .problems').hidden).toBe(false);
       expect(text()).toContain('the checks stopped: no title');
       expect(text()).toContain('src/crash: no data');
-      expect(thrown).toHaveLength(1);
+      // In the console with its stack, and not in the log as a page error.
+      expect(errors).toHaveBeenCalledTimes(1);
       expect(bad.main).not.toHaveBeenCalled();
       expect(inUrl()).toBe('gone');
 
@@ -323,7 +338,8 @@ describe('a graphic whose panel cannot be built', () => {
       expect($('.panel .note').hidden).toBe(true);
       expect($('.panel .problems').hidden).toBe(true);
       expect(text()).toContain('src/crash: no data');
-      expect(thrown).toHaveLength(1);
+      expect(errors).toHaveBeenCalledTimes(1);
+      expect(log().join()).not.toContain('page error');
     }
   );
 
@@ -444,7 +460,11 @@ describe('the picker', () => {
     await open([graphic('a'), graphic('b')]);
     picker().click();
     expect($('.picker .tag')).toBeNull();
-    answer.resolve(Response.json({ a: [], b: ['no data', 'no step'] }));
+    answer.resolve(
+      Response.json(
+        checked({ a: [], b: ['no data', 'no step'] }, { a: ['odd'] })
+      )
+    );
     await settle();
     expect($('.picker [data-id="a"] .tag')).toBeNull();
     expect($('.picker [data-id="b"] .tag').textContent.trim()).toMatch(
@@ -456,6 +476,141 @@ describe('the picker', () => {
     await open([graphic('a')]);
     expect(picker()).toBeNull();
     expect($('.panel header strong').textContent).toBe('a');
+  });
+});
+
+describe('the warnings of the dev server', () => {
+  it('are above the controls of their graphic, apart from its problems', async () => {
+    vi.stubGlobal('fetch', (path: string) =>
+      path === PROBLEMS_PATH
+        ? Promise.resolve(
+            Response.json(
+              checked(
+                { a: [], b: ['no data'], c: [] },
+                { a: ['odd'], b: ['old'] }
+              )
+            )
+          )
+        : Promise.reject(new Error('no dev server'))
+    );
+    await open([graphic('a'), graphic('b'), graphic('c')]);
+    const shown = () =>
+      ['.problems', '.warnings'].map((box) => {
+        const el = $(`.panel ${box}`);
+        return el.hidden
+          ? ''
+          : [...el.querySelectorAll('h2, li')]
+              .map((part) => part.textContent)
+              .join(': ');
+      });
+    expect(shown()).toEqual(['', 'Warnings: odd']);
+    pick('b');
+    await settle();
+    expect(shown()).toEqual(['Would not build: no data', 'Warnings: old']);
+    pick('c');
+    await settle();
+    expect(shown()).toEqual(['', '']);
+  });
+});
+
+describe('an error nothing caught', () => {
+  const uncaught = (error: unknown, init: ErrorEventInit = {}) =>
+    window.dispatchEvent(new ErrorEvent('error', { ...init, error }));
+  const rejected = (reason: unknown) =>
+    window.dispatchEvent(
+      Object.assign(new Event('unhandledrejection'), { reason })
+    );
+  /** The log, newest first, with how often each came. */
+  const entries = () =>
+    [...document.querySelectorAll('.log li')].map((li) =>
+      ['code', '.result', '.ms']
+        .map((part) => li.querySelector(part)!.textContent.trim())
+        .join('|')
+    );
+
+  it('is in the log as a page error, with what was thrown', async () => {
+    await open([graphic('a')]);
+    uncaught(new TypeError('no such ref'));
+    uncaught(undefined, { message: 'Script error.' });
+    rejected(new Error('no picture'));
+    rejected('late');
+    rejected({ code: 4 });
+    rejected(undefined);
+    expect(log().slice(1)).toEqual([
+      '!page error TypeError: no such ref',
+      '!page error Script error.',
+      '!page error Error: no picture',
+      '!page error late',
+      '!page error {"code":4}',
+      '!page error undefined',
+    ]);
+    // The browser reports it in the console.
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  /** One thrown at a line of the graphic's, a new object each time. */
+  const at = (line: number, message: string) =>
+    Object.assign(new Error(message), {
+      stack: `Error: ${message}\n    at frame (/src/a/graphic.ts:${line}:5)`,
+    });
+
+  it('that comes again is counted, and leaves the calls in the log', async () => {
+    await open([graphic('a')]);
+    for (let i = 0; i < 60; i++) uncaught(at(1, 'every frame'));
+    expect(entries()).toEqual([
+      'page error|Error: every frame|60 times',
+      expect.stringMatching(/^load\(/),
+    ]);
+    // Another one is another entry; the first is the newest once it is back.
+    rejected(at(1, 'other'));
+    expect(entries()[0]).toBe('page error|Error: other|');
+    uncaught(at(1, 'every frame'));
+    expect(entries().slice(0, 2)).toEqual([
+      'page error|Error: every frame|61 times',
+      'page error|Error: other|',
+    ]);
+    expect(entries()).toHaveLength(3);
+  });
+
+  it('with the text of another, thrown elsewhere, has an entry of its own', async () => {
+    await open([graphic('a')]);
+    uncaught(at(1, 'no such ref'));
+    uncaught(at(2, 'no such ref'));
+    rejected(at(2, 'no such ref'));
+    expect(entries().slice(0, -1)).toEqual([
+      'page error|Error: no such ref|2 times',
+      'page error|Error: no such ref|',
+    ]);
+
+    // Without a stack: by the file, the line and the column.
+    await open([graphic('a')]);
+    const place = { filename: '/src/a/graphic.ts', lineno: 3, colno: 5 };
+    uncaught('late', place);
+    uncaught('late', place);
+    uncaught('late', { ...place, filename: '/src/a/other.ts' });
+    uncaught('late', { ...place, lineno: 4 });
+    uncaught('late', { ...place, colno: 6 });
+    expect(entries().slice(0, -1)).toEqual([
+      'page error|late|',
+      'page error|late|',
+      'page error|late|',
+      'page error|late|2 times',
+    ]);
+  });
+
+  it('is said to be of its element when the event has no error', async () => {
+    await open([graphic('a')]);
+    const img = document.createElement('img');
+    img.setAttribute('src', 'images/a.png');
+    $('.canvas').append(img);
+    img.dispatchEvent(new Event('error', { bubbles: true }));
+    $('.canvas').dispatchEvent(new Event('error', { bubbles: true }));
+    window.dispatchEvent(new Event('error'));
+    expect(log().slice(1)).toEqual([
+      '!page error an error event from <img src="images/a.png">',
+      '!page error an error event from <div>',
+      '!page error an error event',
+    ]);
   });
 });
 
