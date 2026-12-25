@@ -249,7 +249,8 @@ ${report}`
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+    // Starts node several times: about 2 s, and over 5 s on a loaded machine.
+  }, 60_000);
 
   it("falls back to this package's copy for a project without one", () => {
     const project = mkdtempSync(join(tmpdir(), 'taktful-bare-'));
