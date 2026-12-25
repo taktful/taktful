@@ -1615,9 +1615,9 @@ export default defineGraphic({ id: '${id}', name: 'A', schema: gdd.object({}) })
 
         it('mended by removing the one listed', async () => {
           rmSync(join(root, 'src/card'), { recursive: true });
-          await expect.poll(ids, { timeout: 10_000 }).toEqual([id]);
-          // The option still names the folder.
-          expect(await notListed()).toEqual(
+          // The ids alone may be the same before the server has seen it.
+          await expect.poll(notListed, { timeout: 10_000 }).toEqual(
+            // The option still names the folder.
             explicit
               ? [
                   {
@@ -1628,6 +1628,7 @@ export default defineGraphic({ id: '${id}', name: 'A', schema: gdd.object({}) })
                 ]
               : []
           );
+          expect(await ids()).toEqual([id]);
         });
 
         it('mended without a watcher event, by asking for the problems', async () => {
