@@ -10,7 +10,7 @@ import {
   type FormContext,
 } from './context.ts';
 import { asObject, cut, cutText, wasSent } from './marks.ts';
-import { parseView, type Path } from './model.ts';
+import { isRecord, NOT_DATA, parseView, type Path } from './model.ts';
 import { countText, problemText } from './problems.ts';
 import {
   asWalk,
@@ -213,8 +213,9 @@ function pendingWhy({ draft, schema }: FormContext, at: Path): string {
 }
 
 /**
- * Puts a value in place of the field at `path`, from a menu. Not over text
- * that is not a value yet: that is left for the user to mend.
+ * Puts a value in place of the field at `path`, or of the whole data, from a
+ * menu. Not over text that is not a value yet: that is left for the user to
+ * mend.
  */
 function replace(
   ctx: FormContext,
@@ -223,8 +224,15 @@ function replace(
   what: string,
   part: string
 ): void {
-  const name = nameOf(path.at(-1) ?? '', schemaAt(ctx.schema, path));
-  const reasons = reasonsUnder(ctx, path);
+  const key = path.at(-1);
+  const name =
+    key === undefined
+      ? controlName(ctx, path)
+      : nameOf(key, schemaAt(ctx.schema, path));
+  const reasons =
+    key === undefined && !isRecord(value)
+      ? [NOT_DATA]
+      : reasonsUnder(ctx, path);
   if (reasons.length > 0) {
     ctx.say(`${what} was not put in ${name}: ${reasons.join(', ')}`);
     return;
@@ -329,16 +337,42 @@ function exampleLabels(prop: PropertySchema, examples: unknown[]): string[] {
   });
 }
 
+/**
+ * The examples of the whole data: "Example 1: " and its first texts and
+ * numbers, or its JSON when it has none. When the form's first field is called
+ * `title`, that is the example's name, unless another example has the same.
+ */
+function dataExampleLabels(schema: ObjectSchema, examples: unknown[]) {
+  const hasTitle = ordered(schema)[0]?.[0] === 'title';
+  const titles = examples.map((e) => (hasTitle ? asObject(e).title : ''));
+  return examples.map((example, i) => {
+    const title = titles[i];
+    const isAlone = titles.filter((t) => t === title).length === 1;
+    return typeof title === 'string' && title.trim() !== '' && isAlone
+      ? cutText(title)
+      : `Example ${i + 1}: ${textsOf(schema, example) || cut(example, 48)}`;
+  });
+}
+
+/** The menu of the examples in the data's own schema; none without any. */
+export function dataExampleMenu(ctx: FormContext): HTMLElement | undefined {
+  const { schema } = ctx;
+  const examples = Array.isArray(schema.examples) ? schema.examples : [];
+  if (examples.length === 0) return undefined;
+  const labels = dataExampleLabels(schema, examples);
+  return exampleMenu(ctx, [], examples, labels);
+}
+
 /** The field's examples (JSON Schema's `examples`), to put in it. */
 function exampleMenu(
   ctx: FormContext,
   path: Path,
-  prop: PropertySchema,
-  examples: unknown[]
+  examples: unknown[],
+  labels: string[]
 ): HTMLElement {
   const menu = html`<select class="example" data-part="example">
     <option value="">Example…</option>
-    ${exampleLabels(prop, examples).map(
+    ${labels.map(
       (label, i) => html`<option value=${String(i)}>${label}</option>`
     )}
   </select>` as HTMLSelectElement;
@@ -521,7 +555,10 @@ export function fieldParts(
     </span>`,
     below: html`<div class="below">
       ${hasImagePath(asWalk(prop)) && placeholderMenu(ctx, path, prop)}
-      ${examples.length > 0 && exampleMenu(ctx, path, prop, examples)}
+      ${
+        examples.length > 0 &&
+        exampleMenu(ctx, path, examples, exampleLabels(prop, examples))
+      }
       ${description}${leftOut}${error}${problem}
     </div>`,
     problem,

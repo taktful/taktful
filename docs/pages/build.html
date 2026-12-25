@@ -228,6 +228,21 @@
     example has every field its schema requires, even one with a default.
   </p>
   <p>
+    The graphic's own schema takes <code>examples</code> too, for data that
+    belongs together:
+    <code>gdd.object({ … }, { examples: [{ … }, { … }] })</code>. They are in an
+    <em>Example…</em> menu at the top of the form, beside <em>Form</em> and
+    <em>JSON</em>. Picking one replaces all the data with the example as it is
+    written, so a field it leaves out is not set; a graphic that was sent the
+    field before keeps it, as the form says at the field, until it is sent
+    <code>null</code>. <em>Undo</em> takes it back, and
+    <em>Update on change</em> sends it at once. While a field has unfinished
+    text, or JSON that is not applied, the data is left as it is and the form
+    says which field. An example is listed by its first texts and numbers, or by
+    its <code>title</code> when that is the form's first field and no other
+    example has the same one.
+  </p>
+  <p>
     It makes the checks the build makes, when it starts and after each edit to a
     manifest, a file a manifest imports, or a thumbnail: the manifest against
     the official schema, defaults and examples their schema refuses, patterns
