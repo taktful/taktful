@@ -1381,6 +1381,19 @@ describe('Update on change', () => {
     });
   });
 
+  it('sends an example of the whole data at once, and its Undo', async () => {
+    const examples = [{ name: 'Kim', live: true }];
+    const a = graphic('a', {}, { fields, rules: { examples } });
+    await open([a], auto);
+    change($('.views select.example'), '0');
+    await settle();
+    expect(a.of('updateAction')).toMatchObject([{ data: examples[0] }]);
+    button('Undo').click();
+    await settle();
+    expect(a.of('updateAction')).toHaveLength(2);
+    expect(a.of('updateAction').at(-1)).toMatchObject({ data: { name: 'a' } });
+  });
+
   it('leaves the control being typed in alone when what it sent is answered', async () => {
     const texts = {
       name: Type.String({ default: 'a', maxLength: 20 }),

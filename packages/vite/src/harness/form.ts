@@ -8,6 +8,7 @@ import {
 } from './form/context.ts';
 import {
   controlName,
+  dataExampleMenu,
   reasonsUnder,
   showText,
   smallButton,
@@ -424,6 +425,7 @@ export function buildForm(
   const showJson = viewButton('JSON', () => {
     if (!draft.view([])) openView(ctx, []);
   });
+  const examples = kind === 'data' ? dataExampleMenu(ctx) : undefined;
   function viewButton(label: string, onClick: () => void) {
     const el = html`<button
       type="button"
@@ -440,6 +442,8 @@ export function buildForm(
     const view = draft.view([]);
     showForm.setAttribute('aria-pressed', String(!view));
     showJson.setAttribute('aria-pressed', String(Boolean(view)));
+    // As a field's menus: the JSON is the one editor while it is open.
+    if (examples) examples.hidden = Boolean(view);
     body.replaceChildren(
       ...(view ? [rootView(ctx)] : objectFields(ctx, [], schema))
     );
@@ -595,8 +599,11 @@ export function buildForm(
   const element = html`<div class="form">
     ${
       kind === 'data' &&
-      html`<div class="views" role="group" aria-label="Show the data as">
-        ${showForm}${showJson}
+      html`<div class="views">
+        <div class="line" role="group" aria-label="Show the data as">
+          ${showForm}${showJson}
+        </div>
+        ${examples}
       </div>`
     }
     ${ruler}${body} ${foot}

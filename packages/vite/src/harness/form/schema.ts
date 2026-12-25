@@ -24,7 +24,7 @@ export interface PropertySchema {
 
 export type ObjectSchema = Pick<
   PropertySchema,
-  'properties' | 'required' | 'default'
+  'properties' | 'required' | 'default' | 'examples'
 >;
 
 /** For the walk over image-paths, which reads schemas of one type. */

@@ -12,6 +12,7 @@ import {
 import {
   button,
   control,
+  focus,
   form,
   fromRecord,
   more,
@@ -1052,6 +1053,161 @@ describe('placeholder pictures', () => {
     expect(control<HTMLTextAreaElement>('credits').value).toBe('{oops');
     expect(onChange).not.toHaveBeenCalled();
     expect(status()).toBe('The picture was not put in credits: not valid JSON');
+  });
+});
+
+describe('examples of the whole data', () => {
+  const fields = {
+    name: gdd.singleLine({ label: 'Name', default: 'Start' }),
+    note: Type.Optional(gdd.singleLine({ label: 'Note' })),
+    size: gdd.integer({ label: 'Size', default: 1, minimum: 0 }),
+    box: gdd.object({ n: gdd.integer() }, { label: 'Box', default: { n: 0 } }),
+  };
+  const kim = { name: 'Kim', note: 'New', size: 2, box: { n: 3 } };
+  const alex = { name: 'Alex', size: 4, box: { n: 5 } };
+  const schema = gdd.object(fields, { examples: [kim, alex] });
+  const start = { name: 'Start', note: 'Old', size: 1, box: { n: 0 } };
+  const menu = () =>
+    document.querySelector<HTMLSelectElement>('.views select.example')!;
+  const labelsOf = (schema: unknown) => {
+    form(schema);
+    return [...menu().options].slice(1).map((o) => o.textContent?.trim());
+  };
+
+  it('are in a menu at the head of the data, by their first texts', () => {
+    expect(labelsOf(schema)).toEqual([
+      'Example 1: Kim · New · 2',
+      'Example 2: Alex · 4',
+    ]);
+    expect(menu().getAttribute('aria-label')).toBe('Example for the data');
+    expect(menu().options[0]!.textContent).toBe('Example…');
+  });
+
+  it('are named by their title, when it is the first field and tells them apart', () => {
+    const titled = (examples: unknown[], order?: number) => ({
+      type: 'object',
+      properties: {
+        name: { type: 'string', order },
+        title: { type: 'string', order: 1 },
+      },
+      examples,
+    });
+    const examples = [
+      { title: 'Final', name: 'Kim' },
+      { title: 'Break', name: 'Kim' },
+      { title: 'Break', name: 'Alex' },
+      { title: '', name: 'Sam' },
+      {},
+    ];
+    expect(labelsOf(titled(examples))).toEqual([
+      'Final',
+      'Example 2: Break · Kim',
+      'Example 3: Break · Alex',
+      'Example 4: Sam',
+      'Example 5: {}',
+    ]);
+    // After a name, a title is what someone is.
+    expect(labelsOf(titled(examples, 0))[0]).toBe('Example 1: Kim · Final');
+    const long = [{ title: 'x'.repeat(80) }];
+    expect(labelsOf(titled(long))).toEqual([`${'x'.repeat(59)}…`]);
+  });
+
+  it('are not offered without any, nor for a payload', () => {
+    for (const examples of [undefined, []]) {
+      form(gdd.object(fields, { examples }));
+      expect(menu()).toBeNull();
+    }
+    form(schema, {}, undefined, { kind: 'payload' });
+    expect(document.querySelector('select.example')).toBeNull();
+  });
+
+  it('replace all the data in one change, and Undo takes it back', () => {
+    const onChange = vi.fn();
+    const built = form(schema, start, onChange);
+    menu().focus();
+    pick(menu(), '1');
+    // As it is written: the note it leaves out is not set.
+    expect(sent(built)).toEqual(alex);
+    expect(control<HTMLInputElement>('name').value).toBe('Alex');
+    expect(control<HTMLInputElement>('box/n').value).toBe('5');
+    expect(onChange.mock.calls).toEqual([['structure']]);
+    expect(status()).toContain('The example put in the data');
+    expect(menu().value).toBe('');
+    expect(focus()).toBe(menu());
+
+    onChange.mockClear();
+    button('Undo').click();
+    expect(sent(built)).toEqual(start);
+    expect(onChange.mock.calls).toEqual([['structure']]);
+    expect(focus()).toBe(menu());
+
+    // The prompt is not one.
+    onChange.mockClear();
+    pick(menu(), '');
+    expect(sent(built)).toEqual(start);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('are not changed by editing the data they were put in', () => {
+    const built = form(schema, start);
+    pick(menu(), '0');
+    type(control('box/n'), '9');
+    pick(menu(), '0');
+    expect(sent(built)).toEqual(kim);
+  });
+
+  it('are refused over unfinished text and over JSON that is not applied', () => {
+    const onChange = vi.fn();
+    const built = form(schema, start, onChange);
+    type(control('box/n'), '1e');
+    onChange.mockClear();
+    pick(menu(), '0');
+    expect(status()).toBe(
+      'The example was not put in the data: Box · n: not a number'
+    );
+    expect(control<HTMLInputElement>('box/n').value).toBe('1e');
+    type(control('box/n'), '1');
+
+    button('JSON of Box').click();
+    type(control('box', '[data-part="view"]'), '{"n": 7}');
+    onChange.mockClear();
+    pick(menu(), '0');
+    expect(status()).toMatch(/^The example was not put in the data: Box: /);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(sent(built)).toMatchObject({ name: 'Start' });
+
+    // A view with nothing typed in it has nothing to lose.
+    button('Cancel the JSON of Box').click();
+    button('JSON of Box').click();
+    pick(menu(), '0');
+    expect(sent(built)).toEqual(kim);
+    expect(control<HTMLInputElement>('box/n').value).toBe('3');
+  });
+
+  it('are not offered while the data is shown as JSON', () => {
+    const built = form(schema, start);
+    button('JSON').click();
+    expect(menu().hidden).toBe(true);
+    reload(schema, built);
+    expect(menu().hidden).toBe(true);
+    button('Form').click();
+    expect(menu().hidden).toBe(false);
+  });
+
+  it('show what is wrong with one the schema refuses, as for any value', () => {
+    const wrong = { name: 'Kim', size: -1, box: 'none' };
+    const built = form({ ...schema, examples: [wrong, 'Kim'] }, start);
+    pick(menu(), '0');
+    expect(sent(built)).toEqual(wrong);
+    expect(text(control('size', '.problem'))).toBe('must be >= 0');
+    expect(text(row('box'))).toContain('Not an object: edited as JSON');
+    // Text cannot be the data.
+    expect(menu().options[2]!.textContent).toBe('Example 2: Kim');
+    pick(menu(), '1');
+    expect(status()).toContain(
+      'The example was not put in the data: the data must be a JSON object'
+    );
+    expect(sent(built)).toEqual(wrong);
   });
 });
 

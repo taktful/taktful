@@ -128,6 +128,16 @@ describe('graphicProblems', () => {
           },
         ],
       });
+    const whole = (example: { times: number }) =>
+      defineGraphic({
+        id: 'card',
+        name: 'Card',
+        schema: gdd.object({ times: gdd.integer() }, { examples: [example] }),
+      });
+    expect(graphicProblems(whole({ times: 2 }), dir)).toEqual([]);
+    expect(graphicProblems(whole({ times: 0.5 }), dir)).toEqual([
+      'examples their schema refuses: schema.examples[0].times must be integer',
+    ]);
     // The official schema takes `examples` in the manifest.
     expect(graphicProblems(graphic({ name: 'A' }, 2), dir)).toEqual([]);
     expect(graphicProblems(graphic({ title: 'A' }, 'x'), dir)).toEqual([

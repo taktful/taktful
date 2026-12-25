@@ -405,6 +405,44 @@ test('Alt and an arrow key move a row of a list, which keeps the focus and its u
   await expect(shown).toHaveText(['Alexa (S)', 'Kim (N) 80 10']);
 });
 
+test('an example of the whole data fills the form, reaches the graphic, and is undone', async ({
+  page,
+}) => {
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  const form = page.locator('.panel .form');
+  const status = form.getByRole('status');
+  const shown = page.locator('.canvas .player');
+  const title = form.getByLabel('Title', { exact: true });
+  const menu = form.getByLabel('Example for the data', { exact: true });
+  // Beside the buttons, inside the panel.
+  const at = (await menu.boundingBox())!;
+  const json = (await form
+    .getByRole('button', { name: 'JSON', exact: true })
+    .boundingBox())!;
+  const head = (await form.boundingBox())!;
+  expect(at.x).toBeGreaterThanOrEqual(json.x + json.width);
+  expect(at.y).toBeLessThan(json.y + json.height);
+  expect(at.x + at.width).toBeLessThanOrEqual(head.x + head.width);
+
+  await menu.selectOption('Cup final');
+  await expect(status).toContainText('The example put in the data');
+  await expect(title).toHaveValue('Cup final');
+  await button(page, 'Update').click();
+  await expect(shown).toHaveText(['Noor (W) 5']);
+  await expect(page.locator('.canvas .coach')).toHaveText('Eli, Moss');
+
+  // An Update ends the Undo of what it sent, so another pick.
+  await page.getByLabel('Update on change').check();
+  await menu.focus();
+  await menu.selectOption('No squad yet');
+  await expect(shown).toHaveCount(0);
+  await button(page, 'Undo').click();
+  await expect(title).toHaveValue('Cup final');
+  await expect(shown).toHaveText(['Noor (W) 5']);
+  await expect(menu).toBeFocused();
+});
+
 test('a row of a list is removed and brought back, and a list that is too long is refused', async ({
   page,
 }) => {

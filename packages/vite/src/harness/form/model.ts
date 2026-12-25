@@ -518,6 +518,9 @@ export class Draft {
   }
 }
 
+/** Why a value cannot be the whole data. */
+export const NOT_DATA = 'the data must be a JSON object';
+
 export const isEdited = (view: JsonView | undefined): boolean =>
   view !== undefined && view.text !== view.opened;
 
@@ -529,7 +532,7 @@ export function parseView(
   const parsed = parseJson(text);
   if (!parsed) return { error: 'not valid JSON' };
   if (path.length === 0 && !isRecord(parsed.value)) {
-    return { error: 'the data must be a JSON object' };
+    return { error: NOT_DATA };
   }
   return parsed;
 }

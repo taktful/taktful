@@ -33,7 +33,8 @@ export interface GddCommon<T> {
    * Values that show what the field takes (JSON Schema's `examples`). A GUI
    * may offer them to fill the field from; taktful's dev server does. Unlike
    * `default`, none is the field's value unless someone picks it. The build
-   * refuses an example the field's own schema refuses.
+   * refuses an example the field's own schema refuses. On the graphic's own
+   * schema they are examples of the whole data.
    */
   examples?: T[];
 }
