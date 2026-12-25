@@ -82,6 +82,7 @@ export function jsonField(
     });
   }
   return fieldRow(
+    ctx,
     path,
     parts,
     id,
@@ -177,14 +178,15 @@ export function viewField(
   // Only the name and what is wrong: the view is the one editor while open.
   const parts = fieldParts(ctx, path, prop, required);
   const id = ctx.id();
+  for (const menu of parts.below.querySelectorAll('select')) menu.remove();
   const row = fieldRow(
+    ctx,
     path,
     parts,
     id,
     viewEditor(ctx, path, id, parts.describedBy)
   );
   parts.tools.remove();
-  for (const menu of parts.below.querySelectorAll('select')) menu.remove();
   return row;
 }
 

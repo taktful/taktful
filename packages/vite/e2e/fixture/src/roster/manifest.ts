@@ -4,7 +4,7 @@ export default defineGraphic({
   id: 'roster',
   name: 'Roster',
   description:
-    'A list of objects, each with an object, a hidden field, an image-path and a list; and a field of each other kind: the harness makes a form for them.',
+    'A list of objects, each with an object, a hidden field, an image-path and a list; a list that can be a table; and a field of each other kind: the harness makes a form for them.',
   schema: gdd.object({
     title: gdd.singleLine({ label: 'Title', default: 'Squad' }),
     offset: gdd.number({ label: 'Offset', default: 0 }),
@@ -41,6 +41,52 @@ export default defineGraphic({
             ref: 'p2',
             photo: '',
             goals: [],
+          },
+        ],
+      }
+    ),
+    staff: gdd.list(
+      gdd.object({
+        name: gdd.singleLine({
+          label: 'Name',
+          maxLength: 20,
+          examples: ['Mona', 'Per Arne'],
+        }),
+        role: gdd.select(['coach', 'doctor'], {
+          label: 'Role',
+          labels: { coach: 'Coach', doctor: 'Doctor' },
+        }),
+        since: Type.Optional(
+          gdd.integer({ label: 'Since', description: 'The first season' })
+        ),
+        away: gdd.boolean({ label: 'Travels' }),
+        colour: gdd.colorRRGGBB({ label: 'Colour' }),
+        home: gdd.object(
+          {
+            town: gdd.singleLine({ label: 'Town' }),
+            country: gdd.singleLine({ label: 'Country' }),
+          },
+          { label: 'Home' }
+        ),
+      }),
+      {
+        label: 'Staff',
+        maxItems: 5,
+        default: [
+          {
+            name: 'Ada',
+            role: 'coach',
+            since: 2019,
+            away: true,
+            colour: '#2dd17d',
+            home: { town: 'Hamar', country: 'NO' },
+          },
+          {
+            name: 'Ben',
+            role: 'doctor',
+            away: false,
+            colour: '#ff6b6b',
+            home: { town: 'Lund', country: 'SE' },
           },
         ],
       }

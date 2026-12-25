@@ -6,6 +6,7 @@ import {
   changed,
   filledDefault,
   isDataField,
+  rowOfCell,
   type FormContext,
 } from './context.ts';
 import { asObject, cut, cutText, wasSent } from './marks.ts';
@@ -21,6 +22,7 @@ import {
   parseNumber,
   rowsText,
   schemaAt,
+  type ObjectSchema,
   type PropertySchema,
 } from './schema.ts';
 
@@ -45,8 +47,9 @@ export function smallButton(
 }
 
 /**
- * Names a control by its field. A row of a list is named by its place, so its
- * controls get their names again when it moves.
+ * Names a control by its field. A row of a list is named by its place, and so
+ * are the cells of a table's row: their controls get their names again when it
+ * moves.
  */
 export function named<T extends HTMLElement>(
   ctx: FormContext,
@@ -59,19 +62,37 @@ export function named<T extends HTMLElement>(
     el.setAttribute('aria-label', now);
     if (el instanceof HTMLButtonElement) el.title = now;
   };
-  if (typeof path.at(-1) === 'number') ctx.onRefresh(path, show);
+  const hasPlace =
+    typeof path.at(-1) === 'number' || rowOfCell(ctx, path) !== undefined;
+  if (hasPlace) ctx.onRefresh(path, show);
   else show();
   return el;
 }
 
-/** The field in the name of a control of it: "row 2" for a row of a list. */
+/**
+ * The field in the name of a control of it: "row 2" for a row of a list,
+ * "Club · Name, row 2" for a cell of a table.
+ */
 export function controlName(ctx: FormContext, path: Path): string {
   const key = path.at(-1);
   if (key === undefined) return 'the data';
+  const row = rowOfCell(ctx, path);
+  if (row !== undefined) {
+    return `${namesTo(ctx, path, row)}, ${controlName(ctx, path.slice(0, row))}`;
+  }
   return typeof key === 'number'
     ? `row ${key + 1}`
     : nameOf(key, schemaAt(ctx.schema, path));
 }
+
+/** The names of the properties on the way to `path`, from `depth` down. */
+const namesTo = (ctx: FormContext, path: Path, depth: number): string =>
+  path
+    .slice(depth)
+    .map((key, i) =>
+      nameOf(key, schemaAt(ctx.schema, path.slice(0, depth + i + 1)))
+    )
+    .join(' · ');
 
 export function showText(el: HTMLElement, text: string | undefined): void {
   el.textContent = text ?? '';
@@ -130,13 +151,9 @@ export function unfinished(ctx: FormContext, path: Path) {
 export function reasonsUnder(ctx: FormContext, path: Path): string[] {
   const { draft } = ctx;
   const line = (at: Path, why: string) => {
-    const names = at
-      .slice(path.length)
-      .map((key, i) =>
-        nameOf(key, schemaAt(ctx.schema, at.slice(0, path.length + i + 1)))
-      );
+    const names = namesTo(ctx, at, path.length);
     const behind = draft.underView(at) ? ', behind the open JSON view' : '';
-    return `${names.length > 0 ? `${names.join(' · ')}: ` : ''}${why}${behind}`;
+    return `${names && `${names}: `}${why}${behind}`;
   };
   const { pending, edits } = unfinished(ctx, path);
   return [
@@ -412,7 +429,7 @@ export function fieldParts(
   const top = String(path[0]);
   const isTop = path.length === 1;
   const isRow = typeof path.at(-1) === 'number';
-  const name = controlName(ctx, path);
+  const isInTable = rowOfCell(ctx, path) !== undefined;
   const title = html`<span></span>`;
   const canUnset = isDataField(ctx, path) || !required;
 
@@ -433,15 +450,22 @@ export function fieldParts(
     html`<p id=${ctx.id()} class="hint">${prop.description}</p>`;
   const unset =
     canUnset &&
-    smallButton('⊘', `Unset ${name}`, 'unset', () => {
-      change(ctx, path, `${name} unset`, () => {
-        draft.unset(path);
-        changed(ctx, path);
-      });
-    });
+    named(
+      ctx,
+      path,
+      smallButton('⊘', '', 'unset', () => {
+        change(ctx, path, `${controlName(ctx, path)} unset`, () => {
+          draft.unset(path);
+          changed(ctx, path);
+        });
+      }),
+      (field) => `Unset ${field}`
+    );
 
   ctx.onRefresh(path, () => {
-    title.textContent = nameOf(path.at(-1) ?? '', prop);
+    title.textContent = isInTable
+      ? controlName(ctx, path)
+      : nameOf(path.at(-1) ?? '', prop);
     const now = draft.get(path);
     const state = ctx.state();
     if (unset) unset.disabled = !now && draft.pending(path) === undefined;
@@ -510,13 +534,28 @@ export function fieldParts(
   };
 }
 
-/** A row with one control, its name as the control's label. */
+/**
+ * A row with one control, its name as the control's label. In a table a cell:
+ * the column has the name for the eye, and what else a field has is shown
+ * while the menu of the table's row is open.
+ */
 export function fieldRow(
+  ctx: FormContext,
   path: Path,
   parts: FieldParts,
   id: string,
   control: HTMLElement
 ): HTMLElement {
+  const row = rowOfCell(ctx, path);
+  if (row !== undefined) {
+    parts.tags.classList.add('unseen');
+    const extra = parts.below.querySelectorAll('select, .hint');
+    return html`<td class="field" data-key=${path.slice(row).join('/')}>
+      <label for=${id} class="unseen">${parts.title}</label>${parts.tags}
+      ${control} ${parts.below}
+      <div class="cell-tools">${[...extra]}${parts.tools}</div>
+    </td>`;
+  }
   return html`<div class="field" data-key=${String(path.at(-1))}>
     <div class="head">
       <label for=${id}>${parts.title}</label>${parts.tags}${parts.tools}
@@ -548,4 +587,36 @@ export function groupRow(
   </fieldset>`;
   markInvalid(ctx, path, row);
   return row;
+}
+
+/** The line on the keys of an object that its schema does not declare. */
+export function moreKeys(
+  ctx: FormContext,
+  path: Path,
+  schema: ObjectSchema
+): HTMLElement | undefined {
+  const more = Object.keys(asObject(ctx.draft.get(path)?.value)).filter(
+    (key) => !Object.hasOwn(schema.properties ?? {}, key)
+  );
+  if (more.length === 0) return undefined;
+  // The graphic ignores them at the top level; vendor fields silently.
+  const unknown =
+    ctx.kind === 'data' && path.length === 0
+      ? more.filter((key) => !key.startsWith('v_'))
+      : [];
+  // In a table it is not under the object's name.
+  const isInTable = rowOfCell(ctx, path) !== undefined;
+  const of =
+    isInTable && ` in ${nameOf(path.at(-1)!, schemaAt(ctx.schema, path))}`;
+  const line = html`<p class="hint more-keys">
+    ${more.length} more ${more.length === 1 ? 'key' : 'keys'}${of}:
+    ${more.join(', ')}
+    ${unknown.length > 0 && html`<span class="tag">unknown, ignored: ${unknown.join(', ')}</span>`}
+  </p>`;
+  if (path.length === 0) {
+    // Focused to go to a problem with one of them: they have no row.
+    line.tabIndex = -1;
+    line.dataset.part = 'more-keys';
+  }
+  return line;
 }

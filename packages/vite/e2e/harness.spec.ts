@@ -452,6 +452,141 @@ test('a row of a list is removed and brought back, and a list that is too long i
   await expect(cards).toHaveCount(4);
 });
 
+test('a list is a table once the panel is wide enough, and its cells reach the graphic', async ({
+  page,
+}) => {
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  const form = page.locator('.panel .form');
+  const table = form.getByRole('table', { name: 'Staff', exact: true });
+  const cell = (name: string) => table.getByLabel(name, { exact: true });
+  const width = () =>
+    page.locator('.panel').evaluate((el) => (el as HTMLElement).offsetWidth);
+  await expect(form.getByRole('group', { name: 'Row 1 Ada' })).toBeVisible();
+  await expect(table).toHaveCount(0);
+
+  const handle = page.getByRole('separator', { name: 'Panel width' });
+  const edge = (await handle.boundingBox())!;
+  await page.mouse.move(edge.x + edge.width / 2, 300);
+  await page.mouse.down();
+  await page.mouse.move(edge.x - 200, 300);
+  await page.mouse.move(edge.x + edge.width / 2 - 360, 300);
+  await page.mouse.up();
+  expect(await width()).toBe(740);
+  await expect(handle).toHaveAttribute('aria-valuenow', '740');
+  await expect(table).toBeVisible();
+  // All of it, with the row's "…", without a scrollbar of its own.
+  expect(
+    await table.evaluate((el) => {
+      const box = el.parentElement!;
+      return box.scrollWidth - box.clientWidth;
+    })
+  ).toBe(0);
+  // A colour's text is all in view, beside the swatch.
+  await expect(cell('Colour, row 1')).toHaveValue('#2dd17d');
+  expect(
+    await cell('Colour, row 1').evaluate(
+      (el) => el.scrollWidth - el.clientWidth
+    )
+  ).toBe(0);
+  await expect(table.getByRole('columnheader')).toHaveText([
+    'Row',
+    'Name',
+    'Role',
+    'Since',
+    'Travels',
+    'Colour',
+    'Home · Town',
+    'Home · Country',
+    'Actions',
+  ]);
+
+  const shown = page.locator('.canvas .staff');
+  await cell('Home · Town, row 2').fill('Malmö');
+  await cell('Role, row 2').selectOption({ label: 'Coach' });
+  await button(page, 'Update').click();
+  await expectCall(page, 'updateAction', '"town":"Malmö"');
+  await expect(shown).toHaveText(['Ada, coach, Hamar', 'Ben, coach, Malmö']);
+
+  // The row moves, and the cell keeps the focus, the caret and its text.
+  const since = cell('Since, row 2');
+  await since.click();
+  await since.pressSequentially('1e');
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(cell('Since, row 1')).toBeFocused();
+  await expect(cell('Since, row 1')).toHaveValue('1e');
+  await page.keyboard.type('3');
+  await button(page, 'Actions for row 1').last().click();
+  await table.getByRole('button', { name: 'Duplicate row 1' }).click();
+  await expect(cell('Since, row 2')).toHaveValue(/^1(e3|000)$/);
+  await button(page, 'Update').click();
+  await expectCall(page, 'updateAction', '"since":1000');
+  await expect(shown).toHaveText([
+    'Ben, coach, Malmö',
+    'Ben, coach, Malmö',
+    'Ada, coach, Hamar',
+  ]);
+});
+
+test('the width of the panel, and Table or Cards, are kept over a reload', async ({
+  page,
+}) => {
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  const form = page.locator('.panel .form');
+  const table = form.getByRole('table', { name: 'Staff', exact: true });
+  const handle = page.getByRole('separator', { name: 'Panel width' });
+  await button(page, 'Show Staff as a table').click();
+  await expect(table).toBeVisible();
+  // Reached from the keyboard, the last cell of a table that scrolls is not
+  // behind the "…" that stays in view.
+  const last = table.getByLabel('Home · Country, row 1', { exact: true });
+  await table.getByLabel('Home · Town, row 1', { exact: true }).focus();
+  await page.keyboard.press('Tab');
+  await expect(last).toBeFocused();
+  const menu = button(page, 'Actions for row 1').last();
+  const right = await last.evaluate((el) => el.getBoundingClientRect().right);
+  expect(right).toBeLessThanOrEqual((await menu.boundingBox())!.x);
+
+  await handle.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(handle).toHaveAttribute('aria-valuenow', '396');
+  await page.reload();
+  await expect(table).toBeVisible();
+  await expect(handle).toHaveAttribute('aria-valuenow', '396');
+  await handle.dblclick();
+  await expect(handle).toHaveAttribute('aria-valuenow', '380');
+  await button(page, 'Show Staff as cards').click();
+  await expect(table).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('.panel h1')).toBeVisible();
+  await expect(handle).toHaveAttribute('aria-valuenow', '380');
+  // Still cards where the width alone gives a table, as in the case above.
+  await handle.press('End');
+  await expect(handle).toHaveAttribute('aria-valuenow', '1600');
+  await expect(form.getByRole('group', { name: 'Row 1 Ada' })).toBeVisible();
+  await expect(button(page, 'Show Staff as cards')).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await expect(table).toHaveCount(0);
+});
+
+test('a table wider than a narrow window scrolls by itself, not the page', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 700, height: 900 });
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  await button(page, 'Show Staff as a table').click();
+  const table = page.getByRole('table', { name: 'Staff', exact: true });
+  await expect(table).toBeVisible();
+  const hidden = (el: Element) => el.scrollWidth - el.clientWidth;
+  const box = page.locator('.scroll', { has: table });
+  expect(await box.evaluate(hidden)).toBeGreaterThan(0);
+  expect(await page.locator('html').evaluate(hidden)).toBe(0);
+});
+
 test('Update on change sends what is typed once it rests, and is kept in the URL', async ({
   page,
 }) => {

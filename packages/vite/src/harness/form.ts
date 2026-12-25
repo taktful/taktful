@@ -1,5 +1,10 @@
 import { GraphicData, html } from '@taktful/core';
-import type { ChangeKind, FormContext } from './form/context.ts';
+import {
+  rowOfCell,
+  type ChangeKind,
+  type FormContext,
+  type Layout,
+} from './form/context.ts';
 import {
   controlName,
   reasonsUnder,
@@ -25,9 +30,20 @@ import {
   type Problem,
 } from './form/problems.ts';
 import { openCard } from './form/rows.ts';
-import type { ObjectSchema, PropertySchema } from './form/schema.ts';
+import {
+  kindOf,
+  schemaAt,
+  type ObjectSchema,
+  type PropertySchema,
+} from './form/schema.ts';
+import {
+  columnCount,
+  fitsTable,
+  isInClosedMenu,
+  setMenu,
+} from './form/table.ts';
 
-export type { ChangeKind } from './form/context.ts';
+export type { ChangeKind, Layout } from './form/context.ts';
 export type { Sent, SentState } from './form/marks.ts';
 export { asRecord, freshRecord, type FormRecord } from './form/model.ts';
 export type { ObjectSchema } from './form/schema.ts';
@@ -66,6 +82,16 @@ export interface DataForm {
   say(message?: string, failed?: boolean): void;
 }
 
+/** The lists the user has chosen how to show, by layoutKey(). */
+export interface Layouts {
+  get(list: string): Layout | undefined;
+  set(list: string, layout: Layout): void;
+}
+
+/** One for the lists in the same place of each row they are in. */
+const layoutKey = (list: Path): string =>
+  pathKey(list.map((key) => (typeof key === 'number' ? 0 : key)));
+
 /** What a payload that is not sent, or an update without all fields, lacks. */
 export const withheldText = (withheld: { key: string; why: string }[]) =>
   withheld.map(({ key, why }) => `${key} (${why})`).join(', ');
@@ -87,6 +113,9 @@ export function buildForm(
     start?: Record<string, unknown>;
     /** The buttons for the form, shown at its foot. */
     actions?: HTMLElement;
+    /** The width the form will have, for when it is not on the page yet. */
+    width?: () => number;
+    layouts?: Layouts;
   }
 ): DataForm {
   const { kind } = options;
@@ -108,6 +137,17 @@ export function buildForm(
     rows.find((r) => r.path.length === path.length && isUnder(r.path, path));
   /** The form as it was before the last change that can be undone. */
   let before: { record: FormRecord; focus?: Focus } | undefined;
+
+  const layouts: Layouts = options.layouts ?? new Map();
+  /** Whether a list is shown as a table, by layoutKey(). */
+  const tables = new Map<string, boolean>();
+  // With no height: a list that is shown in another way does not resize it.
+  const ruler = html`<div></div>`;
+  const width = () => ruler.clientWidth || (options.width?.() ?? 0);
+  const byWidth = (list: Path): Layout => {
+    const prop = schemaAt(schema, list) ?? {};
+    return fitsTable(prop, list, width()) ? 'table' : 'cards';
+  };
 
   let start = options.start ?? record.value;
   let checked: { value: unknown; problems: Problem[] } | undefined;
@@ -156,24 +196,35 @@ export function buildForm(
       return element;
     },
     element: (path) => rowAt(path)?.element,
+    isTable(list) {
+      const key = layoutKey(list);
+      let isTable = tables.get(key);
+      if (isTable === undefined) {
+        const canBe = columnCount(schemaAt(schema, list) ?? {}) > 0;
+        const layout = layouts.get(key) ?? byWidth(list);
+        isTable = canBe && layout === 'table';
+        tables.set(key, isTable);
+      }
+      return isTable;
+    },
+    showAs(list, layout) {
+      // Also what it is shown as already: then it stays so at any width.
+      layouts.set(layoutKey(list), layout);
+      relayout();
+    },
     onRefresh(path, refresh) {
       refreshers.push({ path, refresh });
       refresh();
     },
-    rebuild(path, part) {
+    rebuild(field, part) {
       const focus = focused();
-      refreshers = refreshers.filter((r) => !isUnder(r.path, path));
-      const row = rowAt(path);
-      rows = rows.filter((r) => !isUnder(r.path, path));
-      // Those of the draft before; edited() finds the new ones.
-      problems = new Map();
-      if (path.length === 0) {
-        buildBody();
-      } else if (row) {
-        row.element.replaceWith(ctx.field(path, row.prop, row.required));
-      }
+      // An object in a table's row has its cells there, or one for its JSON.
+      const row = rowOfCell(ctx, field);
+      const isObject = kindOf(schemaAt(schema, field) ?? {}).kind === 'object';
+      const path = row !== undefined && isObject ? field.slice(0, row) : field;
+      build(path);
       if (focus && isUnder(focus.path, path)) {
-        restoreFocus(part ? path : focus.path, part ?? focus.part);
+        restoreFocus(part ? field : focus.path, part ?? focus.part);
       }
     },
     renumber(path, to) {
@@ -225,6 +276,48 @@ export function buildForm(
     say,
   };
 
+  /** Builds the row at `path` again. */
+  function build(path: Path) {
+    refreshers = refreshers.filter((r) => !isUnder(r.path, path));
+    const row = rowAt(path);
+    rows = rows.filter((r) => !isUnder(r.path, path));
+    // Those of the draft before; edited() finds the new ones.
+    problems = new Map();
+    if (path.length === 0) {
+      buildBody();
+    } else if (row) {
+      row.element.replaceWith(ctx.field(path, row.prop, row.required));
+    }
+  }
+
+  /** Builds the lists again that are to be a table now, or cards. */
+  function relayout() {
+    const shown = new Map(tables);
+    tables.clear();
+    const isOther = (list: Path) => {
+      const was = shown.get(layoutKey(list));
+      return was !== undefined && was !== ctx.isTable(list);
+    };
+    const lists = rows
+      .filter(({ path, prop }) => kindOf(prop).kind === 'list' && isOther(path))
+      .map(({ path }) => path);
+    if (lists.length === 0) return;
+    const focus = focused();
+    for (const path of lists) build(path);
+    refreshPath([]);
+    if (!focus || !lists.some((list) => isUnder(focus.path, list))) return;
+    reveal(rowAt(focus.path)?.element);
+    restoreFocus(focus.path, focus.part);
+  }
+
+  /** Opens all that is folded around a row. */
+  function reveal(row?: HTMLElement) {
+    for (let at = row; at && at !== element; at = at.parentElement!) {
+      if (at instanceof HTMLDetailsElement) at.open = true;
+      else if (at.matches('.card')) openCard(at);
+    }
+  }
+
   interface Focus {
     path: Path;
     part?: string;
@@ -246,17 +339,31 @@ export function buildForm(
   }
 
   function restoreFocus(path: Path, part?: string) {
-    const root = rowAt(path)?.element ?? element;
+    // An object in a table's row may have no more than its cells.
+    const inside = path.length > 0 && rows.find((r) => isUnder(r.path, path));
+    const root = (rowAt(path) || inside || { element }).element;
     if (part !== undefined && root.dataset.part === part) {
       root.focus();
       return;
     }
-    const parts = [
+    const enabled = [
       ...root.querySelectorAll<HTMLElement & { disabled?: boolean }>(
         '[data-part]'
       ),
-    ].filter((el) => !el.disabled && !el.closest('[hidden]'));
-    const own = parts.filter((el) => el.closest('.field') === root);
+    ].filter((el) => !el.disabled);
+    const isOwn = (el: HTMLElement) => el.closest('.field') === root;
+    const inMenu = enabled.find(
+      (el) =>
+        el.dataset.part === part &&
+        isOwn(el) &&
+        !el.hidden &&
+        isInClosedMenu(el)
+    );
+    if (inMenu) setMenu(inMenu.closest('.table-row')!, true);
+    const parts = enabled.filter(
+      (el) => !el.closest('[hidden]') && !isInClosedMenu(el)
+    );
+    const own = parts.filter(isOwn);
     const named = (name?: string) =>
       [...own, ...parts].find((el) => el.dataset.part === name);
     (named(part) ?? named('control') ?? parts[0])?.focus();
@@ -391,11 +498,7 @@ export function buildForm(
       restoreFocus([], draft.view([]) ? 'view' : 'more-keys');
       return;
     }
-    let at: HTMLElement | null = first.element;
-    for (; at && at !== element; at = at.parentElement) {
-      if (at instanceof HTMLDetailsElement) at.open = true;
-      else if (at.matches('.card')) openCard(at);
-    }
+    reveal(first.element);
     // An object's own are the group's, not those of its first field.
     restoreFocus(
       first.path,
@@ -489,10 +592,21 @@ export function buildForm(
         ${showForm}${showJson}
       </div>`
     }
-    ${body} ${foot}
+    ${ruler}${body} ${foot}
   </div>`;
   buildBody();
   refreshPath([]);
+  let wasOnPage = false;
+  const observer = new ResizeObserver(() => {
+    if (element.isConnected) {
+      wasOnPage = true;
+      if (width() > 0) relayout();
+    } else if (wasOnPage) {
+      // Another form has taken its place.
+      observer.disconnect();
+    }
+  });
+  observer.observe(ruler);
 
   return {
     element,

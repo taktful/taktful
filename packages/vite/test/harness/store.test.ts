@@ -102,3 +102,45 @@ describe('storeForm(id, …)', () => {
     expect((await pageLoad()).stored('a')).toEqual({ onAir: true, record });
   });
 });
+
+describe('layoutsOf(…)', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('keeps how the lists of each form are shown, over a page load', async () => {
+    const { layoutsOf } = await pageLoad();
+    const a = layoutsOf('a');
+    a.set('players', 'table');
+    a.set('staff', 'cards');
+    layoutsOf('a/goal').set('players', 'cards');
+    // Another form of the same graphic, as after another mount.
+    expect(layoutsOf('a').get('players')).toBe('table');
+    const next = (await pageLoad()).layoutsOf;
+    expect(next('a').get('players')).toBe('table');
+    expect(next('a').get('staff')).toBe('cards');
+    expect(next('a/goal').get('players')).toBe('cards');
+    expect(next('b').get('players')).toBeUndefined();
+    next('a').set('players', 'cards');
+    expect((await pageLoad()).layoutsOf('a').get('players')).toBe('cards');
+  });
+
+  it('takes what it can use of what is stored', async () => {
+    const key = 'taktful:layouts:a';
+    for (const text of ['{', 'null', '3', '{"players":"list"}']) {
+      localStorage.setItem(key, text);
+      const layouts = (await pageLoad()).layoutsOf('a');
+      expect(layouts.get('players')).toBeUndefined();
+    }
+  });
+
+  it('works without storage, until the page is loaded again', async () => {
+    const blocked = vi
+      .spyOn(globalThis, 'localStorage', 'get')
+      .mockImplementation(() => {
+        throw new DOMException('blocked', 'SecurityError');
+      });
+    const { layoutsOf } = await pageLoad();
+    layoutsOf('a').set('players', 'table');
+    expect(layoutsOf('a').get('players')).toBe('table');
+    blocked.mockRestore();
+  });
+});
