@@ -64,13 +64,33 @@
   </p>
   <p>
     The form shows the fields of an object under its name, those of an object in
-    an object folded, and an array as JSON. So is an object whose schema
-    declares no fields, a field of several types or of none, and a value of
-    another type than its field's. Each has a line that says why. A hidden field
-    comes last, tagged <em>hidden</em>; a required one is tagged
-    <em>required</em>. <em>JSON</em> on an object, or above the form for all of
-    the data, opens its text in place of the fields: <em>Apply</em> puts it in
-    the form, <em>Cancel</em> goes back to what was there.
+    an object folded, and a list as rows. An object whose schema declares no
+    fields, a list whose items have no schema or one each, a field of several
+    types or of none, and a value of another type than its field's are edited as
+    JSON, with a line that says why. A hidden field comes last, tagged
+    <em>hidden</em>; a required one is tagged <em>required</em>.
+    <em>JSON</em> on an object or a list, or above the form for all of the data,
+    opens its text in place of the fields: <em>Apply</em> puts it in the form,
+    <em>Cancel</em> goes back to what was there.
+  </p>
+  <p>
+    A list shows how many rows it has and may have. Each row has buttons to move
+    it up or down, duplicate it and remove it, and <em>Add row</em> adds one
+    with the defaults of its schema. Alt+↑ and Alt+↓ move the row you are in,
+    except in a menu. A row that is an object is a card with its first texts as
+    the summary; when there are more than three, only the cards with a problem
+    start open. A list with more or fewer rows than its schema allows is kept as
+    it is, with the reason below its rows, and only the buttons that would make
+    it worse are off. A row with unfinished text or edited JSON in it can't be
+    duplicated. A list with <code>gddType: 'select-multiple'</code> and an
+    <code>enum</code> for its items is a box for each option.
+  </p>
+  <p>
+    <em>Undo</em>, beside <em>Update</em>, takes back the last change to the
+    rows of a list, an applied JSON (also one that <em>Update</em> applied), a
+    picture or an example put in, and a list or an object that was unset. It is
+    there until the next edit. These buttons and their messages stay in view
+    while the form scrolls.
   </p>
   <p>
     A field without a value says <em>not set</em> and is left out of what
@@ -101,7 +121,7 @@
   <p>
     What the graphic will find wrong with the form's values shows before you
     send them: each problem below its field, or below the list or JSON view it
-    is in, with a count at a folded object. The line above
+    is in, with a count at a list and at a folded object or row. The line above
     <em>Update</em> counts them all, and its button goes to the first. A default
     that breaks its own schema is named as the cause. <em>Update</em> sends the
     values all the same, and the graphic keeps its last good value of each such
@@ -126,7 +146,8 @@
     1080×1080, 1080×1350, 1080×1920 or 800×450) puts that picture's URL in every
     image path of the field: the text itself, an image path in an object, or the
     one in each item of an array. An object that holds one and is missing is
-    made, an empty array stays empty. The graphic gets it as any edit, with
+    made, an empty array stays empty. An object or an image path in it, and a
+    row of a list, has a menu of its own. The graphic gets it as any edit, with
     <em>Update</em> or <em>Update on change</em>. Pick again for another size.
   </p>
   <p>
@@ -145,16 +166,16 @@
     A field with <code>examples</code> in its schema has an
     <em>Example…</em> menu below it, listing them. Picking one puts it in the
     field, as an edit would, so a list of objects shows its shape without
-    reading the manifest. A text is listed as it is, anything else as JSON on
-    one line, where a string has its quotes. Neither menu writes over a field
-    with unfinished text in it. An example is never the field's value unless
-    picked; that is what <code>default</code> is for, which playout systems fill
-    their forms with. The build and the dev server check each example against
-    its own schema as it is written, without filling in defaults, though data
-    sent to the graphic gets them for a field left out of an object (not in a
-    list's items, nor for a field only an <code>anyOf</code> or
-    <code>oneOf</code> alternative declares). So an object example has every
-    field its schema requires, even one with a default.
+    reading the manifest. A text is listed as it is, a list by its number of
+    rows, anything else as JSON on one line, where a string has its quotes.
+    Neither menu writes over a field with unfinished text in it. An example is
+    never the field's value unless picked; that is what <code>default</code> is
+    for, which playout systems fill their forms with. The build and the dev
+    server check each example against its own schema as it is written, without
+    filling in defaults, though data sent to the graphic gets them for a field
+    left out of an object (not in a list's items, nor for a field only an
+    <code>anyOf</code> or <code>oneOf</code> alternative declares). So an object
+    example has every field its schema requires, even one with a default.
   </p>
   <p>
     It makes the checks the build makes, when it starts and after each edit to a

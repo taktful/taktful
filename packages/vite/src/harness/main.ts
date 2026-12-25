@@ -366,9 +366,9 @@ function saveForm() {
   if (!form) return;
   const { entry, schema, data, reset } = form;
   const record = data.record();
-  const { value, pending, views, open } = record;
+  const { value, pending, views, open, closed } = record;
   const isBaseline =
-    [pending, views, open].every(
+    [pending, views, open, closed].every(
       (beside) => Object.keys(beside).length === 0
     ) && jsonEqual(value, baseline(entry.id, schema));
   storeForm(entry.id, isBaseline ? undefined : record, { forReload: !reset });
@@ -911,6 +911,21 @@ function showGraphic(entry: Entry, desc: GraphicDescriptor) {
           : 'update',
     paused: () => form?.paused ?? false,
     start: baseline(entry.id, schema),
+    actions: html`<div class="row">
+      ${
+        realtime
+          ? button('Update', () => update(), {
+              className: 'primary',
+              graphic: true,
+            })
+          : // Mounts the graphic again: works without one.
+            button('Reload with data', () => update(), {
+              className: 'primary',
+            })
+      }
+      ${realtime && checkbox('Update on change', settings.auto, setAuto)}
+      ${button('Reset to defaults', resetForm)}
+    </div>`,
   });
   onSubmitKey(dataForm.element, () => update());
   form = {
@@ -1031,21 +1046,6 @@ function showGraphic(entry: Entry, desc: GraphicDescriptor) {
     html`<section>
       <h2>Data</h2>
       ${dataForm.element}
-      <div class="row">
-        ${
-          realtime
-            ? button('Update', () => update(), {
-                className: 'primary',
-                graphic: true,
-              })
-            : // Mounts the graphic again: works without one.
-              button('Reload with data', () => update(), {
-                className: 'primary',
-              })
-        }
-        ${realtime && checkbox('Update on change', settings.auto, setAuto)}
-        ${button('Reset to defaults', resetForm)}
-      </div>
     </section>`,
     html`<section>
       <h2>Calls</h2>

@@ -1,6 +1,12 @@
 import { GraphicData, html } from '@taktful/core';
 import type { ChangeKind, FormContext } from './form/context.ts';
-import { reasonsUnder, showText, unfinished } from './form/field.ts';
+import {
+  controlName,
+  reasonsUnder,
+  showText,
+  smallButton,
+  unfinished,
+} from './form/field.ts';
 import { openView, rootView } from './form/json.ts';
 import { markOf, type SentState } from './form/marks.ts';
 import {
@@ -18,6 +24,7 @@ import {
   wholeOf,
   type Problem,
 } from './form/problems.ts';
+import { openCard } from './form/rows.ts';
 import type { ObjectSchema, PropertySchema } from './form/schema.ts';
 
 export type { ChangeKind } from './form/context.ts';
@@ -78,6 +85,8 @@ export function buildForm(
     paused?: () => boolean;
     /** The values without the edits that `record` may have. */
     start?: Record<string, unknown>;
+    /** The buttons for the form, shown at its foot. */
+    actions?: HTMLElement;
   }
 ): DataForm {
   const { kind } = options;
@@ -92,9 +101,13 @@ export function buildForm(
     required: boolean;
     element: HTMLElement;
   }
-  const rows = new Map<string, Row>();
+  let rows: Row[] = [];
   let refreshers: { path: Path; refresh: () => void }[] = [];
   const isUnder = (at: Path, path: Path) => path.every((k, i) => at[i] === k);
+  const rowAt = (path: Path) =>
+    rows.find((r) => r.path.length === path.length && isUnder(r.path, path));
+  /** The form as it was before the last change that can be undone. */
+  let before: { record: FormRecord; focus?: Focus } | undefined;
 
   let start = options.start ?? record.value;
   let checked: { value: unknown; problems: Problem[] } | undefined;
@@ -115,7 +128,7 @@ export function buildForm(
       const { path } = problem;
       if (stale.some((at) => isUnder(path, at))) continue;
       let row = path;
-      while (row.length > 0 && !rows.has(pathKey(row))) row = row.slice(0, -1);
+      while (row.length > 0 && !rowAt(row)) row = row.slice(0, -1);
       const at = problems.get(pathKey(row));
       if (at) at.problems.push(problem);
       else problems.set(pathKey(row), { row, problems: [problem] });
@@ -133,10 +146,12 @@ export function buildForm(
     },
     id: () => `field-${++ids}`,
     field(path, prop, required) {
-      const element = field(ctx, path, prop, required);
-      rows.set(pathKey(path), { path, prop, required, element });
+      const own = [...path];
+      const element = field(ctx, own, prop, required);
+      rows.push({ path: own, prop, required, element });
       return element;
     },
+    element: (path) => rowAt(path)?.element,
     onRefresh(path, refresh) {
       refreshers.push({ path, refresh });
       refresh();
@@ -144,8 +159,10 @@ export function buildForm(
     rebuild(path, part) {
       const focus = focused();
       refreshers = refreshers.filter((r) => !isUnder(r.path, path));
-      const row = rows.get(pathKey(path));
-      for (const [key, r] of rows) if (isUnder(r.path, path)) rows.delete(key);
+      const row = rowAt(path);
+      rows = rows.filter((r) => !isUnder(r.path, path));
+      // Those of the draft before; edited() finds the new ones.
+      problems = new Map();
       if (path.length === 0) {
         buildBody();
       } else if (row) {
@@ -155,7 +172,40 @@ export function buildForm(
         restoreFocus(part ? path : focus.path, part ?? focus.part);
       }
     },
+    renumber(path, to) {
+      const depth = path.length;
+      const next = ({ path: at }: { path: Path }) => {
+        const index = at[depth];
+        return typeof index === 'number' && isUnder(at, path)
+          ? to(index)
+          : index;
+      };
+      const isLeft = (r: { path: Path }) =>
+        r.path.length <= depth || next(r) !== undefined;
+      rows = rows.filter(isLeft);
+      refreshers = refreshers.filter(isLeft);
+      // What was built for a row reads its path from the one array.
+      const paths = new Set([...rows, ...refreshers].map((r) => r.path));
+      const moves = [...paths]
+        .filter((at) => at.length > depth)
+        .map((at) => [at, next({ path: at })] as const);
+      for (const [at, index] of moves) {
+        (at as (string | number)[])[depth] = index!;
+      }
+    },
+    focus: restoreFocus,
+    undoable(message, act) {
+      const now = { record: draft.record(), focus: focused() };
+      say();
+      act();
+      before = now;
+      undoLine.replaceChildren(
+        `${message}. `,
+        smallButton('Undo', 'Undo', 'undo', undo)
+      );
+    },
     edited(path, change) {
+      if (change !== 'view') endUndo();
       refreshPath(path);
       onChange(change);
     },
@@ -167,19 +217,28 @@ export function buildForm(
     say,
   };
 
-  /** The row and the part of it that has the focus. */
-  function focused(): { path: Path; part?: string } | undefined {
+  interface Focus {
+    path: Path;
+    part?: string;
+  }
+
+  /** The row and the part of it that has the focus; none at the form's foot. */
+  function focused(): Focus | undefined {
     const active = document.activeElement;
-    if (!(active instanceof HTMLElement) || !element.contains(active)) {
+    if (
+      !(active instanceof HTMLElement) ||
+      !element.contains(active) ||
+      foot.contains(active)
+    ) {
       return undefined;
     }
     const at = active.closest('.field');
-    const row = [...rows.values()].find((r) => r.element === at);
-    return { path: row?.path ?? [], part: active.dataset.part };
+    const row = rows.find((r) => r.element === at);
+    return { path: [...(row?.path ?? [])], part: active.dataset.part };
   }
 
   function restoreFocus(path: Path, part?: string) {
-    const root = rows.get(pathKey(path))?.element ?? element;
+    const root = rowAt(path)?.element ?? element;
     if (part !== undefined && root.dataset.part === part) {
       root.focus();
       return;
@@ -188,10 +247,29 @@ export function buildForm(
       ...root.querySelectorAll<HTMLElement & { disabled?: boolean }>(
         '[data-part]'
       ),
-    ].filter((el) => !el.disabled && !el.hidden);
+    ].filter((el) => !el.disabled && !el.closest('[hidden]'));
+    const own = parts.filter((el) => el.closest('.field') === root);
     const named = (name?: string) =>
-      parts.find((el) => el.dataset.part === name);
+      [...own, ...parts].find((el) => el.dataset.part === name);
     (named(part) ?? named('control') ?? parts[0])?.focus();
+  }
+
+  /** Puts the form back as it was before the last change. */
+  function undo() {
+    if (!before) return;
+    const { record: last, focus } = before;
+    endUndo();
+    draft.write(last);
+    ctx.rebuild([]);
+    refreshPath([]);
+    restoreFocus(focus?.path ?? [], focus?.part);
+    say('Undone');
+    onChange('structure');
+  }
+
+  function endUndo() {
+    before = undefined;
+    undoLine.replaceChildren();
   }
 
   const body = html`<div class="fields"></div>`;
@@ -204,7 +282,14 @@ export function buildForm(
   </p>`;
   const whole = html`<p class="error whole" hidden></p>`;
   const note = html`<p class="hint" hidden></p>`;
+  // Two parts: an update's answer does not take the offer to undo away.
+  const undoLine = html`<span></span>`;
+  const message = html`<span></span>`;
   const status = html`<p class="status" role="status"></p>`;
+  status.append(undoLine, message);
+  const foot = html`<div class=${options.actions ? 'foot sticky' : 'foot'}>
+    ${held}${counted}${whole}${note}${status}${options.actions}
+  </div>`;
 
   const showForm = viewButton('Form', () => {
     if (isEdited(draft.view([]))) {
@@ -239,9 +324,9 @@ export function buildForm(
     );
   }
 
-  function say(message = '', failed = false) {
-    status.textContent = message;
-    status.classList.toggle('error', failed);
+  function say(text = '', failed = false) {
+    message.textContent = text;
+    message.classList.toggle('error', failed);
   }
 
   function data(): FormData {
@@ -272,10 +357,24 @@ export function buildForm(
     };
   }
 
+  /** Applies the JSON views with edits that parse, the outer ones of them. */
+  function applyViews() {
+    const paths = unfinished(ctx, []).edits.filter(
+      (at) =>
+        !draft.underView(at) &&
+        !('error' in parseView(at, draft.view(at)?.text ?? ''))
+    );
+    if (paths.length === 0) return;
+    const names = paths.map((at) => controlName(ctx, at)).join(', ');
+    ctx.undoable(`The JSON of ${names} applied`, () => {
+      for (const at of paths) draft.applyView(at);
+    });
+  }
+
   /** Goes to the first problem, as the page has them. */
   function showFirstProblem() {
     const first = [...element.querySelectorAll('.field')].flatMap((el) => {
-      const row = [...rows.values()].find((r) => r.element === el);
+      const row = rows.find((r) => r.element === el);
       return row && problems.has(pathKey(row.path)) ? [row] : [];
     })[0];
     if (!first) {
@@ -283,10 +382,10 @@ export function buildForm(
       restoreFocus([], draft.view([]) ? 'view' : 'more-keys');
       return;
     }
-    let details = first.element.parentElement?.closest('details');
-    while (details && element.contains(details)) {
-      details.open = true;
-      details = details.parentElement?.closest('details');
+    let at: HTMLElement | null = first.element;
+    for (; at && at !== element; at = at.parentElement) {
+      if (at instanceof HTMLDetailsElement) at.open = true;
+      else if (at.matches('.card')) openCard(at);
     }
     // An object's own are the group's, not those of its first field.
     restoreFocus(
@@ -381,7 +480,7 @@ export function buildForm(
         ${showForm}${showJson}
       </div>`
     }
-    ${body} ${held} ${counted} ${whole} ${note} ${status}
+    ${body} ${foot}
   </div>`;
   buildBody();
   refreshPath([]);
@@ -390,13 +489,7 @@ export function buildForm(
     element,
     read({ apply }) {
       if (apply) {
-        const { edits } = unfinished(ctx, []);
-        for (const at of edits) {
-          // One applied above it took it away.
-          if (isEdited(draft.view(at)) && !draft.underView(at)) {
-            draft.applyView(at);
-          }
-        }
+        applyViews();
         refreshPath([]);
       }
       return data();
@@ -404,6 +497,7 @@ export function buildForm(
     readAuto,
     record: () => draft.record(),
     write(next) {
+      endUndo();
       draft.write(next);
       start = next.value;
       checked = undefined;

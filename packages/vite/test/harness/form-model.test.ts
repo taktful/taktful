@@ -132,6 +132,103 @@ describe('Draft', () => {
     expect(draft.view(['a'])).toEqual({ text: '{"n":2}', opened: '{"n":2}' });
   });
 
+  describe('rows', () => {
+    const path = ['a"b', 1, 'rows'];
+    const start = () => {
+      const draft = new Draft(
+        freshRecord({ 'a"b': [0, { rows: ['a', 'b', 'c', 'd'] }] })
+      );
+      // Each row has its own text, view and state beside the draft.
+      for (let i = 0; i < 4; i++) {
+        draft.setPending([...path, i], `text ${i}`);
+        draft.openView([...path, i, 'in']);
+        draft.editView([...path, i, 'in'], `view ${i}`);
+        draft.setOpen([...path, i], i % 2 === 0, i % 2 !== 0);
+      }
+      return draft;
+    };
+    /** What is at each row, by the number it began with. */
+    const beside = (draft: Draft) =>
+      draft
+        .rows(path)
+        .map((_, i) => [
+          draft.pending([...path, i])?.at(-1),
+          draft.view([...path, i, 'in'])?.text.at(-1),
+        ]);
+    const both = (order: (number | undefined)[]) =>
+      order.map((i) => (i === undefined ? [i, i] : [`${i}`, `${i}`]));
+
+    it.each<[string, (draft: Draft) => void, string, (number | undefined)[]]>([
+      ['a row down', (d) => d.moveRow(path, 0, 2), 'b c a d', [1, 2, 0, 3]],
+      ['a row up', (d) => d.moveRow(path, 3, 1), 'a d b c', [0, 3, 1, 2]],
+      [
+        'a row to its place',
+        (d) => d.moveRow(path, 1, 1),
+        'a b c d',
+        [0, 1, 2, 3],
+      ],
+      ['a row out', (d) => d.removeRow(path, 1), 'a c d', [0, 2, 3]],
+      [
+        'a row in',
+        (d) => d.insertRow(path, 1, 'x'),
+        'a x b c d',
+        [0, undefined, 1, 2, 3],
+      ],
+    ])('%s: what is beside the draft goes with it', (_, act, rows, order) => {
+      const draft = start();
+      const before = draft.value;
+      act(draft);
+      expect(draft.rows(path).join(' ')).toBe(rows);
+      expect(before).toEqual({ 'a"b': [0, { rows: ['a', 'b', 'c', 'd'] }] });
+      expect(beside(draft)).toEqual(both(order));
+      // By its new path in storage too, and nothing else is left there.
+      const record = parse(JSON.stringify(draft.record()));
+      const again = new Draft(asRecord(record)!);
+      expect(beside(again)).toEqual(both(order));
+      expect(again.record()).toEqual(record);
+      const kept = order.filter((i) => i !== undefined);
+      expect(again.pendingUnder([])).toHaveLength(kept.length);
+      order.forEach((i, at) => {
+        if (i === undefined) return;
+        const row = [...path, at];
+        // Rows 1 and 3 are closed, 0 and 2 open, against either default.
+        expect(again.isOpen(row, i % 2 !== 0)).toBe(i % 2 === 0);
+      });
+    });
+
+    it('keeps following a row that is moved and edited again', () => {
+      const draft = start();
+      draft.moveRow(path, 0, 1);
+      draft.setPending([...path, 1], 'again 0');
+      draft.moveRow(path, 1, 3);
+      draft.removeRow(path, 0);
+      expect(beside(draft)).toEqual(both([2, 3, 0]));
+      expect(draft.pending([...path, 2])).toBe('again 0');
+    });
+
+    it('makes a list that is not set, and has no rows for one', () => {
+      const draft = new Draft(freshRecord({ a: {} }));
+      expect(draft.rows(['a', 'b'])).toEqual([]);
+      draft.insertRow(['a', 'b'], 0, 1);
+      expect(draft.value).toEqual({ a: { b: [1] } });
+    });
+  });
+
+  it('keeps whether a node is open only where that is not its default', () => {
+    const draft = new Draft(freshRecord({}));
+    draft.setOpen(['a'], true, true);
+    draft.setOpen(['b'], false, true);
+    draft.setOpen(['c'], true);
+    expect(draft.record()).toMatchObject({
+      open: [pathKey(['c'])],
+      closed: [pathKey(['b'])],
+    });
+    expect(draft.isOpen(['a'], true)).toBe(true);
+    expect(draft.isOpen(['b'], true)).toBe(false);
+    draft.setOpen(['b'], true, true);
+    expect(draft.record().closed).toEqual([]);
+  });
+
   it('applies the JSON of the whole only when it is an object', () => {
     const draft = new Draft(freshRecord({ a: 1 }));
     draft.openView([]);
@@ -157,12 +254,14 @@ describe('asRecord', () => {
         pending: { oops: '1', '["a"]': '-', '["b"]': 3, '[{}]': '-' },
         views: { '["a"]': { text: 'x' }, '["b"]': { text: '', opened: '' } },
         open: ['["a"]', 'x', 3],
+        closed: ['["b"]', 'x'],
       })
     ).toEqual({
       value: { a: 1 },
       pending: { '["a"]': '-' },
       views: { '["b"]': { text: '', opened: '' } },
       open: ['["a"]'],
+      closed: ['["b"]'],
     });
   });
 });

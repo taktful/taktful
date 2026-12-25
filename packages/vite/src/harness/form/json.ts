@@ -1,15 +1,17 @@
 import { html } from '@taktful/core';
 import { changed, type FormContext } from './context.ts';
 import {
+  controlName,
   fieldParts,
   fieldRow,
+  markInvalid,
+  named,
   problemsText,
   showText,
   smallButton,
 } from './field.ts';
-import { markInvalid } from './leaf.ts';
 import { jsonText, parseJson, parseView, type Path } from './model.ts';
-import { kindOf, misfit, nameOf, type PropertySchema } from './schema.ts';
+import { kindOf, misfit, type PropertySchema } from './schema.ts';
 
 /** Puts `text` on the clipboard, and says whether it did. */
 async function copy(ctx: FormContext, text: string): Promise<void> {
@@ -51,8 +53,10 @@ export function jsonField(
   control.addEventListener('input', () => {
     const parsed = parseJson(control.value);
     if (parsed) draft.set(path, parsed.value);
-    else if (control.value.trim() === '') draft.unset(path);
-    else draft.setPending(path, control.value);
+    // A row can't be unset: the list would have a hole.
+    else if (control.value.trim() === '' && typeof path.at(-1) !== 'number') {
+      draft.unset(path);
+    } else draft.setPending(path, control.value);
     ctx.edited(path, 'typing');
   });
   markInvalid(ctx, path, control);
@@ -60,14 +64,14 @@ export function jsonField(
   // Not while typing: the text would go from under the user.
   const back =
     kindOf(prop).kind !== 'json' &&
-    smallButton(
-      'Show the field',
-      `Show the field ${parts.name}`,
-      'form',
-      () => {
+    named(
+      ctx,
+      path,
+      smallButton('Show the field', '', 'form', () => {
         ctx.rebuild(path, 'control');
         ctx.edited(path, 'view');
-      }
+      }),
+      (field) => `Show the field ${field}`
     );
   if (back) {
     ctx.onRefresh(path, () => {
@@ -89,13 +93,12 @@ export function jsonField(
 }
 
 /**
- * The JSON of an object, or of the whole data (an empty path), in place of
- * its fields. Its edits go in the draft at Apply, and at a manual Update.
+ * The JSON of an object, a list, or the whole data (an empty path), in place
+ * of its fields. Its edits go in the draft at Apply, and at a manual Update.
  */
 export function viewEditor(
   ctx: FormContext,
   path: Path,
-  name: string,
   id: string,
   describedBy: string
 ): HTMLElement {
@@ -106,34 +109,36 @@ export function viewEditor(
     rows="12"
     spellcheck="false"
     data-part="view"
-    aria-label=${`JSON of ${name}`}
     aria-describedby=${describedBy}
   ></textarea>` as HTMLTextAreaElement;
+  named(ctx, path, text, (field) => `JSON of ${field}`);
   text.value = draft.view(path)?.text ?? '';
   text.addEventListener('input', () => {
     draft.editView(path, text.value);
     ctx.edited(path, 'typing');
   });
-  const apply = smallButton(
-    'Apply',
-    `Apply the JSON of ${name}`,
-    'apply',
-    () => {
-      if (!draft.applyView(path)) return;
+  const apply = smallButton('Apply', '', 'apply', () => {
+    if ('error' in parseView(path, text.value)) return;
+    ctx.undoable(`The JSON of ${controlName(ctx, path)} applied`, () => {
+      draft.applyView(path);
       draft.closeView(path);
       changed(ctx, path, 'json');
-    }
+    });
+  });
+  const cancel = smallButton('Cancel', '', 'cancel', () => {
+    draft.closeView(path);
+    ctx.rebuild(path, 'json');
+    ctx.edited(path, 'view');
+  });
+  const copied = smallButton(
+    'Copy',
+    '',
+    'copy',
+    () => void copy(ctx, text.value)
   );
-  const cancel = smallButton(
-    'Cancel',
-    `Cancel the JSON of ${name}`,
-    'cancel',
-    () => {
-      draft.closeView(path);
-      ctx.rebuild(path, 'json');
-      ctx.edited(path, 'view');
-    }
-  );
+  named(ctx, path, apply, (field) => `Apply the JSON of ${field}`);
+  named(ctx, path, cancel, (field) => `Cancel the JSON of ${field}`);
+  named(ctx, path, copied, (field) => `Copy the JSON of ${field}`);
   ctx.onRefresh(path, () => {
     const wrong = 'error' in parseView(path, text.value);
     apply.disabled = wrong;
@@ -143,20 +148,26 @@ export function viewEditor(
   });
   return html`<div class="view">
     ${text}
-    <div class="tools">
-      ${apply}${cancel}${smallButton('Copy', `Copy the JSON of ${name}`, 'copy', () => void copy(ctx, text.value))}
-    </div>
+    <div class="tools">${apply}${cancel}${copied}</div>
   </div>`;
 }
 
-/** Opens the JSON view of an object, or of the whole data. */
+/** Opens the JSON view of an object, a list, or the whole data. */
 export function openView(ctx: FormContext, path: Path): void {
   ctx.draft.openView(path);
   ctx.rebuild(path, 'view');
   ctx.edited(path, 'view');
 }
 
-/** The row of an object whose JSON view is open. */
+export const jsonButton = (ctx: FormContext, path: Path): HTMLButtonElement =>
+  named(
+    ctx,
+    path,
+    smallButton('JSON', '', 'json', () => openView(ctx, path)),
+    (field) => `JSON of ${field}`
+  );
+
+/** The row of an object or a list whose JSON view is open. */
 export function viewField(
   ctx: FormContext,
   path: Path,
@@ -166,12 +177,11 @@ export function viewField(
   // Only the name and what is wrong: the view is the one editor while open.
   const parts = fieldParts(ctx, path, prop, required);
   const id = ctx.id();
-  const name = nameOf(path.at(-1) ?? '', prop);
   const row = fieldRow(
     path,
     parts,
     id,
-    viewEditor(ctx, path, name, id, parts.describedBy)
+    viewEditor(ctx, path, id, parts.describedBy)
   );
   parts.tools.remove();
   for (const menu of parts.below.querySelectorAll('select')) menu.remove();
@@ -189,6 +199,6 @@ export function rootView(ctx: FormContext): HTMLElement {
     showText(problem, problemsText(ctx, []));
   });
   return html`<div>
-    ${viewEditor(ctx, [], 'the data', ctx.id(), `${error.id} ${problem.id}`)}${error}${problem}
+    ${viewEditor(ctx, [], ctx.id(), `${error.id} ${problem.id}`)}${error}${problem}
   </div>`;
 }

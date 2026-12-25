@@ -8,15 +8,18 @@ import {
   isDataField,
   type FormContext,
 } from './context.ts';
-import { cut, cutText, wasSent } from './marks.ts';
+import { asObject, cut, cutText, wasSent } from './marks.ts';
 import { parseView, type Path } from './model.ts';
 import { countText, problemText } from './problems.ts';
 import {
   asWalk,
+  itemsOf,
   kindOf,
   misfit,
   nameOf,
+  ordered,
   parseNumber,
+  rowsText,
   schemaAt,
   type PropertySchema,
 } from './schema.ts';
@@ -39,6 +42,35 @@ export function smallButton(
   </button>` as HTMLButtonElement;
   el.addEventListener('click', onClick);
   return el;
+}
+
+/**
+ * Names a control by its field. A row of a list is named by its place, so its
+ * controls get their names again when it moves.
+ */
+export function named<T extends HTMLElement>(
+  ctx: FormContext,
+  path: Path,
+  el: T,
+  name: (field: string) => string
+): T {
+  const show = () => {
+    const now = name(controlName(ctx, path));
+    el.setAttribute('aria-label', now);
+    if (el instanceof HTMLButtonElement) el.title = now;
+  };
+  if (typeof path.at(-1) === 'number') ctx.onRefresh(path, show);
+  else show();
+  return el;
+}
+
+/** The field in the name of a control of it: "row 2" for a row of a list. */
+export function controlName(ctx: FormContext, path: Path): string {
+  const key = path.at(-1);
+  if (key === undefined) return 'the data';
+  return typeof key === 'number'
+    ? `row ${key + 1}`
+    : nameOf(key, schemaAt(ctx.schema, path));
 }
 
 export function showText(el: HTMLElement, text: string | undefined): void {
@@ -67,13 +99,16 @@ function shown({ draft, schema }: FormContext, path: Path): boolean {
     const now = draft.get(at);
     return (
       prop !== undefined &&
-      kindOf(prop).kind === 'object' &&
+      ['object', 'list'].includes(kindOf(prop).kind) &&
       draft.pending(at) === undefined &&
       !(now && misfit(prop, now.value))
     );
   };
+  // A list may have fewer rows than when the text was kept.
+  const isRow = typeof path.at(-1) === 'number';
   return (
     schemaAt(schema, path) !== undefined &&
+    (!isRow || draft.has(path)) &&
     path.slice(1).every((_, i) => isForm(path.slice(0, i + 1)))
   );
 }
@@ -116,6 +151,34 @@ export function reasonsUnder(ctx: FormContext, path: Path): string[] {
   ];
 }
 
+/**
+ * How much is wrong below `path`: what is unfinished, and what the graphic
+ * will find wrong. For what is folded, and to open a row that has something.
+ */
+export const problemsUnder = (ctx: FormContext, path: Path): number =>
+  reasonsUnder(ctx, path).length + ctx.problemsUnder(path);
+
+/** "2 problems", or nothing. */
+export const showCount = (el: HTMLElement, count: number): void =>
+  showText(el, count > 0 ? countText(count) : undefined);
+
+/**
+ * Marks a control whose text is not a value, and a control or a group whose
+ * value has problems.
+ */
+export function markInvalid(
+  ctx: FormContext,
+  path: Path,
+  el: HTMLElement
+): void {
+  ctx.onRefresh(path, () => {
+    const isWrong =
+      ctx.draft.pending(path) !== undefined || ctx.problemsAt(path).length > 0;
+    if (isWrong) el.setAttribute('aria-invalid', 'true');
+    else el.removeAttribute('aria-invalid');
+  });
+}
+
 function pendingWhy({ draft, schema }: FormContext, at: Path): string {
   const prop = schemaAt(schema, at) ?? {};
   const now = draft.get(at);
@@ -138,16 +201,33 @@ function replace(
   what: string,
   part: string
 ): void {
+  const name = nameOf(path.at(-1) ?? '', schemaAt(ctx.schema, path));
   const reasons = reasonsUnder(ctx, path);
   if (reasons.length > 0) {
-    const name = nameOf(path.at(-1) ?? '', schemaAt(ctx.schema, path));
-    ctx.say(`${what} not put in ${name}: ${reasons.join(', ')}`);
+    ctx.say(`${what} was not put in ${name}: ${reasons.join(', ')}`);
     return;
   }
   // No value to put in: a picture for a list that is not set.
   if (value === undefined) return;
-  ctx.draft.set(path, value);
-  changed(ctx, path, part);
+  ctx.undoable(`${what} put in ${name}`, () => {
+    ctx.draft.set(path, value);
+    changed(ctx, path, part);
+  });
+}
+
+/**
+ * Changes the field at `path` as a whole. It can be undone where that takes
+ * more than one value away.
+ */
+function change(
+  ctx: FormContext,
+  path: Path,
+  message: string,
+  act: () => void
+): void {
+  const now = ctx.draft.get(path)?.value;
+  if (typeof now === 'object' && now !== null) ctx.undoable(message, act);
+  else act();
 }
 
 /**
@@ -159,15 +239,13 @@ function replace(
 function placeholderMenu(
   ctx: FormContext,
   path: Path,
-  prop: PropertySchema,
-  name: string
+  prop: PropertySchema
 ): HTMLElement {
-  const menu = html`<select
-    class="placeholder"
-    data-part="placeholder"
-    aria-label=${`Placeholder picture for ${name}`}
-  >
-    <option value="">Placeholder picture…</option>
+  const isList = kindOf(prop).kind === 'list';
+  const menu = html`<select class="placeholder" data-part="placeholder">
+    <option value="">
+      ${isList ? 'Fill all pictures…' : 'Placeholder picture…'}
+    </option>
     ${PLACEHOLDER_SIZES.map(
       ({ width, height, label }) =>
         html`<option value=${`${width}x${height}`}>
@@ -183,18 +261,50 @@ function placeholderMenu(
     const url = new URL(placeholderPath(width, height), location.origin).href;
     const now = ctx.draft.get(path)?.value;
     const value = fillImagePaths(asWalk(prop), now, url);
-    replace(ctx, path, value, 'The picture was', 'placeholder');
+    replace(ctx, path, value, 'The picture', 'placeholder');
   });
-  return menu;
+  return named(ctx, path, menu, (field) =>
+    isList
+      ? `Fill all pictures of ${field}`
+      : `Placeholder picture for ${field}`
+  );
+}
+
+/** An object's first texts and numbers, to tell it by while it is closed. */
+export function textsOf(prop: PropertySchema, value: unknown): string {
+  const object = asObject(value);
+  return ordered(prop)
+    .filter(([key, sub]) => !sub.hidden && Object.hasOwn(object, key))
+    .map(([key]) => object[key])
+    .filter((v) => (typeof v === 'string' && v !== '') || typeof v === 'number')
+    .slice(0, 3)
+    .map((v) => cutText(String(v), 24))
+    .join(' · ');
 }
 
 /**
- * An example as a menu item: a text as it is, where the field holds text;
+ * The examples as menu items: a text as it is, where the field holds text;
  * else as JSON on one line (a string with its quotes, so "5" and 5 differ).
+ * A list by its number of rows, with its first row where two have as many.
  */
-function exampleLabel(prop: PropertySchema, example: unknown): string {
-  const asText = ['text', 'color', 'select'].includes(kindOf(prop).kind);
-  return asText ? cut(example) : cutText(JSON.stringify(example) ?? '');
+function exampleLabels(prop: PropertySchema, examples: unknown[]): string[] {
+  const { kind } = kindOf(prop);
+  const items = itemsOf(prop) ?? {};
+  const counts = examples.map((e) => (Array.isArray(e) ? e.length : -1));
+  return examples.map((example, i) => {
+    if (kind === 'list' && Array.isArray(example)) {
+      const isAlone = counts.indexOf(example.length, i + 1) < 0;
+      const isFirst = counts.indexOf(example.length) === i;
+      const first =
+        example.length === 0 || (isAlone && isFirst)
+          ? ''
+          : textsOf(items, example[0]) || cut(example[0], 24);
+      return `Example ${i + 1}: ${rowsText(example.length)}${first && ` · ${first}`}`;
+    }
+    return ['text', 'color', 'select'].includes(kind)
+      ? cut(example)
+      : cutText(JSON.stringify(example) ?? '');
+  });
 }
 
 /** The field's examples (JSON Schema's `examples`), to put in it. */
@@ -202,18 +312,12 @@ function exampleMenu(
   ctx: FormContext,
   path: Path,
   prop: PropertySchema,
-  name: string,
   examples: unknown[]
 ): HTMLElement {
-  const menu = html`<select
-    class="example"
-    data-part="example"
-    aria-label=${`Example for ${name}`}
-  >
+  const menu = html`<select class="example" data-part="example">
     <option value="">Example…</option>
-    ${examples.map(
-      (example, i) =>
-        html`<option value=${String(i)}>${exampleLabel(prop, example)}</option>`
+    ${exampleLabels(prop, examples).map(
+      (label, i) => html`<option value=${String(i)}>${label}</option>`
     )}
   </select>` as HTMLSelectElement;
   menu.addEventListener('change', () => {
@@ -221,9 +325,9 @@ function exampleMenu(
     menu.value = '';
     if (picked === '') return;
     const value = examples[Number(picked)];
-    replace(ctx, path, value, 'The example was', 'example');
+    replace(ctx, path, value, 'The example', 'example');
   });
-  return menu;
+  return named(ctx, path, menu, (field) => `Example for ${field}`);
 }
 
 export const setsToDefault = (prop: PropertySchema): boolean =>
@@ -233,14 +337,12 @@ export const setsToDefault = (prop: PropertySchema): boolean =>
 function moreMenu(
   ctx: FormContext,
   path: Path,
-  prop: PropertySchema,
-  name: string
+  prop: PropertySchema
 ): HTMLElement {
   const { kind } = kindOf(prop);
   const menu = html`<select
     class="more"
     data-part="more"
-    aria-label=${`More for ${name}`}
   ></select>` as HTMLSelectElement;
   let shown: string | undefined;
   ctx.onRefresh(path, () => {
@@ -248,6 +350,9 @@ function moreMenu(
     const items: [value: string, label: string][] = [];
     if (!now && kind === 'text') items.push(['""', 'Set empty']);
     if (!now && kind === 'boolean') items.push(['false', 'Set false']);
+    if (!now && ['list', 'multi'].includes(kind)) {
+      items.push(['[]', 'Set empty']);
+    }
     if (isDataField(ctx, path) && now?.value !== null) {
       items.push([
         'null',
@@ -271,14 +376,17 @@ function moreMenu(
     const picked = menu.value;
     menu.value = '';
     if (!picked) return;
-    ctx.draft.set(path, JSON.parse(picked));
-    changed(ctx, path);
+    change(ctx, path, `${controlName(ctx, path)} set to null`, () => {
+      ctx.draft.set(path, JSON.parse(picked));
+      changed(ctx, path);
+    });
   });
-  return menu;
+  return named(ctx, path, menu, (field) => `More for ${field}`);
 }
 
 export interface FieldParts {
-  name: string;
+  /** The name as the row shows it: "Row 3" follows the row's place. */
+  title: HTMLElement;
   canUnset: boolean;
   /** Behind the name: the type, "hidden", "required", "not set", "not sent". */
   tags: HTMLElement;
@@ -286,6 +394,8 @@ export interface FieldParts {
   tools: HTMLElement;
   /** Below the control: menus, the description, what is wrong. */
   below: HTMLElement;
+  /** In `below`: what the graphic will find wrong. */
+  problem: HTMLElement;
   /** For the control's aria-describedby. */
   describedBy: string;
 }
@@ -301,7 +411,9 @@ export function fieldParts(
   const { kind } = kindOf(prop);
   const top = String(path[0]);
   const isTop = path.length === 1;
-  const name = nameOf(path.at(-1) ?? '', prop);
+  const isRow = typeof path.at(-1) === 'number';
+  const name = controlName(ctx, path);
+  const title = html`<span></span>`;
   const canUnset = isDataField(ctx, path) || !required;
 
   // Said only: nothing is filled in, and the graphic checks it.
@@ -314,17 +426,22 @@ export function fieldParts(
   const leftOut = html`<p id=${ctx.id()} class="hint" hidden></p>`;
   const error = html`<p id=${ctx.id()} class="error" hidden></p>`;
   const problem = html`<p id=${ctx.id()} class="error problem" hidden></p>`;
+  // The list has its rows' description, once.
   const description =
     prop.description &&
+    !isRow &&
     html`<p id=${ctx.id()} class="hint">${prop.description}</p>`;
   const unset =
     canUnset &&
     smallButton('⊘', `Unset ${name}`, 'unset', () => {
-      draft.unset(path);
-      changed(ctx, path);
+      change(ctx, path, `${name} unset`, () => {
+        draft.unset(path);
+        changed(ctx, path);
+      });
     });
 
   ctx.onRefresh(path, () => {
+    title.textContent = nameOf(path.at(-1) ?? '', prop);
     const now = draft.get(path);
     const state = ctx.state();
     if (unset) unset.disabled = !now && draft.pending(path) === undefined;
@@ -335,7 +452,9 @@ export function fieldParts(
         ? filledDefault(ctx, path)
         : undefined;
     const tag =
-      fallback === undefined ? 'not set' : `not set, default: ${cut(fallback)}`;
+      fallback === undefined
+        ? 'not set'
+        : `not set, default: ${kind === 'list' && Array.isArray(fallback) ? rowsText(fallback.length) : cut(fallback)}`;
     showText(unsetTag, now ? undefined : tag);
 
     if (isTop) {
@@ -361,7 +480,7 @@ export function fieldParts(
 
   const examples = Array.isArray(prop.examples) ? prop.examples : [];
   return {
-    name,
+    title,
     canUnset,
     tags: html`<span class="tags">
       ${isTop && prop.gddType && html`<span class="hint">${prop.gddType}</span>`}
@@ -369,13 +488,14 @@ export function fieldParts(
       ${unsetTag}${mark}
     </span>`,
     tools: html`<span class="tools">
-      ${moreMenu(ctx, path, prop, name)}${unset}
+      ${moreMenu(ctx, path, prop)}${unset}
     </span>`,
     below: html`<div class="below">
-      ${hasImagePath(asWalk(prop)) && placeholderMenu(ctx, path, prop, name)}
-      ${examples.length > 0 && exampleMenu(ctx, path, prop, name, examples)}
+      ${hasImagePath(asWalk(prop)) && placeholderMenu(ctx, path, prop)}
+      ${examples.length > 0 && exampleMenu(ctx, path, prop, examples)}
       ${description}${leftOut}${error}${problem}
     </div>`,
+    problem,
     describedBy: [
       requiredTag,
       unsetTag,
@@ -399,8 +519,33 @@ export function fieldRow(
 ): HTMLElement {
   return html`<div class="field" data-key=${String(path.at(-1))}>
     <div class="head">
-      <label for=${id}>${parts.name}</label>${parts.tags}${parts.tools}
+      <label for=${id}>${parts.title}</label>${parts.tags}${parts.tools}
     </div>
     ${control} ${parts.below}
   </div>`;
+}
+
+/** A row with controls of its own in it, as a group with its name. */
+export function groupRow(
+  ctx: FormContext,
+  path: Path,
+  parts: FieldParts,
+  body: HTMLElement
+): HTMLElement {
+  parts.title.id = ctx.id();
+  parts.title.classList.add('name');
+  // Focused to go to what is wrong with the object or the list itself.
+  const row = html`<fieldset
+    class="field object"
+    tabindex="-1"
+    data-part="group"
+    data-key=${String(path.at(-1))}
+    aria-labelledby=${parts.title.id}
+    aria-describedby=${parts.describedBy}
+  >
+    <legend class="head">${parts.title}${parts.tags}${parts.tools}</legend>
+    ${parts.below} ${body}
+  </fieldset>`;
+  markInvalid(ctx, path, row);
+  return row;
 }

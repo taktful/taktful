@@ -18,6 +18,8 @@ export interface PropertySchema {
   properties?: Record<string, PropertySchema>;
   required?: string[];
   items?: PropertySchema | PropertySchema[];
+  minItems?: number;
+  maxItems?: number;
 }
 
 export type ObjectSchema = Pick<
@@ -28,8 +30,22 @@ export type ObjectSchema = Pick<
 /** For the walk over image-paths, which reads schemas of one type. */
 export const asWalk = (prop: PropertySchema) => prop as WalkSchema;
 
+/** A property's name for the user; "Row 3" for a row of a list. */
 export const nameOf = (key: string | number, prop?: PropertySchema): string =>
-  prop?.label ?? prop?.title ?? String(key);
+  typeof key === 'number'
+    ? `Row ${key + 1}`
+    : (prop?.label ?? prop?.title ?? key);
+
+/** An option of a choice, as the manifest labels it. */
+export function labelOf(prop: PropertySchema, option: unknown): string {
+  const labels = prop.gddOptions?.labels ?? {};
+  const key = String(option);
+  return (Object.hasOwn(labels, key) ? labels[key] : undefined) ?? key;
+}
+
+/** The schema of a list's rows; none for a tuple, or a list of anything. */
+export const itemsOf = (prop?: PropertySchema): PropertySchema | undefined =>
+  Array.isArray(prop?.items) ? undefined : prop?.items;
 
 /**
  * An object's properties as the form lists them: by `order`, those without
@@ -47,7 +63,16 @@ export function ordered(schema: ObjectSchema): [string, PropertySchema][] {
 }
 
 export type Kind =
-  'select' | 'boolean' | 'number' | 'color' | 'text' | 'object' | 'json';
+  | 'select'
+  | 'boolean'
+  | 'number'
+  | 'color'
+  | 'text'
+  | 'object'
+  | 'list'
+  /** A choice of any of the options. */
+  | 'multi'
+  | 'json';
 
 const isScalar = (value: unknown) =>
   typeof value === 'string' ||
@@ -75,11 +100,17 @@ export function kindOf(prop: PropertySchema): { kind: Kind; why?: string } {
       return Object.keys(prop.properties ?? {}).length > 0
         ? { kind: 'object' }
         : { kind: 'json', why: 'An object with no fields declared' };
-    case 'array':
+    case 'array': {
+      if (Array.isArray(prop.items)) return { kind: 'json', why: 'A tuple' };
+      const items = itemsOf(prop);
+      if (!items) return { kind: 'json', why: 'A list of anything' };
       return {
-        kind: 'json',
-        why: Array.isArray(prop.items) ? 'A tuple' : 'A list',
+        kind:
+          gddType === 'select-multiple' && items.enum?.every(isScalar)
+            ? 'multi'
+            : 'list',
       };
+    }
     case undefined:
       return { kind: 'json', why: 'No type declared' };
     default:
@@ -103,19 +134,32 @@ export function misfit(prop: PropertySchema, value: unknown) {
       return typeof value === 'string' ? undefined : 'Not a text';
     case 'object':
       return isRecord(value) ? undefined : 'Not an object';
+    case 'list':
+      return Array.isArray(value) ? undefined : 'Not a list';
+    case 'multi': {
+      if (!Array.isArray(value)) return 'Not a list';
+      const options = itemsOf(prop)?.enum ?? [];
+      if (!value.every((v) => options.includes(v))) return 'Not all options';
+      return new Set(value).size === value.length
+        ? undefined
+        : 'An option more than once';
+    }
     case 'json':
       return undefined;
   }
 }
 
-/** The schema of the property at `path`. */
+/** The schema of the property or the row at `path`. */
 export function schemaAt(
   schema: PropertySchema,
   path: Path
 ): PropertySchema | undefined {
   let at: PropertySchema | undefined = schema;
   for (const key of path) {
-    at = getAt(at?.properties, [key])?.value as PropertySchema | undefined;
+    at =
+      typeof key === 'number'
+        ? itemsOf(at)
+        : (getAt(at?.properties, [key])?.value as PropertySchema | undefined);
   }
   return at;
 }
@@ -133,4 +177,17 @@ export function parseNumber(
     return { error: 'not a whole number' };
   }
   return { value };
+}
+
+export const rowsText = (count: number): string =>
+  `${count} ${count === 1 ? 'row' : 'rows'}`;
+
+/** How many rows a list may have: "1–20"; none when it may have any number. */
+export function rangeText({ minItems = 0, maxItems }: PropertySchema) {
+  if (maxItems === undefined) {
+    return minItems > 0 ? `${minItems} or more` : undefined;
+  }
+  return minItems === maxItems
+    ? `exactly ${maxItems}`
+    : `${minItems}–${maxItems}`;
 }
