@@ -385,6 +385,16 @@ export function changedSince(left: LeftOut): boolean {
   return folderStampNow(left.dir) !== left.stamp || !stampsHold(left.outside);
 }
 
+/**
+ * Whether importGraphic() failed on a file or a package that is not there.
+ * It is in none of the files the import read, so no edit to one mends it.
+ */
+export function isMissingModule(error: unknown): boolean {
+  if (!(error instanceof ImportError)) return false;
+  const code = (error.cause as { code?: unknown } | undefined)?.code;
+  return code === 'ERR_LOAD_URL' || code === 'ERR_MODULE_NOT_FOUND';
+}
+
 /** Why `dir`, as given to importGraphic(), can't be listed, for people. */
 function reason(root: string, dir: string, error: Error): string {
   const why = error.message.replace(/^taktful: /, '');
@@ -449,7 +459,6 @@ export async function findGraphics(
     const failed = refused!;
     const loaded =
       entry?.loaded ?? (failed instanceof ImportError ? failed.loaded : []);
-    const code = (failed.cause as { code?: unknown } | undefined)?.code;
     leftOut.push({
       dir,
       folder: normalizePath(relative(root, dir)) || '.',
@@ -457,7 +466,7 @@ export async function findGraphics(
       why: reason(root, rel, failed),
       error: failed,
       hung: failed instanceof ImportTimeoutError,
-      missing: code === 'ERR_LOAD_URL' || code === 'ERR_MODULE_NOT_FOUND',
+      missing: isMissingModule(failed),
       waiting:
         existsSync(resolve(dir, 'manifest.ts')) &&
         !existsSync(resolve(dir, 'graphic.ts')),
