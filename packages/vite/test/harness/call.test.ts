@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   callElement,
+  messageOf,
   succeeded,
   type CallOutcome,
 } from '../../src/harness/call.ts';
@@ -61,5 +62,21 @@ describe('succeeded()', () => {
     for (const kind of ['threw', 'missing', 'not-mounted'] as const) {
       expect(succeeded({ done: false, kind, error: undefined })).toBe(false);
     }
+  });
+});
+
+describe('messageOf()', () => {
+  it('is the statusMessage of a result, when there is something in it', () => {
+    const of = (result: unknown) => messageOf({ done: true, result });
+    expect(of({ statusCode: 200, statusMessage: 'late' })).toBe('late');
+    expect(of({ statusMessage: 'late' })).toBe('late');
+    for (const result of [undefined, null, 'x', {}]) {
+      expect(of(result)).toBeUndefined();
+    }
+    for (const statusMessage of ['', 4, null]) {
+      expect(of({ statusMessage })).toBeUndefined();
+    }
+    const error = Object.assign(new Error('no'), { statusMessage: 'no' });
+    expect(messageOf({ done: false, kind: 'threw', error })).toBeUndefined();
   });
 });

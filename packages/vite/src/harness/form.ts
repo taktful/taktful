@@ -1,5 +1,6 @@
 import { GraphicData, html } from '@taktful/core';
 import {
+  changed,
   rowOfCell,
   type ChangeKind,
   type FormContext,
@@ -77,8 +78,12 @@ export interface DataForm {
   readAuto():
     { send: Record<string, unknown>; paused: boolean } | { error: string };
   record(): FormRecord;
-  /** Shows another record, without calling `onChange`. */
-  write(record: FormRecord): void;
+  /**
+   * Shows another record, without calling `onChange`. With `what`, the name of
+   * what is put in the form, it is an edit instead, which can be undone. Not
+   * over something unfinished: then the status line says so, and what.
+   */
+  write(record: FormRecord, what?: string): void;
   /** Marks the fields again: what `state` gives has changed. */
   refresh(): void;
   /** Shows a message in the form's status line; none clears it. */
@@ -633,7 +638,21 @@ export function buildForm(
     },
     readAuto,
     record: () => draft.record(),
-    write(next) {
+    write(next, what) {
+      if (what !== undefined) {
+        const reasons = reasonsUnder(ctx, []);
+        if (reasons.length > 0) {
+          say(`${what} was not put in the form: ${reasons.join(', ')}`, true);
+        } else {
+          ctx.undoable(`${what} put in the form`, () => {
+            draft.write(next);
+            changed(ctx, []);
+          });
+        }
+        // What asked for it may be far from the form.
+        status.scrollIntoView({ block: 'nearest' });
+        return;
+      }
       endUndo();
       draft.write(next);
       start = next.value;

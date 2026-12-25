@@ -1,6 +1,6 @@
 import { utimesSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
   PROBLEMS_EVENT,
   type ProblemsEvent,
@@ -18,13 +18,24 @@ const lastCall = (page: Page) => page.locator('.log li').first();
 const expectCall = async (page: Page, method: string, ...parts: string[]) => {
   const call = lastCall(page);
   await expect(call.locator('code')).toContainText(`${method}(`);
-  for (const part of parts) await expect(call).toContainText(part);
+  for (const part of parts) {
+    await expect.poll(() => inFull(call)).toContain(part);
+  }
   // Not a failure (a status of 300 or more), a throw or a missing method;
   // setActionsSchedule() resolves to nothing, as the spec has it.
   await expect(call).not.toHaveClass(/failed/);
-  await expect(call.locator('.result')).not.toContainText(
-    /^(threw|not implemented)/
-  );
+};
+/** A call and its answer, each as JSON on one line: opens it, if it isn't. */
+const inFull = async (call: Locator) => {
+  await call
+    .locator('details')
+    .evaluate((details: HTMLDetailsElement) => (details.open = true));
+  const parts = await call.locator('pre').allTextContents();
+  return parts
+    .map((text) =>
+      text === 'Nothing' ? '' : JSON.stringify(JSON.parse(text) as unknown)
+    )
+    .join(' ');
 };
 /**
  * An edit of the graphic shown, as far as the dev server can tell: the time
@@ -929,6 +940,68 @@ test('shows a warning of the dev server, and an error nothing caught in the log'
   await pick(page, 'banner');
   await expect(panel.locator('h1')).toHaveText('Banner');
   await expect(panel.locator('.warnings')).toBeHidden();
+});
+
+test('a call in the log opens, is marked by how it went, and is copied; an earlier update goes back in the form', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  // It refuses another count on air.
+  await open(page, '?graphic=veto');
+  await expectCall(page, 'load');
+  const entries = page.locator('.panel .log li');
+  const form = page.locator('.panel .form').last();
+  const count = form.getByLabel('Count', { exact: true });
+  await count.fill('3');
+  await button(page, 'Update').click();
+  await expectCall(page, 'updateAction');
+  await button(page, 'Play').click();
+  await expectCall(page, 'playAction');
+  await count.fill('1');
+  await button(page, 'Update').click();
+
+  await expect(entries).toHaveCount(4);
+  const refused = entries.first();
+  await expect(refused).toHaveClass(/failed/);
+  await expect(refused.locator('.outcome')).toHaveText('status 400');
+  await expect(refused.locator('.result')).toHaveText('No new count on air');
+  await expect(refused.locator('pre')).toHaveCount(0);
+  await refused.locator('summary').click();
+  await refused.getByRole('button', { name: 'Copy updateAction' }).click();
+  await expect(refused.getByRole('status')).toHaveText('Copied');
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(JSON.parse(copied)).toEqual({
+    method: 'updateAction',
+    params: { data: { count: 1 } },
+  });
+
+  const earlier = entries.nth(2);
+  await earlier.locator('summary').click();
+  const load = earlier.getByRole('button', {
+    name: 'Load the data of updateAction',
+  });
+  await load.click();
+  await expect(count).toHaveValue('3');
+  const undo = form.getByRole('button', { name: 'Undo', exact: true });
+  await expect(undo).toBeInViewport();
+  await undo.click();
+  await expect(count).toHaveValue('1');
+
+  // Text that is no number yet is not lost.
+  await count.fill('1e');
+  await load.click();
+  await expect(form.locator('.status')).toContainText(
+    'was not put in the form: Count: not a number'
+  );
+  await expect(count).toHaveValue('1e');
+
+  // Loaded again, and sent.
+  await count.fill('1');
+  await load.click();
+  await button(page, 'Update').click();
+  await expect(entries).toHaveCount(5);
+  await expectCall(page, 'updateAction', '"count":3');
 });
 
 test('shows the folders the dev server cannot list, with any graphic and with none', async ({
