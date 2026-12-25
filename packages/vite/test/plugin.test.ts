@@ -35,6 +35,7 @@ import {
 } from 'vitest';
 import { chunkName } from '../src/chunk-name.ts';
 import {
+  NOT_LISTED_EVENT,
   NOT_LISTED_PATH,
   PLACEHOLDER_MAX,
   PLACEHOLDER_PATH,
@@ -42,6 +43,8 @@ import {
   PROBLEMS_PATH,
   placeholderPath,
   type NotListed,
+  type ProblemsEvent,
+  type ProblemsSnapshot,
 } from '../src/dev-paths.ts';
 import {
   coreExportModules,
@@ -136,7 +139,8 @@ export default defineGraphic({
       const url = server.resolvedUrls!.local[0]!;
       return async () => {
         const response = await fetch(new URL(PROBLEMS_PATH.slice(1), url));
-        return ((await response.json()) as Record<string, string[]>)['card'];
+        return ((await response.json()) as ProblemsSnapshot).graphics['card']
+          ?.problems;
       };
     };
 
@@ -169,11 +173,11 @@ export default defineGraphic({
       await start();
       const get = (path: string) =>
         fetch(new URL(path, server!.resolvedUrls!.local[0]!));
-      const problems = (await (await get(PROBLEMS_PATH)).json()) as Record<
-        string,
-        string[]
-      >;
-      expect(problems).toEqual({ card: [], 'lower-third': [] });
+      const none = { problems: [], warnings: [] };
+      expect(await (await get(PROBLEMS_PATH)).json()).toEqual({
+        revision: expect.any(Number),
+        graphics: { card: none, 'lower-third': none },
+      });
       // The harness's list of graphics.
       const list = await (
         await get('/@id/__x00__virtual:taktful/graphics')
@@ -258,9 +262,11 @@ export default defineGraphic({ id: '${id}', name: '${id}', schema: gdd.object({}
       );
       expect(await problems()).toEqual([]);
       expect(reported).toContainEqual({
+        revision: expect.any(Number),
         id: 'card',
         name: 'Score card',
         problems: [],
+        warnings: [],
       });
       expect((await listed())[0]).toEqual(['card', 'Score card', 'src/card']);
     });
@@ -319,9 +325,11 @@ export default defineGraphic({ id: '${id}', name: '${id}', schema: gdd.object({}
         ].map((m) => m[1]);
       const checked = async () =>
         Object.keys(
-          (await (
-            await fetch(new URL(PROBLEMS_PATH.slice(1), url))
-          ).json()) as Record<string, string[]>
+          (
+            (await (
+              await fetch(new URL(PROBLEMS_PATH.slice(1), url))
+            ).json()) as ProblemsSnapshot
+          ).graphics
         ).sort();
       const reloads: unknown[] = [];
       const send = server!.ws.send.bind(server!.ws);
@@ -550,8 +558,8 @@ while (!existsSync(${JSON.stringify(gate)})) {
           (
             (await (
               await fetch(new URL(PROBLEMS_PATH.slice(1), url))
-            ).json()) as Record<string, string[]>
-          )['card'];
+            ).json()) as ProblemsSnapshot
+          ).graphics['card']?.problems;
         expect(await problems()).toEqual([]);
         // Checked again once, then settled.
         const checked = readFileSync(imports, 'utf8').length;
@@ -1524,7 +1532,8 @@ export default defineGraphic({ id: '${id}', name: 'A', schema: gdd.object({}) })
         (await (await get(NOT_LISTED_PATH)).json()) as NotListed[];
       const checked = async () =>
         Object.keys(
-          (await (await get(PROBLEMS_PATH)).json()) as Record<string, string[]>
+          ((await (await get(PROBLEMS_PATH)).json()) as ProblemsSnapshot)
+            .graphics
         ).sort();
 
       it('lists the others when one is broken, and that one once it is mended', async () => {
@@ -1549,6 +1558,48 @@ export default defineGraphic({ id: '${id}', name: 'A', schema: gdd.object({}) })
         expect(await notListed()).toEqual([]);
         expect(await checked()).toEqual(['broken', 'card']);
         expect(reloads).toBeGreaterThan(0);
+      });
+
+      it('tells the page of a folder added that it can’t list, one without its graphic.ts too', async () => {
+        await start(['card', 'half', 'odd']);
+        // With the option, the two are missing at the start already.
+        const atStart = [...warnings];
+        let told: NotListed[] = [];
+        const why = (folder: string) =>
+          told.find((left) => left.folder === folder)?.why;
+        const send = server!.ws.send.bind(server!.ws);
+        server!.ws.send = ((...args: Parameters<typeof send>) => {
+          if (args[0] === NOT_LISTED_EVENT) told = args[1] as NotListed[];
+          return send(...args);
+        }) as typeof send;
+        await watching();
+        const half = join(root, 'src/half');
+        mkdirSync(half);
+        writeFileSync(
+          join(half, 'manifest.ts'),
+          `import { defineGraphic, gdd } from '@taktful/schema';
+export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) });
+`
+        );
+        await expect
+          .poll(() => why('src/half'), { timeout: 10_000 })
+          .toBe('has no graphic.ts');
+        // Not in the terminal: most likely the file is saved next.
+        expect(warnings).toEqual(atStart);
+
+        graphic('odd', 'odd', "throw new Error('no data');");
+        await expect
+          .poll(() => why('src/odd'), { timeout: 10_000 })
+          .toContain('no data');
+        expect(why('src/half')).toBe('has no graphic.ts');
+
+        writeFileSync(
+          join(half, 'graphic.ts'),
+          'export default class extends HTMLElement {}\n'
+        );
+        graphic('odd', 'odd');
+        await expect.poll(() => told, { timeout: 10_000 }).toEqual([]);
+        expect(await ids()).toEqual(['card', 'half', 'odd']);
       });
 
       it('finds one mended without a watcher event once the page loads', async () => {
@@ -1748,9 +1799,13 @@ export default defineGraphic({ id: '${id}', name: 'A', schema: gdd.object({}) })
         );
         await start(['bare', 'card']);
         expect(await ids()).toEqual(['bare', 'card']);
-        expect(await (await get(PROBLEMS_PATH)).json()).toEqual({
-          bare: [expect.stringMatching(/^the checks stopped: /)],
-          card: [],
+        expect(await (await get(PROBLEMS_PATH)).json()).toMatchObject({
+          graphics: {
+            bare: {
+              problems: [expect.stringMatching(/^the checks stopped: /)],
+            },
+            card: { problems: [] },
+          },
         });
       });
     }
@@ -2531,10 +2586,7 @@ export default defineGraphic({
   });
 
   describe('a schema keyword the checker ignores', () => {
-    beforeEach(() =>
-      write(
-        'manifest.ts',
-        `import { defineGraphic, gdd, Type } from '@taktful/schema';
+    const ignored = `import { defineGraphic, gdd, Type } from '@taktful/schema';
 export default defineGraphic({
   id: 'card',
   name: 'Card',
@@ -2542,9 +2594,8 @@ export default defineGraphic({
     tags: Type.Array(Type.String(), { contains: { const: 'news' }, default: ['news'] }),
   }),
 });
-`
-      )
-    );
+`;
+    beforeEach(() => write('manifest.ts', ignored));
     const capture = () => {
       const warnings: string[] = [];
       const logger = createLogger('warn');
@@ -2581,6 +2632,65 @@ export default defineGraphic({
       });
       expect(warnings).toEqual([expected]);
     });
+
+    it('is a warning in the harness, at the start and after an edit, newer each time', async () => {
+      server = await createServer({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [taktful()],
+        server: { port: 0, strictPort: false },
+        optimizeDeps: { noDiscovery: true, include: [] },
+      });
+      const sent: ProblemsEvent[] = [];
+      const send = server.ws.send.bind(server.ws);
+      server.ws.send = ((...args: Parameters<typeof send>) => {
+        if (args[0] === PROBLEMS_EVENT) sent.push(args[1] as ProblemsEvent);
+        return send(...args);
+      }) as typeof send;
+      await server.listen();
+      const url = new URL(PROBLEMS_PATH, server.resolvedUrls!.local[0]!);
+      const warning = [
+        'the checker ignores schema.properties.tags.contains: data they refuse is accepted on air',
+      ];
+      let last = 0;
+      const expectChecked = async (problems: unknown[], warnings: string[]) => {
+        const snapshot = (await (await fetch(url)).json()) as ProblemsSnapshot;
+        expect(snapshot.graphics).toEqual({ card: { problems, warnings } });
+        // The one sent last, which has its revision.
+        expect(snapshot.revision).toBeGreaterThan(last);
+        if (last > 0) {
+          expect(sent.at(-1)).toEqual({
+            revision: snapshot.revision,
+            id: 'card',
+            name: 'Card',
+            problems,
+            warnings,
+          });
+        }
+        last = snapshot.revision;
+      };
+      await expectChecked([], warning);
+
+      // Beside a problem.
+      write(
+        'manifest.ts',
+        ignored.replace('default:', 'minItems: 2, default:')
+      );
+      await expectChecked(
+        [expect.stringMatching(/^the defaults do not match/)],
+        warning
+      );
+      // Its manifest no longer imports: what it had said may not hold.
+      write('manifest.ts', "throw new Error('no data');\n");
+      await expectChecked([expect.stringContaining('no data')], []);
+      write('manifest.ts', ignored);
+      await expectChecked([], warning);
+      write('manifest.ts', manifest('Hello'));
+      await expectChecked([], []);
+      const revisions = sent.map((event) => event.revision);
+      expect(revisions).toEqual([...new Set(revisions)].sort((a, b) => a - b));
+    }, 30_000);
   });
 
   describe('a manifest.ts shared from elsewhere', () => {

@@ -65,7 +65,12 @@
     are up, and the controls that call it wait until it has loaded and is back
     where it was. Each call is listed under <em>Calls</em> with its answer: one
     that throws, that the graphic doesn't have or that it answers with a status
-    of 300 or more is in red. For non-real time, a schedule that isn't a list of
+    of 300 or more is in red. An error that nothing caught, or a promise
+    rejected without a handler, is there too, as <em>page error</em>, with how
+    many times it came. One that comes again, the same error from the same
+    place, moves its entry to the top, so the log isn't strictly in the order of
+    time. It can be the harness's as well as the graphic's: the browser's
+    console has its stack. For non-real time, a schedule that isn't a list of
     actions with their times gets an error below it and isn't sent.
   </p>
   <p>
@@ -189,15 +194,18 @@
     the official schema, defaults and examples their schema refuses, patterns
     that don't compile, and the thumbnails. It reports problems in the terminal
     and above the harness's controls, and keeps running; the build lists the
-    problems of every graphic and stops on them.
+    problems of every graphic and stops on them. A keyword of a schema that the
+    checks ignore is a warning, in the terminal and under <em>Warnings</em> in
+    the harness; it doesn't stop the build.
   </p>
   <p>
     A graphic it can't list does not stop it either, at the start or later: one
     whose manifest doesn't import, and one with another graphic's id or output
     file. The terminal and a <em>Not listed</em> box in the harness name its
-    folder and say why; the box shows with no graphic listed too. It is listed
-    once it is mended, without a restart. Of two graphics that clash, an edit to
-    either mends it.
+    folder and say why; the box shows with no graphic listed too, and also has a
+    folder added without its <code>graphic.ts</code>. It is listed once it is
+    mended, without a restart. Of two graphics that clash, an edit to either
+    mends it.
   </p>
   <p>
     A graphic folder added under <code>src/</code> while it runs, with its

@@ -1,6 +1,11 @@
 import { utimesSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
+import {
+  PROBLEMS_EVENT,
+  type ProblemsEvent,
+  type ProblemsSnapshot,
+} from '../src/dev-paths.ts';
 
 // The dev harness at the root of `vite dev` on the fixture project (the
 // `harness` project in playwright.config.ts).
@@ -47,6 +52,20 @@ async function pick(page: Page, id: string) {
 }
 const button = (page: Page, name: string) =>
   page.locator('.panel').getByRole('button', { name, exact: true });
+/** The dev server's answer: the problems and the warnings, by graphic. */
+const checked = (
+  problems: Record<string, string[]>,
+  warnings: Record<string, string[]> = {}
+): ProblemsSnapshot => ({
+  // Newer than what the dev server sends meanwhile.
+  revision: 1e6,
+  graphics: Object.fromEntries(
+    [...Object.keys(problems), ...Object.keys(warnings)].map((id) => [
+      id,
+      { problems: problems[id] ?? [], warnings: warnings[id] ?? [] },
+    ])
+  ),
+});
 const skipAnimation = (page: Page) =>
   page.locator('.panel').getByLabel('skipAnimation').check();
 
@@ -93,7 +112,7 @@ test('the picker filters on id, name and folder, opens on "/", and counts the pr
   page,
 }) => {
   await page.route('**/__taktful/problems', (route) =>
-    route.fulfill({ json: { banner: [], board: ['no data', 'no step'] } })
+    route.fulfill({ json: checked({ board: ['no data', 'no step'] }) })
   );
   // Low, so the list scrolls down to the graphic shown; the panel must not.
   await page.setViewportSize({ width: 1280, height: 600 });
@@ -502,7 +521,7 @@ test('shows what the build would refuse, from the dev server', async ({
 }) => {
   await page.route('**/__taktful/problems', (route) =>
     route.fulfill({
-      json: { board: ['the defaults do not match the schema: score'] },
+      json: checked({ board: ['the defaults do not match the schema: score'] }),
     })
   );
   await open(page, '?graphic=board');
@@ -515,6 +534,90 @@ test('shows what the build would refuse, from the dev server', async ({
   // Another graphic, without problems: hidden.
   await pick(page, 'banner');
   await expect(problems).toBeHidden();
+});
+
+test('an event of the dev server older than what the page has changes nothing', async ({
+  page,
+}) => {
+  let send!: (event: ProblemsEvent) => void;
+  // The dev server's own messages go through as they are.
+  await page.routeWebSocket(/./, (socket) => {
+    socket.connectToServer();
+    send = (data) =>
+      socket.send(
+        JSON.stringify({ type: 'custom', event: PROBLEMS_EVENT, data })
+      );
+  });
+  const now = checked({ board: ['the newer'] });
+  await page.route('**/__taktful/problems', (route) =>
+    route.fulfill({ json: now })
+  );
+  await open(page, '?graphic=board');
+  const problems = page.locator('.panel .problems li');
+  await expect(problems).toHaveText('the newer');
+  await picker(page).click();
+  const board = page.locator('.picker [data-id="board"]');
+  const banner = page.locator('.picker [data-id="banner"]');
+
+  const event = { warnings: [], id: 'board', name: 'Old', problems: ['older'] };
+  send({ ...event, revision: now.revision - 1 });
+  // One the page takes, after it: the one before has been handled.
+  send({ ...event, revision: now.revision + 1, id: 'banner', name: 'New' });
+  await expect(banner).toContainText('New');
+  // Read once: a later message could put the name back while expect retries.
+  expect(await board.locator('.about').textContent()).toBe('Board · src/board');
+  expect(await problems.allTextContents()).toEqual(['the newer']);
+  // The same with a newer revision is taken.
+  send({ ...event, revision: now.revision + 2 });
+  await expect(problems).toHaveText('older');
+  await expect(board).toContainText('Old');
+});
+
+test('shows a warning of the dev server, and an error nothing caught in the log', async ({
+  page,
+}) => {
+  const warning = 'the checker ignores schema.properties.score.contains';
+  await page.route('**/__taktful/problems', (route) =>
+    route.fulfill({ json: checked({}, { board: [warning] }) })
+  );
+  await open(page, '?graphic=board');
+  await expectCall(page, 'load');
+  const panel = page.locator('.panel');
+  await expect(panel.locator('.warnings')).toBeVisible();
+  await expect(panel.locator('.warnings')).toHaveText(/^\s*Warnings\s+the/);
+  await expect(panel.locator('.warnings li')).toHaveText(warning);
+  await expect(panel.locator('.problems')).toBeHidden();
+
+  // Thrown in each of 5 frames, by no call.
+  await page.evaluate(() => {
+    let frames = 0;
+    const frame = () => {
+      if (++frames < 5) requestAnimationFrame(frame);
+      throw new TypeError('no such ref');
+    };
+    requestAnimationFrame(frame);
+  });
+  const entries = panel.locator('.log li');
+  await expect(entries.first()).toContainText('5 times');
+  await expect(entries.first()).toHaveClass(/failed/);
+  await expect(entries.first().locator('code')).toHaveText('page error');
+  await expect(entries.first().locator('.result')).toHaveText(
+    'TypeError: no such ref'
+  );
+  // The call before them is still there.
+  await expect(entries).toHaveCount(2);
+  await expect(entries.nth(1)).toContainText('load(');
+  await page.evaluate(() => void Promise.reject(new Error('no picture')));
+  await expect(entries.first()).toContainText('page error');
+  await expect(entries.first()).toContainText('Error: no picture');
+  await button(page, 'Play').click();
+  await expectCall(page, 'playAction');
+  await expect(entries).toHaveCount(4);
+
+  // Another graphic, without warnings; the log stays.
+  await pick(page, 'banner');
+  await expect(panel.locator('h1')).toHaveText('Banner');
+  await expect(panel.locator('.warnings')).toBeHidden();
 });
 
 test('shows the folders the dev server cannot list, with any graphic and with none', async ({
@@ -574,7 +677,7 @@ test('the picker and the problems stay when a manifest does not import', async (
     route.fulfill({ status: 500 })
   );
   await page.route('**/__taktful/problems', (route) =>
-    route.fulfill({ json: { board: ['no data'] } })
+    route.fulfill({ json: checked({ board: ['no data'] }) })
   );
   await page.goto('/?graphic=board');
   const panel = page.locator('.panel');
