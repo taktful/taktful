@@ -235,44 +235,174 @@ input.step {
     monospace;
 }
 
-.form .field {
-  display: grid;
-  gap: 4px;
-  margin-bottom: 12px;
+.form {
+  .field {
+    display: grid;
+    gap: 4px;
+    margin: 0 0 12px;
+    /* Not as wide as its widest control. */
+    min-width: 0;
 
-  label {
-    font-weight: 600;
-
-    .hint {
-      margin-left: 6px;
+    input[type='checkbox'] {
+      justify-self: start;
+    }
+    input[type='text'],
+    select[data-part='control'] {
+      width: 100%;
+    }
+    input::placeholder,
+    textarea::placeholder {
+      color: var(--muted);
+      font-style: italic;
     }
   }
-  input[type='checkbox'] {
-    justify-self: start;
-  }
-  input[type='text'],
-  input[type='number'],
-  select {
-    width: 100%;
-  }
-  &.invalid :is(input, textarea) {
-    border-color: var(--danger);
-  }
-  /* Below an image-path's input, or the JSON that holds some; below a
-     field with examples. */
-  select:is(.placeholder, .example) {
-    justify-self: start;
-    width: auto;
-    /* A long example's label would widen the row past the panel. */
+
+  /* The name, then its tags, then the menu and the buttons at the end. */
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 6px;
     min-width: 0;
-    max-width: 100%;
+
+    label,
+    .name {
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+  }
+  .tags {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 6px;
+    min-width: 0;
+  }
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .head .tools {
+    margin-left: auto;
+  }
+
+  .small,
+  select:is(.placeholder, .example, .more) {
+    width: auto;
+    min-width: 0;
     padding: 2px 6px;
     font-size: 12px;
     color: var(--muted);
   }
+  /* A long example's label would widen the row past the panel. */
+  select:is(.placeholder, .example) {
+    justify-self: start;
+    max-width: 100%;
+  }
+  /* As wide as its longest item otherwise. */
+  select.more {
+    max-width: 76px;
+  }
+  .small[aria-pressed='true'] {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+
+  .below {
+    display: grid;
+    gap: 4px;
+
+    &:not(:has(> :not([hidden]))) {
+      display: none;
+    }
+  }
+
+  .object {
+    padding: 0 0 0 10px;
+    border: 0;
+    border-left: 2px solid var(--line);
+
+    > legend {
+      width: 100%;
+      padding: 0;
+    }
+    .fields {
+      margin: 4px 0 0;
+    }
+    .field:last-child {
+      margin-bottom: 0;
+    }
+    summary {
+      margin-bottom: 4px;
+      color: var(--muted);
+      cursor: pointer;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  .views,
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 8px;
+  }
+  .line {
+    margin: 0;
+    color: var(--muted);
+  }
+  .view,
+  .as-json {
+    display: grid;
+    gap: 4px;
+  }
+
+  .counted {
+    display: grid;
+    gap: 2px;
+  }
+  .counter {
+    justify-self: end;
+    font-size: 12px;
+    color: var(--muted);
+
+    &.over {
+      color: var(--danger);
+    }
+  }
+
+  .more-keys {
+    margin-bottom: 8px;
+    overflow-wrap: anywhere;
+  }
+  .status {
+    margin: 4px 0;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+
+    &:empty {
+      margin: 0;
+    }
+  }
 }
 
-textarea[aria-invalid='true'] {
+.tag {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+
+  &.mark {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+}
+
+:is(input, select, textarea)[aria-invalid='true'] {
   border-color: var(--danger);
 }
 

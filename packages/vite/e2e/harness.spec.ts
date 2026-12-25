@@ -21,10 +21,20 @@ const expectCall = async (page: Page, method: string, ...parts: string[]) => {
     /^(threw|not implemented)/
   );
 };
-/** The board's module in the fixture, whose time a test changes. */
-const boardModule = fileURLToPath(
-  new URL('./fixture/src/board/graphic.ts', import.meta.url)
-);
+/**
+ * An edit of the graphic shown, as far as the dev server can tell: the time
+ * of its module changes. Of another, the page might not reload.
+ */
+async function edit(page: Page, graphic: string) {
+  const module = new URL(
+    `./fixture/src/${graphic}/graphic.ts`,
+    import.meta.url
+  );
+  const reloaded = page.waitForEvent('load');
+  const now = new Date();
+  utimesSync(fileURLToPath(module), now, now);
+  await reloaded;
+}
 const button = (page: Page, name: string) =>
   page.locator('.panel').getByRole('button', { name, exact: true });
 const skipAnimation = (page: Page) =>
@@ -53,6 +63,7 @@ test('lists the graphics, and keeps the one picked in the URL', async ({
     'photo',
     'pulse',
     'reel',
+    'roster',
     'scrawl',
     'slate',
     'spool',
@@ -143,7 +154,10 @@ test('a custom action sends what its payload form says', async ({ page }) => {
   await skipAnimation(page);
   await button(page, 'Play').click();
   await expectCall(page, 'playAction');
-  await page.locator('#action-flash-team').selectOption('away');
+  await page
+    .locator('.custom-action')
+    .getByLabel('Team', { exact: true })
+    .selectOption('away');
   await button(page, 'Flash').click();
   await expectCall(page, 'customAction', '"id":"flash"', '"team":"away"');
 });
@@ -156,11 +170,7 @@ test('a reload Vite makes for an edit puts an on-air graphic back on air, withou
   await skipAnimation(page);
   await button(page, 'Play').click();
   await expectCall(page, 'playAction');
-  // An edit, as far as the dev server can tell: the module's time changes.
-  const reloaded = page.waitForEvent('load');
-  const now = new Date();
-  utimesSync(boardModule, now, now);
-  await reloaded;
+  await edit(page, 'board');
   await expectCall(page, 'playAction', '"goto":0', '"skipAnimation":true');
   await expect(page.locator('.canvas .board')).toBeVisible();
 });
@@ -189,6 +199,95 @@ test('a reload of its own, or picking the graphic again, loads it off air, and P
   await expectCall(page, 'load');
   await button(page, 'Play').click();
   await expectCall(page, 'playAction', '"currentStep":0');
+});
+
+test('a number that is typed is there after a reload for an edit, also half of it', async ({
+  page,
+}) => {
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  const offset = page.locator('.panel').getByLabel('Offset', { exact: true });
+  for (const [start, end, sent] of [
+    ['-', '5', '-5'],
+    ['1e', '3', '1000'],
+  ] as const) {
+    await offset.fill('');
+    await offset.pressSequentially(start);
+    await expect(offset).toHaveAttribute('aria-invalid', 'true');
+    await edit(page, 'roster');
+    await expect(offset).toHaveValue(start);
+    await expect(offset).toHaveAccessibleDescription(/not a number/);
+    await offset.press('End');
+    await offset.pressSequentially(end);
+    await edit(page, 'roster');
+    await expect(offset).toHaveValue(
+      start + end === '1e3' ? /^1(e3|000)$/ : '-5'
+    );
+    await expect(offset).not.toHaveAttribute('aria-invalid');
+    await expectCall(page, 'load');
+    await button(page, 'Update').click();
+    await expectCall(page, 'updateAction', `"offset":${sent}`);
+  }
+});
+
+test('a list, and an object in an object, are edited in the form and reach the graphic', async ({
+  page,
+}) => {
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  const form = page.locator('.panel .form');
+  const status = form.getByRole('status');
+  const players = form.getByLabel('Players', { exact: true });
+  const shown = page.locator('.canvas .player');
+  await expect(shown).toHaveText(['Kim (N) 12 80', 'Alex (S)']);
+  const list = JSON.parse(await players.inputValue()) as {
+    name: string;
+    goals: number[];
+  }[];
+  list[1]!.goals.push(33);
+  await players.fill(JSON.stringify(list));
+
+  // Two levels down, in a <details>.
+  const coach = form.getByRole('group', { name: 'Coach', exact: true });
+  await coach.locator('summary').click();
+  await coach.getByLabel('Town', { exact: true }).fill('Moss');
+  await expect(coach.locator('.mark').first()).toHaveText('not sent');
+  await players.press('Control+Enter');
+  await expectCall(page, 'updateAction', '"town":"Moss"');
+  await expect(shown).toHaveText(['Kim (N) 12 80', 'Alex (S) 33']);
+  await expect(page.locator('.canvas .coach')).toHaveText('Bo, Moss');
+  await expect(coach.locator('.mark').first()).toBeHidden();
+  await expect(status).toHaveText('');
+
+  // One more than the list takes: the graphic keeps the last, and says so.
+  await players.fill(JSON.stringify([...list, ...list]));
+  await button(page, 'Update').click();
+  await expectCall(page, 'updateAction');
+  await expect(status).toContainText('players');
+  await expect(shown).toHaveCount(2);
+  const row = form.locator('.field[data-key="players"]');
+  await expect(row.locator('.mark')).toHaveText('refused');
+});
+
+test('Update on change sends what is typed once it rests, and is kept in the URL', async ({
+  page,
+}) => {
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  await page.locator('.panel').getByLabel('Update on change').check();
+  await expect(page).toHaveURL(/auto=1/);
+  const title = page.locator('.panel').getByLabel('Title', { exact: true });
+  // The caret of a field that gets the focus is at its start.
+  await title.press('End');
+  await title.pressSequentially(' A', { delay: 20 });
+  await expectCall(page, 'updateAction', '"title":"Squad A"');
+  await expect(page.locator('.canvas h1')).toHaveText('Squad A');
+  await expect(page.locator('.log li')).toHaveCount(2);
+  // The answer leaves the caret where it is.
+  await expect(title).toBeFocused();
+  await page.keyboard.type('B', { delay: 20 });
+  await expectCall(page, 'updateAction', '"title":"Squad AB"');
+  await expect(page.locator('.log li')).toHaveCount(3);
 });
 
 test('non-real time: the schedule is set, and the slider seeks it', async ({
@@ -332,7 +431,7 @@ test('a placeholder picture fills an image-path in an object, and loads', async 
   await button(page, 'Play').click();
   await expectCall(page, 'playAction');
 
-  // The picture is in an object, so its field is JSON, with the menu below.
+  // The menu of the whole object; its url has one of its own.
   const menu = page
     .locator('.panel')
     .getByLabel('Placeholder picture for picture');
@@ -340,11 +439,13 @@ test('a placeholder picture fills an image-path in an object, and loads', async 
     /\/__taktful\/placeholder\/1080x1350\.svg$/
   );
   await menu.selectOption('1080x1350');
-  const json = page.locator('.field[data-key="picture"] textarea');
+  const picture = page.locator('.field[data-key="picture"]');
   const origin = new URL(page.url()).origin;
   const url = `${origin}/__taktful/placeholder/1080x1350.svg`;
-  await expect(json).toHaveValue(new RegExp(`"url": "${url}"`));
-  await expect(json).toHaveValue(/"alt": "A placeholder"/);
+  await expect(picture.locator('[data-key="url"] input')).toHaveValue(url);
+  await expect(picture.locator('[data-key="alt"] input')).toHaveValue(
+    'A placeholder'
+  );
   await button(page, 'Update').click();
   await expectCall(page, 'updateAction', `"url":"${url}"`);
 

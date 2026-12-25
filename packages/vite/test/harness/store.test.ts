@@ -65,3 +65,33 @@ describe('store(id, …)', () => {
     }
   });
 });
+
+describe('storeForm(id, …)', () => {
+  const record = { value: { x: 1 }, pending: {}, views: {}, open: [] };
+
+  it('keeps the form beside the rest, and takes it out again', async () => {
+    const { store, storeForm, stored } = await pageLoad();
+    storeForm('a', undefined);
+    expect(sessionStorage.length).toBe(0);
+    store('a', { data: { x: 0 } });
+    storeForm('a', record);
+    expect(stored('a')).toEqual({ data: { x: 0 }, record });
+    expect((await pageLoad()).stored('a')).toEqual({ data: { x: 0 }, record });
+    storeForm('a', undefined);
+    expect((await pageLoad()).stored('a')).toEqual({ data: { x: 0 } });
+  });
+
+  it('forReload: false keeps it until a page load, whatever else is stored, until it is kept again', async () => {
+    const { isFormInMemoryOnly, store, storeForm, stored } = await pageLoad();
+    storeForm('a', { ...record, value: { x: 9 } });
+    storeForm('a', record, { forReload: false });
+    store('a', { onAir: true });
+    expect(isFormInMemoryOnly('a')).toBe(true);
+    expect(stored('a')).toEqual({ onAir: true, record });
+    expect((await pageLoad()).stored('a')).toEqual({ onAir: true });
+
+    storeForm('a', record);
+    expect(isFormInMemoryOnly('a')).toBe(false);
+    expect((await pageLoad()).stored('a')).toEqual({ onAir: true, record });
+  });
+});
