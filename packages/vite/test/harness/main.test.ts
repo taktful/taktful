@@ -30,6 +30,8 @@ function graphic(
     stepCount = 1,
     supportsNonRealTime = false,
     fields = {} as Record<string, TSchema>,
+    /** What the schema asks of the fields together. */
+    rules = {} as Record<string, unknown>,
     payload = undefined as TObject | undefined,
   } = {}
 ) {
@@ -66,7 +68,10 @@ function graphic(
     supportsRealTime: true,
     supportsNonRealTime,
     customActions: [{ id: 'flash', name: 'Flash', schema: payload }],
-    schema: Type.Object({ name: Type.String({ default: id }), ...fields }),
+    schema: Type.Object(
+      { name: Type.String({ default: id }), ...fields },
+      rules
+    ),
   };
   return {
     id,
@@ -1271,6 +1276,219 @@ describe('Update on change', () => {
     expect(b.of('updateAction')).toEqual([]);
     expect(record('a')).toMatchObject({ record: { value: { name: 'Kim' } } });
     expect(record('b')).toBeNull();
+  });
+});
+
+describe('Update on change with problems', () => {
+  const xy = {
+    x: Type.Optional(Type.Number()),
+    y: Type.Optional(Type.Number()),
+  };
+  const yNeedsX = { fields: xy, rules: { dependentRequired: { y: ['x'] } } };
+  const sent = (a: Graphic) =>
+    a.of('updateAction').map((params) => (params as { data: unknown }).data);
+  const line = (name: string) => {
+    const el = dataForm().querySelector<HTMLElement>(`.${name}`)!;
+    return el.hidden ? '' : el.textContent.replace(/\s+/g, ' ').trim();
+  };
+
+  it('holds a field with one back while the others are sent, until it has none', async () => {
+    const list = {
+      list: Type.Array(Type.Number(), { default: [], maxItems: 2 }),
+    };
+    const a = graphic('a', {}, { fields: { ...xy, ...list } });
+    await open([a], auto);
+    type('list', '[1, 2, 3]');
+    await rest();
+    expect(sent(a)).toEqual([]);
+    expect(mark('list')).toBe('not sent');
+    expect(line('counted-problems')).toBe(
+      '1 problem Held back from Update on change: list'
+    );
+    type('x', '1');
+    await rest();
+    expect(sent(a)).toEqual([{ name: 'a', x: 1 }]);
+    type('list', '[1, 2]');
+    await rest();
+    expect(sent(a).at(-1)).toEqual({ name: 'a', x: 1, list: [1, 2] });
+    expect(line('counted-problems')).toBe('');
+  });
+
+  it('sends it at the button, where the graphic has the last word', async () => {
+    const a = graphic(
+      'a',
+      { updateAction: () => ({ statusCode: 200, statusMessage: 'x: no' }) },
+      { fields: { x: Type.Optional(Type.Number({ maximum: 5 })) } }
+    );
+    await open([a], auto);
+    type('x', '9');
+    button('Update').click();
+    await settle();
+    expect(sent(a)).toEqual([{ name: 'a', x: 9 }]);
+    expect(mark('x')).toBe('refused');
+    expect(status()).toBe('x: no');
+    // Nothing new to send for it.
+    await rest();
+    expect(sent(a)).toHaveLength(1);
+  });
+
+  it.each(['held', 'the button'])(
+    'waits while the graphic would refuse all of it, and looks again at each answer: %s',
+    async (how) => {
+      const answers = Array.from({ length: 3 }, () => deferred<unknown>());
+      let count = 0;
+      const a = graphic(
+        'a',
+        { updateAction: () => answers[count++]!.promise },
+        yNeedsX
+      );
+      await open([a]);
+      type('x', '1');
+      type('y', '2');
+      button('Update').click();
+      part('x', 'unset').click();
+      setting('Update on change').click();
+      expect(sent(a)).toEqual([{ name: 'a', x: 1, y: 2 }]);
+      // The first still animates in: the graphic has no x yet.
+      type('y', '3');
+      await rest();
+      expect(sent(a)).toHaveLength(1);
+      expect(mark('y')).toBe('not sent');
+      expect(line('whole')).toBe(
+        'Update on change is paused: the graphic would refuse all of it: x is required with y'
+      );
+      if (how === 'the button') {
+        button('Update').click();
+        expect(sent(a)).toHaveLength(2);
+      }
+      answers[0]!.resolve({ statusCode: 200 });
+      await settle();
+      expect(sent(a)).toHaveLength(2);
+      expect(sent(a)[1]).toEqual({ name: 'a', y: 3 });
+      expect(line('whole')).toBe('');
+      answers[1]!.resolve({ statusCode: 200 });
+      await settle();
+      expect(record('a')).toEqual({
+        data: { name: 'a', x: 1, y: 3 },
+        record: expect.anything() as unknown,
+      });
+      expect(mark('y')).toBe('');
+      expect(sent(a)).toHaveLength(2);
+    }
+  );
+
+  it('goes on waiting after an update that failed, until an edit mends it', async () => {
+    const answers = [deferred<unknown>(), deferred<unknown>()];
+    let count = 0;
+    const a = graphic(
+      'a',
+      { updateAction: () => answers[count++]!.promise },
+      yNeedsX
+    );
+    await open([a]);
+    type('x', '1');
+    button('Update').click();
+    part('x', 'unset').click();
+    setting('Update on change').click();
+    type('y', '3');
+    await rest();
+    answers[0]!.resolve({ statusCode: 400, statusMessage: 'busy' });
+    await settle();
+    expect(sent(a)).toHaveLength(1);
+    expect(status()).toBe('busy');
+    expect(line('whole')).toContain('is paused');
+    type('x', '2');
+    await rest();
+    expect(sent(a)[1]).toEqual({ name: 'a', x: 2, y: 3 });
+  });
+
+  it('is not said to be paused with nothing new to send', async () => {
+    const a = graphic(
+      'a',
+      { updateAction: () => ({ statusCode: 400, statusMessage: 'no' }) },
+      yNeedsX
+    );
+    await open([a], auto);
+    type('y', '3');
+    await rest();
+    expect(sent(a)).toEqual([]);
+    expect(line('whole')).toContain('Update on change is paused');
+    button('Update').click();
+    await settle();
+    expect(sent(a)).toHaveLength(1);
+    expect(line('whole')).toBe(
+      'The graphic will refuse all of it: x is required with y'
+    );
+  });
+
+  it('turned off while it waits, sends nothing more, and says what Update does', async () => {
+    const answer = deferred<unknown>();
+    const a = graphic('a', { updateAction: () => answer.promise }, yNeedsX);
+    await open([a]);
+    type('x', '1');
+    button('Update').click();
+    part('x', 'unset').click();
+    setting('Update on change').click();
+    type('y', '3');
+    await rest();
+    setting('Update on change').click();
+    expect(line('whole')).toBe(
+      'The graphic will refuse all of it: x is required with y'
+    );
+    answer.resolve({ statusCode: 200 });
+    await settle();
+    expect(sent(a)).toHaveLength(1);
+    expect(line('whole')).toBe('');
+    expect(mark('y')).toBe('not sent');
+  });
+
+  it('while the graphic loads: sends what has none once it is ready, unless all would be refused', async () => {
+    for (const [typed, expected] of [
+      [{ x: '1', y: '9' }, [{ name: 'a', x: 1 }]],
+      [{ y: '2' }, []],
+    ] as [Record<string, string>, unknown[]][]) {
+      const loading = deferred();
+      const a = graphic(
+        'a',
+        { load: () => loading.promise.then(() => ({ statusCode: 200 })) },
+        {
+          fields: { ...xy, y: Type.Optional(Type.Number({ maximum: 5 })) },
+          rules: yNeedsX.rules,
+        }
+      );
+      sessionStorage.clear();
+      await open([a], auto);
+      for (const [key, text] of Object.entries(typed)) type(key, text);
+      loading.resolve();
+      await settle();
+      await rest();
+      expect(sent(a)).toEqual(expected);
+      expect(line('whole') !== '').toBe(expected.length === 0);
+    }
+  });
+
+  it('in non-real time says what the load would refuse', async () => {
+    const a = graphic(
+      'a',
+      {},
+      {
+        supportsNonRealTime: true,
+        fields: { ...xy, z: Type.Optional(Type.Number({ maximum: 5 })) },
+        rules: yNeedsX.rules,
+      }
+    );
+    await open([a], '?auto=1&render=non-realtime');
+    type('z', '9');
+    expect(line('counted-problems')).toBe(
+      '1 problem The graphic will load without z'
+    );
+    expect(line('whole')).toBe('');
+    type('y', '1');
+    expect(line('whole')).toBe(
+      'The graphic will refuse all of it and load its defaults: x is required with y'
+    );
+    await rest();
+    expect(a.of('load')).toHaveLength(1);
   });
 });
 

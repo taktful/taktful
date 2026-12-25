@@ -99,6 +99,19 @@
     action it runs the action, which isn't sent while one of them is unfinished.
   </p>
   <p>
+    What the graphic will find wrong with the form's values shows before you
+    send them: each problem below its field, or below the list or JSON view it
+    is in, with a count at a folded object. The line above
+    <em>Update</em> counts them all, and its button goes to the first. A default
+    that breaks its own schema is named as the cause. <em>Update</em> sends the
+    values all the same, and the graphic keeps its last good value of each such
+    field. <em>Update on change</em> leaves those fields out until they are
+    right. When the fields break a rule together, such as one that needs
+    another, the graphic will refuse the whole update: the form says so above
+    <em>Update</em>, and <em>Update on change</em> waits until an edit, or the
+    answer to an update sent before, lets it pass.
+  </p>
+  <p>
     A reload brings back the form as it was, unfinished text and open JSON
     included, and loads the graphic with the last data it took; an edit not sent
     is still marked so, and isn't sent by itself. A field you haven't edited

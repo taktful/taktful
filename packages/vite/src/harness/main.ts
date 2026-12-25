@@ -211,6 +211,11 @@ interface Form {
   sends: Sends;
   /** The values last sent; before that those the form was built with. */
   seen: Record<string, unknown>;
+  /**
+   * Update on change waits: the graphic would refuse all it would send. The
+   * answer to an update may let it go on.
+   */
+  paused: boolean;
   /** Reset to the defaults and not edited since: a page reload drops it. */
   reset: boolean;
 }
@@ -227,6 +232,7 @@ function begin(): number {
   enableActions();
   stopPlayback();
   clearTimeout(sendTimer);
+  if (form) form.paused = false;
   // A seek the graphic before never answers does not hold up this one's.
   seeking = Promise.resolve();
   return ++generation;
@@ -387,8 +393,10 @@ function formChanged(kind: ChangeKind) {
 function sendOnChange(kind: ChangeKind) {
   if (!settings.auto || settings.renderType !== 'realtime') return;
   clearTimeout(sendTimer);
+  if (!form) return;
+  form.paused = false;
   if (!ready) {
-    if (form && hasNews(form)) waiting = form.entry.id;
+    if (hasNews(form)) waiting = form.entry.id;
   } else if (kind === 'structure') {
     sendNews();
   } else {
@@ -396,13 +404,23 @@ function sendOnChange(kind: ChangeKind) {
   }
 }
 
-/** Not for an open view, a field unset or text that is not a value yet. */
+/**
+ * Not for an open view, a field unset, or text that is not a value yet or has
+ * problems. Nor what the graphic would refuse all of: that waits for the next
+ * answer or edit.
+ */
 function sendNews() {
-  if (form && hasNews(form)) void update({ manual: false });
+  if (!form) return;
+  const isNew = hasNews(form);
+  const now = form.data.readAuto();
+  form.paused = isNew && 'paused' in now && now.paused;
+  if (isNew && !form.paused) void update({ manual: false });
+  // It says whether this waits.
+  else form.data.refresh();
 }
 
 function hasNews({ data, seen }: Form): boolean {
-  const now = data.read({ apply: false });
+  const now = data.readAuto();
   return (
     'send' in now &&
     Object.entries(now.send).some(
@@ -414,8 +432,11 @@ function hasNews({ data, seen }: Form): boolean {
 
 function setAuto(on: boolean) {
   changeSetting('auto', on, false);
+  // What it says of the fields with problems differs.
+  form?.data.refresh();
   if (on) return;
   clearTimeout(sendTimer);
+  if (form) form.paused = false;
   waiting = undefined;
 }
 
@@ -451,14 +472,18 @@ let updates = 0;
 
 /**
  * Sends the form's data, less the fields with something unfinished: in
- * non-real time by mounting the graphic with it.
+ * non-real time by mounting the graphic with it. The button also sends what
+ * has problems: the graphic has the last word.
  */
 async function update({ manual = true } = {}): Promise<void> {
   const at = form;
   if (!at) return;
   clearTimeout(sendTimer);
+  at.paused = false;
   const number = ++updates;
-  const data = at.data.read({ apply: manual });
+  const data = manual
+    ? at.data.read({ apply: true })
+    : { withheld: [], ...at.data.readAuto() };
   saveForm();
   if ('error' in data) {
     at.data.say(`Nothing sent: ${data.error}`, true);
@@ -488,6 +513,7 @@ async function update({ manual = true } = {}): Promise<void> {
   if (sent) at.sends.settle(sent, succeeded(outcome));
   dataTaken(at);
   if (number === updates) sayOutcome(at.data, outcome);
+  if (at.paused) sendNews();
 }
 
 /** Stores what the graphic took, and marks the fields again. */
@@ -617,7 +643,11 @@ async function mount(
   enableActions();
   if (waiting === id) {
     waiting = undefined;
-    if (realtime) void update({ manual: false });
+    if (realtime && form) {
+      // A form built since then began with the edit in it.
+      form.seen = {};
+      sendNews();
+    }
   }
   return outcome;
 }
@@ -873,6 +903,14 @@ function showGraphic(entry: Entry, desc: GraphicDescriptor) {
   const dataForm = buildForm(schema, record, formChanged, {
     kind: 'data',
     state: () => form?.sends.state,
+    how: () =>
+      settings.renderType !== 'realtime'
+        ? 'load'
+        : settings.auto
+          ? 'auto'
+          : 'update',
+    paused: () => form?.paused ?? false,
+    start: baseline(entry.id, schema),
   });
   onSubmitKey(dataForm.element, () => update());
   form = {
@@ -881,6 +919,7 @@ function showGraphic(entry: Entry, desc: GraphicDescriptor) {
     data: dataForm,
     sends,
     seen: record.value,
+    paused: false,
     reset: isFormInMemoryOnly(entry.id),
   };
   scheduleText.value = stored(entry.id).schedule ?? defaultSchedule(desc);

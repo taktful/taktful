@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { createDefault } from '@taktful/core/check';
 import { gdd, Type } from '@taktful/schema';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -9,20 +10,28 @@ import {
   type DataForm,
   type FormRecord,
   type ObjectSchema,
+  type Sending,
   type SentState,
 } from '../../src/harness/form.ts';
 
+interface Options {
+  kind?: 'data' | 'payload';
+  state?: () => SentState;
+  how?: () => Sending;
+  paused?: () => boolean;
+  start?: Record<string, unknown>;
+}
 const form = (
   schema: unknown,
   values: Record<string, unknown> = {},
   onChange: (kind: ChangeKind) => void = () => {},
-  options: { kind?: 'data' | 'payload'; state?: () => SentState } = {}
+  options: Options = {}
 ) => fromRecord(schema, freshRecord(values), onChange, options);
 const fromRecord = (
   schema: unknown,
   record: FormRecord,
   onChange: (kind: ChangeKind) => void = () => {},
-  options: { kind?: 'data' | 'payload'; state?: () => SentState } = {}
+  options: Options = {}
 ) => {
   const built = buildForm(schema as ObjectSchema, record, onChange, {
     kind: 'data',
@@ -581,7 +590,9 @@ describe('fields', () => {
         }),
       }),
     });
-    const built = form(schema, { a: { b: { name: 'Sam', rank: 2 } } });
+    const built = form(schema, {
+      a: { b: { name: 'Sam', on: true, rank: 2 } },
+    });
     const details = control<HTMLDetailsElement>('a/b', 'details');
     expect(details.open).toBe(false);
     expect(text(details.querySelector('summary')!)).toBe('Sam · 2');
@@ -1164,5 +1175,346 @@ describe('examples', () => {
     pick(menu('name'), '');
     expect(onChange).not.toHaveBeenCalled();
     expect(sent(built)).toMatchObject({ name: 'Kim' });
+  });
+});
+
+describe('problems', () => {
+  /** A line above Update; '' while it is hidden. */
+  const line = (name: string) => {
+    const el = document.querySelector<HTMLElement>(`.${name}`)!;
+    return el.hidden ? '' : text(el);
+  };
+  const counted = () => line('counted-problems');
+  const problem = (path: string) => {
+    const el = [...control(path, '.below').children].find((child) =>
+      child.classList.contains('problem')
+    ) as HTMLElement;
+    return el.hidden ? '' : text(el);
+  };
+  const isInvalid = (el: HTMLElement) =>
+    el.getAttribute('aria-invalid') === 'true';
+  const describes = (el: HTMLElement) =>
+    el
+      .getAttribute('aria-describedby')!
+      .split(' ')
+      .map((id) => document.getElementById(id)!)
+      .filter((d) => d && !d.hidden)
+      .map(text);
+
+  const person = Type.Object({
+    name: Type.String({ minLength: 1 }),
+    goals: Type.Optional(Type.Integer({ minimum: 0 })),
+  });
+
+  it('are under the control of each kind, which is marked and described by them', () => {
+    const strict = Type.Object({
+      text: Type.String({ minLength: 2 }),
+      lines: gdd.multiLine({ maxLength: 3 }),
+      number: Type.Number({ minimum: 0 }),
+      color: gdd.colorRRGGBB(),
+      side: gdd.select(['left', 'right']),
+      on: { type: 'boolean', const: true } as never,
+      json: Type.Array(Type.Number(), { maxItems: 1 }),
+    });
+    const good = {
+      text: 'ab',
+      lines: 'abc',
+      number: 0,
+      color: '#aabbcc',
+      side: 'left',
+      on: true,
+      json: [1],
+    };
+    const bad = {
+      text: 'a',
+      lines: 'abcd',
+      number: -1,
+      color: '#aab',
+      side: 'up',
+      on: false,
+      json: [1, 'x'],
+    };
+    const messages = {
+      text: 'must be at least 2 characters',
+      lines: 'must be at most 3 characters',
+      number: 'must be >= 0',
+      color: 'must match ^#[0-9a-f]{6}$',
+      side: 'must be one of "left", "right"',
+      on: 'must be true',
+      json: 'must have at most 1 items; [1] must be number',
+    };
+    const built = form(strict, good);
+    for (const key of Object.keys(good)) {
+      expect(problem(key)).toBe('');
+      expect(isInvalid(control(key))).toBe(false);
+    }
+    expect(counted()).toBe('');
+    built.write(freshRecord(bad));
+    for (const [key, message] of Object.entries(messages)) {
+      expect(problem(key)).toBe(message);
+      expect(isInvalid(control(key))).toBe(true);
+      expect(describes(control(key))).toContain(message);
+    }
+    expect(counted()).toBe(
+      '8 problems The graphic will keep its last good text, lines, number, color, side, on, json'
+    );
+    type(control('number'), '1');
+    expect(problem('number')).toBe('');
+    expect(isInvalid(control('number'))).toBe(false);
+    expect(counted()).toContain('7 problems');
+    // Still sent: the graphic has the last word.
+    expect(sent(built)).toEqual({ ...bad, number: 1 });
+  });
+
+  it('in a list are in its row, the first few of them', () => {
+    form(Type.Object({ rows: Type.Array(person) }), {
+      rows: [{}, { name: '' }, { name: 'a', goals: -1 }, 'x', 'y'],
+    });
+    expect(problem('rows')).toBe(
+      '[0].name is required; [1].name must be at least 1 characters; [2].goals must be >= 0; 2 problems more'
+    );
+    expect(counted()).toBe(
+      '5 problems The graphic will keep its last good rows'
+    );
+  });
+
+  it('in a folded object are counted at it, and in the line above Update, which goes to the first', () => {
+    const nested = Type.Object({
+      first: Type.String(),
+      match: Type.Object({
+        home: Type.Object({ coach: person, best: person }),
+      }),
+    });
+    const built = form(nested, {
+      first: 'a',
+      match: { home: { coach: { name: 'Sam' }, best: { goals: -1 } } },
+    });
+    const details = (path: string) =>
+      control<HTMLDetailsElement>(path, 'details');
+    const summary = (path: string) => text(control(path, 'summary'));
+    expect(summary('match/home')).toBe('Fields 2 problems');
+    expect(summary('match/home/coach')).toBe('Sam');
+    expect(summary('match/home/best')).toBe('-1 2 problems');
+    expect(problem('match/home/best/name')).toBe('is required');
+    expect(problem('match/home/best')).toBe('');
+    expect(problem('match')).toBe('');
+
+    button('2 problems').click();
+    expect(document.activeElement).toBe(control('match/home/best/name'));
+    expect(details('match/home').open).toBe(true);
+    expect(details('match/home/best').open).toBe(true);
+    expect(details('match/home/coach').open).toBe(false);
+    for (const path of ['match/home', 'match/home/best']) {
+      details(path).dispatchEvent(new Event('toggle'));
+    }
+    expect(summary('match/home')).toBe('Fields');
+    expect(built.record().open).toHaveLength(2);
+
+    type(control('match/home/best/name'), 'Kim');
+    button('1 problem').click();
+    expect(document.activeElement).toBe(control('match/home/best/goals'));
+  });
+
+  it('of the object itself are at it, and those of an object not set', () => {
+    const pair = {
+      ...Type.Object({ a: Type.Optional(Type.String()) }),
+      maxProperties: 1,
+    };
+    form(Type.Object({ in: Type.Object({ pair, person }) }), {
+      in: { pair: { c: 1, d: 1 } },
+    });
+    expect(problem('in/pair')).toBe('must have at most 1 properties');
+    expect(describes(row('in/pair'))).toContain(
+      'must have at most 1 properties'
+    );
+    // The graphic fills in an object, which lacks its name.
+    expect(problem('in/person')).toBe('name is required');
+    for (const path of ['in/pair', 'in/person']) {
+      expect(isInvalid(row(path))).toBe(true);
+    }
+    expect(isInvalid(row('in'))).toBe(false);
+    button('2 problems').click();
+    // The group, which its problem describes; its first field has none.
+    expect(document.activeElement).toBe(row('in/pair'));
+
+    const box = { ...Type.Object({ a: Type.Number() }), maxProperties: 1 };
+    const built = form(Type.Object({ box }), { box: { a: 1, b: 2 } });
+    expect(problem('box')).toBe('must have at most 1 properties');
+    expect(isInvalid(row('box'))).toBe(true);
+    expect(isInvalid(control('box/a'))).toBe(false);
+    button('1 problem').click();
+    expect(document.activeElement).toBe(row('box'));
+    expect(describes(row('box'))).toContain('must have at most 1 properties');
+    built.write(freshRecord({ box: { a: 1 } }));
+    expect(isInvalid(row('box'))).toBe(false);
+  });
+
+  it('are not told of text that is not a value, nor of JSON with edits: the value is an old one', () => {
+    const built = form(
+      Type.Object({ size: Type.Number({ minimum: 0 }), who: person }),
+      { size: -1, who: { name: 'a', goals: -2 } }
+    );
+    type(control('size'), '-');
+    expect(text(control('size', '.error'))).toBe('not a number');
+    expect(problem('size')).toBe('');
+    expect(isInvalid(control('size'))).toBe(true);
+    expect(counted()).toContain('1 problem');
+
+    button('JSON of who').click();
+    const view = () =>
+      control<HTMLTextAreaElement>('who', '[data-part="view"]');
+    expect(problem('who')).toBe('goals must be >= 0');
+    expect(isInvalid(view())).toBe(true);
+    button('1 problem').click();
+    expect(document.activeElement).toBe(view());
+    type(view(), '{"name": 1, "goals": -1}');
+    expect(problem('who')).toBe('');
+    expect(isInvalid(view())).toBe(false);
+    expect(counted()).toBe('');
+    built.read({ apply: true });
+    expect(problem('who')).toBe('name must be string; goals must be >= 0');
+  });
+
+  it('are under the JSON of the whole, and a key the graphic does not know is one', () => {
+    form(Type.Object({ size: Type.Number({ minimum: 0 }) }), {
+      size: 1,
+      old: 1,
+    });
+    expect(counted()).toBe('1 problem');
+    button('1 problem').click();
+    const { activeElement } = document;
+    expect(text(activeElement as HTMLElement)).toBe(
+      '1 more key: old unknown, ignored: old'
+    );
+    button('JSON').click();
+    const view =
+      document.querySelector<HTMLTextAreaElement>('[data-part="view"]')!;
+    expect(describes(view)).toEqual(['old unknown, ignored']);
+    (document.activeElement as HTMLElement).blur();
+    button('1 problem').click();
+    expect(document.activeElement).toBe(view);
+    type(view, '{"size": -1}');
+    expect(counted()).toBe('');
+    button('Apply the JSON of the data').click();
+    expect(problem('size')).toBe('must be >= 0');
+  });
+
+  it('say when the default is the cause', () => {
+    form(Type.Object({ name: Type.String({ default: '', minLength: 1 }) }), {
+      name: '',
+    });
+    expect(problem('name')).toBe(
+      'must be at least 1 characters (the default is the cause)'
+    );
+  });
+
+  it('say so of a value made up for a required field, until an edit', () => {
+    const schema = Type.Object({ name: Type.String({ minLength: 1 }) });
+    const message = 'must be at least 1 characters';
+    const cause = `${message} (the default is the cause)`;
+    const built = form(schema, { name: '' });
+    expect(problem('name')).toBe(cause);
+    built.write(freshRecord({ name: 'Kim' }));
+    type(control('name'), '');
+    expect(problem('name')).toBe(message);
+    built.write(freshRecord({ name: '' }));
+    expect(problem('name')).toBe(cause);
+    // Cleared before a page reload, which keeps the edit.
+    form(schema, { name: '' }, undefined, { start: { name: 'Kim' } });
+    expect(problem('name')).toBe(message);
+  });
+
+  it('are none of a required field that nothing is made up for: it opens as JSON', () => {
+    const value = { anyOf: [{ type: 'string' }, { type: 'number' }] };
+    const schema = {
+      type: 'object',
+      properties: { value },
+      required: ['value'],
+    };
+    const values = createDefault(schema) as Record<string, unknown>;
+    expect(values).toEqual({ value: undefined });
+    form(schema, values);
+    expect(control('value').tagName).toBe('TEXTAREA');
+    expect(control<HTMLTextAreaElement>('value').value).toBe('');
+    expect(counted()).toBe('');
+    form(schema, values, undefined, { kind: 'payload' });
+    expect(problem('value')).toBe('is required');
+    type(control('value'), '1');
+    expect(problem('value')).toBe('');
+  });
+
+  it('stay with a field shown again after its JSON', () => {
+    form(Type.Object({ size: Type.Number({ minimum: 0 }) }), { size: '4x' });
+    type(control('size'), '-4');
+    expect(problem('size')).toBe('must be >= 0');
+    button('Show the field size').click();
+    expect(control('size').tagName).toBe('INPUT');
+    expect(problem('size')).toBe('must be >= 0');
+    expect(isInvalid(control('size'))).toBe(true);
+  });
+
+  it('of the fields together are above Update, against what the graphic holds', () => {
+    const rules = {
+      ...Type.Object({
+        x: Type.Optional(Type.Number({ minimum: 0 })),
+        y: Type.Optional(Type.Number()),
+      }),
+      dependentRequired: { y: ['x'] },
+    };
+    const state = (held?: Record<string, unknown>) => () => ({
+      held,
+      data: held ?? {},
+      last: new Map(),
+    });
+    form(rules, { y: 1 }, undefined, { state: state({ x: 1 }) });
+    expect(line('whole')).toBe('');
+    form(rules, { y: 1 }, undefined, { state: state() });
+    expect(line('whole')).toBe('');
+    const built = form(rules, { x: -1, y: 1 }, undefined, { state: state({}) });
+    expect(line('whole')).toBe(
+      'The graphic will refuse all of it: x is required with y'
+    );
+    expect(built.readAuto()).toEqual({ send: { y: 1 }, paused: true });
+    type(control('x'), '1');
+    expect(line('whole')).toBe('');
+    expect(built.readAuto()).toEqual({ send: { x: 1, y: 1 }, paused: false });
+    // Text that is no value is not sent, so the rest lacks it.
+    type(control('x'), '1e');
+    expect(line('whole')).toContain('x is required with y');
+
+    // Paused only while something waits.
+    let paused = true;
+    const auto = form(rules, { y: 1 }, undefined, {
+      state: state({}),
+      how: () => 'auto',
+      paused: () => paused,
+    });
+    expect(line('whole')).toContain('Update on change is paused');
+    paused = false;
+    auto.refresh();
+    expect(line('whole')).toBe(
+      'The graphic will refuse all of it: x is required with y'
+    );
+  });
+
+  it('of a payload are those of all of it: its defaults included', () => {
+    const payload = {
+      ...Type.Object({
+        team: Type.String({ minLength: 1 }),
+        a: Type.Optional(Type.String()),
+        b: Type.Optional(Type.String()),
+      }),
+      anyOf: [{ required: ['a'] }, { required: ['b'] }],
+    };
+    form(payload, { team: '' }, undefined, { kind: 'payload' });
+    expect(problem('team')).toBe(
+      'must be at least 1 characters (the default is the cause)'
+    );
+    expect(counted()).toBe('1 problem The graphic will refuse it');
+    expect(line('whole')).toBe('The graphic will refuse it: needs a or b');
+    type(control('team'), 'x');
+    type(control('a'), 'x');
+    expect(counted()).toBe('');
+    expect(line('whole')).toBe('');
   });
 });

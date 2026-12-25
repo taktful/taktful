@@ -81,6 +81,7 @@ function textControl(options: LeafOptions): HTMLElement {
     ctx.edited(path, 'typing');
   });
   showUnset(options, control);
+  markInvalid(ctx, path, control);
   if (!counter) return control;
   ctx.onRefresh(path, () => {
     // Characters as the graphic counts them, not UTF-16 units.
@@ -123,16 +124,20 @@ function numberControl(options: LeafOptions): HTMLElement {
   return control;
 }
 
-/** Marks a control while its text is not a value. */
+/**
+ * Marks a control whose text is not a value, and a control or an object whose
+ * value has problems.
+ */
 export function markInvalid(
   ctx: FormContext,
   path: Path,
   control: HTMLElement
 ): void {
   ctx.onRefresh(path, () => {
-    if (ctx.draft.pending(path) === undefined) {
-      control.removeAttribute('aria-invalid');
-    } else control.setAttribute('aria-invalid', 'true');
+    const isWrong =
+      ctx.draft.pending(path) !== undefined || ctx.problemsAt(path).length > 0;
+    if (isWrong) control.setAttribute('aria-invalid', 'true');
+    else control.removeAttribute('aria-invalid');
   });
 }
 
@@ -172,6 +177,7 @@ function colorControl(options: LeafOptions): HTMLElement {
     edited();
   });
   showUnset(options, text);
+  markInvalid(ctx, path, text);
   return html`<div class="color">${picker}${text}</div>`;
 }
 
@@ -190,6 +196,7 @@ function booleanControl({ ctx, path, parts, id }: LeafOptions): HTMLElement {
     ctx.draft.set(path, box.checked);
     ctx.edited(path, 'structure');
   });
+  markInvalid(ctx, path, box);
   return box;
 }
 
@@ -239,5 +246,6 @@ function selectControl({
     else draft.set(path, options[Number(select.value)]);
     ctx.edited(path, 'structure');
   });
+  markInvalid(ctx, path, select);
   return select;
 }

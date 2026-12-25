@@ -1,6 +1,12 @@
 import { html } from '@taktful/core';
 import { changed, type FormContext } from './context.ts';
-import { fieldParts, fieldRow, showText, smallButton } from './field.ts';
+import {
+  fieldParts,
+  fieldRow,
+  problemsText,
+  showText,
+  smallButton,
+} from './field.ts';
 import { markInvalid } from './leaf.ts';
 import { jsonText, parseJson, parseView, type Path } from './model.ts';
 import { kindOf, misfit, nameOf, type PropertySchema } from './schema.ts';
@@ -54,8 +60,14 @@ export function jsonField(
   // Not while typing: the text would go from under the user.
   const back =
     kindOf(prop).kind !== 'json' &&
-    smallButton('Show the field', `Show the field ${parts.name}`, 'form', () =>
-      ctx.rebuild(path, 'control')
+    smallButton(
+      'Show the field',
+      `Show the field ${parts.name}`,
+      'form',
+      () => {
+        ctx.rebuild(path, 'control');
+        ctx.edited(path, 'view');
+      }
     );
   if (back) {
     ctx.onRefresh(path, () => {
@@ -125,7 +137,8 @@ export function viewEditor(
   ctx.onRefresh(path, () => {
     const wrong = 'error' in parseView(path, text.value);
     apply.disabled = wrong;
-    if (wrong) text.setAttribute('aria-invalid', 'true');
+    const isWrong = wrong || ctx.problemsAt(path).length > 0;
+    if (isWrong) text.setAttribute('aria-invalid', 'true');
     else text.removeAttribute('aria-invalid');
   });
   return html`<div class="view">
@@ -169,11 +182,13 @@ export function viewField(
 export function rootView(ctx: FormContext): HTMLElement {
   const { draft } = ctx;
   const error = html`<p id=${ctx.id()} class="error" hidden></p>`;
+  const problem = html`<p id=${ctx.id()} class="error problem" hidden></p>`;
   ctx.onRefresh([], () => {
     const parsed = parseView([], draft.view([])?.text ?? '');
     showText(error, 'error' in parsed ? parsed.error : undefined);
+    showText(problem, problemsText(ctx, []));
   });
   return html`<div>
-    ${viewEditor(ctx, [], 'the data', ctx.id(), error.id)}${error}
+    ${viewEditor(ctx, [], 'the data', ctx.id(), `${error.id} ${problem.id}`)}${error}${problem}
   </div>`;
 }

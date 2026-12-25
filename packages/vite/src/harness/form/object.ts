@@ -3,9 +3,10 @@ import { createDefault, type JsonSchema } from '@taktful/core/check';
 import { changed, isDataField, type FormContext } from './context.ts';
 import { fieldParts, fieldRow, setsToDefault, smallButton } from './field.ts';
 import { jsonField, openView, viewField } from './json.ts';
-import { leafField } from './leaf.ts';
+import { leafField, markInvalid } from './leaf.ts';
 import { asObject, cutText } from './marks.ts';
 import type { Path } from './model.ts';
+import { countText } from './problems.ts';
 import {
   kindOf,
   misfit,
@@ -100,8 +101,11 @@ function objectField(
       )
     );
   }
-  return html`<fieldset
+  // Focused to go to what is wrong with the object itself.
+  const row = html`<fieldset
     class="field object"
+    tabindex="-1"
+    data-part="object"
     data-key=${String(path.at(-1))}
     aria-labelledby=${nameId}
     aria-describedby=${parts.describedBy}
@@ -119,6 +123,8 @@ function objectField(
           </p>`
     }
   </fieldset>`;
+  markInvalid(ctx, path, row);
+  return row;
 }
 
 /** An object's fields; from the second level down in a `<details>`. */
@@ -132,7 +138,11 @@ function objectBody(
   if (path.length < 2) return html`<div class="fields">${fields}</div>`;
   const summary = html`<summary data-part="control"></summary>`;
   ctx.onRefresh(path, () => {
-    summary.textContent = summaryOf(prop, draft.get(path)?.value);
+    const texts = summaryOf(prop, draft.get(path)?.value);
+    const count = draft.isOpen(path) ? 0 : ctx.problemsUnder(path);
+    const tag =
+      count > 0 && html`<span class="tag wrong">${countText(count)}</span>`;
+    summary.replaceChildren(texts, ...(tag ? [' ', tag] : []));
   });
   const details = html`<details class="fields">
     ${summary}${fields}
@@ -178,12 +188,15 @@ export function objectFields(
     ctx.kind === 'data' && path.length === 0
       ? more.filter((key) => !key.startsWith('v_'))
       : [];
-  return [
-    ...rows,
-    html`<p class="hint more-keys">
-      ${more.length} more ${more.length === 1 ? 'key' : 'keys'}:
-      ${more.join(', ')}
-      ${unknown.length > 0 && html`<span class="tag">unknown, ignored: ${unknown.join(', ')}</span>`}
-    </p>`,
-  ];
+  const line = html`<p class="hint more-keys">
+    ${more.length} more ${more.length === 1 ? 'key' : 'keys'}:
+    ${more.join(', ')}
+    ${unknown.length > 0 && html`<span class="tag">unknown, ignored: ${unknown.join(', ')}</span>`}
+  </p>`;
+  if (path.length === 0) {
+    // Focused to go to a problem with one of them: they have no row.
+    line.tabIndex = -1;
+    line.dataset.part = 'more-keys';
+  }
+  return [...rows, line];
 }

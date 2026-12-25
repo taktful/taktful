@@ -323,6 +323,9 @@ input.step {
     border: 0;
     border-left: 2px solid var(--line);
 
+    &[aria-invalid='true'] {
+      border-color: var(--danger);
+    }
     > legend {
       width: 100%;
       padding: 0;
@@ -371,6 +374,10 @@ input.step {
       color: var(--danger);
     }
   }
+  .counted-problems .small {
+    border-color: var(--danger);
+    color: var(--danger);
+  }
 
   .more-keys {
     margin-bottom: 8px;
@@ -399,6 +406,10 @@ input.step {
   &.mark {
     border-color: var(--accent);
     color: var(--text);
+  }
+  &.wrong {
+    border-color: var(--danger);
+    color: var(--danger);
   }
 }
 

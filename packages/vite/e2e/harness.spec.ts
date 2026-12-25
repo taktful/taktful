@@ -261,12 +261,22 @@ test('a list, and an object in an object, are edited in the form and reach the g
 
   // One more than the list takes: the graphic keeps the last, and says so.
   await players.fill(JSON.stringify([...list, ...list]));
+  const row = form.locator('.field[data-key="players"]');
+  const problem = 'must have at most 3 items';
+  await expect(row.locator('.problem')).toHaveText(problem);
+  await expect(players).toHaveAccessibleDescription(new RegExp(problem));
+  await expect(form.locator('.counted-problems')).toContainText(
+    'The graphic will keep its last good players'
+  );
+  await form.getByLabel('Title', { exact: true }).focus();
+  await button(page, '1 problem').click();
+  await expect(players).toBeFocused();
   await button(page, 'Update').click();
   await expectCall(page, 'updateAction');
   await expect(status).toContainText('players');
   await expect(shown).toHaveCount(2);
-  const row = form.locator('.field[data-key="players"]');
   await expect(row.locator('.mark')).toHaveText('refused');
+  await expect(row.locator('.problem')).toHaveText(problem);
 });
 
 test('Update on change sends what is typed once it rests, and is kept in the URL', async ({
