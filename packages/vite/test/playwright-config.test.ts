@@ -124,7 +124,7 @@ export default playwrightConfig({ port: 4411 });
     } finally {
       linked.remove();
     }
-  }, 60_000);
+  });
 
   // Issue 1, item 65: run with -c from a folder that resolves the
   // checkout's @playwright/test, playwrightConfig() takes the copy
@@ -152,8 +152,7 @@ export default playwrightConfig({ port: 4411 });
       } finally {
         linked.remove();
       }
-    },
-    60_000
+    }
   );
 
   // Issue 1, item 65, round 1 of its review: another copy's file loaded
@@ -171,7 +170,7 @@ export default playwrightConfig({ port: 4411 });
     } finally {
       linked.remove();
     }
-  }, 60_000);
+  });
 
   // Issue 1, item 65: which copy is taken, faked: `playwright` packages
   // whose test.js says which it is, loaded before the call, in a folder
@@ -250,7 +249,7 @@ ${report}`
       rmSync(dir, { recursive: true, force: true });
     }
     // Starts node several times: about 2 s, and over 5 s on a loaded machine.
-  }, 60_000);
+  });
 
   it("falls back to this package's copy for a project without one", () => {
     const project = mkdtempSync(join(tmpdir(), 'taktful-bare-'));
@@ -451,7 +450,7 @@ test('reads', () => {
         inTest: 'site',
         given: 'elsewhere/deep',
       });
-    }, 60_000);
+    });
 
     it('finds the config file from the stack where Node has no util.getCallSites()', () => {
       expect(run('../site', { noCallSites: true })).toEqual({
@@ -459,7 +458,7 @@ test('reads', () => {
         inTest: 'site',
         given: 'elsewhere/deep',
       });
-    }, 60_000);
+    });
 
     it('finds a config file whose folder has a ( in its name from the stack too', () => {
       expect(run('../site', { noCallSites: true, config: 'x (copy)' })).toEqual(
@@ -469,7 +468,7 @@ test('reads', () => {
           given: 'elsewhere/deep',
         }
       );
-    }, 60_000);
+    });
 
     it('is dist in the working directory without a root, as before', () => {
       expect(run(undefined)).toEqual({
@@ -477,7 +476,7 @@ test('reads', () => {
         inTest: 'elsewhere/deep',
         given: 'elsewhere/deep',
       });
-    }, 60_000);
+    });
   });
 
   it.each([0, 70000, 44.1, Number.NaN])('refuses port %s', (port) => {

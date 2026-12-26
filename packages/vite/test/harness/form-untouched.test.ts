@@ -12,6 +12,6 @@ describe('an untouched form', () => {
     'sends the data as it is: $name',
     (schema) => expectUntouched(schema, 0),
     // The longest lists of choices are slow to build here.
-    60_000
+    600_000
   );
 });

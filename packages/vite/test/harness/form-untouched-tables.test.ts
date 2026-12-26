@@ -25,6 +25,7 @@ describe('an untouched form with its lists as tables', () => {
   it.each(withTables)(
     'sends the data as it is: $name',
     (schema) => expectUntouched(schema, 5000),
-    60_000
+    // The longest form takes 12 s alone, and took 145 s on a loaded machine.
+    600_000
   );
 });
