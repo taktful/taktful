@@ -214,6 +214,14 @@
     fails, the target waits for the next draw. It starts no play.
   </p>
   <p>
+    An error of the element (a file that can't be decoded, a stream) stands
+    until its source changes, which the element reports with
+    <code>emptied</code>. A draw after that event waits for the new source's
+    data, under <code>timeoutMs</code>, and its verdict is pending until its
+    frame shows. A draw in the task that sets the source comes before the event
+    and still gets the old error.
+  </p>
+  <p>
     A live fallback or watchdog seek has no verdict of its own: the one that
     stood before it stays (the play's, a jump's or stop's, or a refused
     <code>play()</code>'s), even when the seek times out. The timeout is then
