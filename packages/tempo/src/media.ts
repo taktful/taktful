@@ -57,11 +57,23 @@ export interface MediaOptions {
    * one.
    */
   sync?: MediaSync;
-  /** How long a seek may take to reach `seeked`, and metadata to come (ms). Default 10 000. */
+  /**
+   * How long each wait for the element may take (ms): for its data, for a
+   * seek already in flight to end, and for the target's own seek to reach
+   * `seeked`. Then the seek fails with a `'draw'` error, in `failure` until
+   * the next draw, and as the draw's verdict when that draw sought (a live
+   * fallback or watchdog seek keeps the earlier verdict). On a playing
+   * `loop` element it also limits how long a seek the target didn't make (a
+   * wrap, the page's) may go without its `seeked` and a draw after it: then
+   * the clip is paused and the last value drawn is sought, which isn't itself
+   * a failure. Default 10 000.
+   */
   timeoutMs?: number;
   /**
-   * How long a wait for animation frames may go without one (ms), counted
-   * in ticks of a 50 ms timer, so a blocked main thread does not count.
+   * How long a wait for animation frames, before a seek or after `seeked`,
+   * may go without one (ms), counted in ticks of a 50 ms timer, so a blocked
+   * main thread does not count. Each frame starts the count again. Then the
+   * seek fails, as after `timeoutMs`; on a hidden page it fails at once.
    * Default 2000.
    */
   renderTimeoutMs?: number;

@@ -31,8 +31,10 @@
   <p>
     Make the target once the clip has loaded, as the example does. A target on
     an element with no data waits for data before every seek: each seek in an
-    export fails after the target's <code>timeoutMs</code>, and live the element
-    can still load later and show a frame the export never shows.
+    export fails after the target's
+    <a href="#/media/timeouts"><code>timeoutMs</code></a
+    >, and live the element can still load later and show a frame the export
+    never shows.
   </p>
 </section>
 
@@ -143,6 +145,77 @@
     setting <code>currentTime</code> throws, the message includes the string
     form of the thrown value. If the message cannot be read or converted to
     text, the error says so.
+  </p>
+</section>
+
+<section id="timeouts">
+  <h2>timeoutMs and renderTimeoutMs</h2>
+  <p>
+    These two <code>createMedia()</code> options limit how long the target waits
+    before a seek counts as failed. Each is a finite number of ms above 0;
+    anything else is a build error. A clip that plays steadily live at 1× waits
+    for neither, except at a <code>loop</code> clip's wrap (below); the seeks
+    live play does make (a hold, a cut, the fallback) wait under both.
+  </p>
+  <ul>
+    <li>
+      <strong><code>timeoutMs</code></strong> (default 10,000) limits each wait
+      for the element: for its data, from the first draw that needs it or a
+      source change (metadata alone isn't enough); for a seek already in flight
+      to end, before the target can send its own; and for the target's own seek
+      to reach <code>seeked</code>. Each wait gets the full time.
+    </li>
+    <li>
+      <strong><code>renderTimeoutMs</code></strong> (default 2000) limits the
+      time without an animation frame while the target waits for frames: before
+      a seek (<a href="#/media/showing">Showing and hiding the video</a>), and
+      for two frames after <code>seeked</code>. Each frame starts the count
+      again, so slow frames don't fail. The count is in ticks of a 50 ms timer,
+      so a blocked main thread doesn't use it up. On a hidden page no frame
+      comes, and the wait fails at once, whatever the option says.
+    </li>
+  </ul>
+  <p>
+    When either runs out, the seek fails with a <code>TempoError</code> whose
+    code is <code>draw</code> and whose message names the wait. It is in
+    <code>media.failure</code>. It is also the draw's
+    <a href="#/utilities/draw-verdict">verdict</a> when the draw sought: on a
+    clock that isn't real time, before a live clip has data, or at a live jump
+    or stop. A live fallback or watchdog seek keeps the verdict that stood
+    before it (the play's, or an earlier failure's), so there only
+    <code>media.failure</code> shows a new one. The target logs nothing. The
+    target doesn't retry by itself: the next draw clears the failure and can
+    seek again.
+  </p>
+  <ul>
+    <li>
+      <strong>In a taktful export</strong>, <code>goToTime()</code> answers 500
+      with the message. The rest of the frame is drawn, but the clip may show
+      another frame, so don't capture it.
+    </li>
+    <li>
+      <strong>Live</strong>, the timeline runs on and the player sends no
+      <code>error</code> event. While the timeline draws every frame,
+      <code>media.failure</code> is cleared at the next one. The browser's own
+      seek isn't cancelled, so its frame can still arrive late.
+    </li>
+    <li>
+      <strong>On a playing <code>loop</code> clip</strong>,
+      <code>timeoutMs</code> also limits how long a wrap, or a seek the page
+      made, may take to reach <code>seeked</code> and get a draw after it (<a
+        href="#/media/limits"
+        >Limits</a
+      >). Running out isn't itself a failure there: the target pauses the clip
+      and seeks the last value drawn.
+    </li>
+  </ul>
+  <p>
+    Raise <code>timeoutMs</code> when a load or a seek really takes longer than
+    10 s; for slow seeks, try more keyframes first (<a href="#/media/encoding"
+      >Encoding</a
+    >). Lower it to have a clip that doesn't answer fail sooner, in a test for
+    example. Raise <code>renderTimeoutMs</code> only for a host that goes more
+    than 2 s between animation frames on a visible page.
   </p>
 </section>
 
