@@ -47,6 +47,7 @@ import {
   type ProblemsEvent,
   type ProblemsSnapshot,
 } from '../src/dev-paths.ts';
+import { IMPORT_TIMEOUT } from '../src/graphics.ts';
 import {
   coreExportModules,
   taktful,
@@ -54,16 +55,38 @@ import {
 } from '../src/index.ts';
 
 /**
- * Each manifest the plugin starts to import, in order: an import past its
- * time limit goes on, and may run the manifest only later.
+ * The plugin's imports of manifests in this test, in order: `start` as it
+ * starts one; `limit` once IMPORT_TIMEOUT has passed since, just before it
+ * gives up on one still running; and `second limit` once it has passed again
+ * since that. So two imports overlap when both start before either's limit,
+ * however slow the machine is, and what waits for them waits one timeout when
+ * it is done before a second limit. It logs starts, not runs of the manifest:
+ * an import past its limit goes on, and may run it only later.
  */
-const importsStarted = vi.hoisted((): string[] => []);
+const importLog = vi.hoisted(
+  (): { at: 'start' | 'limit' | 'second limit'; id: string }[] => []
+);
+/** The imports of `ids` started so far, in order. */
+const importsStarted = (...ids: string[]) =>
+  importLog
+    .filter(({ at, id }) => at === 'start' && ids.includes(id))
+    .map(({ id }) => id);
 vi.mock('vite', async (importOriginal) => {
   const vite = await importOriginal<typeof import('vite')>();
   return {
     ...vite,
     runnerImport: ((id, config) => {
-      importsStarted.push(id);
+      importLog.push({ at: 'start', id });
+      // Set before the plugin's own timer of the same length, so it runs
+      // before it. The second is set then, not at the start, so a stall after
+      // the imports start takes none of its time.
+      setTimeout(() => {
+        importLog.push({ at: 'limit', id });
+        setTimeout(
+          () => importLog.push({ at: 'second limit', id }),
+          IMPORT_TIMEOUT
+        ).unref();
+      }, IMPORT_TIMEOUT).unref();
       return vite.runnerImport(id, config);
     }) as typeof vite.runnerImport,
   };
@@ -94,6 +117,7 @@ describe('taktful', () => {
     writeFileSync(join(root, 'src/card', file), text);
 
   beforeEach(() => {
+    importLog.length = 0;
     root = mkdtempSync(join(packageDir, '.test-project-'));
     mkdirSync(join(root, 'src/card'), { recursive: true });
     mkdirSync(join(root, 'src/shared'));
@@ -1820,9 +1844,17 @@ export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) 
         const hang = 'await new Promise(() => {});';
         graphic('a', 'a', hang);
         graphic('b', 'b', hang);
-        const from = performance.now();
+        const a = normalizePath(join(root, 'src/a/manifest.ts'));
+        const b = normalizePath(join(root, 'src/b/manifest.ts'));
         await start(['a', 'b', 'card']);
-        expect(performance.now() - from).toBeLessThan(18_000);
+        // Both started before either's limit, and neither again after it.
+        // The start was done before a second limit: it waited only one.
+        expect(importLog.filter(({ id }) => id === a || id === b)).toEqual([
+          { at: 'start', id: a },
+          { at: 'start', id: b },
+          { at: 'limit', id: a },
+          { at: 'limit', id: b },
+        ]);
         expect(await ids()).toEqual(['card']);
         const why = (folder: string) =>
           `the import of ${normalizePath(root)}/src/${folder}/manifest.ts did not finish within 10 s`;
@@ -1830,22 +1862,21 @@ export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) 
           { folder: 'src/a', kind: 'import', why: why('a') },
           { folder: 'src/b', kind: 'import', why: why('b') },
         ]);
-        // Neither changed: the page doesn't import them again.
-        const loading = performance.now();
+        // Neither changed: the page doesn't import them again. The list
+        // waits for any look for graphics still running or queued.
         await get('/');
-        expect(performance.now() - loading).toBeLessThan(5_000);
+        await notListed();
+        expect(importsStarted(a, b)).toEqual([a, b]);
         await watching();
         // b hangs still, and is not imported again with a.
         graphic('a', 'a');
         await expect.poll(ids).toEqual(['a', 'card']);
-        // Nor by the next page load. The list waits for any look for
-        // graphics still running or queued.
+        // Nor by the next page load.
         await get('/');
         expect(await notListed()).toEqual([
           { folder: 'src/b', kind: 'import', why: why('b') },
         ]);
-        const b = normalizePath(join(root, 'src/b/manifest.ts'));
-        expect(importsStarted.filter((id) => id === b)).toEqual([b]);
+        expect(importsStarted(b)).toEqual([b]);
         graphic('b', 'b');
         await expect.poll(ids).toEqual(['a', 'b', 'card']);
       });
