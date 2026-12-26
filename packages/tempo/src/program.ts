@@ -1042,16 +1042,15 @@ export class Core {
    * length, plays at all and stops playing after `now`, and whose estimate
    * missed fewer than `IDLE_TRIES` idle periods since the last command.
    * With `fits`, the candidate whose next playing moment after `now` comes
-   * first whose written segments fit is paired, and each that plays before
+   * first whose estimate in ms fits is paired, and each that plays before
    * it, or every one when none fits, counts a miss, but only when the
-   * period fits `short` segments: a shorter one is not held against a part
-   * (the player derives `short` from a threshold in ms). Returns whether a
-   * candidate is left for another idle period. It computes no capture,
-   * stores nothing but the pairing and never warns.
+   * period fits `short` ms: a shorter one is not held against a part.
+   * Returns whether a candidate is left for another idle period. It computes
+   * no capture, stores nothing but the pairing and never warns.
    */
   idleMorph(
     now: number,
-    fits: ((segments: number) => boolean) | null,
+    fits: ((ms: number) => boolean) | null,
     short = 0
   ): boolean {
     const found: {
@@ -1106,7 +1105,7 @@ export class Core {
     let counts: boolean | undefined;
     for (const f of found) {
       const binding = f.part.morph!.binding;
-      if (fits(binding.written(f.checked))) {
+      if (fits(binding.idleMs(f.checked))) {
         morphPairing(f.part, f.from, f.to, f.checked);
         left--;
         break;

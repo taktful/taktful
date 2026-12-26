@@ -149,8 +149,8 @@ export interface MorphBinding {
   at(pairing: MorphPairing, p: number): Value;
   /** Whether two ends are the same exact value, for the pairing's cache. */
   same(a: Value, b: Value): boolean;
-  /** The written path's segments, for idle work's estimate. */
-  written(checked: MorphChecked): number;
+  /** The pairing's estimated time in ms, for idle work. */
+  idleMs(checked: MorphChecked): number;
 }
 
 /** What a track spec carries for `morph` (§5.12): binds it to a property. */

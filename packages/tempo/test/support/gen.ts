@@ -77,8 +77,29 @@ const MORPH_OPTIONS: readonly MorphOptions[] = [
   { fillRule: 'evenodd' },
   { fillRule: 'none' },
   { orient: 'keep' },
-  { start: [1] },
-  { order: [0], start: [2], segments: { from: [4], to: [3] } },
+  {
+    match: [
+      [
+        [0, 1],
+        [1, 2],
+        [2, 3],
+        [3, 0],
+      ],
+    ],
+  },
+  {
+    order: [0],
+    match: [
+      [
+        [0, 2],
+        [0.5, 0],
+        [1, 0.5],
+        [2, 1],
+        [3, 1.75],
+      ],
+    ],
+    segments: { from: [4], to: [3] },
+  },
   {
     order: [0],
     segments: { from: [4], to: [4] },

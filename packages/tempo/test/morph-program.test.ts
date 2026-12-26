@@ -52,6 +52,15 @@ const lin = { ease: 'linear' } as const;
 const A = 'M0 0 L100 0 L100 100 L0 100 Z';
 const B = 'M0 0 L100 0 L0 100 Z';
 const D = 'M100 100 L0 100 L0 0 L100 0 Z';
+/** A row for A and D that takes each corner to the opposite one. */
+const HALF_TURN: MorphOptions['match'] = [
+  [
+    [0, 0],
+    [1, 1],
+    [2, 2],
+    [3, 3],
+  ],
+];
 
 /** A morph whose pairings are counted. */
 function counted(options: MorphOptions = {}): [Morph, { pairs: number }] {
@@ -95,7 +104,7 @@ function warnings(): { list: string[]; onWarning: (m: string) => void } {
 
 describe('the fit is decided from the ends (P-U1)', () => {
   test("Astra's two histories and a fresh program show the point (50, 50)", () => {
-    const pins = { ...morphPlan(A, D), start: [0] };
+    const pins = { ...morphPlan(A, D), match: HALF_TURN };
     const run = (history: 'between' | 'none' | 'fresh') => {
       const target = { d: A };
       const w = warnings();
@@ -162,7 +171,13 @@ describe('the fit is decided from the ends (P-U1)', () => {
       }).join(' L') +
       ' Z';
     const auto = morphPlan(SQ, STAR);
-    const pins = { ...auto, start: [(auto.start[0]! + 5) % 10] };
+    // Each place of the square meets the opposite side of the star.
+    const pins = {
+      ...auto,
+      match: [
+        auto.match[0]!.map(([f, t]): [number, number] => [f, (t + 5) % 10]),
+      ],
+    };
     const build = () => {
       const target = { d: SQ };
       const p = createProgram({ onWarning: () => {} });
@@ -203,7 +218,7 @@ describe('the fit is decided from the ends (P-U1)', () => {
   });
 
   test("a cached pairing whose key matches gives a fresh pairing's frames, when the capture comes back", () => {
-    const pins = { ...morphPlan(A, D), start: [0] };
+    const pins = { ...morphPlan(A, D), match: HALF_TURN };
     const target = { d: A };
     const [m, n] = counted(pins);
     const p = createProgram({ onWarning: () => {} });

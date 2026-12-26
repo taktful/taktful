@@ -1,7 +1,18 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { chromium, expect, test, type Page } from '@playwright/test';
+import {
+  chromium,
+  expect,
+  firefox,
+  test,
+  webkit,
+  type Page,
+} from '@playwright/test';
+import * as tempoSource from '../src/index.ts';
+import * as pathSource from '../src/path.ts';
+import { checkOf } from '../test/support/morph-helpers.ts';
+import { names, SH } from '../test/support/morph-shapes.ts';
 
 // Morph (§5.12) in Chromium: a live player on the real rAF clock writes the
 // strings export writes, in shuffled order; partner-less subpaths draw
@@ -11,7 +22,8 @@ import { chromium, expect, test, type Page } from '@playwright/test';
 // page's CSS.supports; a plain tween to el.style.clipPath's spelling of a
 // path() binds over a morph's held value, an escaped path() string, and one
 // with comments around it, is path data, and one with a raw newline is not,
-// and a quote in a comment opens no string, in Chromium and Chrome 115.
+// and a quote in a comment opens no string, in Chromium and Chrome 115; the
+// matching gives every engine the plans and frames it gives Node.
 
 type Tempo = typeof import('../src/index.ts');
 type PathHelpers = typeof import('../src/path.ts');
@@ -272,7 +284,7 @@ test('clip-path: path() clips with and without a geometry box, and the box stays
     }
     return out;
   });
-  expect(result['written']).toMatch(/^path\("M ?25 0/);
+  expect(result['written']).toMatch(/^path\("M ?16\.6667 16\.6667 /);
   expect(result['written content-box']).toMatch(/^path\(".*"\) content-box$/);
   for (const box of ['', ' content-box']) {
     expect(result[`inside${box}`]).toBeGreaterThan(20);
@@ -1131,3 +1143,106 @@ for (const [name, executablePath] of [
     }
   });
 }
+
+/**
+ * The plan of every pair, at full precision, and frames of the pair and of a
+ * morph that captures it half way. It runs in Node and, as text, in a page.
+ */
+function plansAndFrames(w: W, ends: Record<string, string>): string[] {
+  const { createProgram, fromTo, to } = w.tempo;
+  const { morph, morphPlan } = w.path;
+  const L = Object.keys(ends);
+  return L.map((a, i) => {
+    const out: string[] = [];
+    L.forEach((b, j) => {
+      if (a === b) return;
+      out.push(JSON.stringify(morphPlan(ends[a]!, ends[b]!)));
+      const o = { d: '' };
+      const p = createProgram();
+      p.place(
+        fromTo(
+          o,
+          { d: ends[a]! },
+          {
+            d: { to: ends[b]!, morph: morph() },
+            duration: 1000,
+            ease: 'linear',
+          }
+        ),
+        { at: 0 }
+      );
+      const c = ends[L[(i + j + 7) % L.length]!]!;
+      p.place(
+        to(o, {
+          d: { to: c, morph: morph() },
+          duration: 1000,
+          ease: 'linear',
+        }),
+        { at: 500 }
+      );
+      for (const t of [370, 770, 1210]) {
+        p.write(t);
+        out.push(o.d);
+      }
+    });
+    // FNV-1a, so that a page returns one short text per shape.
+    let h = 0x811c9dc5;
+    for (const c of out.join('\n'))
+      h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+    return `${a} ${out.length} ${h.toString(16)}`;
+  });
+}
+
+// Curves only: an arc is split with sin and cos, whose last digit an engine
+// may choose, so the ends are given as step 1 has them in Node.
+const ENDS = Object.fromEntries(
+  names.map((n) => {
+    const { segs } = checkOf(SH[n]!, SH['square']!).F[0]!;
+    return [
+      n,
+      `M${segs[0]!.slice(0, 2).join(' ')}` +
+        segs.map((s) => `C${s.slice(2).join(' ')}`).join('') +
+        'Z',
+    ];
+  })
+);
+
+for (const { name, type, executablePath } of [
+  { name: 'Chromium', type: chromium, executablePath: undefined },
+  {
+    name: 'Chrome 115',
+    type: chromium,
+    executablePath: CHROME_115,
+  },
+  { name: 'Firefox', type: firefox, executablePath: undefined },
+  { name: 'WebKit', type: webkit, executablePath: undefined },
+])
+  test(`${name}: the plans and frames Node gives`, async ({ baseURL }) => {
+    test.setTimeout(120_000);
+    test.skip(
+      executablePath !== undefined && !existsSync(executablePath),
+      `${name} not installed`
+    );
+    // WebKit needs system libraries that not every machine has. Any other
+    // browser that does not start fails the test.
+    const browser = await type
+      .launch(executablePath ? { executablePath } : {})
+      .catch((e: Error) => {
+        if (type !== webkit) throw e;
+        return null;
+      });
+    test.skip(!browser, `${name} does not start here`);
+    if (!browser) return;
+    try {
+      const page = await browser.newPage({ baseURL });
+      await open(page);
+      const got = await page.evaluate(
+        `(${plansAndFrames})(window, ${JSON.stringify(ENDS)})`
+      );
+      expect(got).toEqual(
+        plansAndFrames({ tempo: tempoSource, path: pathSource }, ENDS)
+      );
+    } finally {
+      await browser.close();
+    }
+  });
