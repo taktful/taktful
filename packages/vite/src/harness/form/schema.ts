@@ -79,6 +79,10 @@ const isScalar = (value: unknown) =>
   typeof value === 'number' ||
   typeof value === 'boolean';
 
+/** Whether a colour's text has two digits more, for its alpha. */
+export const hasAlpha = (prop: PropertySchema): boolean =>
+  prop.gddType === 'color-rrggbbaa';
+
 /** The control for a schema; for JSON also why there is no better one. */
 export function kindOf(prop: PropertySchema): { kind: Kind; why?: string } {
   const { type, gddType } = prop;

@@ -1112,6 +1112,23 @@ test('a placeholder picture fills an image-path in an object, and loads', async 
     .toEqual([1080, 1350]);
 });
 
+test('a colour with alpha is all in view in a table at its least width', async ({
+  page,
+}) => {
+  await open(page, '?graphic=photo');
+  await expectCall(page, 'load');
+  const table = page.getByRole('table', { name: 'Rings', exact: true });
+  await table.evaluate((el: HTMLElement) => {
+    el.style.width = el.style.minWidth;
+  });
+  expect(await table.evaluate((el: HTMLElement) => el.offsetWidth)).toBe(290);
+  const colour = table.getByLabel('Colour, row 1', { exact: true });
+  await expect(colour).toHaveValue('#00ddbbdd');
+  expect(await colour.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+    0
+  );
+});
+
 test('a placeholder picture stretches as a raster does, in an img of another aspect', async ({
   page,
 }) => {

@@ -9,7 +9,13 @@ import {
 } from './field.ts';
 import { cut } from './marks.ts';
 import type { Path } from './model.ts';
-import { kindOf, labelOf, parseNumber, type PropertySchema } from './schema.ts';
+import {
+  hasAlpha,
+  kindOf,
+  labelOf,
+  parseNumber,
+  type PropertySchema,
+} from './schema.ts';
 
 interface LeafOptions {
   ctx: FormContext;
@@ -139,7 +145,7 @@ function numberControl(options: LeafOptions): HTMLElement {
 
 function colorControl(options: LeafOptions): HTMLElement {
   const { ctx, path, prop, parts, id } = options;
-  const alpha = prop.gddType === 'color-rrggbbaa';
+  const alpha = hasAlpha(prop);
   const text = html`<input
     id=${id}
     type="text"
