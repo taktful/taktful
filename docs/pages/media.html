@@ -362,14 +362,17 @@
   </p>
   <p>
     A correction that makes no headway within a second (a clip that falls
-    further behind at 1.25×, or comes no closer at 0.75×) goes back to 1×. While
-    the clip plays on it is not corrected either way for 10 seconds, then the
-    correction is tried again; each further try that fails doubles the wait. A
-    correction that ends normally puts the wait back to 10 seconds, and so does
-    the end of the play (a stop, a reset, an interruption). A jump or a cut
-    allows a correction at once, but the next one that fails still waits the
-    doubled time. A console warning comes at the first failure, and no more
-    until the clip stops.
+    further behind at 1.25×, or comes no closer at 0.75×) goes back to 1×. If a
+    catch-up starts while the clip stands still, and the clip moves again within
+    that second with more ground to make up, it gets one second from then to
+    close more than one frame of the gap. A clip that still stands at the end of
+    the first second goes back to 1×. While the clip plays on it is not
+    corrected either way for 10 seconds, then the correction is tried again;
+    each further try that fails doubles the wait. A correction that ends
+    normally puts the wait back to 10 seconds, and so does the end of the play
+    (a stop, a reset, an interruption). A jump or a cut allows a correction at
+    once, but the next one that fails still waits the doubled time. A console
+    warning comes at the first failure, and no more until the clip stops.
   </p>
   <p>
     An audible clip gets no correction under <code>'auto'</code>: set

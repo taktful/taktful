@@ -724,14 +724,19 @@ interface ClipSample {
 /**
  * A silent clip without `loop`, played by a player on a real clock along a 1×
  * track to `to` ms, up to `until` on the track: what each record found, the
- * target's writes to the element, and the console's warnings.
+ * target's writes to the element, and the console's warnings. With `stand` the
+ * page pauses the clip, once the track is at `at` ms and the catch-up a play
+ * starts with is over, and plays it on `ms` later.
  */
 async function clipPlay(opts: {
   clip: 'plain' | 'small50';
   to: number;
   until: number;
+  stand?: { at: number; ms: number };
 }): Promise<{
   duration: number;
+  /** When the page paused the clip, and when it played it on. */
+  stood?: { from: number; to: number };
   samples: ClipSample[];
   writes: Write[];
   warnings: string[];
@@ -785,9 +790,24 @@ async function clipPlay(opts: {
   const player = createPlayer();
   try {
     player.play(mediaTime(target, { to: opts.to }));
+    let stood: { from: number; to: number } | undefined;
+    const { stand } = opts;
+    if (stand) {
+      const steady = () => target.time >= stand.at && el.playbackRate === 1;
+      if (!(await until(steady, stand.at + 5000)))
+        throw new Error(`no 1× at ${stand.at} ms or after`);
+      // The page's own calls, not among the target's writes.
+      const own = HTMLMediaElement.prototype;
+      own.pause.call(el);
+      const from = performance.now();
+      await new Promise((resolve) => setTimeout(resolve, stand.ms));
+      stood = { from, to: performance.now() };
+      await own.play.call(el);
+    }
     if (!(await until(() => target.time >= opts.until, opts.until + 5000)))
       throw new Error(`the track did not reach ${opts.until} ms`);
     return {
+      stood,
       duration: el.duration * 1000,
       samples: [...samples],
       writes: [...writes],
