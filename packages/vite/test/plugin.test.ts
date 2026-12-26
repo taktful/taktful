@@ -719,10 +719,16 @@ while (!existsSync(${JSON.stringify(gate)})) {
       writeFileSync(join(dir, 'manifest.ts'), hang);
       write('manifest.ts', hang);
 
-      // The files' events can queue a second discovery pass, which doesn't
-      // import the hung folder again (item 127): about 10 s.
-      const page = await fetch(url, { signal: AbortSignal.timeout(40_000) });
+      const page = await fetch(url);
       expect(page.status).toBe(200);
+      // The files' events can queue a second discovery pass, which doesn't
+      // import the hung folder again (item 127). The page came before a
+      // second limit: it waited one timeout.
+      const hung = normalizePath(join(dir, 'manifest.ts'));
+      expect(importLog.filter(({ id }) => id === hung)).toEqual([
+        { at: 'start', id: hung },
+        { at: 'limit', id: hung },
+      ]);
       expect(
         await (
           await fetch(new URL('/@id/__x00__virtual:taktful/graphics', url))
@@ -750,14 +756,19 @@ while (!existsSync(${JSON.stringify(gate)})) {
         writeFileSync(join(dir, 'manifest.ts'), hang);
         return dir;
       };
-      /** How long the harness's page takes to answer, in ms. */
-      const pageTime = async (url: string) => {
-        const from = performance.now();
-        const page = await fetch(url, { signal: AbortSignal.timeout(50_000) });
+      /** Loads the harness's page. */
+      const loadPage = async (url: string) => {
+        const page = await fetch(url);
         expect(page.status).toBe(200);
         await page.text();
-        return performance.now() - from;
       };
+      /** Once no check or look for graphics is running or queued. */
+      const settled = async (url: string) => {
+        await (await fetch(new URL(NOT_LISTED_PATH.slice(1), url))).text();
+      };
+      /** The manifest in src/`folder`, as importLog has it. */
+      const manifestIn = (folder: string) =>
+        normalizePath(join(root, 'src', folder, 'manifest.ts'));
       /** Once the watcher has reported `file` added. */
       const added = (file: string) =>
         new Promise<void>((resolve) => {
@@ -787,9 +798,16 @@ while (!existsSync(${JSON.stringify(gate)})) {
           writeFileSync(join(dir, `${name}.ts`), `export const ${name} = 1;\n`);
         }
         await last;
-        // One import, timed out at 10 s; a second pass would make it 20 s.
-        expect(await pageTime(url)).toBeLessThan(15_000);
+        await loadPage(url);
         expect(await listed(url)).not.toContain('"hang"');
+        // One import: the second pass didn't import it again. The page came
+        // before a second limit: it waited one timeout.
+        await settled(url);
+        const hung = manifestIn('hang');
+        expect(importLog.filter(({ id }) => id === hung)).toEqual([
+          { at: 'start', id: hung },
+          { at: 'limit', id: hung },
+        ]);
 
         // Mended: imported again, and listed.
         writeFileSync(
@@ -809,9 +827,18 @@ export default defineGraphic({ id: 'hang', name: 'Hang', schema: gdd.object({}) 
         hungGraphic('hang-one');
         hungGraphic('hang-two');
         await last;
-        // Imported at once, both timed out at 10 s; one after the other
-        // would make it 20 s.
-        expect(await pageTime(url)).toBeLessThan(15_000);
+        await loadPage(url);
+        // Both started before either's limit, and neither again after it.
+        // The page came before a second limit: it waited one timeout.
+        await settled(url);
+        const one = manifestIn('hang-one');
+        const two = manifestIn('hang-two');
+        expect(importLog.filter(({ id }) => id === one || id === two)).toEqual([
+          { at: 'start', id: one },
+          { at: 'start', id: two },
+          { at: 'limit', id: one },
+          { at: 'limit', id: two },
+        ]);
         const list = await listed(url);
         expect(list).not.toContain('"hang-one"');
         expect(list).not.toContain('"hang-two"');
@@ -854,16 +881,8 @@ while (!existsSync(${JSON.stringify(gate)})) {
       it("a burst of edits to a listed graphic's hung manifest: one import, and the problems answer within about one timeout (issue 1, item 131)", async () => {
         const problems = await start();
         await new Promise((r) => setTimeout(r, 1000));
-        const imports = join(root, 'imports.txt');
-        writeFileSync(imports, '');
-        const file = join(root, 'src/card/manifest.ts');
-        const from = performance.now();
-        write(
-          'manifest.ts',
-          `import { appendFileSync } from 'node:fs';
-appendFileSync(${JSON.stringify(imports)}, 'x');
-${hang}`
-        );
+        const file = manifestIn('card');
+        write('manifest.ts', hang);
         // A save the watcher reports as several events, the later ones
         // while the first check imports.
         for (let i = 0; i < 3; i++) {
@@ -873,10 +892,9 @@ ${hang}`
         expect(await problems()).toEqual([
           `the import of ${normalizePath(root)}/src/card/manifest.ts did not finish within 10 s`,
         ]);
-        // One import, timed out at 10 s; one per event would make it 30 s
-        // or more.
-        expect(performance.now() - from).toBeLessThan(15_000);
-        expect(readFileSync(imports, 'utf8')).toBe('x');
+        // One import at start and one for the edits, not one per event, so
+        // the problems waited one timeout.
+        expect(importsStarted(file)).toEqual([file, file]);
 
         // Mended: checked again.
         write('manifest.ts', manifest('Hello'));
@@ -894,10 +912,11 @@ ${hang}`
           `the import of ${normalizePath(root)}/src/card/manifest.ts did not finish within 10 s`,
         ];
         expect(await problems()).toEqual(timedOut);
-        // Nothing changed since: a page load doesn't import it again.
-        const from = performance.now();
+        // Nothing changed since: a page load doesn't import it again after
+        // the import at start and the one for the edit.
         expect(await problems()).toEqual(timedOut);
-        expect(performance.now() - from).toBeLessThan(5_000);
+        const card = manifestIn('card');
+        expect(importsStarted(card)).toEqual([card, card]);
         // Mended where it hung: checked again, from the watcher's event or
         // the page's load.
         writeFileSync(data, 'export {};\n');
@@ -959,16 +978,18 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
 `
         );
         await last;
-        await pageTime(url);
+        await loadPage(url);
         expect(await listed(url)).not.toContain('"x"');
         // Nothing changed since: a page load doesn't import it again.
-        expect(await pageTime(url)).toBeLessThan(5_000);
+        await loadPage(url);
+        await settled(url);
+        expect(importsStarted(manifestIn('x'))).toEqual([manifestIn('x')]);
         // Mended where it hung: imported again, from the watcher's event or
         // the page's load, and listed.
         writeFileSync(data, 'export {};\n');
         await expect
           .poll(async () => {
-            await pageTime(url);
+            await loadPage(url);
             return listed(url);
           })
           .toContain('"x"');
@@ -1038,12 +1059,12 @@ export default defineGraphic({ id: '${folder}', name: 'X', schema: gdd.object({}
           await server!.transformRequest(fs(before));
           await expect.poll(watched).toEqual(['before.ts']);
           const dir = folder('x', [before, after], true);
-          await pageTime(url);
+          await loadPage(url);
           expect(await listed(url)).not.toContain('"x"');
           await expect.poll(sorted).toEqual(['after.ts', 'before.ts']);
           await server!.transformRequest(fs(after));
           rmSync(dir, { recursive: true });
-          await pageTime(url);
+          await loadPage(url);
           expect(sorted()).toEqual(['after.ts', 'before.ts']);
           // Edits still reach the page: Vite drops the cached code after the
           // change event.
@@ -1071,14 +1092,14 @@ export default defineGraphic({ id: '${folder}', name: 'X', schema: gdd.object({}
           const url = server!.resolvedUrls!.local[0]!;
           await new Promise((r) => setTimeout(r, 1000));
           folder('x', [shared, mine], true);
-          await pageTime(url);
+          await loadPage(url);
           expect(await listed(url)).not.toContain('"x"');
           await expect.poll(sorted).toEqual(['mine.ts', 'shared.ts']);
           // Mended, importing mine.ts alone: listed.
           folder('x', [mine], false);
           await expect
             .poll(async () => {
-              await pageTime(url);
+              await loadPage(url);
               return listed(url);
             })
             .toContain('"x"');
@@ -1097,7 +1118,7 @@ export default defineGraphic({ id: '${folder}', name: 'X', schema: gdd.object({}
           const url = server!.resolvedUrls!.local[0]!;
           await new Promise((r) => setTimeout(r, 1000));
           folder('x', [data], false);
-          await pageTime(url);
+          await loadPage(url);
           expect(await listed(url)).not.toContain('"x"');
           await expect.poll(watched).toEqual(['data.ts']);
           writeFileSync(data, 'export {};\n');
@@ -1148,14 +1169,14 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
           await last;
           // Every pass the new files queued has run, the file still broken:
           // only mending it can list the graphic now.
-          await pageTime(url);
-          await pageTime(url);
+          await loadPage(url);
+          await loadPage(url);
           expect(warnings.length).toBeGreaterThan(0);
           expect(await listed(url)).not.toContain('"x"');
           writeFileSync(data, 'export {};\n');
           await expect
             .poll(async () => {
-              await pageTime(url);
+              await loadPage(url);
               return listed(url);
             })
             .toContain('"x"');
@@ -1192,11 +1213,11 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
           rmSync(data);
           await expect.poll(() => warnings.length).toBe(2);
           expect(warnings[1]).not.toContain('did not finish');
-          await pageTime(url);
+          await loadPage(url);
           writeFileSync(data, 'export {};\n');
           await expect
             .poll(async () => {
-              await pageTime(url);
+              await loadPage(url);
               return listed(url);
             })
             .toContain('"x"');
@@ -1240,12 +1261,16 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
         writeFileSync(join(dir, 'manifest.ts'), manifestOf(''));
         await expect.poll(() => warnings.length).toBe(3);
         expect(warnings[2]).toContain('did not finish within 10 s');
-        await pageTime(url);
+        await loadPage(url);
+        await settled(url);
         // Nothing changed since, a.ts still gone: a page load doesn't
         // import it again, which would wait the timeout once more.
+        const before = importsStarted(manifestIn('x'));
         for (let i = 0; i < 2; i++) {
-          expect(await pageTime(url)).toBeLessThan(5_000);
+          await loadPage(url);
+          await settled(url);
         }
+        expect(importsStarted(manifestIn('x'))).toEqual(before);
         expect(await listed(url)).not.toContain('"x"');
       });
 
@@ -1256,7 +1281,7 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
         const last = added(join(root, 'src/hang/manifest.ts'));
         const dir = hungGraphic('hang');
         await last;
-        await pageTime(url);
+        await loadPage(url);
         expect(await listed(url)).not.toContain('"hang"');
         const gone = new Promise<void>((resolve) => {
           const on = (f: string) => {
@@ -1271,7 +1296,7 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
         rmSync(join(dir, 'graphic.ts'));
         await gone;
         // The pass the event queued.
-        await pageTime(url);
+        await loadPage(url);
         // Walks of src/: one per load to see whether the folders changed
         // (unseen()), and one more for each discovery pass.
         const src = normalizePath(join(root, 'src'));
@@ -1286,7 +1311,7 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
         };
         syncBuiltinESMExports();
         try {
-          for (let i = 0; i < 3; i++) await pageTime(url);
+          for (let i = 0; i < 3; i++) await loadPage(url);
         } finally {
           fs.readdirSync = readdir;
           syncBuiltinESMExports();
