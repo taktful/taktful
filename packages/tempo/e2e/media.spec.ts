@@ -17,7 +17,7 @@ import {
 // on the screenshot: the first seek after loadeddata and after a source
 // change, a target made before loadeddata, a seek after play and pause,
 // back-to-back seeks, seeks in an arbitrary order, a target made while the
-// video is seeking, and a seek in the same
+// video is seeking, a new load and a draw in one task, and a seek in the same
 // write as each kind of showing, in Chromium and in Chrome 115, and the
 // showings again under page load (30 ms of work in every animation frame,
 // the browser on one CPU). Follow mode has the loop checks: a native loop's
@@ -50,6 +50,11 @@ interface Lab {
     f: number
   ): Promise<{ seeking: boolean; readyState: number; failure?: string }>;
   changeSource(clip: Clip): Promise<void>;
+  loadAndDraw(
+    from: string,
+    how: 'src' | 'load' | 'srcObject',
+    f: number
+  ): Promise<LoadResult>;
   busy(ms: number): void;
   kinds(): string[];
   showWith(kind: string, f: number): Promise<string | undefined>;
@@ -85,6 +90,17 @@ interface Lab {
       checked: { at: number; ahead: number; rate: number }[];
     };
   }>;
+}
+
+interface LoadResult {
+  /** Two draws' verdicts before the load. */
+  before: (string | undefined)[];
+  /** The element in the task that started the load. */
+  readyState: number;
+  error: boolean;
+  emptied: number;
+  same: boolean;
+  failure?: string;
 }
 
 interface ResetResult {
@@ -605,6 +621,64 @@ async function madeWhileSeeking(page: Page, clip: Clip): Promise<void> {
   }
 }
 
+/**
+ * A new load and a draw in one task, before `emptied`: from the clip shown, a
+ * file that is not found, one that can't be decoded, and a stream. The draw's
+ * verdict is the new source's, and the old error stands until then.
+ */
+async function newLoad(page: Page): Promise<void> {
+  await page.route('**/missing.webm', (r) => r.fulfill({ status: 404 }));
+  await page.route('**/garbage.webm', (r) =>
+    r.fulfill({ contentType: 'video/webm', body: 'x'.repeat(5000) })
+  );
+  // Not found the first time, then the clip: the same URL loaded again.
+  let asked = 0;
+  await page.route('**/late.webm', (r) =>
+    asked++ === 0
+      ? r.fulfill({ status: 404 })
+      : r.continue({
+          url: new URL('/clips/plain.webm', r.request().url()).href,
+        })
+  );
+  await open(page);
+  const failed = /the element failed/;
+  const refused = /a stream, which has no frames to seek/;
+  for (const [from, how, f, before, after] of [
+    ['plain', 'src', 20, undefined, undefined],
+    ['plain', 'load', 11, undefined, undefined],
+    ['/missing.webm', 'src', 21, failed, undefined],
+    ['/late.webm', 'load', 22, failed, undefined],
+    ['/garbage.webm', 'src', 23, failed, undefined],
+    ['stream', 'src', 24, refused, undefined],
+    ['/missing.webm', 'srcObject', 25, failed, refused],
+  ] as const) {
+    const name = `${from}, then ${how}`;
+    const r = await lab<[string, string, number], LoadResult>(
+      page,
+      'loadAndDraw',
+      from,
+      how,
+      f
+    );
+    expect(r, name).toMatchObject({
+      readyState: 0,
+      error: false,
+      emptied: 1,
+      same: true,
+    });
+    for (const b of r.before) {
+      if (before) expect(b, name).toMatch(before);
+      else expect(b, name).toBeUndefined();
+    }
+    if (after) {
+      expect(r.failure, name).toMatch(after);
+    } else {
+      expect(r.failure, name).toBeUndefined();
+      expect(await shown(page, 'plain'), name).toBe(f);
+    }
+  }
+}
+
 /** A seek while hidden, then a showing with no change of time. */
 async function showingWithoutSeek(page: Page, clip: Clip): Promise<void> {
   await open(page);
@@ -673,6 +747,10 @@ test.describe('in Chromium', () => {
       await madeWhileSeeking(page, clip);
     });
   }
+
+  test('a new load and a draw in one task', async ({ page }) => {
+    await newLoad(page);
+  });
 
   test("a native loop's wraps, a page seek on the looping play, an audible loop", async ({
     page,
@@ -768,6 +846,13 @@ test.describe('in Chrome 115', () => {
       await page.close();
     });
   }
+
+  test('a new load and a draw in one task', async ({ baseURL }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    const page = await browser!.newPage({ baseURL });
+    await newLoad(page);
+    await page.close();
+  });
 
   test("a native loop's wraps, a page seek on the looping play, an audible loop", async ({
     baseURL,

@@ -220,13 +220,32 @@
     shown its frame or failed, a later loss gets a new wait of its own.
   </p>
   <p>
-    An error of the element (a file that can't be decoded, a stream) stands
-    until its source changes, which the element reports with
-    <code>emptied</code>. A draw after that event waits for the new source's
-    data, under <code>timeoutMs</code>, and its verdict is pending until its
-    frame shows. A seek of the page's leaves the error in place, and the target
-    sends no seek while it stands. A draw in the task that sets the source comes
-    before the event and still gets the old error.
+    An error of the element (a file that can't be loaded or decoded, a stream)
+    stands until a new load starts: <code>src</code> or
+    <code>srcObject</code> is set, or <code>load()</code> is called. A seek of
+    the page's leaves the error in place, and the target sends no seek while it
+    stands. Changing a <code>&lt;source&gt;</code> child starts no load: call
+    <code>load()</code>
+    after it.
+  </p>
+  <p>
+    The target sees a new load at the next draw, when a verdict is next taken,
+    or at <code>emptied</code>, whichever is first. So a draw can come in the
+    same task as the new source: it waits for that source's data, under
+    <code>timeoutMs</code>, and its verdict is pending until its frame shows.
+    Taking a verdict still starts no work: it gives the promise of the seek that
+    the draw or <code>emptied</code> then queues. A verdict already taken keeps
+    the old error.
+  </p>
+  <p>
+    If the target had seen neither metadata nor an error of the old source, it
+    sees the new load only at <code>emptied</code>. That is also so when a file
+    without metadata fails and an <code>error</code> listener of the page's,
+    added before <code>createMedia()</code>, sets the new source. A draw before
+    <code>emptied</code> can then get the old source's error, or fail as lost
+    twice. For an export, still load the new source with
+    <a href="#/loading/video"><code>loadMedia()</code></a> before you draw it:
+    the draw then has only the seek to wait for.
   </p>
   <p>
     A live fallback or watchdog seek has no verdict of its own: the one that
@@ -240,12 +259,19 @@
     for its own frame.
   </p>
   <p>
-    A failed verdict is the exception. If a jump, a stop, a draw on a clock that
-    isn't real time or a live draw made before the clip had data failed, or the
-    frame was lost twice, its verdict stands until a later seek shows its frame,
-    a live fallback or watchdog seek too. A verdict taken after that is that
-    seek's, with no draw needed. It also ends when the clip plays or stops, or
-    at the target's next jump or draw on a clock that isn't real time. A cut
+    A new load is an exception: the seek that waits for the new source's data
+    becomes the verdict, pending until its frame shows, also when a live
+    fallback or watchdog seek was running. After a refused <code>play()</code>
+    the verdict is then no longer the refusal, but
+    <code>media.failure</code> has it until the next start.
+  </p>
+  <p>
+    A failed verdict is another exception. If a jump, a stop, a draw on a clock
+    that isn't real time or a live draw made before the clip had data failed, or
+    the frame was lost twice, its verdict stands until a later seek shows its
+    frame, a live fallback or watchdog seek too. A verdict taken after that is
+    that seek's, with no draw needed. It also ends when the clip plays or stops,
+    or at the target's next jump or draw on a clock that isn't real time. A cut
     during the fallback isn't a jump: it is one more fallback seek. If none of
     these happens, the failure stands.
   </p>
