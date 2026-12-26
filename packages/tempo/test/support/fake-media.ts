@@ -88,6 +88,9 @@ export class FakeMedia extends EventTarget {
 
   set currentTime(t: number) {
     this.seeks.push(t);
+    if (!Number.isFinite(t)) throw new TypeError('The value is non-finite');
+    // Before metadata it only says where playback will start: no seek.
+    if (this.readyState === 0) return;
     this.#time = t;
     this.#reanchor();
     this.#inFlight++;
@@ -138,6 +141,25 @@ export class FakeMedia extends EventTarget {
     this.#time = 0;
     this.#paused = true;
     this.#fire('emptied');
+  }
+
+  /**
+   * A new load starts, as setting `src` or `srcObject` or calling `load()`
+   * does: the element's state goes back at once and the events still to come
+   * are dropped, also a seek's in flight, while `emptied` comes in a task of
+   * its own. Then nothing until load(), which is to come after `emptied`.
+   */
+  setSource(): void {
+    for (const id of this.#timers) clearTimeout(id);
+    this.#timers.clear();
+    this.#inFlight = 0;
+    this.#heldState = undefined;
+    this.error = null;
+    this.readyState = 0;
+    this.duration = NaN;
+    this.#time = 0;
+    this.#paused = true;
+    this.#later(() => this.#fire('emptied'), 0);
   }
 
   /**
@@ -252,8 +274,15 @@ export class FakeMedia extends EventTarget {
     this.dispatchEvent(new Event(type));
   }
 
+  /** The events still to come. */
+  #timers = new Set<ReturnType<typeof setTimeout>>();
+
   #later(fn: () => void, ms: number): void {
-    setTimeout(fn, ms);
+    const id = setTimeout(() => {
+      this.#timers.delete(id);
+      fn();
+    }, ms);
+    this.#timers.add(id);
   }
 }
 
