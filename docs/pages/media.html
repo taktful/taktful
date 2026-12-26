@@ -214,6 +214,12 @@
     fails, the target waits for the next draw. It starts no play.
   </p>
   <p>
+    A frame that is lost, to a source change or to a seek of the page's, is
+    sought again under <code>timeoutMs</code>. If the frame is lost once more
+    while that seek is pending, the seek fails as lost twice. Once the seek has
+    shown its frame or failed, a later loss gets a new wait of its own.
+  </p>
+  <p>
     An error of the element (a file that can't be decoded, a stream) stands
     until its source changes, which the element reports with
     <code>emptied</code>. A draw after that event waits for the new source's
