@@ -504,6 +504,17 @@ export interface Placement {
    * set with `quiet`. Only then does a finish need `q` itself (§5.4.6).
    */
   quietOverflow: boolean;
+  /**
+   * What the period's `firstAt` and `unordered` had before this placement,
+   * per channel it can have changed them for: one already bound, whose last
+   * placement in `byChan` starts after this one (or, with none left there,
+   * whose `firstAt` is after it). Null when there is none, as in time order.
+   * `unindex` puts them back.
+   */
+  timesBefore: Map<
+    Channel,
+    { readonly firstAt: number; readonly unordered: boolean }
+  > | null;
 }
 
 export interface Control {

@@ -200,34 +200,30 @@ interface StoredEntry {
   readonly rec: StoredCapture;
 }
 
-/** What a period had for a channel before `index` changed it. */
-interface TimesBefore {
-  readonly firstAt: number | undefined;
-  readonly unordered: boolean;
-}
-
 /**
  * Adds a placement to its period's indexes. `drawers` are its targets new to
  * the period that draw themselves, asked before: no user code runs here.
- * Returns what `restoreTimes` needs if the bind fails.
+ * The first time and the order mark it changes on a channel the period had
+ * bound are kept on the placement, for `unindex`. In time order it changes
+ * neither, and nothing is kept.
  */
-function index(
-  P: Placement,
-  drawers: ReadonlySet<object>
-): ReadonlyMap<Channel, TimesBefore> {
+function index(P: Placement, drawers: ReadonlySet<object>): void {
   const period = P.period;
-  const before = new Map<Channel, TimesBefore>();
   for (const chan of P.chans) {
-    before.set(chan, {
-      firstAt: period.firstAt.get(chan),
-      unordered: period.unordered.has(chan),
-    });
     let list = period.byChan.get(chan);
     if (!list) period.byChan.set(chan, (list = []));
     const last = list[list.length - 1];
+    const first = period.firstAt.get(chan);
+    // `last` starts at or after `first`. There is none when live compaction
+    // dropped every placement that bound the channel.
+    if (first !== undefined && P.at < (last ? last.at : first)) {
+      (P.timesBefore ??= new Map()).set(chan, {
+        firstAt: first,
+        unordered: period.unordered.has(chan),
+      });
+    }
     if (last && P.at < last.at) period.unordered.add(chan);
     list.push(P);
-    const first = period.firstAt.get(chan);
     if (first === undefined) {
       let l = period.byTarget.get(chan.target);
       if (!l) {
@@ -240,25 +236,6 @@ function index(
     if (first === undefined || P.at < first) period.firstAt.set(chan, P.at);
   }
   if (P.hasMarkers) period.withMarkers.push(P);
-  return before;
-}
-
-/**
- * Puts back the first times and the order marks `index` changed, for a bind
- * that failed: its placement can start before an earlier entry on the same
- * channel, and the channel would show from that start. After `unindex`,
- * which finds the channels the placement bound first by their first times.
- */
-function restoreTimes(
-  period: Period,
-  before: ReadonlyMap<Channel, TimesBefore>
-): void {
-  for (const [chan, { firstAt, unordered }] of before) {
-    if (firstAt === undefined) period.firstAt.delete(chan);
-    else period.firstAt.set(chan, firstAt);
-    if (unordered) period.unordered.add(chan);
-    else period.unordered.delete(chan);
-  }
 }
 
 /**
@@ -268,12 +245,13 @@ function restoreTimes(
  * `keptBound`. Without, it must be the last placement in the order of the
  * entries (a failed bind, or a rewind's, which drops them newest first), so
  * what it added to the indexes is at their ends: searched from the end, a
- * rewind that drops N placements searches N entries, not N² (§5.6). The last
- * entry need not be the latest in time, so a channel that stays bound can be
- * left with a first time and an order mark from this placement; a failed
- * bind puts those back after (`restoreTimes`). It unbinds only the channels
- * it bound first: not one in `keptBound`, whose binding came from a
- * placement compaction dropped, with nothing left in `byChan` to show it.
+ * rewind that drops N placements searches N entries, not N² (§5.6). It
+ * unbinds only the channels it bound first: not one in `keptBound`, whose
+ * binding came from a placement compaction dropped, with nothing left in
+ * `byChan` to show it. The last entry need not be the latest in time: a
+ * channel that stays bound gets back the first time and the order mark it
+ * had before `index` added this placement (`timesBefore`). Every later
+ * placement is out by then, so those are the ones of the entries left.
  */
 export function unindex(
   P: Placement,
@@ -322,6 +300,13 @@ export function unindex(
         if (period.dormant.delete(chan.target))
           onDormantUnbound?.(chan.target, period);
       }
+    }
+  }
+  if (!keepBound && P.timesBefore) {
+    for (const [chan, { firstAt, unordered }] of P.timesBefore) {
+      period.firstAt.set(chan, firstAt);
+      // `index` only adds the mark, so one that was there still is.
+      if (!unordered) period.unordered.delete(chan);
     }
   }
   if (P.hasMarkers) {
@@ -912,6 +897,7 @@ export class Core {
       hasMarkers: ctx.nextMarker > 0,
       quiet: null,
       quietOverflow: false,
+      timesBefore: null,
     };
     // Whether a target draws itself is asked once, when it is first bound in
     // the period, and before anything is kept: the getter is user code.
@@ -939,14 +925,13 @@ export class Core {
     this.#changed(this.#lastWrite?.T === at ? targetsOf(P) : null);
     this.entries.push(P);
     period.placements.push(P);
-    const before = index(P, drawers);
+    index(P, drawers);
     try {
       this.#checkCaptures(P, ctx.parts);
     } catch (e) {
       // P is still the last entry: commands are refused during the check.
       this.entries.pop();
       unindex(P, false, this.#unlinkDormant);
-      restoreTimes(period, before);
       this.#forgetCreated(P);
       // The captures the check stored below P stay right without it; P's
       // own become stale entries, as a dropped placement's do.
