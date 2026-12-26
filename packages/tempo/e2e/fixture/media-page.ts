@@ -105,14 +105,8 @@ function loaded(v: HTMLVideoElement): Promise<void> {
   });
 }
 
-/**
- * A new <video> of `clip` in a new box, hidden by `hidden` when given, and
- * its target: made once the clip has data, or with `early` before it.
- */
-async function load(
-  clip: Clip,
-  opts: { target?: boolean; early?: boolean; hidden?: string } = {}
-): Promise<void> {
+/** A new <video> with no source in a new box, in place of the last one. */
+function element(): { box: HTMLDivElement; video: HTMLVideoElement } {
   media?.dispose();
   box?.remove();
   media = undefined;
@@ -123,6 +117,18 @@ async function load(
   video.preload = 'auto';
   box.append(video);
   document.body.append(box);
+  return { box, video };
+}
+
+/**
+ * A new <video> of `clip` in a new box, hidden by `hidden` when given, and
+ * its target: made once the clip has data, or with `early` before it.
+ */
+async function load(
+  clip: Clip,
+  opts: { target?: boolean; early?: boolean; hidden?: string } = {}
+): Promise<void> {
+  const { box, video } = element();
   if (opts.hidden) KINDS[opts.hidden]!.hide(video, box);
   const data = loaded(video);
   video.src = CLIPS[clip];
@@ -211,6 +217,74 @@ async function changeSource(clip: Clip): Promise<void> {
   const data = loaded(video!);
   video!.src = `${CLIPS[clip]}?change=${++sources}`;
   await data;
+}
+
+/** A stream that keeps coming: a canvas painted every 30 ms. */
+let stream: MediaStream | undefined;
+function canvasStream(): MediaStream {
+  if (stream) return stream;
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d')!;
+  let n = 0;
+  setInterval(() => {
+    ctx.fillStyle = `rgb(${n++ % 255}, 0, 0)`;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }, 30);
+  return (stream = canvas.captureStream(25));
+}
+
+/**
+ * A new load and a draw of `f` in one task. The element had `from`: the plain
+ * clip shown, a stream, or a URL that fails, which two draws find before it.
+ * The load is a new `src`, `load()`, or a stream as `srcObject`.
+ */
+async function loadAndDraw(
+  from: string,
+  how: 'src' | 'load' | 'srcObject',
+  f: number
+): Promise<{
+  before: (string | undefined)[];
+  readyState: number;
+  error: boolean;
+  emptied: number;
+  same: boolean;
+  failure?: string;
+}> {
+  if (from === 'plain') {
+    await load('plain');
+  } else {
+    const { video } = element();
+    attach();
+    const ended = new Promise<void>((resolve) => {
+      video.addEventListener('error', () => resolve(), { once: true });
+      video.addEventListener('loadeddata', () => resolve(), { once: true });
+    });
+    if (from === 'stream') video.srcObject = canvasStream();
+    else video.src = from;
+    await ended;
+  }
+  const v = video!;
+  const before = [await show(10), await show(11)];
+  let emptied = 0;
+  v.addEventListener('emptied', () => emptied++);
+  if (how === 'load') v.load();
+  else if (how === 'srcObject') v.srcObject = canvasStream();
+  else {
+    v.srcObject = null;
+    v.src = `${CLIPS.plain}?change=${++sources}`;
+  }
+  const { readyState, error } = v;
+  program!.update(f * 40 + 20);
+  const own = capture();
+  const failure = await own;
+  return {
+    before,
+    readyState,
+    error: error !== null,
+    emptied,
+    same: capture() === own,
+    failure: failure?.message,
+  };
 }
 
 /**
@@ -719,6 +793,7 @@ const lab = {
   showWith,
   showSame,
   changeSource,
+  loadAndDraw,
   read,
   busy,
   frames: (n: number) =>

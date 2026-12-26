@@ -72,8 +72,12 @@ export interface MediaOptions {
    * seek times out. A failed seek's verdict stands until a later seek shows
    * its frame, a fallback or watchdog one too; the verdict is then that
    * seek's.
-   * An error of the element stands until `emptied` reports a new source; a draw
-   * after that event waits for the new source's data, this long.
+   * An error of the element stands until a new load starts (`src` or
+   * `srcObject` is set, or `load()` called). The target sees the load at the
+   * next draw, at the next verdict capture or at `emptied`, whichever is
+   * first; only at `emptied` when it had seen neither metadata nor an error of
+   * the old source. The seek that waits for the new source's data, this long,
+   * is then the verdict, also after a fallback or watchdog seek.
    * On a playing `loop` element it also limits how long a seek the target
    * didn't make (a wrap, the page's) may go without its `seeked` and a draw
    * after it: then the clip is paused and the last value drawn is sought,
@@ -232,6 +236,8 @@ class MediaTarget implements Media {
   /** The seek verdicts that ended in a failure, a forwarded one's too. */
   readonly #failedVerdicts = new WeakSet<Promise<TempoError | undefined>>();
   #elementError: TempoError | undefined;
+  /** The `element.error` it came with; a refused stream's has none. */
+  #mediaError: MediaError | undefined;
   /** A refused play(): it stands until the next start. */
   #playFailure: TempoError | undefined;
 
@@ -265,6 +271,10 @@ class MediaTarget implements Media {
   #lastValue = 0;
 
   #metadata = false;
+  /** The element has had metadata since its last load, a stream's too. */
+  #loaded = false;
+  /** A load was handled before its `emptied`, which is then no second one. */
+  #emptiedEarly = false;
   /**
    * The element has data (`readyState` 2 or more at the making, at
    * `loadeddata`, or at `seeked`): no seek before it. A seek drops
@@ -479,6 +489,15 @@ class MediaTarget implements Media {
   #capture(): Promise<TempoError | undefined> {
     if (this.#disposed) return this.#disposedVerdict!;
     const r = this.#pending;
+    if (this.#replaced()) {
+      // What #onEmptied, and then the record, will give. With a seek a void
+      // queued still pending, the load is a second loss: that seek fails, and
+      // the record gets a new one.
+      const w =
+        r && this.#voidPending ? undefined : (this.#queued ?? this.#running);
+      return (w ?? this.#reserve(undefined, r?.value ?? this.#lastValue)).d
+        .promise;
+    }
     if (r) {
       if (!this.#follows(r)) return this.#peek(r.value);
       // An unbound turn ends in a stop: its seek's verdict.
@@ -545,10 +564,11 @@ class MediaTarget implements Media {
   }
 
   #act(r: Record_, unbound: boolean): void {
+    this.#lastValue = r.value;
+    this.#readLoad();
     // A seek failure stands until the next record, or until a later seek
     // shows its frame (#settle).
     this.#failure = undefined;
-    this.#lastValue = r.value;
     this.#askRendered(true);
     if (this.#follows(r)) {
       if (unbound) {
@@ -697,6 +717,8 @@ class MediaTarget implements Media {
     }
     started.then(undefined, (e: unknown) => {
       if (gen !== this.#playGen || this.#disposed) return;
+      // A load rejects a play still to start, which is no refusal.
+      if (this.#readLoad()) return;
       // Published at once, with no later draw; retried at the next start.
       const failure = mediaError(
         `play() was refused: ${thrownMessage(e, 'withName')}`,
@@ -833,7 +855,7 @@ class MediaTarget implements Media {
   }
 
   #seekNow(w: Work): void {
-    if (this.#running !== w) return;
+    if (this.#running !== w || this.#readLoad()) return;
     // A seek still in flight (someone else's, or one of the target's that
     // ran out of time): wait for its seeked, then the paint rule's wait
     // (#onSeeked), within timeoutMs.
@@ -932,7 +954,7 @@ class MediaTarget implements Media {
   }
 
   #confirm(w: Work): void {
-    if (this.#running !== w) return;
+    if (this.#running !== w || this.#readLoad()) return;
     this.#running = undefined;
     this.#settle(w, undefined);
     this.#pump();
@@ -957,7 +979,7 @@ class MediaTarget implements Media {
     this.#voidPending = false;
     if (failure) return;
     // The element shows this frame, so an earlier seek's failure is over, and
-    // so is #failAll's copy of an element error, which `emptied` or new
+    // so is #failAll's copy of an element error, which a new load or new
     // metadata cleared before this seek. A refused play has its own field, and
     // shows again.
     this.#failure = undefined;
@@ -976,6 +998,8 @@ class MediaTarget implements Media {
    * fallback or watchdog seek, the one that stood before it.
    */
   #fail(w: Work, failure: TempoError): void {
+    // The old source's failure: the seek waits for the new one's data.
+    if (this.#readLoad()) return;
     if (this.#running === w) {
       this.#running = undefined;
       if (this.#wait) this.#wait = undefined;
@@ -1020,15 +1044,8 @@ class MediaTarget implements Media {
     on('seeking', () => this.#onSeeking());
     on('seeked', () => this.#onSeeked());
     on('emptied', () => {
-      // A load starts over: no seek before its loadeddata (a seek's own
-      // drop in readyState is not one). It ends a seek in flight.
-      this.#data = false;
-      this.#seekAtMaking = false;
-      // An element error was the old source's: a draw waits for the new one.
-      this.#elementError = undefined;
-      // The new source's data gets the full wait.
-      this.#clearDataTimer();
-      this.#onVoid('it was emptied (a source change or load())');
+      if (this.#emptiedEarly) this.#emptiedEarly = false;
+      else this.#onEmptied();
     });
     on('error', () => this.#onError());
     on('volumechange', () => this.#follower.volumeChanged());
@@ -1044,7 +1061,55 @@ class MediaTarget implements Media {
     }
   }
 
+  /**
+   * A load has started and its `emptied` is still to come. A load sets
+   * `readyState` and `error` back at once, and fires `emptied` in a later
+   * task. A failed source may have had no metadata, so its error counts too.
+   */
+  #replaced(): boolean {
+    if (this.#emptiedEarly) return false;
+    const el = this.#element;
+    return (
+      (this.#loaded && el.readyState < 1) ||
+      (this.#mediaError !== undefined && el.error !== this.#mediaError)
+    );
+  }
+
+  /**
+   * Handles a load before its `emptied`; true when there was one. Called
+   * before a record is acted on, and before a seek, a play or a timer of the
+   * old source's ends: what a capture gave since the load is the new one's.
+   */
+  #readLoad(): boolean {
+    if (!this.#replaced()) return false;
+    // Set first: what follows asks again.
+    this.#emptiedEarly = true;
+    this.#onEmptied();
+    return true;
+  }
+
+  #onEmptied(): void {
+    // A load starts over: no seek before its loadeddata (a seek's own
+    // drop in readyState is not one). It ends a seek in flight.
+    this.#data = false;
+    this.#loaded = false;
+    this.#seekAtMaking = false;
+    // An element error was the old source's: a draw waits for the new one.
+    this.#elementError = undefined;
+    this.#mediaError = undefined;
+    // The new source's data gets the full wait.
+    this.#clearDataTimer();
+    this.#onVoid('it was emptied (a source change or load())');
+    // The seek that waits for that data is the verdict, also when it was a
+    // fallback or watchdog seek, which had none of its own.
+    if (this.#queued) this.#standing = this.#queued.d.promise;
+  }
+
   #onMetadata(): void {
+    // The load's `emptied` has been, or never comes.
+    this.#emptiedEarly = false;
+    this.#loaded = true;
+    this.#mediaError = undefined;
     const el = this.#element;
     const d = el.duration;
     if (!Number.isFinite(d)) {
@@ -1117,7 +1182,7 @@ class MediaTarget implements Media {
         timer: setTimeout(() => {
           if (this.#judgement !== judgement) return;
           this.#judgement = undefined;
-          this.#onVoid('a seek the target did not make');
+          if (!this.#readLoad()) this.#onVoid('a seek the target did not make');
         }, this.#timeoutMs),
       };
       this.#judgement = judgement;
@@ -1147,7 +1212,7 @@ class MediaTarget implements Media {
     this.#confirmed = undefined;
     if (this.#element.readyState < 1) this.#metadata = false;
     // No seek can show a frame while the element's error stands, so the error
-    // stays the verdict. `emptied` ends the error before it comes here.
+    // stays the verdict. A new load ends the error before it comes here.
     if (this.#elementError) return;
     // A queued seek's frame is decided again (a new source, a new duration).
     if (this.#queued) this.#queued.frame = undefined;
@@ -1179,18 +1244,20 @@ class MediaTarget implements Media {
         this.#queued = w;
       }
     } else if (!this.#queued) {
-      this.#queued = this.#work(undefined, this.#lastValue);
+      this.#queued = this.#take(undefined, this.#lastValue);
       this.#standing = this.#queued.d.promise;
     }
     this.#pump();
   }
 
   #onError(): void {
+    this.#emptiedEarly = false;
     const e = this.#element.error;
     const failure = mediaError(
       `the element failed: ${e?.message || (e ? `error code ${e.code}` : 'an error event')}`
     );
     this.#elementError = failure;
+    this.#mediaError = e ?? undefined;
     this.#failAll(failure);
     // The failure stands: follow mode forgets, so no watchdog seeks again.
     this.#dropJudgement();
@@ -1390,7 +1457,7 @@ class MediaTarget implements Media {
     if (!this.#follower.active || this.#writeAt === undefined) return;
     const longest = Math.max(0, ...this.#writeIntervals);
     if (this.#framesSinceWrite > 4 && now() - this.#writeAt >= 2 * longest) {
-      this.#follower.watchdog();
+      if (!this.#readLoad()) this.#follower.watchdog();
     }
   }
 
