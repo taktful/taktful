@@ -324,9 +324,14 @@
   </ul>
   <p>
     A correction that makes no headway within a second (a clip that falls
-    further behind at 1.25×, or comes no closer at 0.75×) goes back to 1× with
-    one warning, and the clip is not corrected either way for the rest of that
-    play.
+    further behind at 1.25×, or comes no closer at 0.75×) goes back to 1×. While
+    the clip plays on it is not corrected either way for 10 seconds, then the
+    correction is tried again; each further try that fails doubles the wait. A
+    correction that ends normally puts the wait back to 10 seconds, and so does
+    the end of the play (a stop, a reset, an interruption). A jump or a cut
+    allows a correction at once, but the next one that fails still waits the
+    doubled time. A console warning comes at the first failure, and no more
+    until the clip stops.
   </p>
   <p>
     An audible clip gets no correction under <code>'auto'</code>: set
@@ -435,26 +440,27 @@
       two frames it does nothing; further off, either way, and at most 250 ms it
       leaves the clip to the
       <a href="#/media/sync">catch-up or the hold-back</a>, where a correction
-      is allowed and hasn't given up; otherwise it pauses and seeks the draw's
-      frame. Where a correction is allowed, a clip that is ahead is measured at
-      the draw's time, so what it played before a late read isn't counted.
-      Measured per lap in headless software compositing (silent clips of 128×16
-      to 1080p, 25 and 50 fps): Chrome 115 lands 7&ndash;42 ms ahead on small
-      clips and about level on large ones, with occasional laps 93&ndash;103 ms
-      behind; Chromium 158 lands 1&ndash;40 ms behind, up to 133 ms at 1080p50
-      and about 235 ms when frames stall; a clip with a sound track, unmuted,
-      lands 76&ndash;432 ms behind in both. So in Chrome 115 a small silent clip
-      at 50 fps is held back up to once a lap, for 0.1 to 0.3 seconds. These are
-      checks of the sampled position, made up to one draw late, not a bound on
-      the picture: while a correction runs the clip can stay more than two
-      frames off, and decoding and the seeks add their own error. The 250 ms is
-      what one second at 1.25× or 0.75× closes; it promises no time to recover.
-      A clip with no correction (<code>sync: 'none'</code>,
-      <code>'auto'</code> on an audible clip, or one whose correction has given
-      up for this play) is sought at each wrap that leaves it more than two
-      frames off: ahead, the picture goes back and repeats a little; behind, it
-      stays its seek's own time behind. An audible clip meant to loop seamlessly
-      needs its sound outside the clip.
+      is allowed and the last one in this play didn't give up; otherwise it
+      pauses and seeks the draw's frame. Where a correction is allowed, a clip
+      that is ahead is measured at the draw's time, so what it played before a
+      late read isn't counted. Measured per lap in headless software compositing
+      (silent clips of 128×16 to 1080p, 25 and 50 fps): Chrome 115 lands
+      7&ndash;42 ms ahead on small clips and about level on large ones, with
+      occasional laps 93&ndash;103 ms behind; Chromium 158 lands 1&ndash;40 ms
+      behind, up to 133 ms at 1080p50 and about 235 ms when frames stall; a clip
+      with a sound track, unmuted, lands 76&ndash;432 ms behind in both. So in
+      Chrome 115 a small silent clip at 50 fps is held back up to once a lap,
+      for 0.1 to 0.3 seconds. These are checks of the sampled position, made up
+      to one draw late, not a bound on the picture: while a correction runs the
+      clip can stay more than two frames off, and decoding and the seeks add
+      their own error. The 250 ms is what one second at 1.25× or 0.75× closes;
+      it promises no time to recover. A clip with no correction (<code
+        >sync: 'none'</code
+      >, <code>'auto'</code> on an audible clip, or one whose last correction in
+      this play gave up, also while the next is tried) is sought at each wrap
+      that leaves it more than two frames off: ahead, the picture goes back and
+      repeats a little; behind, it stays its seek's own time behind. An audible
+      clip meant to loop seamlessly needs its sound outside the clip.
     </li>
     <li>
       <strong

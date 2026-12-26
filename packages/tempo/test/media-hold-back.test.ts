@@ -12,7 +12,8 @@ import { FakeMedia, Frames, settle } from './support/fake-media.ts';
 
 // A clip that runs ahead of the timeline is held back at 0.75× instead of
 // being jumped (item 261): when it starts, what it reads, when it ends and
-// when it gives up.
+// when it gives up. After a give-up, of either correction, the next is tried
+// after a wait that doubles (item 328).
 
 interface At {
   /** How late the position is read (ms); absent: no clock reader. */
@@ -402,7 +403,7 @@ describe('giving up', () => {
     ['an unchanged', () => 60],
     ['a growing', (t: number) => 60 + (t - 60) / 100],
   ])(
-    '%s lead through a second at 0.75×: 1× with one warning for the rest of the play; a wrap past two frames is then a jump',
+    '%s lead through a second at 0.75×: 1× with one warning; a wrap past two frames is then a jump',
     (_, lead) => {
       const { f, log, state, at } = playing();
       at(40, 60);
@@ -411,8 +412,10 @@ describe('giving up', () => {
       for (let t = 1060; t < 1500; t += 20) at(t, lead(t));
       expect(log.rates).toEqual([0.75, 1]);
       expect(log.warns).toHaveLength(1);
-      expect(log.warns[0]).toMatch(/no closer .* ahead.* 0\.75×.*rest of this/);
-      // The catch-up is given up with it.
+      expect(log.warns[0]).toMatch(
+        /no closer .* ahead.* 0\.75×.* again after 10 s/
+      );
+      // The catch-up waits with it.
       at(1500, -100);
       expect(log.rates).toEqual([0.75, 1]);
       at(1520, 41, { judge: true, late: 30 });
@@ -440,6 +443,297 @@ describe('giving up', () => {
     expect(log.warns).toEqual([]);
     at(2060, 70);
     expect(log.warns).toHaveLength(1);
+  });
+});
+
+describe('after a give-up', () => {
+  /** Records 20 ms apart, on from the play's start. */
+  function drive(o: { loop?: boolean } = {}) {
+    const p = playing(o);
+    const d = {
+      ...p,
+      t: 20,
+      v: 20,
+      /** The next 1× record, the clip `lead` ms ahead of its value. */
+      step(lead: number, { late, judge }: At = {}) {
+        d.t += 20;
+        d.v += 20;
+        p.state.pos = d.v + lead;
+        const t = d.t;
+        p.f.record(
+          d.v,
+          t,
+          judge,
+          late === undefined ? undefined : () => t + late
+        );
+      },
+      /** Up to and with the record at `t`. */
+      until(t: number, lead: number) {
+        while (d.t < t) d.step(lead);
+      },
+      /** A correction that starts now and gives up; the time it does. */
+      giveUp(kind: Kind): number {
+        const [rate, off] = kinds[kind];
+        const n = p.log.rates.length;
+        if (kind === 'hold-back') d.step(off);
+        d.step(off);
+        expect(p.log.rates.slice(n)).toEqual([rate]);
+        for (let i = 1; i < 50; i++) d.step(off * (1 + i / 1000));
+        expect(p.log.rates.slice(n)).toEqual([rate]);
+        d.step(off * 1.05);
+        expect(p.log.rates.slice(n)).toEqual([rate, 1]);
+        return d.t;
+      },
+      /** No correction until `wait` ms after `end`, however far off. */
+      quiet(end: number, wait: number, kind: Kind) {
+        const n = p.log.rates.length;
+        d.until(end + wait - 20, kinds[kind][1]);
+        expect(p.log.rates.length).toBe(n);
+      },
+    };
+    return d;
+  }
+  type Kind = 'catch-up' | 'hold-back';
+  const kinds: Record<Kind, [rate: number, lead: number]> = {
+    'catch-up': [1.25, -100],
+    'hold-back': [0.75, 100],
+  };
+  const each = (['catch-up', 'hold-back'] as const).flatMap((kind) =>
+    [true, false].map((loop) => ({ kind, loop }))
+  );
+
+  test.each(each)(
+    'a $kind (loop: $loop) is tried again after 10, 20 and 40 s, with one warning',
+    ({ kind, loop }) => {
+      const d = drive({ loop });
+      for (const wait of [10_000, 20_000, 40_000]) {
+        // From the second round this starts at the wait's last instant.
+        d.quiet(d.giveUp(kind), wait, kind);
+      }
+      d.giveUp(kind);
+      expect(d.log.warns).toHaveLength(1);
+      expect(d.log.warns[0]).toMatch(/ again after 10 s, then after twice/);
+      expect(d.log.seeks).toEqual([]);
+      expect(d.log.pauses).toBe(0);
+      expect(d.log.plays).toBe(1);
+    }
+  );
+
+  test('not a millisecond before the 10 s', () => {
+    const d = drive({ loop: false });
+    d.quiet(d.giveUp('catch-up'), 10_000, 'catch-up');
+    const { f, state, log, t, v } = d;
+    const at = (dt: number) => {
+      state.pos = v + dt - 100;
+      f.record(v + dt, t + dt);
+    };
+    at(19);
+    expect(log.rates).toEqual([1.25, 1]);
+    at(20);
+    expect(log.rates).toEqual([1.25, 1, 1.25]);
+  });
+
+  test('the wait stops the other correction too', () => {
+    const d = drive();
+    const end = d.giveUp('hold-back');
+    d.quiet(end, 10_000, 'catch-up');
+    d.step(-100);
+    expect(d.log.rates).toEqual([0.75, 1, 1.25]);
+  });
+
+  const ends: [string, Kind, (d: ReturnType<typeof drive>) => void][] = [
+    ['a catch-up less than a frame behind', 'catch-up', (d) => d.step(-19)],
+    ['a hold-back less than a frame ahead', 'hold-back', (d) => d.step(19)],
+    [
+      'a hold-back not ahead at the record’s time',
+      'hold-back',
+      (d) => d.step(60, { late: 100 }),
+    ],
+  ];
+  test.each(ends)(
+    '%s ends normally: the next give-up waits 10 s again',
+    (_, kind, end) => {
+      const d = drive();
+      d.quiet(d.giveUp(kind), 10_000, kind);
+      d.quiet(d.giveUp(kind), 20_000, kind);
+      if (kind === 'hold-back') d.step(100);
+      d.step(kinds[kind][1]);
+      expect(d.log.rates.at(-1)).toBe(kinds[kind][0]);
+      end(d);
+      expect(d.log.rates.at(-1)).toBe(1);
+      d.quiet(d.giveUp(kind), 10_000, kind);
+      d.giveUp(kind);
+      expect(d.log.warns).toHaveLength(1);
+    }
+  );
+
+  /**
+   * Each ends the play. The warnings are those of a give-up before it and two
+   * after; the wait is the next play's: a cut or a jump keeps the doubled one,
+   * an end of the play goes back to the first.
+   */
+  const plays: [
+    string,
+    number,
+    number,
+    (d: ReturnType<typeof drive>) => void,
+  ][] = [
+    ['a cut', 1, 20_000, (d) => ((d.v += 1000), d.step(0))],
+    ['a jump at a wrap', 1, 20_000, (d) => d.step(-100, { judge: true })],
+    [
+      'a failed seek, then a stop',
+      2,
+      10_000,
+      (d) => (d.f.seekFailed(), d.f.record(d.v, (d.t += 20))),
+    ],
+    ['a stop', 2, 10_000, (d) => d.f.record(d.v, (d.t += 20))],
+    [
+      'the end of the play that drew it',
+      2,
+      10_000,
+      (d) => d.f.end(d.v, (d.t += 20)),
+    ],
+    [
+      'a time that went back',
+      2,
+      10_000,
+      (d) => d.f.record((d.v -= 40), (d.t -= 40)),
+    ],
+    ['a reset (seek mode)', 2, 10_000, (d) => d.f.reset()],
+    ['an interruption', 2, 10_000, (d) => d.f.interrupted()],
+    ['the watchdog', 2, 10_000, (d) => d.f.watchdog()],
+  ];
+  test.each(plays)(
+    '%s and a new play: corrected at once, warnings in all: %i, the wait %i ms',
+    (_, warns, wait, end) => {
+      const d = drive();
+      d.quiet(d.giveUp('catch-up'), 5000, 'catch-up');
+      end(d);
+      expect(d.f.mode).toBe('paused');
+      d.step(0);
+      if (d.f.mode === 'paused') d.step(0);
+      expect(d.f.mode).toBe('playing');
+      d.quiet(d.giveUp('catch-up'), wait, 'catch-up');
+      d.giveUp('catch-up');
+      expect(d.log.warns).toHaveLength(warns);
+      if (warns === 2) expect(d.log.warns[1]).toMatch(/ again after 10 s/);
+    }
+  );
+
+  test('a wrap past two frames is a jump during the wait, measured as read; within two frames it changes nothing', () => {
+    const over = drive();
+    over.giveUp('hold-back');
+    over.step(41, { judge: true, late: 30 });
+    expect(over.log.seeks).toHaveLength(1);
+    const within = drive();
+    const end = within.giveUp('hold-back');
+    within.step(40, { judge: true, late: 30 });
+    within.step(-40, { judge: true });
+    expect(within.log.seeks).toEqual([]);
+    within.quiet(end, 10_000, 'hold-back');
+    within.quiet(within.giveUp('hold-back'), 20_000, 'hold-back');
+    expect(within.log.warns).toHaveLength(1);
+  });
+
+  test('a wrap past two frames is still a jump after the wait and during the next try', () => {
+    const after = drive();
+    after.quiet(after.giveUp('catch-up'), 10_000, 'catch-up');
+    after.step(-100, { judge: true });
+    expect(after.log.seeks).toHaveLength(1);
+    expect(after.log.rates).toEqual([1.25, 1]);
+    const during = drive();
+    during.quiet(during.giveUp('catch-up'), 10_000, 'catch-up');
+    during.step(-100);
+    expect(during.log.rates).toEqual([1.25, 1, 1.25]);
+    during.step(-100, { judge: true });
+    expect(during.log.seeks).toHaveLength(1);
+    expect(during.log.rates).toEqual([1.25, 1, 1.25, 1]);
+    // The play after the jump leaves a wrap to the correction again.
+    during.step(0);
+    during.step(-100, { judge: true });
+    expect(during.log.seeks).toHaveLength(1);
+    expect(during.log.rates.at(-1)).toBe(1.25);
+  });
+
+  test('a wrap is left to the correction again once one has ended normally', () => {
+    const d = drive();
+    d.quiet(d.giveUp('catch-up'), 10_000, 'catch-up');
+    d.step(-100);
+    d.step(-10);
+    d.step(-100, { judge: true });
+    expect(d.log.seeks).toEqual([]);
+    expect(d.log.rates).toEqual([1.25, 1, 1.25, 1, 1.25]);
+  });
+
+  test('an unmute and a mute leave the wait', () => {
+    const d = drive();
+    const end = d.giveUp('catch-up');
+    d.quiet(end, 5000, 'catch-up');
+    d.state.allowed = false;
+    d.f.volumeChanged();
+    d.state.allowed = true;
+    d.f.volumeChanged();
+    d.quiet(end, 10_000, 'catch-up');
+    d.quiet(d.giveUp('catch-up'), 20_000, 'catch-up');
+  });
+
+  test('a lag that goes away on its own leaves the doubled wait', () => {
+    const d = drive();
+    const end = d.giveUp('catch-up');
+    d.until(end + 15_000, 0);
+    expect(d.log.rates).toEqual([1.25, 1]);
+    d.quiet(d.giveUp('catch-up'), 20_000, 'catch-up');
+  });
+
+  test('a clip without loop that stands still through two tries catches up at the third', () => {
+    const d = drive({ loop: false });
+    let pos = 20;
+    const still = (t: number) => t > 1000 && t <= 13_500;
+    for (let t = 40; t <= 100_000; t += 20) {
+      if (!still(t)) pos += 20 * (d.log.rates.at(-1) ?? 1);
+      d.step(pos - t);
+    }
+    expect(d.log.rates).toEqual([1.25, 1, 1.25, 1, 1.25, 1]);
+    expect(Math.abs(pos - 100_000)).toBeLessThan(20);
+    expect(d.log.warns).toHaveLength(1);
+    expect(d.log.seeks).toEqual([]);
+  });
+
+  test.each([true, false])(
+    'a host that ignores the rate (loop: %s): a lag that stays goes on at 1.25×, with no give-up',
+    (loop) => {
+      const d = drive({ loop });
+      d.until(60_000, -100);
+      expect(d.log.rates).toEqual([1.25]);
+      expect(d.log.warns).toEqual([]);
+    }
+  );
+
+  test('predict() leaves the wait, its doubling and the warning as they are', () => {
+    const d = drive();
+    const twin = drive();
+    const both = (lead: number, judge = false) => {
+      const t = d.t + 20;
+      const v = d.v + 20;
+      d.state.pos = v + lead;
+      for (let i = 0; i < 3; i++) {
+        d.f.predict(v, t, (x) => x);
+        d.f.predict(v, t, (x) => x, true);
+      }
+      d.step(lead, { judge });
+      twin.step(lead, { judge });
+      expect(d.log.rates).toEqual(twin.log.rates);
+    };
+    // The lag grows throughout, but for a jump in the wait after the second
+    // give-up and a normal end in the fourth try.
+    while (d.t < 90_000) {
+      const t = d.t + 20;
+      both(t === 61_500 ? 0 : -100 - t / 1000, t === 20_000);
+    }
+    expect(d.log.rates).toEqual(Array(6).fill([1.25, 1]).flat());
+    expect(d.log.warns).toHaveLength(1);
+    expect(d.log.seeks).toHaveLength(1);
+    expect({ ...d.log, reads: [] }).toEqual({ ...twin.log, reads: [] });
   });
 });
 
@@ -487,7 +781,7 @@ describe('through a player', () => {
     vi.restoreAllMocks();
   });
 
-  /** A 10 s clip at 50 fps without loop, played by a player whose clock is `base` ms off the page's. */
+  /** A clip at 50 fps without loop, 10 s unless `seconds` says, played by a player whose clock is `base` ms off the page's. */
   async function live(
     o: {
       sync?: MediaSync;
@@ -495,15 +789,17 @@ describe('through a player', () => {
       base?: number;
       /** Draws carry no clock reader, as an older writer's. */
       noReader?: boolean;
+      seconds?: number;
     } = {}
   ) {
+    const seconds = o.seconds ?? 10;
     const el = new FakeMedia();
     el.muted = o.muted ?? true;
-    el.load({ duration: 10 });
+    el.load({ duration: seconds });
     await vi.advanceTimersByTimeAsync(0);
     const media = createMedia(el as unknown as HTMLMediaElement, {
       frameRate: 50,
-      frames: 500,
+      frames: seconds * 50,
       ...(o.sync ? { sync: o.sync } : {}),
     });
     const rates: number[] = [];
@@ -565,6 +861,29 @@ describe('through a player', () => {
     expect(l.el.seeks).toEqual([]);
     expect(l.el.pauses).toBe(0);
     expect(l.el.plays).toBe(1);
+  });
+
+  test('a clip without loop that stands still 1.5 s: given up, then caught up 10 s later, with no seek or second play()', async () => {
+    const l = await live({ seconds: 30 });
+    const behind = () => l.media.time - l.el.currentTime * 1000;
+    // Frozen while the page runs: each frame's time is taken from the clip.
+    for (let ms = 0; ms < 1504; ms += 16) {
+      l.el.stall(16);
+      await l.run(16);
+    }
+    expect(l.rates).toEqual([1.25, 1]);
+    const lag = behind();
+    expect(lag).toBeGreaterThan(1000);
+    await l.run(9000);
+    expect(l.rates).toEqual([1.25, 1]);
+    expect(Math.abs(behind() - lag)).toBeLessThan(20);
+    await l.run(9000);
+    expect(l.rates).toEqual([1.25, 1, 1.25, 1]);
+    expect(Math.abs(behind())).toBeLessThan(40);
+    expect(l.el.seeks).toEqual([]);
+    expect(l.el.pauses).toBe(0);
+    expect(l.el.plays).toBe(1);
+    expect(console.warn).toHaveBeenCalledTimes(1);
   });
 
   test.each<[MediaSync, boolean, number[]]>([

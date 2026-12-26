@@ -61,6 +61,12 @@ const CATCH_UP = 1.25;
 const HOLD_BACK = 0.75;
 /** What one second at 1.25× or 0.75× closes against a 1× line (ms): §6's limit. */
 const CORRECTION_LIMIT = 250;
+/**
+ * How long after a correction gives up the next one may start, in record time
+ * (ms). Each further give-up doubles it, until a correction ends normally or
+ * the play ends.
+ */
+const RETRY_AFTER = 10_000;
 
 /** A running rate correction: a catch-up or a hold-back. */
 interface Correction {
@@ -94,7 +100,9 @@ interface Saved {
   allowed: boolean;
   correction: Correction | undefined;
   aheads: number;
-  gaveUp: boolean;
+  retryAt: number | undefined;
+  retryAfter: number;
+  warnedRate: boolean;
   last: Point | undefined;
 }
 
@@ -122,8 +130,21 @@ export class Follower {
   #correction: Correction | undefined;
   /** 1× records in a row more than two frames ahead, with no correction. */
   #aheads = 0;
-  /** A correction made no headway: none for the rest of this play. */
-  #gaveUp = false;
+  /**
+   * The last correction gave up: the record time from which the next may
+   * start. It stays set through that one, until one ends normally or the
+   * play does.
+   */
+  #retryAt: number | undefined;
+  /**
+   * How long the next give-up waits. A correction that ends normally, or the
+   * end of the play (a stop, a reset, an interruption, the watchdog), puts it
+   * back; a jump or a cut doesn't: a loop that is jumped each lap would
+   * otherwise never get past the first wait.
+   */
+  #retryAfter = RETRY_AFTER;
+  /** The give-up's warning was given since the last stop. */
+  #warnedRate = false;
   /** The last record, for the watchdog. */
   #last: Point | undefined;
 
@@ -199,7 +220,9 @@ export class Follower {
       allowed: this.#allowed,
       correction: this.#correction,
       aheads: this.#aheads,
-      gaveUp: this.#gaveUp,
+      retryAt: this.#retryAt,
+      retryAfter: this.#retryAfter,
+      warnedRate: this.#warnedRate,
       last: this.#last,
     };
   }
@@ -216,11 +239,16 @@ export class Follower {
     this.#allowed = s.allowed;
     this.#correction = s.correction;
     this.#aheads = s.aheads;
-    this.#gaveUp = s.gaveUp;
+    this.#retryAt = s.retryAt;
+    this.#retryAfter = s.retryAfter;
+    this.#warnedRate = s.warnedRate;
     this.#last = s.last;
   }
 
-  /** Forgets everything: a seek-mode record came, or the target is gone. */
+  /**
+   * Forgets everything, the give-up's wait too: a seek-mode record came, or
+   * the target is gone.
+   */
   reset(): void {
     if (this.#mode === 'playing') this.#port.pause();
     this.#ref = undefined;
@@ -241,7 +269,7 @@ export class Follower {
     const before = this.#mode;
     this.#checkDue = false;
     this.#classify(v, t);
-    const due = this.#checkDue && this.#correctable;
+    const due = this.#checkDue && this.#correctable(t);
     const line = this.#line;
     if (before !== 'playing' || this.#mode !== 'playing' || !line) return;
     if (!judge && !due) return;
@@ -258,9 +286,9 @@ export class Follower {
    */
   #checkDue = false;
 
-  /** The rate may be corrected, and no correction has given up. */
-  get #correctable(): boolean {
-    return this.#allowed && !this.#gaveUp;
+  /** The rate may be corrected at `t`: allowed, and no give-up's wait runs. */
+  #correctable(t: number): boolean {
+    return this.#allowed && (this.#retryAt === undefined || t >= this.#retryAt);
   }
 
   /** The position and the time it is read at, side by side. */
@@ -275,17 +303,20 @@ export class Follower {
   /**
    * A loop's wrap or a page seek, judged by its effect: within two frames
    * of the play's line, nothing; further off, at most 250 ms and with a
-   * correction allowed and not given up, left to the correction; otherwise a
-   * jump of the record's frame. A clip that is ahead is measured at the
-   * record's time when a correction is allowed, else as read.
+   * correction trusted, left to the correction; otherwise a jump of the
+   * record's frame. A correction is trusted when it is allowed and the last
+   * one didn't give up: a retry isn't until it ends normally, so a clip whose
+   * rate does nothing is still jumped. A clip that is ahead is measured at the
+   * record's time when a correction is trusted, else as read.
    */
   #judge(v: number, t: number, s: Sample): 'none' | 'left' | 'jump' {
-    const d = s.off < 0 && this.#correctable ? s.ahead : Math.abs(s.off);
+    const trusted = this.#allowed && this.#retryAt === undefined;
+    const d = s.off < 0 && trusted ? s.ahead : Math.abs(s.off);
     if (d <= 2 * this.#port.frameMs) {
       this.#aheads = 0;
       return 'none';
     }
-    if (d <= CORRECTION_LIMIT && this.#correctable) return 'left';
+    if (d <= CORRECTION_LIMIT && trusted) return 'left';
     this.#jumpTo(v, t);
     // A jump's record is the new reference (§7 point 3), also when it came
     // with no time since the one before.
@@ -467,7 +498,12 @@ export class Follower {
     this.#jump = undefined;
     this.#line = undefined;
     this.#warned = false;
+    this.#warnedRate = false;
     this.#refused = false;
+    // A stop, a reset, an interruption or the watchdog ends the play, which a
+    // give-up doesn't cause, so the next play starts at the first wait. A
+    // jump keeps it: on a loop a give-up leads to one at the next wrap.
+    this.#retryAfter = RETRY_AFTER;
     this.#clearCorrection();
   }
 
@@ -478,10 +514,10 @@ export class Follower {
     this.#aheads = 0;
   }
 
-  /** As `#endCorrection()`, and the next play may correct again. */
+  /** As `#endCorrection()`, and the next may start at once. */
   #clearCorrection(): void {
     this.#endCorrection();
-    this.#gaveUp = false;
+    this.#retryAt = undefined;
   }
 
   /** Pause, two frames, seek; paused until a 1× interval. */
@@ -523,7 +559,9 @@ export class Follower {
    * 1.25× until less than one frame behind. More than two frames ahead at
    * two such records in a row: 0.75× until less than one frame ahead as
    * read, or not ahead at the record's time, so late reads don't slow a clip
-   * that is behind. The record that ends one correction starts no other.
+   * that is behind. The record that ends one correction starts no other. One
+   * that makes no headway through a second gives up: 1×, and none until its
+   * wait is over.
    */
   #correct(t: number, { off, ahead }: Sample): void {
     const F = this.#port.frameMs;
@@ -539,7 +577,8 @@ export class Follower {
     const holding = c.rate === HOLD_BACK;
     const by = holding ? -off : off;
     if (by < F || (holding && ahead === 0)) {
-      this.#endCorrection();
+      this.#clearCorrection();
+      this.#retryAfter = RETRY_AFTER;
       return;
     }
     if (t - c.since < 1000) return;
@@ -550,13 +589,17 @@ export class Follower {
       return;
     }
     this.#endCorrection();
-    this.#gaveUp = true;
+    const wait = this.#retryAfter;
+    this.#retryAt = t + wait;
+    this.#retryAfter = 2 * wait;
+    if (this.#warnedRate) return;
+    this.#warnedRate = true;
     const what = holding
       ? 'came no closer to the timeline'
       : 'fell further behind';
     const where = `${Math.round(by)} ms${holding ? ' ahead' : ''}`;
     this.#port.warn(
-      `media: the clip ${what} (${where}) through a second at ${c.rate}×; it plays at 1× for the rest of this play`
+      `media: the clip ${what} (${where}) through a second at ${c.rate}×; it plays at 1×, and may be corrected again after ${wait / 1000} s, then after twice as long each time that fails`
     );
   }
 
