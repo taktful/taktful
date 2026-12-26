@@ -120,8 +120,8 @@ describe('the rows of a list', () => {
     const isHeld = () => {
       expect(sent(built)).toEqual({});
       expect(withheld(built)).toEqual([
-        { key: 'sizes', why: 'Row 1: not a number' },
-        { key: 'any', why: 'Row 1: not valid JSON' },
+        { name: 'sizes', why: 'Row 1: not a number' },
+        { name: 'any', why: 'Row 1: not valid JSON' },
       ]);
       expect(control('sizes/0').getAttribute('aria-invalid')).toBe('true');
       expect(control<HTMLInputElement>('sizes/0').value).toBe('');
@@ -366,7 +366,7 @@ describe('row actions', () => {
     expect(control('players/1/goals/1')).toBe(cell);
     expect(withheld(built)).toEqual([
       {
-        key: 'players',
+        name: 'Players',
         why: 'Row 2 · rank: not a number, Row 2 · goals · Row 2: not a number, Row 2 · club: not valid JSON',
       },
     ]);
@@ -823,7 +823,7 @@ describe.each(layouts)('undo, $name', ({ width }) => {
     type(control('people', '[data-part="view"]'), '[]');
     expect(built.read({ apply: false })).toMatchObject({
       send: { title: 'T' },
-      withheld: [{ key: 'people' }],
+      withheld: [{ name: 'people' }],
     });
     expect(built.read({ apply: true })).toEqual({
       send: { ...value, people: [] },

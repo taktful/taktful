@@ -107,7 +107,7 @@ describe.each(layouts)('the rows of objects $name', ({ name, width }) => {
     expect(row('players/1')).toBe(element);
     expect(input('players/1/rank')).toBe(cell);
     expect(withheld(built)).toEqual([
-      { key: 'players', why: 'Row 2 · rank: not a number' },
+      { name: 'Players', why: 'Row 2 · rank: not a number' },
     ]);
     expect(names(built.record().value.players)).toBe('Alex Kim Sam');
     expect(input('players/0/rank').getAttribute('aria-invalid')).toBeNull();

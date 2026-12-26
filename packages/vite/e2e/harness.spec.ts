@@ -487,7 +487,7 @@ test('a row of a list is removed and brought back, and a list that is too long i
   await expect(players.locator('> .problem')).toHaveText(problem);
   await expect(players).toHaveAccessibleDescription(new RegExp(problem));
   await expect(form.locator('.counted-problems')).toContainText(
-    'The graphic will keep its last good players'
+    'The graphic will keep its last good Players'
   );
   await form.getByLabel('Title', { exact: true }).focus();
   await button(page, '1 problem').click();
@@ -860,7 +860,7 @@ test('non-real time: a schedule of the wrong shape is an error in its form, and 
   await schedule.fill('[{ "timestamp": "500" }]');
   await button(page, 'Apply').click();
   const status = page.locator('.panel .form').first().getByRole('status');
-  await expect(status).toContainText('Not set: Entry 1: "timestamp"');
+  await expect(status).toContainText('Not set: Row 1: "timestamp"');
   // And at its field.
   await expect(schedule).toHaveAttribute('aria-invalid', 'true');
   await expect(schedule).toHaveAccessibleDescription(

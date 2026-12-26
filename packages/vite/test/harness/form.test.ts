@@ -114,15 +114,15 @@ describe('buildForm', () => {
     expect(sent(built)).not.toHaveProperty('size');
     expect(sent(built)).not.toHaveProperty('extra');
     expect(withheld(built)).toEqual([
-      { key: 'size', why: 'not a number' },
-      { key: 'extra', why: 'not valid JSON' },
+      { name: 'Size', why: 'not a number' },
+      { name: 'extra', why: 'not valid JSON' },
     ]);
     const invalid = () =>
       ['size', 'extra'].map((key) => control(key).getAttribute('aria-invalid'));
     expect(invalid()).toEqual(['true', 'true']);
     expect(text(control('size', '.error'))).toBe('not a number');
     expect(text(document.querySelector('.held-back')!)).toBe(
-      'Held back: size (not a number), extra (not valid JSON)'
+      'Held back: Size (not a number), extra (not valid JSON)'
     );
     type(control('extra'), '[]');
     type(control('size'), '4');
@@ -653,7 +653,7 @@ describe('fields', () => {
           expect(text(control(path, '.error'))).toBe('not valid JSON');
           for (const apply of [false, true]) {
             expect(sent(built)).not.toHaveProperty(key);
-            expect(withheld(built, apply)).toEqual([{ key, why }]);
+            expect(withheld(built, apply)).toEqual([{ name: key, why }]);
           }
           // A menu does not take the text away either.
           onChange.mockClear();
@@ -693,7 +693,7 @@ describe('fields', () => {
     type(control('size'), 'nul');
     built = reload(gdd.object({ size: gdd.integer() }), built);
     expect(control<HTMLTextAreaElement>('size').value).toBe('nul');
-    expect(withheld(built)).toEqual([{ key: 'size', why: 'not valid JSON' }]);
+    expect(withheld(built)).toEqual([{ name: 'size', why: 'not valid JSON' }]);
   });
 
   it('keeps the focus in a row it builds again', () => {
@@ -730,7 +730,7 @@ describe('JSON views', () => {
     type(view('in'), '{"size":5}');
     expect(sent(built)).toEqual({ rows: ['a'] });
     expect(withheld(built)).toEqual([
-      { key: 'in', why: 'JSON with edits, not applied' },
+      { name: 'in', why: 'JSON with edits, not applied' },
     ]);
     expect(onChange).not.toHaveBeenCalledWith('structure');
     button('Apply the JSON of in').click();
@@ -746,7 +746,7 @@ describe('JSON views', () => {
     expect(view('in').getAttribute('aria-invalid')).toBe('true');
     expect(button('Apply the JSON of in').disabled).toBe(true);
     expect(withheld(built, true)).toEqual([
-      { key: 'in', why: 'not valid JSON' },
+      { name: 'in', why: 'not valid JSON' },
     ]);
     expect(view('in').value).toBe('{"size":');
   });
@@ -895,7 +895,7 @@ describe('the record', () => {
     type(control('a'), '1e');
     built = reload(gdd.object({ a: gdd.singleLine() }), built);
     expect(control<HTMLTextAreaElement>('a').value).toBe('1e');
-    expect(withheld(built)).toEqual([{ key: 'a', why: 'not valid JSON' }]);
+    expect(withheld(built)).toEqual([{ name: 'a', why: 'not valid JSON' }]);
     control<HTMLButtonElement>('a', '[data-part="unset"]').click();
     expect(control('a').tagName).toBe('INPUT');
     expect(withheld(built)).toEqual([]);
@@ -1466,6 +1466,20 @@ describe('problems', () => {
     expect(counted()).toBe(
       '5 problems The graphic will keep its last good rows'
     );
+  });
+
+  it.each([
+    ['update', 'The graphic will keep its last good Goals, size'],
+    ['auto', 'Held back from Update on change: Goals, size'],
+    ['load', 'The graphic will load without Goals, size'],
+  ] as const)('have what comes of them, by label, for %s', (how, says) => {
+    const least = { minimum: 0 };
+    const labelled = Type.Object({
+      goals: gdd.number({ ...least, label: 'Goals' }),
+      size: Type.Number(least),
+    });
+    form(labelled, { goals: -1, size: -1 }, undefined, { how: () => how });
+    expect(counted()).toBe(`2 problems ${says}`);
   });
 
   it('in a folded object are counted at it, and in the line above Update, which goes to the first', () => {

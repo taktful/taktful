@@ -399,12 +399,12 @@ describe('cells pasted in a table', () => {
     ]);
     expect(cell('1/since').value).toBe('2,020');
     expect(withheld(built)).toEqual([
-      { key: 'staff', why: 'Row 2 · Since: not a number' },
+      { name: 'Staff', why: 'Row 2 · Since: not a number' },
     ]);
   });
 
   it('are no JSON, and unfinished JSON is not one of them', () => {
-    const json = { key: 'staff', why: 'Row 1 · Travels: not valid JSON' };
+    const json = { name: 'Staff', why: 'Row 1 · Travels: not valid JSON' };
     // Not a true or false, nor one choice: edited as JSON.
     let built = build([
       { ...ada, away: 'x' },
@@ -437,7 +437,7 @@ describe('cells pasted in a table', () => {
       const away = control<HTMLSelectElement>(`staff/${i}/away`);
       expect(text(away.selectedOptions[0]!)).toBe('tru (not allowed)');
       expect(withheld(built)).toEqual([
-        { key: 'staff', why: `Row ${i + 1} · Travels: not true or false` },
+        { name: 'Staff', why: `Row ${i + 1} · Travels: not true or false` },
       ]);
     };
     isPasted(0);
@@ -457,7 +457,7 @@ describe('cells pasted in a table', () => {
     paste(cell('1/home/town'), 'Oslo\t12');
     expect(cell('1/home/no').value).toBe('12');
     expect(withheld(built)).toEqual([
-      { key: 'staff', why: 'Row 1 · Since: not a number' },
+      { name: 'Staff', why: 'Row 1 · Since: not a number' },
     ]);
   });
 

@@ -38,12 +38,12 @@ describe('the schedule in the form and on the wire', () => {
     [undefined, /^Not a list/],
     [null, /^Not a list/],
     [{ timestamp: 0 }, /^Not a list/],
-    [[null], /^Entry 1 is not an object/],
-    [[{ timestamp: 0, action: play }, 5], /^Entry 2 is not/],
-    [[{ action: play }], /^Entry 1: "timestamp"/],
+    [[null], /^Row 1 is not an object/],
+    [[{ timestamp: 0, action: play }, 5], /^Row 2 is not/],
+    [[{ action: play }], /^Row 1: "timestamp"/],
     [[{ timestamp: '5', action: play }], /"timestamp"/],
     [[{ timestamp: Infinity, action: { type: 'x' } }], /"timestamp"/],
-    [[{ timestamp: 0 }], /^Entry 1: "action"/],
+    [[{ timestamp: 0 }], /^Row 1: "action"/],
     [[{ timestamp: 0, action: 'playAction' }], /"action"/],
     [[{ timestamp: 0, action: {} }], /"action"/],
   ])('says what is wrong with %j', (schedule, error) => {
@@ -185,6 +185,17 @@ describe('the form of a schedule', () => {
     expect(
       document.querySelector<HTMLElement>('.counted-problems')!.hidden
     ).toBe(true);
+  });
+
+  it('says where text is unfinished with the names the form has', () => {
+    open(
+      { timestamp: 500, action: play },
+      { timestamp: 5000, action: { ...stop } }
+    );
+    type(control<HTMLInputElement>('schedule/1/timestamp'), '5s');
+    expect(text(document.querySelector('.held-back')!)).toBe(
+      'Held back: Actions (Row 2 · Time (ms): not a number)'
+    );
   });
 
   it('has no null to send, and says nothing of what the graphic will do', () => {

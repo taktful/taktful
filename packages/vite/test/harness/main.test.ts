@@ -1188,9 +1188,9 @@ describe('non-real time', () => {
     const status = () => $('.panel .form [role="status"]').textContent;
 
     for (const [wrong, says] of [
-      ['[', 'Not set: schedule'],
+      ['[', 'Not set: Actions (not valid JSON'],
       ['{}', 'Not set: Not a list'],
-      ['[null]', 'Not set: Entry 1 is not an object'],
+      ['[null]', 'Not set: Row 1 is not an object'],
     ] as const) {
       change(text(), wrong, 'input');
       expect(status()).not.toContain('Not set');
