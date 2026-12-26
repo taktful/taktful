@@ -57,13 +57,23 @@ interface Lab {
   ): Promise<{ same: boolean; settled: boolean; failure?: string }>;
   resetPlay(opts: { audible?: boolean }): Promise<ResetResult>;
   loopPlay(opts: {
-    audible?: boolean;
+    clip?: 'plain' | 'audible' | 'small50';
     laps: number;
     pageSeek?: boolean;
   }): Promise<{
     plays: number;
     failure?: string;
     paused: boolean;
+    /** Each wrap's judgement: offsets are the clip minus the timeline (ms). */
+    wraps: {
+      at: number;
+      offset: number;
+      offLine: number;
+      late: number;
+      verdict: 'none' | 'left to the catch-up' | 'jump';
+      pausedMs?: number;
+      catchUpMs: number;
+    }[];
     sought?: { events: string[]; aim?: number; timeline: number[] };
   }>;
 }
@@ -491,10 +501,10 @@ async function nativeLoop(page: Page, maxPlays: number): Promise<void> {
   // The aim is a time in the lap of 2 s, the timeline's counts on.
   const lap = (ms: number) => ((ms % 2000) + 2000) % 2000;
   expect(lap(sought!.aim! - from! + 40)).toBeLessThanOrEqual(took + 80);
-  const audible = await lab<[{ laps: number; audible: boolean }], LoopResult>(
+  const audible = await lab<[{ laps: number; clip: 'audible' }], LoopResult>(
     page,
     'loopPlay',
-    { laps: 5, audible: true }
+    { laps: 5, clip: 'audible' }
   );
   expect(audible.failure).toBe(undefined);
 }
