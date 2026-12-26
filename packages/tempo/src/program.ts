@@ -159,6 +159,7 @@ function newPeriod(at: number): Period {
     targets: new WeakMap(),
     placements: [],
     byChan: new Map(),
+    unordered: new Set(),
     firstAt: new Map(),
     byTarget: new Map(),
     keptBound: new Set(),
@@ -178,6 +179,7 @@ function clearPeriod(period: Period): void {
   period.targets = new WeakMap();
   period.placements.length = 0;
   period.byChan.clear();
+  period.unordered.clear();
   period.firstAt.clear();
   period.byTarget.clear();
   period.keptBound.clear();
@@ -203,6 +205,8 @@ function index(P: Placement): void {
   for (const chan of P.chans) {
     let list = period.byChan.get(chan);
     if (!list) period.byChan.set(chan, (list = []));
+    const last = list[list.length - 1];
+    if (last && P.at < last.at) period.unordered.add(chan);
     list.push(P);
     const first = period.firstAt.get(chan);
     if (first === undefined) {
@@ -249,6 +253,7 @@ export function unindex(
       if (j >= 0) list.splice(j, 1);
       if (list.length === 0) {
         period.byChan.delete(chan);
+        period.unordered.delete(chan);
         period.quiet.delete(chan);
         period.steady.delete(chan);
       }

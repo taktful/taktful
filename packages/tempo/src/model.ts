@@ -396,6 +396,12 @@ export interface Period {
   readonly placements: Placement[];
   /** Per channel, the placements that bind it, in program order. */
   readonly byChan: Map<Channel, Placement[]>;
+  /**
+   * The channels whose list in `byChan` may not rise in time: one of its
+   * placements starts before the one ahead of it. A host's `draw` that
+   * places during the write of another `place()` makes such a list.
+   */
+  readonly unordered: Set<Channel>;
   /** Per channel, the earliest `at` of a placement that bound it. */
   readonly firstAt: Map<Channel, number>;
   /** The channels of `firstAt`, by target, so a write can skip a detached one. */

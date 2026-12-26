@@ -655,12 +655,20 @@ describe('quiet times: the skip changes nothing (§5.4.6, §6 item 19)', () => {
 
   /**
    * A long program of placements that mostly let go, with controls and a
-   * rare reset: the scoreboard's shape, small.
+   * rare reset: the scoreboard's shape, small. Now and then the draw of a
+   * `place()` places a later one first, so a list does not rise in time.
    */
   function longProgram(seed: number) {
     const rr = rng(seed);
     const w = world();
-    const program = createProgram();
+    let inDraw: (() => void) | undefined;
+    const program = createProgram({
+      draw() {
+        const fn = inDraw;
+        inDraw = undefined;
+        fn?.();
+      },
+    });
     const placed: Placed[] = [];
     let t = 0;
     const count = int(rr, 40, 200);
@@ -691,6 +699,11 @@ describe('quiet times: the skip changes nothing (§5.4.6, §6 item 19)', () => {
                   : rr() < 0.15
                     ? genAnim(rr, w, 1)
                     : to(tg, { [prop]: v(), ...o, fill: 'none' });
+          if (rr() < 0.03) {
+            const later = to(tg, { [prop]: v(), ...o, fill: 'none' });
+            const at = t + pick(rr, [5, 60, 400]);
+            inDraw = () => placed.push(program.place(later, { at }));
+          }
           placed.push(program.place(anim, { at: t }));
         } else if (roll < 0.995)
           program[pick(rr, ['finish', 'cancel', 'release'] as const)](
