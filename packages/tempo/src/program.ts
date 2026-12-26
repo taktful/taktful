@@ -951,9 +951,18 @@ export class Core {
         // and a throw would leave a live graphic without its redirect.
         const m = stored?.morph;
         if (m && !m.ok && !(C?.type === 'path' && m.limit === 'written')) {
+          const atStart = capturedStart(part);
+          const captured = `captured ${atStart ? 'start' : 'end'}`;
+          if (m.over) {
+            // One path alone is over its cap: the captured one, or the one
+            // given at the other end, which the hint below would not help.
+            const path =
+              (m.limit === 'from') === atStart ? captured : `${m.limit} path`;
+            throw bindError(`${where}: the ${path} has ${m.over}`);
+          }
           const keyword = keywordHint(part, C);
           throw bindError(
-            `${where}: the captured ${capturedStart(part) ? 'start' : 'end'} does not morph: ${m.why}; give a${capturedStart(part) ? ' from' : ' to'} value${keyword ? `, or ${keyword}` : ''}`
+            `${where}: the ${captured} does not morph: ${m.why}; give a ${atStart ? 'from' : 'to'} value${keyword ? `, or ${keyword}` : ''}`
           );
         }
         continue;

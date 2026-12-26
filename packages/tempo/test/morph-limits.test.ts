@@ -307,12 +307,16 @@ describe('what still throws', () => {
         p.place(to(t, { d: { to: run(1001), morph: morph() }, ...LIN }), {
           at: 500,
         })
-      ).toThrow(/to has 1001 segments, over the cap of 1,000/);
+      ).toThrow(
+        /: the to path has 1001 segments, over the 1,000 a morph can take$/
+      );
       expect(() =>
         p.place(from(t, { d: { from: run(1001), morph: morph() }, ...LIN }), {
           at: 500,
         })
-      ).toThrow(/from has 1001 segments, over the cap of 1,000/);
+      ).toThrow(
+        /: the from path has 1001 segments, over the 1,000 a morph can take$/
+      );
       expect(list).toEqual([]);
     });
   }
@@ -323,7 +327,15 @@ describe('what still throws', () => {
       p.place(to(t, { d: { to: end, morph: morph() }, ...LIN }), { at: 0 });
     };
     expect(() => place(run(1001), SQUARE)).toThrow(
-      /captured start does not morph: from has 1001 segments, over the cap of 1,000; give a from value/
+      /: the captured start has 1001 segments, over the 1,000 a morph can take$/
+    );
+    const { t, p } = fresh(run(1001));
+    expect(() =>
+      p.place(from(t, { d: { from: SQUARE, morph: morph() }, ...LIN }), {
+        at: 0,
+      })
+    ).toThrow(
+      /: the captured end has 1001 segments, over the 1,000 a morph can take$/
     );
     expect(() => place(run(501), run(500) + 'M0 9' + 'h1'.repeat(500))).toThrow(
       /captured start does not morph: the written path would have 1001 segments, over the cap of 1,000/
