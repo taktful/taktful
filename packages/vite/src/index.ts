@@ -38,6 +38,7 @@ import {
   ImportTimeoutError,
   isMissingModule,
   sameTimes,
+  stampsNow,
   type GraphicEntry,
   type LeftOut,
 } from './graphics.ts';
@@ -956,7 +957,15 @@ export function taktful(options: TaktfulOptions = {}): Plugin {
           // Removed since (rescan()).
           if (closed || !graphics.includes(g)) return;
           const hung = hungChecks.get(g);
-          if (hung && queued && sameTimes(hung, queued)) return;
+          // Queued while the import that hung ran, `queued` lacks the files
+          // that import read for the first time: those as they are now.
+          if (
+            hung &&
+            queued &&
+            sameTimes(hung, new Map([...stampsNow(hung.keys()), ...queued]))
+          ) {
+            return;
+          }
           hungChecks.delete(g);
           let found: string[];
           // None when the import fails: the last ones may not hold.

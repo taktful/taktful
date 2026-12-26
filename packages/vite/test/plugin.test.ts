@@ -863,6 +863,39 @@ ${hang}`
         await expect.poll(problems).toEqual([]);
       });
 
+      it("the event of a listed graphic's manifest, late, while its import hangs in a file it reads for the first time, doesn't run the import again", async () => {
+        const problems = await start();
+        await new Promise((r) => setTimeout(r, 1000));
+        const imports = join(root, 'imports.txt');
+        writeFileSync(imports, '');
+        mkdirSync(join(root, 'src/lib'));
+        const data = join(root, 'src/lib/data.ts');
+        writeFileSync(
+          data,
+          `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(imports)}, 'x');
+${hang}`
+        );
+        write('manifest.ts', `import '../lib/data.ts';\n${manifest('Hello')}`);
+        const timedOut = [
+          `the import of ${normalizePath(root)}/src/card/manifest.ts did not finish within 10 s`,
+        ];
+        // The problems start the check, and wait for it: not awaited yet.
+        const first = problems();
+        while (!readFileSync(imports, 'utf8')) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        // Queues a check that doesn't know of data.ts yet.
+        server!.watcher.emit('change', join(root, 'src/card/manifest.ts'));
+        expect(await first).toEqual(timedOut);
+        // Waits for the check queued.
+        expect(await problems()).toEqual(timedOut);
+        expect(readFileSync(imports, 'utf8')).toBe('x');
+        // Mended where it hung: checked again.
+        writeFileSync(data, 'export {};\n');
+        await expect.poll(problems).toEqual([]);
+      });
+
       it('a new graphic folder whose manifest hangs in a file outside the folder is imported again once that file changes (issue 1, item 142)', async () => {
         await start();
         const url = server!.resolvedUrls!.local[0]!;
