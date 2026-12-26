@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { createPlayer, marker, seq, to, type Playback } from '../src/index.ts';
 import { settleIndexSwitch } from '../src/player.ts';
 import type { Writer } from '../src/writer.ts';
-import { cpuClock, cpuMs } from './support/cpu-clock.ts';
+import { cpuMs } from './support/cpu-clock.ts';
 import { FakeClock } from './support/fake-clock.ts';
 import { genAnim, genTween, int, pick, world } from './support/gen.ts';
 import { rng } from './support/helpers.ts';
@@ -762,20 +762,21 @@ describe('settling ended playbacks grows with the plays, not their square (item 
     expect(d / c).toBeGreaterThan(14);
   });
 
-  // Take the least time for each count over at least three rounds. In
-  // the first two, 1000 plays can still be slow enough to hide a scan
-  // of every running playback. If the ratio is still high, give 8000
-  // plays up to three more tries on a busy runner (item 259).
-  // Locally, 8000 plays took 7.0 to 8.9 times as long as 1000 with the
-  // heap and 18.8 to 21.0 times as long without it.
+  // The least time of each count, for up to six rounds, until one passes:
+  // on a loaded machine a run can be slowed far past its own time, even on
+  // the CPU clock. Three runs of the short count to one of the long, since
+  // a slow short run would hide a scan of every running playback. Sixteen
+  // times the plays took 14 to 19 times as long with the heap and 70 to 95
+  // without it, so the bound is about twice the one and half the other
+  // (items 259 and 289).
   test('plays before the first frame: about linear in CPU time', () => {
-    playsBeforeFrame(100);
-    const best = [Infinity, Infinity];
-    for (let round = 0; round < 6; round++) {
-      for (const j of round % 2 ? [1, 0] : [0, 1])
-        best[j] = Math.min(best[j]!, playsBeforeFrame(j ? 8000 : 1000));
-      if (round >= 2 && best[1]! / best[0]! < 12) break;
+    let short = Infinity;
+    let long = Infinity;
+    for (let round = 0; round < 6 && !(long / short < 40); round++) {
+      for (let i = 0; i < 3; i++)
+        short = Math.min(short, playsBeforeFrame(2000));
+      long = Math.min(long, playsBeforeFrame(32_000));
     }
-    expect(best[1]! / Math.max(best[0]!, cpuClock ? 4 : 1)).toBeLessThan(12);
-  }, 60_000);
+    expect(long / short).toBeLessThan(40);
+  }, 300_000);
 });
