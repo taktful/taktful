@@ -61,10 +61,11 @@ export interface MediaOptions {
    * How long each wait for the element may take (ms): for its data, for a
    * seek already in flight to end, and for the target's own seek to reach
    * `seeked`. Then the seek fails with a `'draw'` error, in `failure` until
-   * the next draw, and as the draw's verdict when that draw sought. A live
-   * fallback or watchdog seek has no verdict of its own: the one that stood
-   * before it stays, also a failed jump's or stop's, even when the seek times
-   * out. On a playing `loop` element it also limits how long a seek the target
+   * the next draw or a later seek that shows its frame, and as the draw's
+   * verdict when that draw sought. A live fallback or watchdog seek has no
+   * verdict of its own: the one that stood before it stays, also a failed
+   * jump's, stop's or draw's off real time, even when the seek times out.
+   * On a playing `loop` element it also limits how long a seek the target
    * didn't make (a wrap, the page's) may go without its `seeked` and a draw
    * after it: then the clip is paused and the last value drawn is sought,
    * which isn't itself a failure. At most 2 147 483 647 (24.8 days), the
@@ -533,7 +534,8 @@ class MediaTarget implements Media {
   }
 
   #act(r: Record_, unbound: boolean): void {
-    // A seek failure stands until the next record.
+    // A seek failure stands until the next record, or until a later seek
+    // shows its frame (#settle).
     this.#failure = undefined;
     this.#lastValue = r.value;
     this.#askRendered(true);
@@ -923,12 +925,19 @@ class MediaTarget implements Media {
     if (!this.#running && !this.#queued) this.#follower.seekConfirmed();
   }
 
-  /** Settles a seek; a success confirms its frame. */
+  /**
+   * Settles a seek; a success confirms its frame, and ends the failure an
+   * earlier seek left.
+   */
   #settle(w: Work, failure: TempoError | undefined): void {
     if (w.timer !== undefined) clearTimeout(w.timer);
     w.timer = undefined;
     w.d.resolve(failure);
     if (failure) return;
+    // The element shows this frame, so an earlier seek's failure is over, and
+    // so is #failAll's copy of an element error, which new metadata cleared
+    // before this seek. A refused play has its own field, and shows again.
+    this.#failure = undefined;
     this.#confirmed = w.frame;
     this.#shownVerdict = w.d.promise;
     // The frame shown is settled, by a seek or none: a later void is a
@@ -937,9 +946,10 @@ class MediaTarget implements Media {
   }
 
   /**
-   * A seek that failed: its failure stands until the next record. The
-   * standing verdict is left alone: it is this seek's own, a newer draw's,
-   * or, for a fallback or watchdog seek, the one that stood before it.
+   * A seek that failed: its failure stands until the next record, or until a
+   * later seek shows its frame. The standing verdict is left alone: it is
+   * this seek's own, a newer draw's, or, for a fallback or watchdog seek, the
+   * one that stood before it.
    */
   #fail(w: Work, failure: TempoError): void {
     if (this.#running === w) {

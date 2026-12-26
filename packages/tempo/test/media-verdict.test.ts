@@ -5,7 +5,8 @@ import { FakeMedia, Frames, settle } from './support/fake-media.ts';
 
 // What a seek that fails leaves behind: the verdict a capture gives, and
 // `media.failure`. A jump's, a stop's and a seek-mode draw's seek has a
-// verdict of its own; a live fallback's or the watchdog's has none.
+// verdict of its own; a live fallback's or the watchdog's has none. A later
+// seek that shows its frame ends the failure, with no draw.
 
 let frames: Frames;
 let warnings: string[];
@@ -364,6 +365,135 @@ describe("a failed seek's own verdict stands through the fallback that follows",
     expect(rig.el.paused).toBe(false);
     expect(rig.verdict()).not.toBe(own);
     expect(await state(rig.verdict())).toBe(undefined);
+    rig.media.dispose();
+  });
+});
+
+describe('a later seek that shows its frame ends the failure, with no draw after it', () => {
+  test.each([
+    ['draws off real time', false],
+    ['live jumps', true],
+  ])('two %s: the second one was queued', async (_, realTime) => {
+    const rig = await Rig.loaded();
+    if (realTime) await rig.records(0, 1);
+    await run(16);
+    rig.el.seekMs = 150;
+    await rig.draw(4000, 32, realTime);
+    const first = rig.verdict();
+    await run(48);
+    rig.el.seekMs = 10;
+    await rig.draw(8000, 80, realTime);
+    const second = rig.verdict();
+    await run(64);
+    const failure = rig.failure();
+    expect(failure?.message).toMatch(LATE);
+    await run(300);
+    expect(rig.el.seeks).toEqual([centre(100), centre(200)]);
+    expect(rig.failure()).toBe(undefined);
+    // The first capture keeps its error.
+    expect(await state(first)).toBe(failure);
+    expect(rig.verdict()).toBe(second);
+    expect(await state(second)).toBe(undefined);
+    rig.media.dispose();
+  });
+
+  test("a stop queued behind the fallback's stuck seek", async () => {
+    const rig = await Rig.fallback();
+    await rig.slowSeek(2, 150);
+    const sent = rig.el.seeks.length;
+    await rig.records(2, 2);
+    await rig.records(0, 1);
+    const stop = rig.verdict();
+    await rig.idle(64);
+    expect(rig.failure()?.message).toMatch(LATE);
+    expect(await state(stop)).toBe('pending');
+    await rig.idle(300);
+    expect(rig.el.seeks.length).toBe(sent + 1);
+    expect(rig.el.seeks.at(-1)).not.toBe(rig.el.seeks.at(-2));
+    expect(rig.failure()).toBe(undefined);
+    expect(rig.verdict()).toBe(stop);
+    expect(await state(stop)).toBe(undefined);
+    rig.media.dispose();
+  });
+
+  test('a refused play() that still stands shows again', async () => {
+    const rig = await Rig.loaded();
+    rig.el.refusePlay = true;
+    await rig.draw(0, 0);
+    await rig.records(1, 5);
+    const refusal = rig.verdict();
+    const refused = rig.failure();
+    expect(refused?.message).toMatch(/play\(\) was refused/);
+    await rig.slowSeek(1, 150);
+    const sent = rig.el.seeks.length;
+    await rig.records(1, 4);
+    expect(rig.failure()).toBe(refused);
+    await rig.idle(48);
+    expect(rig.failure()?.message).toMatch(LATE);
+    await rig.idle(300);
+    expect(rig.el.seeks.length).toBe(sent + 1);
+    expect(rig.failure()).toBe(refused);
+    expect(rig.verdict()).toBe(refusal);
+    expect(await state(refusal)).toBe(refused);
+    rig.media.dispose();
+  });
+
+  test.each([
+    ['off real time', false],
+    ['live', true],
+  ])(
+    "no data in time for a draw %s, then the late data's initial seek",
+    async (_, realTime) => {
+      const rig = new Rig();
+      await rig.draw(1000, 0, realTime);
+      const first = rig.verdict();
+      await run(112);
+      const failure = rig.failure();
+      expect(failure?.message).toMatch(/no data \(loadeddata\) within 100 ms/);
+      expect(rig.el.seeks).toEqual([]);
+      rig.el.load({ duration: 40 });
+      await run(300);
+      expect(rig.el.seeks).toEqual([centre(25)]);
+      expect(rig.failure()).toBe(undefined);
+      expect(await state(first)).toBe(failure);
+      rig.media.dispose();
+    }
+  );
+
+  test("an element error, then a new source: the target's own seek", async () => {
+    const rig = await Rig.loaded();
+    await rig.draw(1000, 0, false);
+    await run(200);
+    expect(rig.failure()).toBe(undefined);
+    rig.el.fail('decode');
+    await settle();
+    const failure = rig.failure();
+    expect(failure?.message).toMatch(/the element failed: decode/);
+    rig.el.error = null;
+    rig.el.empty();
+    rig.el.load({ duration: 40 });
+    await run(300);
+    expect(rig.el.seeks).toEqual([centre(25), centre(25)]);
+    expect(rig.failure()).toBe(undefined);
+    rig.media.dispose();
+  });
+
+  // Kept as it is (taktful#1 item 326).
+  test("a failed jump's verdict stays when the fallback seek queued behind it shows", async () => {
+    const rig = await Rig.playing();
+    await rig.jump(150);
+    const jump = rig.verdict();
+    await rig.records(2, 4);
+    rig.expectFallback();
+    expect(rig.failure()).toBe(undefined);
+    await rig.idle(32);
+    const failure = rig.failure();
+    expect(failure?.message).toMatch(LATE);
+    await rig.idle(300);
+    expect(rig.el.seeks.length).toBe(2);
+    expect(rig.failure()).toBe(undefined);
+    expect(rig.verdict()).toBe(jump);
+    expect(await state(jump)).toBe(failure);
     rig.media.dispose();
   });
 });
