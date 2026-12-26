@@ -2026,7 +2026,9 @@ describe('a cubic that stops without reversing', () => {
   // B′ = D (t − r)²: both components have a double root at r, which rounding
   // leaves as none, as two 1e-8 apart, or as one whose B″ is noise, and B′
   // is rounding noise for about 10⁹ doubles around it.
-  test("Sol's, Astra's and Fable's paths finish under a 64 MB heap within 10 s, with the angle constant", () => {
+  test("Sol's, Astra's and Fable's paths finish under a 64 MB heap within the time limit, with the angle constant", ({
+    task,
+  }) => {
     const cases: [string | [number, number][], number | undefined, number][] = [
       ['M0 0 C1 1 0 0 1.00000000000001 1.00000000000001', undefined, 45],
       ['M0 0 C1 0 1e-14 0 1.00000000000001 0', undefined, 0],
@@ -2041,7 +2043,8 @@ describe('a cubic that stops without reversing', () => {
       ['M-4.1 2.5 C-11.3 2.5 -10.1 2.5 -10.3 2.5', undefined, 180],
     ];
     // In a child process, so a run that exhausts its heap fails the test
-    // rather than the worker. Node strips the types.
+    // rather than the worker. Node strips the types. It gets the test's own
+    // time limit, which can't end a test that waits on it here.
     const script = `
       const { measurePath, motionPath } = await import(${JSON.stringify(
         pathToFileURL(join(import.meta.dirname, '../src/path.ts')).href
@@ -2058,7 +2061,7 @@ describe('a cubic that stops without reversing', () => {
     const r = spawnSync(
       process.execPath,
       ['--max-old-space-size=64', '--input-type=module', '-e', script],
-      { encoding: 'utf8', timeout: 10_000 }
+      { encoding: 'utf8', timeout: task.timeout }
     );
     // A spawn that fails (EPERM in a sandbox) reports its own cause.
     expect(r.error).toBeUndefined();
