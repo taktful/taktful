@@ -107,9 +107,10 @@
     target's watchdog pauses the clip and seeks the last value written. It acts
     after more than four of the target's own animation frames and no sooner than
     twice the longest of the last eight real-time write intervals. A hidden page
-    delays it until frames return. That seek keeps the play's verdict. When
-    you're done with the target, call its own <code>dispose()</code>, as the
-    function the example returns does.
+    delays it until frames return. That seek keeps the verdict that stood before
+    it, even when it <a href="#/media/timeouts">times out</a>. When you're done
+    with the target, call its own <code>dispose()</code>, as the function the
+    example returns does.
   </p>
 </section>
 
@@ -189,11 +190,27 @@
     <code>media.failure</code>. It is also the draw's
     <a href="#/utilities/draw-verdict">verdict</a> when the draw sought: on a
     clock that isn't real time, before a live clip has data, or at a live jump
-    or stop. A live fallback or watchdog seek keeps the verdict that stood
-    before it (the play's, or an earlier failure's), so there only
-    <code>media.failure</code> shows a new one. The target logs nothing. The
-    target doesn't retry by itself: the next draw clears the failure and can
-    seek again.
+    or stop. The target logs nothing. It doesn't retry a failed seek by itself:
+    the next draw clears the failure and can seek again.
+  </p>
+  <p>
+    A live fallback or watchdog seek has no verdict of its own: the one that
+    stood before it stays (the play's, a jump's or stop's, or a refused
+    <code>play()</code>'s), even when the seek times out. The timeout is then
+    only in <code>media.failure</code>, unless a draw with a verdict of its own
+    (a stop, a jump, or a draw on a clock that isn't real time) takes that seek
+    over: then its verdict reports the timeout too. A host that draws every
+    frame can miss it, so don't use a verdict taken during the live fallback to
+    certify an exact frame; a draw on a clock that isn't real time has a verdict
+    for its own frame.
+  </p>
+  <p>
+    If a jump, a stop or a draw on a clock that isn't real time failed, or the
+    frame was lost twice, its verdict stays through the live fallback that
+    follows, even after the clip shows the right frames again. It ends when the
+    clip plays or stops, or at the target's next jump or draw on a clock that
+    isn't real time. A cut during the fallback isn't a jump: it is one more
+    fallback seek.
   </p>
   <ul>
     <li>
