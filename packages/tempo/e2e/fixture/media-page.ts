@@ -269,87 +269,123 @@ interface Wrap {
   at: number;
   /** The clip minus the timeline, modulo the loop (ms): positive is ahead. */
   offset: number;
-  /** The clip minus the play's line, which the target judges by (ms). */
+  /** The clip minus the play's line as read (ms). */
   offLine: number;
   /**
-   * How long after the record's time the position was read (ms): a clip on
-   * time reads this much ahead.
+   * How far ahead of the play's line the clip was at the record's time (ms):
+   * `offLine` less what it played until the position was read. 0 when it
+   * isn't ahead.
    */
+  ahead: number;
+  /** How long after the record's time the position was read (ms). */
   late: number;
-  verdict: 'none' | 'left to the catch-up' | 'jump';
+  /** Beyond two frames without a jump, the rate correction is left to act. */
+  verdict: 'none' | 'left to the correction' | 'jump';
   /** From the jump's pause() to the play() after it (ms). */
   pausedMs?: number;
-  /** How long the clip played at the catch-up's rate before the next wrap (ms). */
-  catchUpMs: number;
+  /** How long the clip played at 1.25× or 0.75× before the next wrap (ms). */
+  correctedMs: number;
+}
+
+/** A record on the playing clip: what the target reads it as. */
+interface Checked {
+  at: number;
+  /** The clip minus the play's line as read, and at the record's time (ms). */
+  offLine: number;
+  ahead: number;
+  /** The first record after a wrap or a page seek landed. */
+  judged: boolean;
+  jump: boolean;
+}
+
+/** A write the target made on the element. */
+interface Write {
+  at: number;
+  kind: 'pause' | 'play' | 'seek' | 'rate';
+  /** The rate written, only when it differs from the one before. */
+  rate?: number;
+}
+
+interface Watch {
+  wraps: Wrap[];
+  checked: Checked[];
+  writes: Write[];
+  /** Where the play's line is at a time on the records' clock (ms). */
+  lineAt(t: number): number | undefined;
+  stop(): void;
 }
 
 /**
- * Tells what the target does at each wrap of `el`'s looping play: wraps the
- * follower's `record()`, and asks its `predict()` for the verdict first. The
- * play's line is private, so it is kept here by the follower's own rule: the
- * jump's frame centre at the jump, else the clip's position when it plays (the
- * frame of the seek it waited for, or where it stood) at the start's record.
+ * Tells what the target does on `el`'s looping play, at each record and each
+ * wrap: wraps the follower's `record()`, and asks its `predict()` for the
+ * verdict first. The play's line is private, so it is kept here by the
+ * follower's own rule: the jump's frame centre at the jump, else the clip's
+ * position when it plays (the frame of the seek it waited for, or where it
+ * stood) at the start's record.
  */
-function watchWraps(
-  el: HTMLVideoElement,
-  frameMs: number,
-  lap: number
-): { wraps: Wrap[]; stop(): void } {
+function watchLoop(el: HTMLVideoElement, frameMs: number, lap: number): Watch {
   const wraps: Wrap[] = [];
+  const checked: Checked[] = [];
+  const writes: Write[] = [];
+  const write = (kind: Write['kind'], rate?: number) =>
+    void writes.push({ at: performance.now(), kind, rate });
   let line: { t: number; v: number } | undefined;
   let jumped = false;
   let startedAt: number | undefined;
   let pausedAt: number | undefined;
-  let catchingFrom: number | undefined;
+  let correctedFrom: number | undefined;
   let predicting = false;
   const nearest = (d: number) => d - lap * Math.round(d / lap);
+  const lineAt = (t: number) => line && line.v + (t - line.t);
   const { record } = Follower.prototype;
-  Follower.prototype.record = function (v, t, judge = false) {
-    if (predicting) return record.call(this, v, t, judge);
+  Follower.prototype.record = function (v, t, judge = false, now) {
+    if (predicting) return record.call(this, v, t, judge, now);
     const before = this.mode;
+    const rate = el.playbackRate;
     const position = el.currentTime * 1000;
+    const late = now ? now() - t : 0;
     const at = performance.now();
     predicting = true;
-    const actions = this.predict(v, t, (f) => f, judge);
+    const actions = this.predict(v, t, (f) => f, judge, now);
     predicting = false;
     const jump = actions.find((a) => a.kind === 'seek' && a.seek === 'jump');
-    if (judge && before === 'playing' && line) {
-      const offLine = nearest(position - (line.v + (t - line.t)));
-      wraps.push({
-        at,
-        offset: nearest(position - v),
-        offLine,
-        late: at - t,
-        verdict: jump
-          ? 'jump'
-          : Math.abs(offLine) > 2 * frameMs
-            ? 'left to the catch-up'
-            : 'none',
-        catchUpMs: 0,
-      });
+    if (before === 'playing' && line) {
+      const offLine = nearest(position - lineAt(t)!);
+      const ahead = Math.max(0, offLine - rate * Math.max(0, late));
+      checked.push({ at, offLine, ahead, judged: judge, jump: !!jump });
+      if (judge) {
+        wraps.push({
+          at,
+          offset: nearest(position - v),
+          offLine,
+          ahead,
+          late,
+          verdict: jump
+            ? 'jump'
+            : Math.max(ahead, -offLine) > 2 * frameMs
+              ? 'left to the correction'
+              : 'none',
+          correctedMs: 0,
+        });
+      }
     }
     // The start plays inside the record, or later when it waits for a seek.
     if (before === 'paused' && !jumped) startedAt = t;
-    record.call(this, v, t, judge);
+    record.call(this, v, t, judge, now);
     if (jump?.kind === 'seek') {
       line = { t, v: (jump.frame + 0.5) * frameMs };
       jumped = true;
-    }
-    const catching = el.playbackRate > 1;
-    if (catching) catchingFrom ??= performance.now();
-    else if (catchingFrom !== undefined) {
-      const wrap = wraps.at(-1);
-      if (wrap) wrap.catchUpMs += performance.now() - catchingFrom;
-      catchingFrom = undefined;
     }
   };
   const pause = el.pause.bind(el);
   el.pause = () => {
     pausedAt = performance.now();
+    write('pause');
     pause();
   };
   const play = el.play.bind(el);
   el.play = () => {
+    write('play');
     if (!jumped && startedAt !== undefined) {
       line = { t: startedAt, v: el.currentTime * 1000 };
     }
@@ -359,10 +395,65 @@ function watchWraps(
     }
     return play();
   };
+  onWrite(el, 'currentTime', () => write('seek'));
+  onWrite(el, 'playbackRate', (rate) => {
+    if (rate === el.playbackRate) return;
+    write('rate', rate);
+    const wrap = wraps.at(-1);
+    if (correctedFrom !== undefined && wrap) {
+      wrap.correctedMs += performance.now() - correctedFrom;
+    }
+    correctedFrom = rate === 1 ? undefined : performance.now();
+  });
   return {
     wraps,
+    checked,
+    writes,
+    lineAt,
     stop: () => void (Follower.prototype.record = record),
   };
+}
+
+/**
+ * Calls `told` before each write of a property on this element. The
+ * prototype's own setter (`setNative()`) isn't told.
+ */
+function onWrite(
+  el: HTMLVideoElement,
+  name: 'currentTime' | 'playbackRate',
+  told: (v: number) => void
+): void {
+  const { get } = Object.getOwnPropertyDescriptor(
+    HTMLMediaElement.prototype,
+    name
+  )!;
+  Object.defineProperty(el, name, {
+    configurable: true,
+    get,
+    set(v: number) {
+      told(v);
+      setNative(el, name, v);
+    },
+  });
+}
+
+function setNative(
+  el: HTMLVideoElement,
+  name: 'currentTime' | 'playbackRate',
+  v: number
+): void {
+  Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, name)!.set!.call(
+    el,
+    v
+  );
+}
+
+/** What follows page code's seek a little ahead on a looping play. */
+interface PageLead {
+  /** The target's writes, up to its return to 1×. */
+  writes: Write[];
+  /** The records on the playing clip over the same time. */
+  checked: Checked[];
 }
 
 /**
@@ -375,12 +466,16 @@ async function loopPlay(opts: {
   clip?: LoopClip;
   laps: number;
   pageSeek?: boolean;
+  pageLead?: number;
 }): Promise<{
   plays: number;
   failure?: string;
   paused: boolean;
   wraps: Wrap[];
+  checked: Checked[];
+  writes: Write[];
   sought?: PageSeek;
+  lead?: PageLead;
 }> {
   const { url, frameRate, frames } = LOOPS[opts.clip ?? 'plain'];
   const lap = (frames / frameRate) * 1000;
@@ -401,7 +496,7 @@ async function loopPlay(opts: {
   const target = createMedia(video, { frameRate, frames });
   media = target;
   const el = video;
-  const watch = watchWraps(el, 1000 / frameRate, lap);
+  const watch = watchLoop(el, 1000 / frameRate, lap);
   let plays = 0;
   const play = el.play.bind(el);
   el.play = () => {
@@ -419,18 +514,69 @@ async function loopPlay(opts: {
     const sought = opts.pageSeek
       ? await seekByPage(el, target, line, lap)
       : undefined;
+    const lead = opts.pageLead
+      ? await leadByPage(el, target, watch, lap, opts.pageLead)
+      : undefined;
     await new Promise((r) => setTimeout(r, duration + 500));
     return {
       plays,
       failure: target.failure?.message,
       paused: el.paused,
       wraps: watch.wraps,
+      checked: watch.checked,
+      writes: watch.writes,
       sought,
+      lead,
     };
   } finally {
     player.dispose();
     watch.stop();
   }
+}
+
+/**
+ * Seeks the looping play `ahead` ms past the play's line, a quarter of a lap
+ * in so that the clip's own wrap is far off, and tells what the target does
+ * until it is back at 1× after a hold-back, or for half a lap.
+ */
+async function leadByPage(
+  el: HTMLVideoElement,
+  target: Media,
+  watch: Watch,
+  lap: number,
+  ahead: number
+): Promise<PageLead> {
+  const ready = () =>
+    target.time >= lap / 4 &&
+    target.time < lap / 3 &&
+    !el.paused &&
+    !el.seeking &&
+    el.playbackRate === 1;
+  if (!(await until(ready, 2.5 * lap)))
+    throw new Error('the loop did not play at 1× a quarter of a lap in');
+  const writes = watch.writes.length;
+  const checked = watch.checked.length;
+  const line = watch.lineAt(performance.now())!;
+  setNative(el, 'currentTime', ((line + ahead) % lap) / 1000);
+  const rates = () => watch.writes.slice(writes).map((w) => w.rate);
+  await until(() => rates().includes(0.75) && rates().at(-1) === 1, lap / 2);
+  return {
+    writes: watch.writes.slice(writes),
+    checked: watch.checked.slice(checked),
+  };
+}
+
+/** Whether `over()` came true within `ms`, checked each animation frame. */
+function until(over: () => boolean, ms: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const from = performance.now();
+    const check = () => {
+      if (over()) resolve(true);
+      else if (performance.now() - from > ms) resolve(false);
+      else requestAnimationFrame(check);
+    };
+    check();
+  });
 }
 
 /** Seeks the looping play half a lap off, and tells what follows. */
@@ -440,16 +586,6 @@ async function seekByPage(
   line: { readonly ms: number },
   lap: number
 ): Promise<PageSeek> {
-  const until = (over: () => boolean, ms: number) =>
-    new Promise<boolean>((resolve) => {
-      const from = performance.now();
-      const check = () => {
-        if (over()) resolve(true);
-        else if (performance.now() - from > ms) resolve(false);
-        else requestAnimationFrame(check);
-      };
-      check();
-    });
   if (
     !(await until(
       () => target.time >= lap / 2 && !el.paused && !el.seeking,
