@@ -82,12 +82,13 @@ export interface DrawTarget {
    * behind other work, and is replaced before it starts, settles with the
    * work of the draw that replaced it. Every call that captures the same
    * draw returns the same promise, except that a media target's own work can
-   * change it with no draw between: a seek it makes when its source changes
-   * or its frame is lost, and a later seek that shows its frame after a
-   * failed one. A promise already taken keeps its result. Before the first
-   * draw one promise, resolved with the failure outstanding when the target
-   * was made, or, for a target that starts work of its own before any draw (a
-   * media target's initial seek), that work's; once disposed one promise,
+   * change it with no draw between: a seek it makes when its source changes,
+   * its frame is lost or data comes after a failed wait, and a later seek
+   * that shows its frame after a failed one. A promise already taken keeps
+   * its result. Before the first draw one promise, resolved with the failure
+   * outstanding when the target was made, or, for a target that starts work
+   * of its own before any draw (a media target's initial seek), that work's;
+   * once disposed one promise,
    * resolved with undefined, while a draw still pending at the disposal
    * resolves with a failure. Calls draw nothing and start no work. A host
    * takes it in the same turn as what it checks, then awaits it (§7). A
