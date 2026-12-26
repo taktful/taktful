@@ -988,6 +988,11 @@ class MediaTarget implements Media {
     }, this.#timeoutMs);
   }
 
+  #clearDataTimer(): void {
+    clearTimeout(this.#dataTimer);
+    this.#dataTimer = undefined;
+  }
+
   // ---- the element --------------------------------------------------------
 
   #listen(): void {
@@ -1002,6 +1007,8 @@ class MediaTarget implements Media {
       // drop in readyState is not one). It ends a seek in flight.
       this.#data = false;
       this.#seekAtMaking = false;
+      // The new source's data gets the full wait.
+      this.#clearDataTimer();
       this.#onVoid('it was emptied (a source change or load())');
     });
     on('error', () => this.#onError());
@@ -1048,10 +1055,7 @@ class MediaTarget implements Media {
     if (this.#disposed) return;
     if (!this.#metadata && this.#element.readyState >= 1) this.#onMetadata();
     this.#data = true;
-    if (this.#dataTimer !== undefined) {
-      clearTimeout(this.#dataTimer);
-      this.#dataTimer = undefined;
-    }
+    this.#clearDataTimer();
     this.#delivered(LOAD_FRAMES, LOAD_MS);
     if (this.#initial) {
       // The initial time, whatever drew first; a seek a draw before data
@@ -1173,6 +1177,8 @@ class MediaTarget implements Media {
   #failAll(failure: TempoError): void {
     const works = [this.#running, this.#queued].filter((w): w is Work => !!w);
     this.#running = this.#queued = undefined;
+    // No seek waits for data any more: the next one gets the full wait.
+    this.#clearDataTimer();
     this.#wait = undefined;
     this.#confirmed = undefined;
     this.#failure = failure;
