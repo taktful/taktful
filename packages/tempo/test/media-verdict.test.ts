@@ -8,7 +8,8 @@ import { FakeMedia, Frames, settle } from './support/fake-media.ts';
 // verdict of its own; a live fallback's or the watchdog's has none. A later
 // seek that shows its frame ends the failure, with no draw, and a failed
 // standing verdict gives way to that seek's, whichever kind it is. Data that
-// comes with no seek queued or running starts one.
+// comes with no seek queued or running starts one. An element error ends when
+// the source changes.
 
 let frames: Frames;
 let warnings: string[];
@@ -928,6 +929,189 @@ describe('data that comes with no seek queued or running: one seek of the last v
     expect(rig.el.seeks).toEqual([]);
     expect(rig.el.pauses).toBe(0);
     expect(rig.verdict()).toBe(play);
+    rig.media.dispose();
+  });
+});
+
+describe('an element error ends when the source changes: a draw waits for the new one', () => {
+  const NO_DATA = /no data \(loadeddata\) within 100 ms/;
+  const LOST = /was lost twice/;
+
+  /** Frame 25 shown, then the element fails. */
+  async function failed(realTime = false): Promise<Rig> {
+    const rig = await Rig.loaded();
+    await rig.draw(1000, 0, realTime);
+    await run(208);
+    rig.el.seeks.length = 0;
+    rig.el.fail('decode');
+    expect(rig.failure()?.message).toMatch(/the element failed: decode/);
+    return rig;
+  }
+
+  /** The source is replaced: a load resets the element's error first. */
+  function change(rig: Rig): void {
+    rig.el.error = null;
+    rig.el.empty();
+  }
+
+  /** The new source's data comes: one seek, to `frame`, ends `own`. */
+  async function expectShown(
+    rig: Rig,
+    own: Promise<unknown>,
+    frame: number
+  ): Promise<void> {
+    rig.el.load({ duration: 40 });
+    expect(rig.verdict()).toBe(own);
+    expect(await state(own)).toBe('pending');
+    await run(300);
+    expect(rig.el.seeks).toEqual([centre(frame)]);
+    expect(rig.verdict()).toBe(own);
+    expect(await state(own)).toBe(undefined);
+    expect(rig.failure()).toBe(undefined);
+  }
+
+  test.each([
+    ['off real time', false],
+    ['live', true],
+  ])(
+    'a draw %s before the metadata: pending, then one seek of its frame',
+    async (_, realTime) => {
+      const rig = await failed(realTime);
+      const before = rig.verdict();
+      const failure = rig.failure();
+      change(rig);
+      await run(16);
+      await rig.draw(2000, 16, realTime);
+      const own = rig.verdict();
+      expect(own).not.toBe(before);
+      expect(await state(own)).toBe('pending');
+      expect(rig.failure()).toBe(undefined);
+      await expectShown(rig, own, 50);
+      // The earlier capture keeps its error.
+      expect(await state(before)).toBe(failure);
+      rig.media.dispose();
+    }
+  );
+
+  test('of several draws before the metadata the last one is sought', async () => {
+    const rig = await failed();
+    change(rig);
+    await rig.draw(2000, 16, false);
+    const own = rig.verdict();
+    await run(16);
+    await rig.draw(3000, 32, false);
+    expect(rig.verdict()).toBe(own);
+    await expectShown(rig, own, 75);
+    rig.media.dispose();
+  });
+
+  test('no data in time fails the draw with that; late data seeks its frame', async () => {
+    const rig = await failed();
+    change(rig);
+    await rig.draw(2000, 16, false);
+    const own = rig.verdict();
+    await run(96);
+    expect(await state(own)).toBe('pending');
+    await run(16);
+    const late = rig.failure();
+    expect(late?.message).toMatch(NO_DATA);
+    expect(await state(own)).toBe(late);
+    rig.el.load({ duration: 40 });
+    await run(300);
+    expect(rig.el.seeks).toEqual([centre(50)]);
+    expect(rig.verdict()).not.toBe(own);
+    expect(await state(rig.verdict())).toBe(undefined);
+    expect(rig.failure()).toBe(undefined);
+    expect(await state(own)).toBe(late);
+    rig.media.dispose();
+  });
+
+  test('emptied with no source after it: each draw waits, then "no data"', async () => {
+    const rig = await failed();
+    change(rig);
+    for (const [value, time] of [
+      [2000, 16],
+      [3000, 200],
+    ] as const) {
+      await rig.draw(value, time, false);
+      const own = rig.verdict();
+      await run(96);
+      expect(await state(own)).toBe('pending');
+      expect(rig.failure()).toBe(undefined);
+      await run(16);
+      expect(String(await state(own))).toMatch(NO_DATA);
+      expect(rig.failure()).toBe(await own);
+    }
+    expect(rig.el.seeks).toEqual([]);
+    rig.media.dispose();
+  });
+
+  const bad: [string, RegExp, (rig: Rig) => void][] = [
+    ['fails', /not supported/, (rig) => rig.el.fail('not supported')],
+    [
+      'is a stream',
+      /Infinity|stream|finite/,
+      (rig) => rig.el.load({ duration: Infinity, data: false }),
+    ],
+  ];
+
+  test.each(bad)(
+    'a second source that %s, then a good one: not lost twice',
+    async (_, message, spoil) => {
+      const rig = await failed();
+      change(rig);
+      await rig.draw(2000, 16, false);
+      const second = rig.verdict();
+      spoil(rig);
+      const failure = rig.failure();
+      expect(failure?.message).toMatch(message);
+      expect(await state(second)).toBe(failure);
+      change(rig);
+      // Before a draw: the last value waits, and the failure is the source's.
+      const own = rig.verdict();
+      expect(own).not.toBe(second);
+      expect(await state(own)).toBe('pending');
+      expect(rig.failure()).toBe(failure);
+      await rig.draw(3000, 32, false);
+      expect(rig.verdict()).toBe(own);
+      expect(rig.failure()).toBe(undefined);
+      await expectShown(rig, own, 75);
+      expect(await state(second)).toBe(failure);
+      rig.media.dispose();
+    }
+  );
+
+  test('a second source that fails, then a good one, with no draw: the last value is sought', async () => {
+    const rig = await failed();
+    change(rig);
+    rig.el.fail('not supported');
+    change(rig);
+    expect(rig.failure()?.message).toMatch(/not supported/);
+    await expectShown(rig, rig.verdict(), 25);
+    rig.media.dispose();
+  });
+
+  test('two source changes with nothing between are still a frame lost twice', async () => {
+    const rig = await failed();
+    change(rig);
+    await rig.draw(2000, 16, false);
+    const own = rig.verdict();
+    change(rig);
+    expect(rig.failure()?.message).toMatch(LOST);
+    expect(await state(own)).toBe(rig.failure());
+    rig.media.dispose();
+  });
+
+  test('with no source change it stands: a draw gets it at once, and no seek', async () => {
+    const rig = await failed();
+    const failure = rig.failure();
+    for (const realTime of [false, true]) {
+      await rig.draw(2000, 16, realTime);
+      expect(await state(rig.verdict())).toBe(failure);
+      expect(rig.failure()).toBe(failure);
+    }
+    await run(300);
+    expect(rig.el.seeks).toEqual([]);
     rig.media.dispose();
   });
 });

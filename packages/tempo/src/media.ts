@@ -72,6 +72,8 @@ export interface MediaOptions {
    * seek times out. A failed seek's verdict stands until a later seek shows
    * its frame, a fallback or watchdog one too; the verdict is then that
    * seek's.
+   * An error of the element stands until `emptied` reports a new source; a draw
+   * after that event waits for the new source's data, this long.
    * On a playing `loop` element it also limits how long a seek the target
    * didn't make (a wrap, the page's) may go without its `seeked` and a draw
    * after it: then the clip is paused and the last value drawn is sought,
@@ -952,8 +954,9 @@ class MediaTarget implements Media {
     w.d.resolve(failure);
     if (failure) return;
     // The element shows this frame, so an earlier seek's failure is over, and
-    // so is #failAll's copy of an element error, which new metadata cleared
-    // before this seek. A refused play has its own field, and shows again.
+    // so is #failAll's copy of an element error, which `emptied` or new
+    // metadata cleared before this seek. A refused play has its own field, and
+    // shows again.
     this.#failure = undefined;
     this.#confirmed = w.frame;
     this.#shownVerdict = w.d.promise;
@@ -1021,6 +1024,8 @@ class MediaTarget implements Media {
       // drop in readyState is not one). It ends a seek in flight.
       this.#data = false;
       this.#seekAtMaking = false;
+      // An element error was the old source's: a draw waits for the new one.
+      this.#elementError = undefined;
       // The new source's data gets the full wait.
       this.#clearDataTimer();
       this.#onVoid('it was emptied (a source change or load())');
@@ -1131,7 +1136,10 @@ class MediaTarget implements Media {
 
   /**
    * The frame shown is no longer known: the last record is queued again,
-   * once; a second such void before that seek confirms is a failure.
+   * once; a second such void before that seek confirms is a failure. That
+   * holds also when the seek has failed in between (two source changes with a
+   * `timeoutMs` without data between them), unless everything failed
+   * (`#failAll`: an element error, a stream).
    */
   #onVoid(why: string): void {
     if (this.#disposed) return;
@@ -1141,7 +1149,6 @@ class MediaTarget implements Media {
     // A queued seek's frame is decided again (a new source, a new duration).
     if (this.#queued) this.#queued.frame = undefined;
     if (this.#voidPending) {
-      this.#voidPending = false;
       this.#failAll(
         mediaError(
           `the frame shown was lost twice before a seek showed it again: ${why}`
@@ -1191,6 +1198,8 @@ class MediaTarget implements Media {
   #failAll(failure: TempoError): void {
     const works = [this.#running, this.#queued].filter((w): w is Work => !!w);
     this.#running = this.#queued = undefined;
+    // The seek a void queued is over: a later void is a first loss again.
+    this.#voidPending = false;
     // No seek waits for data any more: the next one gets the full wait.
     this.#clearDataTimer();
     this.#wait = undefined;
