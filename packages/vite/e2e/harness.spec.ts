@@ -577,6 +577,43 @@ test('a list is a table once the panel is wide enough, and its cells reach the g
   ]);
 });
 
+test("an optional object in a table's row is unset from the row's menu, and comes back", async ({
+  page,
+}) => {
+  await open(page, '?graphic=roster');
+  await expectCall(page, 'load');
+  await button(page, 'Show Staff as a table').click();
+  const form = page.locator('.panel .form');
+  const table = form.getByRole('table', { name: 'Staff', exact: true });
+  const cell = (name: string) => table.getByLabel(name, { exact: true });
+  const unset = (row: number) =>
+    table.getByRole('button', { name: `Unset Home, row ${row}`, exact: true });
+  const shown = page.locator('.canvas .staff');
+  await expect(unset(1)).toBeHidden();
+
+  // From the row it has moved to.
+  await button(page, 'Actions for row 2').last().click();
+  await table.getByRole('button', { name: 'Move row 2 up' }).click();
+  await expect(cell('Name, row 1')).toHaveValue('Ben');
+  await expect(unset(1)).toHaveText('⊘ Home');
+  await unset(1).click();
+  await expect(cell('Home · Town, row 1')).toBeFocused();
+  await expect(cell('Home · Town, row 1')).toHaveValue('');
+  await expect(cell('Home · Town, row 2')).toHaveValue('Hamar');
+  await expect(unset(1)).toBeHidden();
+  await button(page, 'Update').click();
+  await expectCall(page, 'updateAction', '"name":"Ben"');
+  await expect(shown).toHaveText(['Ben, doctor, no home', 'Ada, coach, Hamar']);
+
+  await button(page, 'Actions for row 1').last().click();
+  await expect(unset(1)).toBeDisabled();
+  await button(page, 'Undo').click();
+  await expect(cell('Home · Town, row 1')).toHaveValue('Lund');
+  await expect(unset(1)).toBeFocused();
+  await button(page, 'Update').click();
+  await expect(shown).toHaveText(['Ben, doctor, Lund', 'Ada, coach, Hamar']);
+});
+
 test('cells copied in a spreadsheet are pasted in a table, and undone, in one change', async ({
   page,
   context,

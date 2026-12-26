@@ -586,6 +586,131 @@ describe('the menu of a table row', () => {
   });
 });
 
+describe('⊘ of an object in a row of a table', () => {
+  const address = (name: string) =>
+    gdd.object(
+      { town: gdd.singleLine(), zip: Type.Optional(gdd.integer()) },
+      { label: name }
+    );
+  const schema = gdd.object({
+    people: gdd.list(
+      gdd.object({
+        name: gdd.singleLine(),
+        home: Type.Optional(address('Home')),
+        work: Type.Optional(address('Work')),
+        birth: address('Birth'),
+      })
+    ),
+  });
+  const at = (town: string) => ({ town, zip: 1 });
+  const ada = { name: 'Ada', home: at('A'), work: at('B'), birth: at('C') };
+  const ben = { name: 'Ben', birth: at('D') };
+  const people = [ada, ben];
+  const unset = (i: number, key = 'home') =>
+    part(`people/${i}`, `unset-${key}`);
+  const open = (onChange?: (kind: string) => void, value: unknown[] = people) =>
+    form(schema, { people: value }, onChange, wide);
+  /** Clicks it as a user does, who has the menu open. */
+  const press = (el: HTMLButtonElement) => {
+    const menu = el
+      .closest('.table-row')!
+      .querySelector<HTMLButtonElement>('[data-part="menu"]')!;
+    if (menu.getAttribute('aria-expanded') === 'false') menu.click();
+    expect(isShown(el)).toBe(true);
+    el.focus();
+    el.click();
+  };
+
+  it('is in the row’s menu, by name, for one that is optional', () => {
+    open();
+    const buttons = (i: number) =>
+      [
+        ...row(`people/${i}`).querySelectorAll<HTMLButtonElement>(
+          '.menu [data-part^="unset"]'
+        ),
+      ].map((el) => [text(el), el.getAttribute('aria-label'), el.disabled]);
+    expect(buttons(0)).toEqual([
+      ['⊘ Home', 'Unset Home, row 1', false],
+      ['⊘ Work', 'Unset Work, row 1', false],
+    ]);
+    // Nothing to take away.
+    expect(buttons(1)).toEqual([
+      ['⊘ Home', 'Unset Home, row 2', true],
+      ['⊘ Work', 'Unset Work, row 2', true],
+    ]);
+  });
+
+  it('takes the object away in one change, and Undo brings it back', () => {
+    const onChange = vi.fn();
+    const built = open(onChange);
+    type(input('people/0/home/zip'), '1e');
+    onChange.mockClear();
+    press(unset(0));
+    const { home: _, ...rest } = ada;
+    expect(sent(built)).toEqual({ people: [rest, ben] });
+    expect(input('people/0/home/town').value).toBe('');
+    expect(input('people/0/work/town').value).toBe('B');
+    expect(onChange.mock.calls).toEqual([['structure']]);
+    expect(status()).toBe('Home, row 1 unset. Undo');
+    // Where it would be set again, and the menu is done with.
+    expect(focus()).toBe(input('people/0/home/town'));
+    expect(isShown(unset(0))).toBe(false);
+    expect(unset(0).disabled).toBe(true);
+    type(input('people/0/home/town'), 'X');
+    expect(unset(0).disabled).toBe(false);
+    press(unset(0));
+
+    button('Undo').click();
+    expect(sent(built)).toMatchObject({
+      people: [{ home: { town: 'X' } }, {}],
+    });
+    expect(focus()).toBe(unset(0));
+    expect(isShown(focus())).toBe(true);
+  });
+
+  it('brings back what was half typed in it with the Undo', () => {
+    const built = open();
+    type(input('people/0/home/zip'), '1e');
+    press(unset(0));
+    expect(withheld(built)).toEqual([]);
+    button('Undo').click();
+    expect(input('people/0/home/zip').value).toBe('1e');
+    expect(withheld(built)).toHaveLength(1);
+    type(input('people/0/home/zip'), '1');
+    expect(sent(built)).toEqual({ people });
+  });
+
+  it('acts on its row where that is now', () => {
+    const built = open(undefined, [ada, ada, ada]);
+    const button = unset(0);
+    type(input('people/0/name'), 'Moved');
+    click('people/0', 'down');
+    expect(unset(1)).toBe(button);
+    expect(button.getAttribute('aria-label')).toBe('Unset Home, row 2');
+    press(button);
+    const { home: _, ...rest } = ada;
+    expect(sent(built).people).toEqual([ada, { ...rest, name: 'Moved' }, ada]);
+    expect(focus()).toBe(input('people/1/home/town'));
+    expect(status()).toBe('Home, row 2 unset. Undo');
+
+    // And after a row above is gone.
+    const last = unset(2);
+    click('people/0', 'remove');
+    press(last);
+    expect(sent(built).people).toEqual([{ ...rest, name: 'Moved' }, rest]);
+  });
+
+  it('is only in the cell of one that is shown as JSON', () => {
+    const built = open(undefined, [{ ...ada, home: 3 }, ben]);
+    expect(unset(0)).toBeUndefined();
+    expect(unset(0, 'work')).toBeDefined();
+    button('Unset Home, row 1').click();
+    const { home: _, ...rest } = ada;
+    expect(sent(built).people).toEqual([rest, ben]);
+    expect(unset(0).disabled).toBe(true);
+  });
+});
+
 describe('JSON in a table', () => {
   it('is over the columns of an object that does not fit', () => {
     const built = form(

@@ -62,12 +62,14 @@ export default defineGraphic({
           ),
           away: gdd.boolean({ label: 'Travels' }),
           colour: gdd.colorRRGGBB({ label: 'Colour' }),
-          home: gdd.object(
-            {
-              town: gdd.singleLine({ label: 'Town' }),
-              country: gdd.singleLine({ label: 'Country' }),
-            },
-            { label: 'Home' }
+          home: Type.Optional(
+            gdd.object(
+              {
+                town: gdd.singleLine({ label: 'Town' }),
+                country: gdd.singleLine({ label: 'Country' }),
+              },
+              { label: 'Home' }
+            )
           ),
         }),
         {
