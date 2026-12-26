@@ -81,8 +81,8 @@ interface Lab {
     sought?: { events: string[]; aim?: number; timeline: number[] };
     /** From the page's seek ahead to the target's return to 1×. */
     lead?: {
-      writes: { kind: string; rate?: number }[];
-      checked: { ahead: number }[];
+      writes: { at: number; kind: string; rate?: number }[];
+      checked: { at: number; ahead: number; rate: number }[];
     };
   }>;
 }
@@ -520,34 +520,63 @@ async function nativeLoop(page: Page, maxPlays: number): Promise<void> {
 
 /**
  * Page code seeks a silent 50p loop a little ahead of the timeline, mid-lap
- * (issue 1 item 261): the target slows it to 0.75× until it is back, and
- * makes no pause, seek or play() of its own. The seek takes time off the
- * lead, so a run with no such write where no two records in a row read the
- * clip more than two frames and at most 250 ms ahead shows nothing, and is
- * made again from further ahead.
+ * (issue 1 item 261): the target slows it to 0.75× at the second of two
+ * records in a row that read it, at 1×, more than two frames ahead (the
+ * check counts records at most 250 ms ahead, the test's own bound; the target
+ * jumps over 250 ms only at a wrap or a page seek), keeps it there until it
+ * is back, and makes no pause, seek or play() of its own. The page's seek
+ * takes time off the lead, so a run with no such write and no two such
+ * records shows nothing, and is made again from further ahead.
  */
 async function heldBack(page: Page): Promise<void> {
   await open(page);
-  const seen: number[][] = [];
+  const seen: string[] = [];
   for (const pageLead of [160, 200, 240]) {
     const { failure, lead } = await lab<
       [{ laps: number; clip: 'small50'; pageLead: number }],
       LoopResult
     >(page, 'loopPlay', { laps: 2, clip: 'small50', pageLead });
     expect(failure).toBe(undefined);
-    const leads = lead!.checked.map((c) => Math.round(c.ahead));
-    seen.push(leads.slice(0, 10));
-    const held = lead!.checked.map((c) => c.ahead > 40 && c.ahead <= 250);
-    const writes = lead!.writes.map((w) => w.rate ?? w.kind);
-    const sought = writes.some((w) => typeof w === 'string');
-    if (!sought && !held.some((h, i) => h && held[i + 1])) continue;
-    expect(writes, `${pageLead} ms ahead: ${leads.join(' ')}`).toEqual([
-      0.75, 1,
-    ]);
+    const { checked, writes } = lead!;
+    const eligible = checked.map(
+      (c) => c.rate === 1 && c.ahead > 40 && c.ahead <= 250
+    );
+    const from = checked[0]?.at ?? 0;
+    const log = [
+      `${pageLead} ms ahead; the checks (ms, ms ahead, rate):`,
+      ...checked.map(
+        (c, i) =>
+          `${Math.round(c.at - from)}: ${Math.round(c.ahead)} ${c.rate}×${eligible[i] ? ' eligible' : ''}`
+      ),
+      'the writes:',
+      ...writes.map((w) => `${Math.round(w.at - from)}: ${w.rate ?? w.kind}`),
+    ].join('\n');
+    seen.push(log);
+    const slowed = writes.find((w) => w.rate === 0.75);
+    const moved = writes.some((w) => w.kind !== 'rate');
+    if (!slowed && !moved && !eligible.some((e, i) => e && eligible[i + 1])) {
+      continue;
+    }
+    expect(
+      writes.map((w) => w.rate ?? w.kind),
+      log
+    ).toEqual([0.75, 1]);
+    // The record that slowed it is the last one read before the write.
+    const entry = checked.findLastIndex((c) => c.at <= slowed!.at);
+    expect(
+      [eligible[entry - 1], eligible[entry]],
+      `the two records up to the 0.75× write are eligible: ${log}`
+    ).toEqual([true, true]);
+    // And it is the first such pair: a target that waited for a third check
+    // would write later.
+    expect(
+      eligible.findIndex((e, i) => e && eligible[i - 1]),
+      `the 0.75× write comes at the first pair of eligible records: ${log}`
+    ).toBe(entry);
     return;
   }
   throw new Error(
-    `no two records in a row read the clip 40–250 ms ahead: ${JSON.stringify(seen)}`
+    `no two records in a row read the clip 40–250 ms ahead at 1×:\n${seen.join('\n')}`
   );
 }
 

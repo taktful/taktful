@@ -293,6 +293,8 @@ interface Checked {
   /** The clip minus the play's line as read, and at the record's time (ms). */
   offLine: number;
   ahead: number;
+  /** The clip's rate before the record's own writes. */
+  rate: number;
   /** The first record after a wrap or a page seek landed. */
   judged: boolean;
   jump: boolean;
@@ -352,7 +354,7 @@ function watchLoop(el: HTMLVideoElement, frameMs: number, lap: number): Watch {
     if (before === 'playing' && line) {
       const offLine = nearest(position - lineAt(t)!);
       const ahead = Math.max(0, offLine - rate * Math.max(0, late));
-      checked.push({ at, offLine, ahead, judged: judge, jump: !!jump });
+      checked.push({ at, offLine, ahead, rate, judged: judge, jump: !!jump });
       if (judge) {
         wraps.push({
           at,

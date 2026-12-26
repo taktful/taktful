@@ -252,7 +252,10 @@ export class Follower {
     if (due) this.#correct(t, s);
   }
 
-  /** Set by a 1× record on a playing clip: the rate is to be checked. */
+  /**
+   * Set by a 1× record on a playing clip: the rate is to be checked. Not
+   * saved around `predict()`, as `record()` resets it first.
+   */
   #checkDue = false;
 
   /** The rate may be corrected, and no correction has given up. */
