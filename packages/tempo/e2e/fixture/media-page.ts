@@ -10,6 +10,7 @@ import {
   createProgram,
   drawVerdict,
   repeat,
+  to,
   type Program,
 } from '../../src/index.ts';
 import { createMedia, mediaTime, type Media } from '../../src/media.ts';
@@ -236,21 +237,37 @@ async function read(png: string, clip: Clip): Promise<number> {
   return f;
 }
 
+/** What follows page code's seek on a looping play. */
+interface PageSeek {
+  /**
+   * Until the target has sought and plays again: its seeks, its plays, and
+   * the clip's own wraps.
+   */
+  events: ('target seek' | 'play' | 'wrap')[];
+  /** The time the target sought first (ms). */
+  aim?: number;
+  /**
+   * The timeline at the page's seek and at the target's first (ms), counted
+   * on through the laps.
+   */
+  timeline: number[];
+}
+
 /**
  * A looping play on a real clock: a `loop` element (silent, or the clip with
  * a tone and not muted), played by a player for `laps` laps of 2 s. With
- * `pageSeek`, page code seeks the element to that time 1 s in, and the time
- * until the clip is back within two frames of the timeline is measured.
+ * `pageSeek`, page code seeks the playing element half a lap off the
+ * timeline once the timeline is 1 s in, and what follows is told in order.
  */
 async function loopPlay(opts: {
   audible?: boolean;
   laps: number;
-  pageSeek?: number;
+  pageSeek?: boolean;
 }): Promise<{
   plays: number;
   failure?: string;
   paused: boolean;
-  backAfter?: number;
+  sought?: PageSeek;
 }> {
   media?.dispose();
   box?.remove();
@@ -277,35 +294,82 @@ async function loopPlay(opts: {
   };
   const player = createPlayer();
   player.play(repeat(mediaTime(target), { iterations: opts.laps }));
-  let backAfter: number | undefined;
-  if (opts.pageSeek !== undefined) {
-    await new Promise((r) => setTimeout(r, 1000));
-    const at = performance.now();
-    el.currentTime = opts.pageSeek;
-    await new Promise<void>((resolve) => {
-      const check = () => {
-        const off = Math.abs(
-          (((target.time % 2000) + 2000) % 2000) - el.currentTime * 1000
-        );
-        const near = Math.min(off, 2000 - off) <= 80;
-        if (performance.now() - at > 100 && near && !el.seeking) {
-          backAfter = performance.now() - at;
-          resolve();
-        } else if (performance.now() - at > 3000) resolve();
-        else requestAnimationFrame(check);
-      };
-      requestAnimationFrame(check);
-    });
-  }
+  // The same timeline counted on through the laps: `target.time` starts over
+  // at each.
+  const line = { ms: 0 };
+  const duration = opts.laps * 2000;
+  player.play(to(line, { ms: duration, duration, ease: 'linear' }));
+  const sought = opts.pageSeek ? await seekByPage(el, target, line) : undefined;
   await new Promise((r) => setTimeout(r, opts.laps * 2000 + 500));
   const result = {
     plays,
     failure: target.failure?.message,
     paused: el.paused,
-    backAfter,
+    sought,
   };
   player.dispose();
   return result;
+}
+
+/** Seeks the looping play half a lap off, and tells what follows. */
+async function seekByPage(
+  el: HTMLVideoElement,
+  target: Media,
+  line: { readonly ms: number }
+): Promise<PageSeek> {
+  const until = (over: () => boolean, ms: number) =>
+    new Promise<boolean>((resolve) => {
+      const from = performance.now();
+      const check = () => {
+        if (over()) resolve(true);
+        else if (performance.now() - from > ms) resolve(false);
+        else requestAnimationFrame(check);
+      };
+      check();
+    });
+  if (
+    !(await until(() => target.time >= 1000 && !el.paused && !el.seeking, 5000))
+  )
+    throw new Error('the loop did not play in the second half of a lap');
+  const events: PageSeek['events'] = [];
+  const timeline = [line.ms];
+  let aim: number | undefined;
+  // A `seeking` that no write of currentTime accounts for is the clip's wrap:
+  // Chromium and Chrome 115 fire one for each write, also for several in one
+  // task.
+  let writes = 1;
+  const { get, set } = Object.getOwnPropertyDescriptor(
+    HTMLMediaElement.prototype,
+    'currentTime'
+  )!;
+  set!.call(el, ((target.time + 1000) % 2000) / 1000);
+  Object.defineProperty(el, 'currentTime', {
+    configurable: true,
+    get,
+    set(v: number) {
+      writes++;
+      events.push('target seek');
+      if (aim === undefined) {
+        aim = v * 1000;
+        timeline.push(line.ms);
+      }
+      set!.call(el, v);
+    },
+  });
+  el.addEventListener('seeking', () => {
+    if (writes > 0) writes--;
+    else events.push('wrap');
+  });
+  const play = el.play.bind(el);
+  el.play = () => {
+    events.push('play');
+    return play();
+  };
+  await until(
+    () => events.includes('target seek') && events.at(-1) === 'play',
+    3000
+  );
+  return { events: [...events], aim, timeline };
 }
 
 /**

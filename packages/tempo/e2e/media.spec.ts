@@ -59,12 +59,12 @@ interface Lab {
   loopPlay(opts: {
     audible?: boolean;
     laps: number;
-    pageSeek?: number;
+    pageSeek?: boolean;
   }): Promise<{
     plays: number;
     failure?: string;
     paused: boolean;
-    backAfter?: number;
+    sought?: { events: string[]; aim?: number; timeline: number[] };
   }>;
 }
 
@@ -295,7 +295,7 @@ type LoopResult = Awaited<ReturnType<Lab['loopPlay']>>;
 
 /**
  * A native loop on a real clock (§9): a silent 25p clip for eight laps,
- * page code seeking to mid-clip during the play, and an audible clip for
+ * page code seeking half a lap off during the play, and an audible clip for
  * five laps. `maxPlays` is the browser's bound on play() calls.
  */
 async function nativeLoop(page: Page, maxPlays: number): Promise<void> {
@@ -307,14 +307,23 @@ async function nativeLoop(page: Page, maxPlays: number): Promise<void> {
   expect(laps.plays).toBeGreaterThanOrEqual(1);
   expect(laps.plays).toBeLessThanOrEqual(maxPlays);
   expect(laps.paused).toBe(true);
-  const sought = await lab<[{ laps: number; pageSeek: number }], LoopResult>(
-    page,
-    'loopPlay',
-    { laps: 2, pageSeek: 1.5 }
-  );
-  expect(sought.failure).toBe(undefined);
-  expect(sought.backAfter).toBeDefined();
-  expect(sought.backAfter!).toBeLessThan(500);
+  const { failure, sought } = await lab<
+    [{ laps: number; pageSeek: boolean }],
+    LoopResult
+  >(page, 'loopPlay', { laps: 2, pageSeek: true });
+  expect(failure).toBe(undefined);
+  // The target answers the page's seek itself, before the clip's next wrap
+  // could: one seek within 500 ms, to where the timeline was between the
+  // page's seek and its own (within a frame), and a play. When the clip is
+  // back on the timeline is not timed: it may play up to two frames behind
+  // the target's line until the wrap.
+  expect(sought!.events).toEqual(['target seek', 'play']);
+  const [from, to] = sought!.timeline;
+  const took = to! - from!;
+  expect(took).toBeLessThan(500);
+  // The aim is a time in the lap of 2 s, the timeline's counts on.
+  const lap = (ms: number) => ((ms % 2000) + 2000) % 2000;
+  expect(lap(sought!.aim! - from! + 40)).toBeLessThanOrEqual(took + 80);
   const audible = await lab<[{ laps: number; audible: boolean }], LoopResult>(
     page,
     'loopPlay',
