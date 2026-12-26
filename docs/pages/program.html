@@ -174,8 +174,10 @@
     <code
       >place: at 50 is before the last entry's at 100; entries are appended in
       time order</code
-    >. Only the first control on a placement counts. Drag the slider, or press
-    the buttons, to write any time.
+    >. A command run from a draw or a setter during <code>place()</code>'s first
+    write is an entry too: if it is later than the placement, later entries must
+    be at or after it. Only the first control on a placement counts. Drag the
+    slider, or press the buttons, to write any time.
   </p>
   <div data-demo="program-controls"></div>
   <p>

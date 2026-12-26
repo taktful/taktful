@@ -6,6 +6,7 @@ import {
   hold,
   marker,
   seq,
+  set,
   to,
   type Placed,
 } from '../src/index.ts';
@@ -805,4 +806,125 @@ describe("the rewind sweeps the kept period's unstored queue", () => {
       expect(out[0]).toBe(out[1]);
     });
   }
+});
+
+// Issue 1, item 319: the last entry before a mark can be earlier than one
+// before it, when the first write of place() appended a later one. A rewind
+// puts the program's last time back to the one it had at the mark, not to
+// the last kept entry's.
+describe("the program's last time after a rewind (item 319)", () => {
+  const early = (what: string, at: number, last: number) =>
+    expect.objectContaining({
+      code: 'time',
+      message: `${what}: at ${at} is before the last entry's at ${last}; entries are appended in time order`,
+    });
+
+  /**
+   * A place at 0, then one at 50 whose first write appends `kind` at 200,
+   * with a mark before and after it.
+   */
+  function pair(kind: 'reset' | 'place', onSet?: () => void) {
+    let armed = false;
+    const program = createProgram({
+      draw: () => {
+        if (!armed) return;
+        armed = false;
+        if (kind === 'reset') program.reset({ at: 200 });
+        else program.place(set({ y: 0 }, { y: 1 }), { at: 200 });
+      },
+    });
+    let x = 0;
+    const box = {
+      get x() {
+        return x;
+      },
+      set x(v: number) {
+        x = v;
+        onSet?.();
+      },
+    };
+    program.place(set({ y: 0 }, { y: 1 }), { at: 0 });
+    const before = program.mark();
+    armed = true;
+    program.place(set(box, { x: 100 }), { at: 50 });
+    expect(program.core.entries.map((e) => [e.kind, e.at])).toEqual([
+      ['place', 0],
+      [kind, 200],
+      ['place', 50],
+    ]);
+    return { program, before, after: program.mark() };
+  }
+
+  test.each(['reset', 'place'] as const)(
+    'a %s at 200 before the last kept entry, at 50: 200 again, and the time before it once that goes too',
+    (kind) => {
+      const { program, before, after } = pair(kind);
+      program.reset({ at: 350 });
+      program.rewind(after);
+      expect(() => program.reset({ at: 80 })).toThrow(early('reset', 80, 200));
+      program.reset({ at: 200 });
+      program.rewind(before);
+      program.reset({ at: 10 });
+      expect(program.core.entries.map((e) => [e.kind, e.at])).toEqual([
+        ['place', 0],
+        ['reset', 10],
+      ]);
+    }
+  );
+
+  test("a reset from a setter in the rewind's put-back is held to the mark's last time, and sets the next", () => {
+    let nested = false;
+    let error: unknown;
+    const { program, after } = pair('reset', () => {
+      if (!nested) return;
+      nested = false;
+      try {
+        program.reset({ at: 80 });
+      } catch (e) {
+        error = e;
+      }
+      program.reset({ at: 250 });
+    });
+    program.reset({ at: 350 });
+    program.write(300);
+    nested = true;
+    program.rewind(after);
+    expect(nested).toBe(false);
+    expect(error).toEqual(early('reset', 80, 200));
+    expect(() => program.reset({ at: 220 })).toThrow(early('reset', 220, 250));
+  });
+
+  test("a mark taken from an ease during place()'s capture check holds the placement's time", () => {
+    let armed = false;
+    let inPlace = false;
+    let mark: ReturnType<Program['mark']> | undefined;
+    const program = createProgram({
+      // Armed when the first write is done: the next call of the ease is
+      // from the check, with the placement already among the entries.
+      draw: () => {
+        armed = inPlace;
+      },
+    });
+    const box = { x: 0 };
+    const ease = (p: number) => {
+      if (armed) {
+        armed = inPlace = false;
+        mark = program.mark();
+      }
+      return p;
+    };
+    program.place(to(box, { x: 10, duration: 1000, ease }), { at: 0 });
+    inPlace = true;
+    program.place(to(box, { x: 100, duration: 100, ease: 'linear' }), {
+      at: 50,
+    });
+    expect(inPlace).toBe(false);
+    program.reset({ at: 100 });
+    program.rewind(mark!);
+    expect(program.core.entries.map((e) => [e.kind, e.at])).toEqual([
+      ['place', 0],
+      ['place', 50],
+    ]);
+    expect(() => program.reset({ at: 10 })).toThrow(early('reset', 10, 50));
+  });
 });

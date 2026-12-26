@@ -126,6 +126,8 @@ interface MarkRecord extends Mark {
   readonly last: Entry | undefined;
   /** Core's drops then, so a mark taken before a `dropBefore` is refused. */
   readonly drops: number;
+  /** The program's last time then: a later entry may come before `last`. */
+  readonly lastAt: number;
 }
 
 /**
@@ -481,6 +483,13 @@ export class Core {
   readonly writer = new Writer();
   readonly evaluator: Evaluator;
   readonly strict: boolean;
+  /**
+   * The latest `at` among the entries, below which none is appended. Not
+   * always the last entry's: a placement comes after the entries its first
+   * write appended, which may be later than it. While place() checks its
+   * captures, the placement is already among the entries and this is raised
+   * to its `at` only once the check has passed.
+   */
   lastAt = -Infinity;
   /**
    * When set, every appended entry and update is recorded here, in order,
@@ -869,7 +878,8 @@ export class Core {
     }
     // The page shows the baselines the bind just read (§5.5 rule 1).
     for (const decl of ctx.created.decls) this.writer.noteBaseline(decl);
-    this.lastAt = at;
+    // User code run since the check of `at` may have appended a later entry.
+    this.lastAt = Math.max(this.lastAt, at);
     this.journal?.push({ kind: 'place', anim, at, ref: P });
     this.#idleAgain();
     this.deliverWarnings();
@@ -1271,9 +1281,10 @@ export class Core {
    * stored and queued captures, a control's effect on its placement, a
    * reset's period. The program is then the one those `n` entries make
    * (§5.6, an on-air checkpoint). The writer puts back, at its next write,
-   * every channel it wrote that no longer has a binding.
+   * every channel it wrote that no longer has a binding. `lastAt` is the last
+   * time those `n` entries had.
    */
-  truncateTo(n: number): void {
+  truncateTo(n: number, lastAt: number): void {
     if (n >= this.entries.length) return;
     const dropped = this.entries.splice(n);
     const periods = new Set<Period>();
@@ -1301,9 +1312,7 @@ export class Core {
     // reset after it was dropped too, with its period.
     if (periods.has(this.period)) this.sweepUnstored(this.period);
     this.invalidateFrom(dropped[0]!.at, null);
-    this.lastAt = this.entries.length
-      ? this.entries[this.entries.length - 1]!.at
-      : -Infinity;
+    this.lastAt = lastAt;
   }
 
   /**
@@ -2327,6 +2336,12 @@ export class Program {
       core,
       last: entries[entries.length - 1],
       drops: core.drops,
+      // A mark from user code during place()'s capture check sees the
+      // placement among the entries before place() raises the last time.
+      lastAt: Math.max(
+        core.lastAt,
+        entries[entries.length - 1]?.at ?? -Infinity
+      ),
     };
     return mark;
   }
@@ -2368,7 +2383,7 @@ export class Program {
         'rewind: a truncate, a rewind or a dropBefore passed this mark'
       );
     }
-    core.truncateTo(m.entries);
+    core.truncateTo(m.entries, m.lastAt);
     // Every written channel put back, in the page or not, and every target
     // woken, as restore() does (§5.7).
     this.#restore();
