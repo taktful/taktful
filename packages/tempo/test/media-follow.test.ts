@@ -369,7 +369,7 @@ describe('drift and catch-up', () => {
     expect(lag(sim)).toBeLessThan(2 * sim.frameMs + 20);
   });
 
-  test('catch-up that cannot keep up: back to 1×, one warning, for the rest of the play', () => {
+  test('catch-up that cannot keep up: back to 1×, with one warning', () => {
     const sim = take({ clipRate: 0.7, catchUp: true }, (s) => clip(s, 0, 8000));
     sim.run(5000);
     expect(sim.count('warn')).toBe(1);
@@ -700,7 +700,7 @@ describe("a loop's wrap or a page seek, judged at the first record after its see
     expect(log.seeks).toEqual([]);
   });
 
-  test('a catch-up given up for this play makes 100 ms behind a jump', () => {
+  test('after a catch-up gave up, 100 ms behind at a wrap is a jump', () => {
     const { f, log, state } = looping(true);
     // The clip falls further behind through more than a second at 1.25×.
     for (let t = 40; t <= 1300; t += 20) {

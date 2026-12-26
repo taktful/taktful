@@ -240,7 +240,7 @@ test("a judged wrap on the catch-up's one-second check: left to the catch-up fir
   f.record(2040, 2040, true);
   // Judged first: 150 ms behind, a catch-up running and not given up, so
   // left to it (no seek). Then the catch-up's own check: further behind
-  // after a second, so back to 1× for the rest of this play, which goes on.
+  // after a second, so back to 1×, and the play goes on.
   expect(l.seeks).toEqual([]);
   expect(l.warns).toHaveLength(1);
   expect(l.rates.at(-1)).toBe(1);
