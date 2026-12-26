@@ -190,8 +190,20 @@
     <code>media.failure</code>. It is also the draw's
     <a href="#/utilities/draw-verdict">verdict</a> when the draw sought: on a
     clock that isn't real time, before a live clip has data, or at a live jump
-    or stop. The target logs nothing. It doesn't retry a failed seek by itself:
-    the next draw clears the failure and can seek again.
+    or stop. The target logs nothing, and it doesn't retry a failed seek by
+    itself.
+  </p>
+  <p>
+    The seek's failure stays in <code>media.failure</code> until the target acts
+    on the next draw (in a microtask after it), which can seek again, or until a
+    later seek shows its frame, whichever comes first. The later seek needs no
+    draw: it can be one already queued behind the failed one, or one the target
+    makes itself, when the clip's first data arrives late or its source changes.
+    (If a new source's data itself arrives after the time ran out, the target
+    makes no seek until the next draw.) If the browser refused
+    <code>play()</code> and that still stands, <code>media.failure</code> then
+    has the refusal again. A verdict doesn't change: the failed draw's stays its
+    error.
   </p>
   <p>
     A live fallback or watchdog seek has no verdict of its own: the one that
@@ -220,9 +232,10 @@
     </li>
     <li>
       <strong>Live</strong>, the timeline runs on and the player sends no
-      <code>error</code> event. While the timeline draws every frame,
-      <code>media.failure</code> is cleared at the next one. The browser's own
-      seek isn't cancelled, so its frame can still arrive late.
+      <code>error</code> event. While the timeline draws every frame, the seek's
+      failure is cleared at the next one, or sooner if a queued seek shows its
+      frame first. The browser's own seek isn't cancelled, so its frame can
+      still arrive late.
     </li>
     <li>
       <strong>On a playing <code>loop</code> clip</strong>,
