@@ -120,6 +120,10 @@ jobs:
           key: cft-chrome-115.0.5790.170
       - if: matrix.dir == 'packages/tempo'
         run: npx --yes @puppeteer/browsers@3.3.0 install chrome@115.0.5790.170 --path ~/.cache/cft
+      # Firefox for tempo's engine test, which checks that morph gives the
+      # same plans and frames in every browser. The runner has its libraries.
+      - if: matrix.dir == 'packages/tempo'
+        run: pnpm --filter ./packages/tempo exec playwright install firefox
       - run: pnpm --filter ./${{ matrix.dir }} run test:e2e
       - if: failure()
         uses: actions/upload-artifact@v7
