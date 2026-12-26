@@ -205,8 +205,9 @@
       <strong>Export, and a manual test clock</strong> (any clock that says
       <code>realTime: false</code>): the element stays paused and is sought to
       the centre of each frame, <code>floor(time × frameRate / 1000)</code>. The
-      export waits until that frame is painted, so every exported frame shows
-      the clip's frame for its time.
+      export waits until the target reports the frame as shown before it
+      captures it. On a starved machine the screen can still show an earlier
+      frame (see the limits below).
     </li>
     <li>
       <strong>Live, on a real clock</strong>: the element plays natively while
@@ -328,8 +329,9 @@
     <code>checkVisibility()</code> and an <code>IntersectionObserver</code> of
     its own, asked at each draw. A graphic that hides a video and wants an exact
     frame the moment it shows it can hide it by <code>opacity: 0.001</code>, or
-    by a clip that leaves a 1 px sliver: the picture then stays rendered, and no
-    wait comes at the reveal.
+    by a clip that leaves a 1 px sliver: the picture then stays rendered, and
+    the target adds no showing wait at the reveal. On a starved machine the
+    frame of a seek at the reveal can still be lost (see the limits below).
   </p>
   <h3>Encoding</h3>
   <p>
@@ -441,6 +443,16 @@
       On a starved machine (animation frames more than about 30 ms apart because
       the browser gets too little CPU), a seek right after a load or a showing
       can still paint the earlier frame, about 3 % of the time.
+    </li>
+    <li>
+      On a starved machine the frame of a finished seek can also fail to reach
+      the screen: the element is at the new time and the target reports no
+      failure, but the earlier frame stays on screen, at least until a later
+      seek. We saw it at a reveal from a 1 px sliver with a seek in the same
+      write, with the browser's GPU, renderer and utility processes each stopped
+      and continued at random: 4 of 6,679 reveals in Chrome 115 and 4 of 1,768
+      in Chromium 158. Without those stalls there were none in 3,765 reveals in
+      Chrome 115. No wait in the target is known to prevent it.
     </li>
     <li>
       A picture covered by another element and uncovered in the same write as a
