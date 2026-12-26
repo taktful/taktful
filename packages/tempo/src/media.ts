@@ -68,8 +68,10 @@ export interface MediaOptions {
    * `seeked`. Then the seek fails with a `'draw'` error, in `failure` until
    * the next draw or a later seek that shows its frame, and as the draw's
    * verdict when that draw sought. A live fallback or watchdog seek has no
-   * verdict of its own: the one that stood before it stays, also a failed
-   * jump's, stop's or draw's off real time, even when the seek times out.
+   * verdict of its own: the one that stood before it stays, even when the
+   * seek times out. A failed seek's verdict stands until a later seek shows
+   * its frame, a fallback or watchdog one too; the verdict is then that
+   * seek's.
    * On a playing `loop` element it also limits how long a seek the target
    * didn't make (a wrap, the page's) may go without its `seeked` and a draw
    * after it: then the clip is paused and the last value drawn is sought,
@@ -225,6 +227,8 @@ class MediaTarget implements Media {
   #standing: Promise<TempoError | undefined>;
   /** The failure outstanding, and the element's own error. */
   #failure: TempoError | undefined;
+  /** The seek verdicts that ended in a failure, a forwarded one's too. */
+  readonly #failedVerdicts = new WeakSet<Promise<TempoError | undefined>>();
   #elementError: TempoError | undefined;
   /** A refused play(): it stands until the next start. */
   #playFailure: TempoError | undefined;
@@ -660,7 +664,8 @@ class MediaTarget implements Media {
    * A seek follow mode asks for: a jump's or a stop's is pending work with
    * a verdict of its own; a fallback's or the watchdog's has none, and the
    * standing verdict stays (the play's, a jump's or stop's, a refused
-   * play()'s), also when the seek fails (`#fail`).
+   * play()'s), also when the seek fails (`#fail`). One that shows its frame
+   * takes the place of a failed seek's (`#settle`).
    */
   #followSeek(frame: number, kind: SeekKind): void {
     if (this.#elementError) {
@@ -792,7 +797,12 @@ class MediaTarget implements Media {
   }
 
   #work(frame: number | undefined, value: number): Work {
-    return { frame, value, d: deferred(), state: 'queued' };
+    const d = deferred();
+    // By how it ends, so one that was forwarded to another seek's is noted too.
+    void d.promise.then((failure) => {
+      if (failure) this.#failedVerdicts.add(d.promise);
+    });
+    return { frame, value, d, state: 'queued' };
   }
 
   /** Starts the queued seek when none runs. */
@@ -934,7 +944,7 @@ class MediaTarget implements Media {
 
   /**
    * Settles a seek; a success confirms its frame, and ends the failure an
-   * earlier seek left.
+   * earlier seek left, in `failure` and as the standing verdict.
    */
   #settle(w: Work, failure: TempoError | undefined): void {
     if (w.timer !== undefined) clearTimeout(w.timer);
@@ -947,6 +957,10 @@ class MediaTarget implements Media {
     this.#failure = undefined;
     this.#confirmed = w.frame;
     this.#shownVerdict = w.d.promise;
+    // A failed seek's standing verdict gives way to this one's, also when this
+    // is a fallback or watchdog seek. A pending one (a newer draw's), a play's
+    // and a refused play's stay.
+    if (this.#failedVerdicts.has(this.#standing)) this.#standing = w.d.promise;
     // The frame shown is settled, by a seek or none: a later void is a
     // first loss again.
     this.#voidPending = false;
@@ -955,8 +969,8 @@ class MediaTarget implements Media {
   /**
    * A seek that failed: its failure stands until the next record, or until a
    * later seek shows its frame. The standing verdict is left alone: it is
-   * this seek's own, a newer draw's, or, for a fallback or watchdog seek, the
-   * one that stood before it.
+   * this seek's own (which then stands as long), a newer draw's, or, for a
+   * fallback or watchdog seek, the one that stood before it.
    */
   #fail(w: Work, failure: TempoError): void {
     if (this.#running === w) {
@@ -1183,6 +1197,7 @@ class MediaTarget implements Media {
     this.#confirmed = undefined;
     this.#failure = failure;
     const failed = Promise.resolve(failure);
+    this.#failedVerdicts.add(failed);
     for (const w of works) this.#settle(w, failure);
     this.#standing = works.at(-1)?.d.promise ?? failed;
     this.#follower.seekFailed();

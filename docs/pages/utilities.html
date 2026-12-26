@@ -235,19 +235,24 @@ const chart = {
     <li>
       Every call that captures the same draw returns the same promise, so a host
       that calls it again tells with <code>===</code> whether the object drew
-      meanwhile. Before the first draw every call returns one promise, resolved
-      with the failure outstanding when the object was made, or, for an object
-      that starts work of its own before any draw (a
-      <a href="#/media">media target</a>'s initial seek), that work's; once it
-      is disposed, one promise resolved with <code>undefined</code>.
+      meanwhile. A media target is an exception: work of its own, with no draw,
+      can change the promise too, when its source changes or its frame is lost
+      and it seeks again, and when a later seek ends a failed one's verdict (<a
+        href="#/media/timeouts"
+        >timeoutMs and renderTimeoutMs</a
+      >). A promise already taken keeps its result. Before the first draw every
+      call returns one promise, resolved with the failure outstanding when the
+      object was made, or, for an object that starts work of its own before any
+      draw (a <a href="#/media">media target</a>'s initial seek), that work's;
+      once it is disposed, one promise resolved with <code>undefined</code>.
     </li>
     <li>
       A draw still pending when the object is disposed resolves with a failure,
       since a host may have read its pixels already.
     </li>
     <li>
-      It only observes: a call draws nothing, so two calls with no draw between
-      give the same promise. The program and the player never call it.
+      It only observes: a call draws nothing and starts no work, so calls don't
+      change the verdict. The program and the player never call it.
     </li>
     <li>
       A verdict belongs to the work a draw starts, not to the draw. A draw that
@@ -260,7 +265,8 @@ const chart = {
     <li>
       A live media target's fallback and watchdog seeks are an exception: they
       are work, but the standing verdict stays, so it doesn't say whether the
-      current frame shows (<a href="#/media/timeouts"
+      current frame shows. Only a failed seek's verdict gives way to one, when
+      it shows its frame (<a href="#/media/timeouts"
         >timeoutMs and renderTimeoutMs</a
       >).
     </li>
