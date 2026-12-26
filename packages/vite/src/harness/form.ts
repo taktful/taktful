@@ -117,6 +117,7 @@ export function buildForm(
     kind: FormKind;
     /** For a closed card; without it the row's first texts and numbers. */
     rowText?: (value: unknown) => string;
+    /** Read several times for each field in a refresh, so it is to be cheap. */
     state?: () => SentState | undefined;
     how?: () => Sending;
     /** Whether Update on change waits, as all it would send would be refused. */

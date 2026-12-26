@@ -47,6 +47,19 @@ export function smallButton(
   return el;
 }
 
+/** An option of a menu. Without html``: a form may have thousands of them. */
+export function menuOption(
+  value: string,
+  label: string,
+  disabled = false
+): HTMLOptionElement {
+  const el = document.createElement('option');
+  el.value = value;
+  el.textContent = label;
+  el.disabled = disabled;
+  return el;
+}
+
 /**
  * Names a control by its field. A row of a list is named by its place, and so
  * are the cells of a table's row: their controls get their names again when it
@@ -273,14 +286,9 @@ function placeholderMenu(
 ): HTMLElement {
   const isList = kindOf(prop).kind === 'list';
   const menu = html`<select class="placeholder" data-part="placeholder">
-    <option value="">
-      ${isList ? 'Fill all pictures…' : 'Placeholder picture…'}
-    </option>
-    ${PLACEHOLDER_SIZES.map(
-      ({ width, height, label }) =>
-        html`<option value=${`${width}x${height}`}>
-          ${width}×${height} (${label})
-        </option>`
+    ${menuOption('', isList ? 'Fill all pictures…' : 'Placeholder picture…')}
+    ${PLACEHOLDER_SIZES.map(({ width, height, label }) =>
+      menuOption(`${width}x${height}`, `${width}×${height} (${label})`)
     )}
   </select>` as HTMLSelectElement;
   menu.addEventListener('change', () => {
@@ -371,10 +379,8 @@ function exampleMenu(
   labels: string[]
 ): HTMLElement {
   const menu = html`<select class="example" data-part="example">
-    <option value="">Example…</option>
-    ${labels.map(
-      (label, i) => html`<option value=${String(i)}>${label}</option>`
-    )}
+    ${menuOption('', 'Example…')}
+    ${labels.map((label, i) => menuOption(String(i), label))}
   </select>` as HTMLSelectElement;
   menu.addEventListener('change', () => {
     const picked = menu.value;
@@ -422,10 +428,8 @@ function moreMenu(
     shown = next;
     menu.hidden = items.length === 0;
     menu.replaceChildren(
-      html`<option value="">More…</option>`,
-      ...items.map(
-        ([value, label]) => html`<option value=${value}>${label}</option>`
-      )
+      menuOption('', 'More…'),
+      ...items.map(([value, label]) => menuOption(value, label))
     );
   });
   menu.addEventListener('change', () => {

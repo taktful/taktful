@@ -38,6 +38,8 @@ export class Sends {
   #start: Held;
   #calls: Call[] = [];
   #now: Held;
+  /** Of #now; none until it is asked for. */
+  #state?: SentState;
 
   private constructor(
     schema: ObjectSchema,
@@ -104,12 +106,17 @@ export class Sends {
     return this.#now.stores ? this.#now.data : undefined;
   }
 
+  /** The same object until a call is sent or answered: a form reads it often. */
   get state(): SentState {
-    const { held, data, last } = this.#now;
-    return { held, data, last, note: this.#note() };
+    if (!this.#state) {
+      const { held, data, last } = this.#now;
+      this.#state = { held, data, last, note: this.#note() };
+    }
+    return this.#state;
   }
 
   #recompute(): void {
+    this.#state = undefined;
     while (this.#calls[0]?.ok !== undefined) {
       this.#start = this.#apply(this.#start, this.#calls.shift()!);
     }

@@ -4,6 +4,7 @@ import {
   fieldParts,
   fieldRow,
   markInvalid,
+  menuOption,
   named,
   type FieldParts,
 } from './field.ts';
@@ -226,24 +227,14 @@ function selectControl({
     data-part="control"
     aria-describedby=${parts.describedBy}
   >
+    ${(parts.canUnset || !now) && menuOption('unset', NOT_SET, !parts.canUnset)}
+    ${options.map((value, i) => menuOption(String(i), labelOf(prop, value)))}
     ${
-      (parts.canUnset || !now) &&
-      html`<option value="unset" disabled=${!parts.canUnset}>
-        ${NOT_SET}
-      </option>`
-    }
-    ${options.map(
-      (value, i) =>
-        html`<option value=${String(i)}>${labelOf(prop, value)}</option>`
-    )}
-    ${
-      now &&
-      index < 0 &&
-      html`<option value="other">${`${cut(now.value)} (not allowed)`}</option>`
+      now && index < 0 && menuOption('other', `${cut(now.value)} (not allowed)`)
     }
     ${
       pending !== undefined &&
-      html`<option value="pending">${`${cut(pending)} (not allowed)`}</option>`
+      menuOption('pending', `${cut(pending)} (not allowed)`)
     }
   </select>` as HTMLSelectElement;
   select.value =
