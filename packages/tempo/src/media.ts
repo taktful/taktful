@@ -66,7 +66,8 @@ export interface MediaOptions {
    * `loop` element it also limits how long a seek the target didn't make (a
    * wrap, the page's) may go without its `seeked` and a draw after it: then
    * the clip is paused and the last value drawn is sought, which isn't itself
-   * a failure. Default 10 000.
+   * a failure. At most 2 147 483 647 (24.8 days), the longest delay a timer
+   * keeps; more is a build error. Default 10 000.
    */
   timeoutMs?: number;
   /**
@@ -74,7 +75,7 @@ export interface MediaOptions {
    * may go without one (ms), counted in ticks of a 50 ms timer, so a blocked
    * main thread does not count. Each frame starts the count again. Then the
    * seek fails, as after `timeoutMs`; on a hidden page it fails at once.
-   * Default 2000.
+   * It has no maximum. Default 2000.
    */
   renderTimeoutMs?: number;
 }
@@ -100,6 +101,8 @@ export interface Media {
 const AUDIO_FRAME_RATE = 50;
 /** A frame index a hair under a whole number is that number (frames). */
 const EPSILON = 1e-6;
+/** The longest delay a timer keeps (ms): with a longer one it fires at once. */
+const MAX_DELAY = 2 ** 31 - 1;
 /** The render deadline's tick (ms). */
 const TICK = 50;
 /** After a load: no seek for this many animation frames, and LOAD_MS. */
@@ -1459,13 +1462,21 @@ export function createMedia(
       `createMedia: sync must be 'auto', 'catch-up' or 'none', got ${shownValue(sync)}`
     );
   }
-  for (const key of ['timeoutMs', 'renderTimeoutMs'] as const) {
-    if (o[key] !== undefined && !positive(o[key])) {
-      throw new TempoError(
-        'build',
-        `createMedia: ${key} must be a finite number of ms above 0, got ${shownValue(o[key])}`
-      );
-    }
+  if (
+    o.timeoutMs !== undefined &&
+    !(positive(o.timeoutMs) && o.timeoutMs <= MAX_DELAY)
+  ) {
+    throw new TempoError(
+      'build',
+      `createMedia: timeoutMs must be a finite number of ms above 0 and at most ${MAX_DELAY}, got ${shownValue(o.timeoutMs)}`
+    );
+  }
+  // Counted in ticks, so it is no timer's delay and has no maximum.
+  if (o.renderTimeoutMs !== undefined && !positive(o.renderTimeoutMs)) {
+    throw new TempoError(
+      'build',
+      `createMedia: renderTimeoutMs must be a finite number of ms above 0, got ${shownValue(o.renderTimeoutMs)}`
+    );
   }
   if (drawVerdict in element || drawFailure in element) {
     throw new TempoError(

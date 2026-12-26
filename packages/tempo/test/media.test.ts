@@ -157,6 +157,41 @@ describe('createMedia: what it refuses', () => {
     );
   });
 
+  test('a timeoutMs longer than a timer keeps, before the element gets a target', () => {
+    const e = el();
+    for (const [timeoutMs, shown] of [
+      [2 ** 31 - 0.5, '2147483647.5'],
+      [2 ** 31, '2147483648'],
+      [1e300, '1e+300'],
+      [Infinity, 'Infinity'],
+    ] as const) {
+      let error: unknown;
+      try {
+        createMedia(e, { frameRate: 25, timeoutMs });
+      } catch (thrown) {
+        error = thrown;
+      }
+      expect(error).toBeInstanceOf(TempoError);
+      expect((error as TempoError).code).toBe('build');
+      expect((error as TempoError).message).toBe(
+        `createMedia: timeoutMs must be a finite number of ms above 0 and at most 2147483647, got ${shown}`
+      );
+      expect(drawVerdict in e).toBe(false);
+      expect(drawFailure in e).toBe(false);
+    }
+    // The same element takes a target after the refusals.
+    createMedia(e, { frameRate: 25, timeoutMs: 1000 }).dispose();
+  });
+
+  test('renderTimeoutMs has no maximum, but is finite', () => {
+    expect(() =>
+      createMedia(el(), { frameRate: 25, renderTimeoutMs: Infinity })
+    ).toThrow(
+      'createMedia: renderTimeoutMs must be a finite number of ms above 0, got Infinity'
+    );
+    createMedia(el(), { frameRate: 25, renderTimeoutMs: 2 ** 31 }).dispose();
+  });
+
   test('an element that already has a target, until that one is disposed', () => {
     const e = el();
     const first = createMedia(e, { frameRate: 25 });
@@ -841,6 +876,34 @@ describe('seek mode: before metadata', () => {
 });
 
 describe('seek mode: deadlines', () => {
+  test('the longest timeoutMs keeps a draw waiting for data', async () => {
+    const el = new FakeMedia();
+    const media = createMedia(el as unknown as HTMLMediaElement, {
+      frameRate: FPS,
+      timeoutMs: 2 ** 31 - 1,
+    });
+    draw(media, 400);
+    const v = verdict(el);
+    await run(1000);
+    expect(await state(v)).toBe('pending');
+    expect(media.failure).toBe(undefined);
+    el.load({ duration: 4 });
+    await run(300);
+    expect(await v).toBe(undefined);
+    media.dispose();
+  });
+
+  test('a renderTimeoutMs of 2 ** 31 waits out ticks without a frame, and the seek shows', async () => {
+    const { el, media } = await loaded({ renderTimeoutMs: 2 ** 31 });
+    draw(media, 400);
+    const v = verdict(el);
+    await runWithoutFrames(500);
+    expect(await state(v)).toBe('pending');
+    await run(100);
+    expect(await v).toBe(undefined);
+    media.dispose();
+  });
+
   test('a seek that does not reach seeked within timeoutMs fails, naming it', async () => {
     const { el, media } = await loaded({ timeoutMs: 300 });
     el.seekMs = 10_000;

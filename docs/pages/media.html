@@ -152,10 +152,18 @@
   <h2>timeoutMs and renderTimeoutMs</h2>
   <p>
     These two <code>createMedia()</code> options limit how long the target waits
-    before a seek counts as failed. Each is a finite number of ms above 0;
-    anything else is a build error. A clip that plays steadily live at 1× waits
-    for neither, except at a <code>loop</code> clip's wrap (below); the seeks
-    live play does make (a hold, a cut, the fallback) wait under both.
+    before a seek counts as failed. Each is a finite number of ms above 0, and
+    <code>timeoutMs</code> is at most 2,147,483,647 (24.8 days), the longest
+    delay a timer keeps; anything else is a build error.
+    <code>renderTimeoutMs</code> has no maximum. (In
+    <a href="#/loading/video"><code>loadMedia()</code></a
+    >, a <code>timeoutMs</code> above that maximum, or <code>Infinity</code>, is
+    no error: it sets no time limit of its own.)
+  </p>
+  <p>
+    A clip that plays steadily live at 1× waits for neither, except at a
+    <code>loop</code> clip's wrap (below); the seeks live play does make (a
+    hold, a cut, the fallback) wait under both.
   </p>
   <ul>
     <li>
