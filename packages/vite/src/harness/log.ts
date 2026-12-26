@@ -1,6 +1,6 @@
 import { html } from '@taktful/core';
 import { messageOf, succeeded, type CallOutcome } from './call.ts';
-import { copyText } from './clipboard.ts';
+import { COPIED, copyText } from './clipboard.ts';
 import { smallButton } from './form/field.ts';
 import { cutText } from './form/marks.ts';
 import { getAt, isRecord, jsonText, parseJson } from './form/model.ts';
@@ -11,14 +11,22 @@ const MOST = 50;
 /** The text of a summary: more than its one line has room for. */
 const LINE = 400;
 
-export function asJson(value: unknown): string {
+export interface ValueText {
+  text: string;
+  /** Not for a value with a cycle or a BigInt in it: the text is String()'s. */
+  isJson: boolean;
+}
+
+export function valueText(value: unknown): ValueText {
   try {
-    return JSON.stringify(value) ?? '';
+    return { text: JSON.stringify(value) ?? '', isJson: true };
   } catch {
-    // A cycle or a BigInt, from an element not built on taktful.
-    return String(value);
+    // From an element not built on taktful.
+    return { text: String(value), isJson: false };
   }
 }
+
+const asJson = (value: unknown): string => valueText(value).text;
 
 /** What was thrown: anything, though most often an Error. */
 export const thrownText = (thrown: unknown) =>
@@ -61,11 +69,8 @@ export interface LoggedCall {
   /** Whether that graphic was left before it answered. */
   left?: boolean;
   method: string;
-  /**
-   * The JSON of its params, from before the call: a graphic may change what
-   * it is given.
-   */
-  params: string;
+  /** Its params, from before the call: a graphic may change what it is given. */
+  params: ValueText;
   outcome: CallOutcome;
   ms: number;
 }
@@ -107,11 +112,16 @@ export function callLog(options: {
 
   /** What an entry shows when it is opened, and how to refresh it. */
   function details({ graphic, method, params, outcome }: LoggedCall) {
-    const given = parseJson(params);
+    const given = params.isJson ? parseJson(params.text) : undefined;
     const text = jsonText({ method, params: given?.value });
     const said = html`<span class="hint" role="status"></span>`;
     const copy = smallButton('Copy', `Copy ${method} as JSON`, 'copy', () => {
-      void copyText(text).then((how) => (said.textContent = how));
+      void copyText(text).then((how) => {
+        said.textContent =
+          how === COPIED && !params.isJson
+            ? 'Copied without the params: they have no JSON'
+            : how;
+      });
     });
     const data = getAt(given?.value, ['data'])?.value;
     const isData = ['updateAction', 'load'].includes(method) && isRecord(data);
@@ -129,8 +139,9 @@ export function callLog(options: {
       if (!load) return;
       const shown = options.shown();
       load.disabled = shown !== graphic;
-      why.textContent = `Data of ${graphic}`;
-      why.hidden = shown === undefined || shown === graphic;
+      why.textContent =
+        shown === undefined ? 'A graphic is loading' : `Data of ${graphic}`;
+      why.hidden = shown === graphic;
     };
     refresh();
     const answer = outcome.done
@@ -154,7 +165,7 @@ export function callLog(options: {
       const name = left ? `${graphic}: ${method}` : method;
       const opens = html`<details>
         <summary>
-          <code>${cutText(`${name}(${params})`, LINE)}</code>
+          <code>${cutText(`${name}(${params.text})`, LINE)}</code>
           <span class="ms">${Math.round(ms)} ms</span>
           <span class="answered">
             ${mark && html`<span class=${`tag outcome ${failed ? 'wrong' : 'warning'}`}>${mark}</span>`}

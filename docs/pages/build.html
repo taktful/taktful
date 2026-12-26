@@ -61,9 +61,9 @@
     The address keeps the graphic's id. When the project has no graphic with
     that id, the harness shows the first one, with a note, and the address keeps
     the id until you pick another, so a reload finds the graphic once it is
-    there. While another graphic loads, only the picker works until its controls
-    are up, and the controls that call it wait until it has loaded and is back
-    where it was.
+    there. While another graphic loads, only the picker, and <em>Copy</em> in
+    the list of calls, work until its controls are up, and the controls that
+    call it wait until it has loaded and is back where it was.
   </p>
   <p>
     <em>Calls</em> lists the last 50 calls to the graphics, the newest first,
@@ -71,13 +71,14 @@
     threw, the graphic is not mounted or doesn't have the method, or it answered
     with a status of 300 or more. A success with a <code>statusMessage</code> is
     marked too. Open a call to see its params and its answer in full.
-    <em>Copy</em> copies its method and params as JSON, and
-    <em>Load into the form</em>, on an update or a load of the graphic shown,
-    puts its data in place of all that is in the data form. A field the call
-    left out is then not set. With <em>Update on change</em> the data is sent at
-    once. While the form has something unfinished, such as a text that isn't a
-    number yet, nothing is put in, and the message under the form says what is
-    unfinished.
+    <em>Copy</em> copies its method and params as JSON, or says that it left out
+    params that have none, and <em>Load into the form</em>, on an update or a
+    load of the graphic shown, puts its data in place of all that is in the data
+    form. A field the call left out is then not set. A form that shows the JSON
+    of all the data shows that of the call. With <em>Update on change</em> the
+    data is sent at once. While the form has something unfinished, such as a
+    text that isn't a number yet, nothing is put in, and the message under the
+    form says what is unfinished.
   </p>
   <p>
     An error that nothing caught, or a promise rejected without a handler, is in
