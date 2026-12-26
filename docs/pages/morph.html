@@ -27,14 +27,22 @@
       the largest of the other, and so on. Ties go to document order.
     </li>
     <li>
-      <strong>Cuts</strong> the subpath with fewer segments in each pair until
-      both have as many, splitting the longest segments first.
+      <strong>Reverses</strong> a subpath drawn the other way from its partner.
+      Reversing never changes what a fill covers.
     </li>
     <li>
-      <strong>Turns and rotates</strong> each pair so the points travel as
-      little as they can: a subpath drawn the other way is reversed, and the
-      start point is chosen among the partner's points. Reversing never changes
-      what a fill covers.
+      <strong>Matches</strong> closed outlines. Morph aligns where tracing
+      starts on each closed outline, then adds matching points to both, so each
+      part goes to the part at the same place: the top of a circle to the top of
+      a square, its right side to the right side. Places are compared within
+      each shape's own bounding box.
+    </li>
+    <li>
+      <strong>Cuts the shorter side</strong> of the other pairs, those with an
+      open path and those still drawn opposite ways: the subpath with fewer
+      segments is cut until both have as many, the longest segments first. If
+      either is closed, its start is chosen among its points so that the points
+      travel as little as they can.
     </li>
     <li>
       <strong>Grows or shrinks the rest.</strong> A subpath with no partner
@@ -50,6 +58,11 @@
     the track's <a href="#/tween-options/precision">precision</a>, 4 decimals by
     default. A morph applies even to two paths that already match, so adding it
     can change the in-between frames of such a pair.
+  </p>
+  <p>
+    The points that matching adds lie on the outlines, so they change no fill
+    and almost no plain stroke. They are vertices, though, so
+    <code>marker-mid</code> draws on them.
   </p>
 </section>
 
@@ -112,9 +125,17 @@
   </p>
   <div data-demo="morph-live"></div>
   <p>
-    Ends are never relative. A captured end that cannot be morphed (not path
-    data, say) is an error when the tween is placed that suggests giving a
-    <code>from</code> value.
+    Ends are never relative. If a captured value cannot be morphed (it is not
+    path data, say), placing the tween is an error, and the message suggests
+    supplying that end: a <code>from</code> value in <code>to()</code>, a
+    <code>to</code> value in <code>from()</code>. There is one exception, for a
+    tween that starts from, or with <code>from()</code> goes to, a shape that an
+    earlier morph has reached part way. If the morph would write
+    <a href="#/morph/limits">more than 2,000 segments</a>, the tween is placed
+    all the same and the player reports a warning. The path then switches at
+    eased progress 0.5 instead of morphing: <code>to()</code> shows the captured
+    shape and then its target, <code>from()</code> the start you gave and then
+    the captured shape. The tween's other properties animate as usual.
   </p>
 </section>
 
@@ -126,6 +147,24 @@
     captures the shape the one before it ended on.
   </p>
   <div data-demo="morph-sequence"></div>
+</section>
+
+<section id="turn">
+  <h2>Turning on the way</h2>
+  <p>
+    A morph matches closed outlines by position, to reduce unwanted turning.
+    Some turning can remain, and corners meet corners only where that does not
+    move the rest of the outline too far. A <code>match</code> row decides which
+    points meet; paths with <a href="#/morph/limits">very many points</a> are
+    not matched. For a deliberate turn, animate <code>rotate</code> alongside
+    the morph:
+  </p>
+  <pre><code>// In the stylesheet: path { transform-box: fill-box; transform-origin: center }
+to(path, {
+  'attr:d': { to: STAR, morph: morph() },
+  rotate: 72,
+  duration: 800,
+});</code></pre>
 </section>
 
 <section id="options">
@@ -146,8 +185,9 @@
       <tr>
         <td><code>orient</code></td>
         <td>
-          <code>'auto'</code> (default) reverses and rotates subpaths;
-          <code>'keep'</code> does neither (below).
+          <code>'auto'</code> (default) reverses subpaths, matches closed
+          outlines and chooses where they start; <code>'keep'</code> does none
+          of these (below).
         </td>
       </tr>
       <tr>
@@ -166,22 +206,14 @@
         </td>
       </tr>
       <tr>
-        <td><code>start</code></td>
-        <td>
-          One entry per <code>from</code> subpath: the rotation of its partner's
-          start, counted in segments, or <code>null</code> to search.
-        </td>
-      </tr>
-      <tr>
         <td><code>reverse</code></td>
         <td><code>{ from, to }</code>, a boolean per subpath of each end.</td>
       </tr>
       <tr>
-        <td><code>pieces</code></td>
+        <td><code>match</code></td>
         <td>
-          One entry per <code>from</code> subpath: how many pieces each segment
-          of the shorter side is cut into, or <code>null</code>. Needs
-          <code>segments</code> and <code>order</code>.
+          One row per <code>from</code> subpath: which places on it go to which
+          places on its partner (below), or <code>null</code> to work them out.
         </td>
       </tr>
       <tr>
@@ -208,7 +240,10 @@
     the paths, or <code>reverse</code> would reverse only part of a group of
     touching subpaths, the pins were made for other paths. Then they are
     dropped, the morph runs automatically, and the player reports a warning.
-    That lets a pinned morph survive a change of content.
+    That lets a pinned morph survive a change of content. A
+    <code>match</code> row that no longer fits because the morph starts from an
+    interrupted one, or with <code>from()</code> goes to one, is dropped the
+    same way, with the other pins.
   </p>
   <h3>order</h3>
   <p>
@@ -217,6 +252,40 @@
     sends it to another.
   </p>
   <div data-demo="morph-order"></div>
+  <h3>match</h3>
+  <p>
+    A row is a list of <code>[from position, to position]</code> pairs in
+    drawing order. A position counts segments from the start of the subpath, in
+    its drawing order after <code>reverse</code>: <code>1</code> is where the
+    second segment starts, and <code>1.5</code> is inside it, at parameter 0.5.
+    A circle of four curves that starts at its top, to the square
+    <code>M30 30 H170 V170 H30 Z</code>, as <code>morphPlan()</code> prints it:
+  </p>
+  <pre><code>match: [[[0, 0.5], [0.5, 1], [1, 1.5], [1.5, 2], [2, 2.5], [2.5, 3], [3, 3.5], [3.5, 0]]]</code></pre>
+  <p>
+    The top of the circle goes to the middle of the square's top side, the
+    middle of the circle's first curve to the square's top right corner, and so
+    on. Both paths are cut at every entry, so this morph has eight segments. A
+    row names every segment start of both subpaths, also where the outline is
+    smooth. The first entry has <code>0</code> for <code>from</code> when both
+    subpaths are closed. An open subpath always starts at its own first point,
+    so its side of the first entry is <code>0</code>.
+  </p>
+  <p>
+    The way to make a row is to edit the one <code>morphPlan()</code> gives, or
+    to write it out for two shapes with few points. A play button and a triangle
+    that points up are matched by place, which adds points. To send each corner
+    to a corner instead, with three segments:
+  </p>
+  <pre><code>const PLAY = 'M40 20 L180 100 L40 180 Z';
+const TRIANGLE = 'M100 20 L180 170 L20 170 Z';
+to(icon, {
+  'attr:d': {
+    to: TRIANGLE,
+    morph: morph({ match: [[[0, 0], [1, 1], [2, 2]]] }),
+  },
+  duration: 400,
+});</code></pre>
 </section>
 
 <section id="orient">
@@ -232,13 +301,12 @@
   </p>
   <div data-demo="morph-orient"></div>
   <p>
-    With <code>'keep'</code>, a <code>start</code> other than all
-    <code>null</code> or a <code>reverse</code> other than all
-    <code>false</code> is a build error:
-    <code
-      >morph: start with orient: 'keep', which rotates nothing; give null for
-      each subpath</code
-    >. On <code>offsetPath</code>, <code>'keep'</code> is the default and
+    With <code>'keep'</code>, each <code>match</code> row starts with
+    <code>[0, 0]</code>, since both ends are drawn from where they start; a row
+    that starts elsewhere is an error when the tween is placed. A
+    <code>reverse</code> other than all <code>false</code> is a build error.
+    Closed outlines are not matched: the shorter side is cut, as for open paths.
+    On <code>offsetPath</code>, <code>'keep'</code> is the default and
     <code>'auto'</code> is an error.
   </p>
 </section>
@@ -330,11 +398,92 @@ to(el, { d: { to: B, morph: {} } });
       an end that is not path data, <code>clipPath</code> ends whose fill rules
       or boxes differ, and <code>margin-box</code> on <code>offsetPath</code>;
     </li>
+    <li>an end with a coordinate beyond ±1e150;</li>
     <li>
-      an end with a coordinate beyond ±1e150, or with more than 1,000 segments,
-      and a morph whose written path would have more than 1,000 segments.
+      a path that you give, or that is read from the page, with more than 1,000
+      segments, and a morph between two such paths that would write more than
+      1,000.
     </li>
   </ul>
+</section>
+
+<section id="limits">
+  <h2>Very detailed paths</h2>
+  <p>
+    A path that you give, or that is read from the page, may have up to 1,000
+    segments, and a morph between two such paths writes at most 1,000. Before
+    matching, morph works out the most it could write:
+  </p>
+  <ul>
+    <li>
+      for a closed pair that it matches itself, the points of both ends added
+      together;
+    </li>
+    <li>for every other pair, the larger of the two;</li>
+    <li>for a pair with a <code>match</code> row, the length of the row;</li>
+    <li>all points of a subpath without a partner.</li>
+  </ul>
+  <p>
+    If the total is over 1,000, or more than 64 closed pairs would be matched,
+    no pair is matched. The shorter side of each is cut instead and its start is
+    chosen for the least travel, which can turn a shape: a circle into a square
+    turns by 45 degrees. Two outlines of 500 points are matched; with 501 and
+    500 they are not. One more point can therefore change how a very detailed
+    path morphs. Fewer points, or a <code>match</code> row, avoid it.
+  </p>
+  <p>
+    A morph that takes over from another half way can carry extra points. The
+    shape it captures may have up to 2,000 segments, and so may the path it
+    writes. Where it would write more than 1,000, its subpaths may take other
+    partners, and its pins may drop.
+  </p>
+  <p>
+    An interrupted morph of very large paths can pass 2,000, for example after
+    an easing that overshoots (<code>back</code>, <code>elastic</code>,
+    <code>spring</code>). When both ends are within their limits but the morph
+    would write more than 2,000 segments, the tween is placed, with one warning
+    for that path. It switches between its two end shapes at eased progress 0.5
+    instead of morphing:
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th></th>
+        <th>Below 0.5</th>
+        <th>At or above 0.5</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>to()</code></td>
+        <td>the captured shape</td>
+        <td>the target</td>
+      </tr>
+      <tr>
+        <td><code>from()</code></td>
+        <td>the start you gave</td>
+        <td>the captured shape</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    A morph captured at its start or at its end gives that end's own path. A
+    path that you gave, or that was read from the page, has the limit of 1,000
+    segments. If a redirect starts (<code>to()</code>) or ends
+    (<code>from()</code>) on a shape captured part way through an earlier morph,
+    that shape keeps its limit of 2,000.
+  </p>
+</section>
+
+<section id="not">
+  <h2>What it does not do</h2>
+  <p>
+    Morph pairs places along the outlines; it does not look at the area between
+    them. So an outline that crosses itself can keep doing so on the way,
+    letters and digits can fold, and one subpath can cross another. For such a
+    pair, pin <code>match</code>, or morph
+    <a href="#/morph/sequence">through an in-between shape</a>.
+  </p>
 </section>
 
 <section id="cost">
@@ -344,7 +493,10 @@ to(el, { d: { to: B, morph: {} } });
     time a frame between the ends is drawn, and is kept with the placed tween.
     The player does it earlier when it can, in idle time after a
     <code>play()</code>, so the first frame of a large morph does not pay for
-    it. Either way the frames are the same.
+    it. Either way the frames are the same. The time a pairing needs is
+    estimated from the number of segments. Curves with handles hundreds of times
+    longer than the shape can take two to three times the estimate, and then the
+    idle work runs over.
   </p>
   <div class="note">
     <p>
