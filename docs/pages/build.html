@@ -113,11 +113,15 @@
     with the defaults of its schema. Alt+↑ and Alt+↓ move the row you are in,
     except in a menu. A row that is an object is a card with its first texts as
     the summary; when there are more than three, only the cards with a problem
-    start open. A list with more or fewer rows than its schema allows is kept as
-    it is, with the reason below its rows, and only the buttons that would make
-    it worse are off. A row with unfinished text or edited JSON in it can't be
-    duplicated. A list with <code>gddType: 'select-multiple'</code> and an
-    <code>enum</code> for its items is a box for each option.
+    start open. When a list goes from four rows to three, the cards that are
+    folded stay so, as if you had closed them: a new problem in one doesn't open
+    it, but the line above <em>Update</em> counts it, and its button goes to the
+    first problem in the form. A list with more or fewer rows than its schema
+    allows is kept as it is, with the reason below its rows, and only the
+    buttons that would make it worse are off. A row with unfinished text or
+    edited JSON in it can't be duplicated. A list with
+    <code>gddType: 'select-multiple'</code> and an <code>enum</code> for its
+    items is a box for each option.
   </p>
   <p>
     A list of objects is a table when the panel has room for its columns, about
