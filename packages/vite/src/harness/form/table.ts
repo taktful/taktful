@@ -1,6 +1,7 @@
 import { html } from '@taktful/core';
-import type { FormContext, Layout } from './context.ts';
+import { changed, type FormContext, type Layout } from './context.ts';
 import {
+  controlName,
   fieldParts,
   markInvalid,
   moreKeys,
@@ -209,6 +210,7 @@ export function tableRow(
   parts.tools.prepend(jsonButton(ctx, path));
   const groups = groupsOf(prop) ?? [];
   const notes = [moreKeys(ctx, path, prop)];
+  const unsets: HTMLElement[] = [];
   const cells = groups.flatMap((group) => {
     const at = [...path, group.key];
     const isObject = kindOf(group.prop).kind === 'object';
@@ -224,7 +226,10 @@ export function tableRow(
       (cell as HTMLTableCellElement).colSpan = group.columns.length;
       return [cell];
     }
-    if (isObject) notes.push(moreKeys(ctx, at, group.prop));
+    if (isObject) {
+      notes.push(moreKeys(ctx, at, group.prop));
+      if (!group.required) unsets.push(unsetButton(ctx, path, group));
+    }
     return group.columns.map((column) =>
       ctx.field([...path, ...column.path], column.prop, column.required)
     );
@@ -233,7 +238,7 @@ export function tableRow(
     name: parts.title,
     cells,
     span: spanOf(prop),
-    menu: [parts.tools, parts.below],
+    menu: [parts.tools, ...unsets, parts.below],
     notes: [parts.problem, ...notes],
     describedBy: parts.describedBy,
   });
@@ -242,6 +247,36 @@ export function tableRow(
   row.dataset.part = 'group';
   markInvalid(ctx, path, row);
   return row;
+}
+
+/**
+ * The ⊘ of an object in the table's row at `path`: the object has cells for
+ * its values, and no field of its own to have it.
+ */
+function unsetButton(
+  ctx: FormContext,
+  path: Path,
+  { key, prop }: Group
+): HTMLElement {
+  // From the row's path as it is then: the row may have moved.
+  const at = () => [...path, key];
+  const button = smallButton(
+    `⊘ ${nameOf(key, prop)}`,
+    '',
+    `unset-${key}`,
+    () => {
+      const object = at();
+      ctx.undoable(`${controlName(ctx, object)} unset`, () => {
+        ctx.draft.unset(object);
+        // Its first cell, where it would be set again.
+        changed(ctx, object, 'control');
+      });
+    }
+  );
+  ctx.onRefresh(path, () => {
+    button.disabled = !ctx.draft.has(at());
+  });
+  return named(ctx, path, button, () => `Unset ${controlName(ctx, at())}`);
 }
 
 /** A row of a table that is edited as JSON: `field` in one cell. */

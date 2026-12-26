@@ -22,7 +22,7 @@ export default ografElement(descriptor, {
               </p>`
           ),
           ...staff.map(
-            ({ name, role, home }) =>
+            ({ name, role, home = { town: 'no home' } }) =>
               html`<p class="staff">${name}, ${role}, ${home.town}</p>`
           )
         );
