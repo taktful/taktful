@@ -525,23 +525,6 @@ function checkAnswer(
   }
 }
 
-/**
- * Checks the channels a bind staged against the period again, as the bind
- * commits (§4.3). A function value or map may call place() during the
- * bind, and that placement commits first, after channelOf checked the
- * staged channels against the period without it; so a second answer for a
- * target is refused here, before anything is committed.
- */
-export function recheckAnswers(ctx: BindContext): void {
-  for (const [target, m] of ctx.newChans) {
-    const bound = ctx.period.targets.get(target)?.chans;
-    const other = bound?.values().next().value;
-    const first = m.entries().next().value;
-    if (!other || !first) continue;
-    checkAnswer(target, first[0], chanOnElement(first[1]), other);
-  }
-}
-
 function channelOf(
   ctx: BindContext,
   target: object,

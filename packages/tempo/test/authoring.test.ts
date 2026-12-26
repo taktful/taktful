@@ -6108,12 +6108,10 @@ describe('vars are an object read by its own keys (§4.3)', () => {
       expect(div.style.opacity).toBe('0');
     });
 
-    test("a place() from a function value during a bind, giving the target the other answer, refuses the outer build: the detached div's CSS is left alone (Sol)", () => {
-      // c60189a checked the outer build's staged opacity against the period
-      // before the inner place() committed its object channel x, so both
-      // bound; x became the div's first channel, the program called the div
-      // a plain object, and once it was detached write(50) wrote opacity
-      // 0.5 and width 50px.
+    test('a place() from a function value during a bind, giving the target the other answer, is refused; the outer build binds, and the other is refused after it (Sol)', () => {
+      // c60189a let the inner place() through and bound both answers. A
+      // placement can no longer come between an outer build's checks and
+      // its commit.
       const div = document.createElement('div');
       document.body.append(div);
       div.style.opacity = '0';
@@ -6130,24 +6128,37 @@ describe('vars are an object read by its own keys (§4.3)', () => {
         g.Element = original;
       }
       const p = createProgram();
+      let error: unknown;
       const outer = to(div, {
         opacity: 1,
         width: () => {
-          p.place(jsX, { at: 0 });
+          try {
+            p.place(jsX, { at: 0 });
+          } catch (e) {
+            error = e;
+          }
           return '100px';
         },
         duration: 100,
         ease: 'linear',
       });
-      expect(() => p.place(outer, { at: 0 })).toThrow(
-        /^<div> opacity: an earlier build placed in this period gave the target as a plain object, this one as an element$/
+      p.place(outer, { at: 0 });
+      expect(error).toMatchObject({
+        code: 'state',
+        message: expect.stringMatching(
+          /^place: not allowed while place\(\) is binding an animation;/
+        ),
+      });
+      expect(p.core.entries).toHaveLength(1);
+      expect(() => p.place(jsX, { at: 0 })).toThrow(
+        /^object x: an earlier build placed in this period gave the target as an element, this one as a plain object$/
       );
-      div.remove();
+      expect(p.core.entries).toHaveLength(1);
       p.write(50);
-      expect(div.style.opacity).toBe('0');
-      expect(div.style.width).toBe('0px');
-      // The inner placement is the program's own: its write goes on.
-      expect(asObject.x).toBe(0.5);
+      expect(div.style.opacity).toBe('0.5');
+      expect(div.style.width).toBe('50px');
+      expect(asObject.x).toBe(0);
+      div.remove();
     });
 
     test("an object build of a property an element build bound as transform channels is refused: the object's property is left as it was (Opus)", () => {

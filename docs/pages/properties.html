@@ -609,6 +609,12 @@ set(card, { 'attr:hidden': absent, backgroundColor: absent });</code></pre>
     <code>&lt;div&gt; x: a function value returned null</code>.
   </p>
   <p>
+    A function value cannot run a command on the program or player that is
+    placing it, such as cancelling an older playback: the command throws. Run it
+    before <code>play()</code> or <code>place()</code>. See
+    <a href="#/program/place-and-write">place() and write()</a>.
+  </p>
+  <p>
     Timing options (<code>duration</code>, <code>delay</code>,
     <code>stagger</code>) take a function of <code>(i, n)</code> only, never of
     the target; see

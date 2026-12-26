@@ -6,7 +6,6 @@ import {
   checkResolved,
   decideEnds,
   mismatchReason,
-  recheckAnswers,
   type BindContext,
 } from './bind.ts';
 import { chanOnElement, type Channel, type Decl } from './channels.ts';
@@ -201,10 +200,28 @@ interface StoredEntry {
   readonly rec: StoredCapture;
 }
 
-/** Adds a placement to its period's indexes. */
-function index(P: Placement): void {
+/** What a period had for a channel before `index` changed it. */
+interface TimesBefore {
+  readonly firstAt: number | undefined;
+  readonly unordered: boolean;
+}
+
+/**
+ * Adds a placement to its period's indexes. `drawers` are its targets new to
+ * the period that draw themselves, asked before: no user code runs here.
+ * Returns what `restoreTimes` needs if the bind fails.
+ */
+function index(
+  P: Placement,
+  drawers: ReadonlySet<object>
+): ReadonlyMap<Channel, TimesBefore> {
   const period = P.period;
+  const before = new Map<Channel, TimesBefore>();
   for (const chan of P.chans) {
+    before.set(chan, {
+      firstAt: period.firstAt.get(chan),
+      unordered: period.unordered.has(chan),
+    });
     let list = period.byChan.get(chan);
     if (!list) period.byChan.set(chan, (list = []));
     const last = list[list.length - 1];
@@ -216,26 +233,47 @@ function index(P: Placement): void {
       if (!l) {
         period.byTarget.set(chan.target, (l = []));
         period.awake.add(chan.target);
-        if (drawsItself(chan.target)) period.drawers.add(chan.target);
+        if (drawers.has(chan.target)) period.drawers.add(chan.target);
       }
       l.push(chan);
     }
     if (first === undefined || P.at < first) period.firstAt.set(chan, P.at);
   }
   if (P.hasMarkers) period.withMarkers.push(P);
+  return before;
+}
+
+/**
+ * Puts back the first times and the order marks `index` changed, for a bind
+ * that failed: its placement can start before an earlier entry on the same
+ * channel, and the channel would show from that start. After `unindex`,
+ * which finds the channels the placement bound first by their first times.
+ */
+function restoreTimes(
+  period: Period,
+  before: ReadonlyMap<Channel, TimesBefore>
+): void {
+  for (const [chan, { firstAt, unordered }] of before) {
+    if (firstAt === undefined) period.firstAt.delete(chan);
+    else period.firstAt.set(chan, firstAt);
+    if (unordered) period.unordered.add(chan);
+    else period.unordered.delete(chan);
+  }
 }
 
 /**
  * Removes a placement from its period's indexes. With `keepBound`, its
  * channels stay bound in the period (a dropped released or spent
  * placement, which may be old: live compaction), and are recorded in
- * `keptBound`. Without, it must be the latest placement (a failed bind, or
- * a rewind's, which drops them newest first), so the earliest `at` of the
- * others is unchanged, and what it added to the indexes is at their ends:
- * searched from the end, a rewind that drops N placements searches N
- * entries, not N² (§5.6). It unbinds only the channels it bound first: not
- * one in `keptBound`, whose binding came from a placement compaction
- * dropped, with nothing left in `byChan` to show it.
+ * `keptBound`. Without, it must be the last placement in the order of the
+ * entries (a failed bind, or a rewind's, which drops them newest first), so
+ * what it added to the indexes is at their ends: searched from the end, a
+ * rewind that drops N placements searches N entries, not N² (§5.6). The last
+ * entry need not be the latest in time, so a channel that stays bound can be
+ * left with a first time and an order mark from this placement; a failed
+ * bind puts those back after (`restoreTimes`). It unbinds only the channels
+ * it bound first: not one in `keptBound`, whose binding came from a
+ * placement compaction dropped, with nothing left in `byChan` to show it.
  */
 export function unindex(
   P: Placement,
@@ -783,17 +821,54 @@ export class Core {
     this.#stale = 0;
   }
 
+  /** The command binding an animation, or null: `notBinding` refuses then. */
+  #binding: 'place' | 'play' | null = null;
+
+  /**
+   * Refuses a command run by user code a bind calls. Every command that can
+   * change the program calls it first, before it reads an option, checks an
+   * argument or does anything else.
+   */
+  notBinding(command: string): void {
+    if (this.#binding === null) return;
+    throw new TempoError(
+      'state',
+      `${command}: not allowed while ${this.#binding}() is binding an animation; a function value, a getter, an ease, a value map or a value check that the bind calls cannot run a command`
+    );
+  }
+
   /**
    * Binds and appends a placement (§5.4.1). `prepare(at)` writes the
-   * program's state at `at` first. Atomic: on a bind error nothing is
-   * appended and no baseline is kept.
+   * program's state at `at` first; commands its user code runs are entries
+   * before the placement. From then until the placement is appended the
+   * program's commands are refused (`notBinding`). Atomic: on a bind error
+   * the placement is not appended and no baseline is kept. `command` names
+   * the public command in the refusals.
    */
-  place(anim: Animation, at: number, prepare: (at: number) => void): Placement {
+  place(
+    anim: Animation,
+    at: number,
+    prepare: (at: number) => void,
+    command: 'place' | 'play' = 'place'
+  ): Placement {
     // `in`, not a read: reading `node` would freeze a timeline (§4).
     if (!anim || typeof anim !== 'object' || !('node' in anim)) {
       throw new TempoError('state', 'place: expected an animation');
     }
     prepare(at);
+    let P: Placement;
+    this.#binding = command;
+    try {
+      P = this.#bind(anim, at);
+    } finally {
+      this.#binding = null;
+    }
+    // A handler may run commands.
+    this.deliverWarnings();
+    return P;
+  }
+
+  #bind(anim: Animation, at: number): Placement {
     // Placing uses it: a timeline freezes (§4), bound or not.
     const node = nodeOf(anim, 'placing it (play() or place())');
     if (typeof node !== 'object' || node === null) {
@@ -816,7 +891,6 @@ export class Core {
       mapProbed: new Map(),
     };
     const root = bindTree(node, ctx);
-    recheckAnswers(ctx);
     checkAddsOverAbsent(ctx, root, at);
     const chans = new Set<Channel>(ctx.parts.map((p) => p.chan));
     const P: Placement = {
@@ -839,6 +913,15 @@ export class Core {
       quiet: null,
       quietOverflow: false,
     };
+    // Whether a target draws itself is asked once, when it is first bound in
+    // the period, and before anything is kept: the getter is user code.
+    const asked = new Set<object>();
+    const drawers = new Set<object>();
+    for (const { target } of chans) {
+      if (asked.has(target) || period.byTarget.has(target)) continue;
+      asked.add(target);
+      if (drawsItself(target)) drawers.add(target);
+    }
     // Commit the new channels so captures can read their baselines.
     for (const [target, m] of ctx.newChans) {
       const rec = this.#record(period, target);
@@ -856,12 +939,14 @@ export class Core {
     this.#changed(this.#lastWrite?.T === at ? targetsOf(P) : null);
     this.entries.push(P);
     period.placements.push(P);
-    index(P);
+    const before = index(P, drawers);
     try {
       this.#checkCaptures(P, ctx.parts);
     } catch (e) {
+      // P is still the last entry: commands are refused during the check.
       this.entries.pop();
       unindex(P, false, this.#unlinkDormant);
+      restoreTimes(period, before);
       this.#forgetCreated(P);
       // The captures the check stored below P stay right without it; P's
       // own become stale entries, as a dropped placement's do.
@@ -878,11 +963,10 @@ export class Core {
     }
     // The page shows the baselines the bind just read (§5.5 rule 1).
     for (const decl of ctx.created.decls) this.writer.noteBaseline(decl);
-    // User code run since the check of `at` may have appended a later entry.
+    // The first write's user code may have appended a later entry.
     this.lastAt = Math.max(this.lastAt, at);
     this.journal?.push({ kind: 'place', anim, at, ref: P });
     this.#idleAgain();
-    this.deliverWarnings();
     return P;
   }
 
@@ -2205,8 +2289,14 @@ export class Program {
     throw first;
   }
 
-  /** Places an animation at `at` (§5.4.1). Writes the program's state at `at` first. */
+  /**
+   * Places an animation at `at` (§5.4.1). Writes the program's state at `at`
+   * first, then binds the animation. While it binds, a command on the
+   * program (from a function value, a getter, an ease, a value map or a
+   * value check) throws a `state` error before it does anything.
+   */
   place(anim: Animation, options: { at: number }): Placed {
+    this.#core.notBinding('place');
     const at = this.#core.checkAt(options?.at, 'place');
     return this.#command(
       () => this.#core.place(anim, at, (t) => this.#write(t)),
@@ -2215,16 +2305,19 @@ export class Program {
   }
 
   finish(p: Placed, options: { at: number }): void {
+    this.#core.notBinding('finish');
     const at = this.#core.checkAt(options?.at, 'finish');
     this.#core.control(this.#placement(p, 'finish'), 'finish', at);
   }
 
   cancel(p: Placed, options: { at: number }): void {
+    this.#core.notBinding('cancel');
     const at = this.#core.checkAt(options?.at, 'cancel');
     this.#core.control(this.#placement(p, 'cancel'), 'cancel', at);
   }
 
   release(p: Placed, options: { at: number }): void {
+    this.#core.notBinding('release');
     const at = this.#core.checkAt(options?.at, 'release');
     this.#core.control(this.#placement(p, 'release'), 'release', at);
   }
@@ -2273,6 +2366,7 @@ export class Program {
 
   /** Appends a reset and writes sample(r), so the host renders onto the rest state. */
   reset(options: { at: number }): ResetHandle {
+    this.#core.notBinding('reset');
     const at = this.#core.checkAt(options?.at, 'reset');
     return this.#command(
       () => {
@@ -2296,6 +2390,7 @@ export class Program {
     render?: () => void,
     options?: { inPage?: ReadonlySet<object> }
   ): UpdateResult {
+    this.#core.notBinding('update');
     checkTimeArg(t, 'update');
     return this.#command(() => {
       const acted: unknown[] = [];
@@ -2313,6 +2408,7 @@ export class Program {
 
   /** Drops every entry after r (all, when omitted). */
   truncate(r?: ResetHandle): void {
+    this.#core.notBinding('truncate');
     this.#core.truncate(r as Reset | undefined);
   }
 
@@ -2324,11 +2420,13 @@ export class Program {
    * is not.
    */
   dropBefore(r: ResetHandle): void {
+    this.#core.notBinding('dropBefore');
     this.#core.dropBefore(r as Reset);
   }
 
   /** The entries so far, for `rewind()` (§5.7). */
   mark(): Mark {
+    this.#core.notBinding('mark');
     const core = this.#core;
     const entries = core.entries;
     const mark: MarkRecord = {
@@ -2336,12 +2434,7 @@ export class Program {
       core,
       last: entries[entries.length - 1],
       drops: core.drops,
-      // A mark from user code during place()'s capture check sees the
-      // placement among the entries before place() raises the last time.
-      lastAt: Math.max(
-        core.lastAt,
-        entries[entries.length - 1]?.at ?? -Infinity
-      ),
+      lastAt: core.lastAt,
     };
     return mark;
   }
@@ -2358,6 +2451,7 @@ export class Program {
    * Rewinding to a mark of 0 entries is `restore()` and `truncate()`.
    */
   rewind(mark: Mark): void {
+    this.#core.notBinding('rewind');
     this.#command(() => this.#rewind(mark));
   }
 
@@ -2416,6 +2510,7 @@ export class Program {
 
   /** Writes sample(T) to the targets, diffed. */
   write(T: number): void {
+    this.#core.notBinding('write');
     checkTimeArg(T, 'write');
     this.#command(() => this.#write(T));
   }
@@ -2445,6 +2540,7 @@ export class Program {
 
   /** Puts back every written channel's baseline and forgets what was written. */
   restore(): void {
+    this.#core.notBinding('restore');
     this.#command(() => this.#restore());
   }
 
@@ -2462,6 +2558,7 @@ export class Program {
 
   /** The next write rewrites every channel of the target. */
   invalidate(target: object): void {
+    this.#core.notBinding('invalidate');
     this.#core.invalidate(target);
   }
 }

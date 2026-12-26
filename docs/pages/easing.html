@@ -229,7 +229,10 @@ spring({ stifness: 100 });
     An ease may be any function of progress that returns a number. It must be
     pure: the same progress always gives the same value, and it reads and
     changes nothing else, because tempo calls it whenever a frame is drawn, in
-    any order. It may leave 0 to 1, and on a track it must end at 1.
+    any order. <code>place()</code> and <code>play()</code> can call it while
+    they bind an animation, where a command on the program or player
+    <a href="#/program/place-and-write">throws</a>. It may leave 0 to 1, and on
+    a track it must end at 1.
   </p>
   <div data-demo="easing-function"></div>
   <p>

@@ -66,6 +66,37 @@
     write.
   </p>
   <p>
+    The first write is complete before the bind starts, and a command its
+    setters or draws run takes effect. The bind then reads the page, calls the
+    function values and checks the values. A command on the same program from a
+    function value, a getter, an ease, a value map or a value check that the
+    bind calls throws a <code>TempoError</code> with code
+    <code>'state'</code> before it does anything:
+  </p>
+  <pre><code>const box = { x: 0 };
+program.place(
+  to(box, {
+    x: () =&gt; {
+      program.reset({ at: 0 });
+      return 100;
+    },
+  }),
+  { at: 0 },
+);
+// reset: not allowed while place() is binding an animation; a function value, a getter, an ease, a value map or a value check that the bind calls cannot run a command</code></pre>
+  <p>
+    <code>write()</code>, <code>mark()</code> and <code>invalidate()</code> are
+    refused too. <code>sample()</code>, <code>markersBetween()</code> and
+    <code>check()</code> are allowed, and so is any command on another program.
+    If your code catches the error, the bind goes on. If it does not,
+    <code>place()</code> throws, and neither the placement nor the refused
+    command is appended; what the first write did stays. A
+    <a href="#/value-maps/failing">value map</a> that throws between its ends
+    does not stop the bind, with this error as with any other. All of this holds
+    only while the animation is being placed: a command in a map or an ease
+    still runs when a later write calls it.
+  </p>
+  <p>
     A <code>write()</code> or command that writes from a setter or getter during
     a write runs in full at its own time. The outer write then goes on from
     where it was. Targets it already wrote can still show the inner write's

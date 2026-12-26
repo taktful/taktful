@@ -893,38 +893,4 @@ describe("the program's last time after a rewind (item 319)", () => {
     expect(error).toEqual(early('reset', 80, 200));
     expect(() => program.reset({ at: 220 })).toThrow(early('reset', 220, 250));
   });
-
-  test("a mark taken from an ease during place()'s capture check holds the placement's time", () => {
-    let armed = false;
-    let inPlace = false;
-    let mark: ReturnType<Program['mark']> | undefined;
-    const program = createProgram({
-      // Armed when the first write is done: the next call of the ease is
-      // from the check, with the placement already among the entries.
-      draw: () => {
-        armed = inPlace;
-      },
-    });
-    const box = { x: 0 };
-    const ease = (p: number) => {
-      if (armed) {
-        armed = inPlace = false;
-        mark = program.mark();
-      }
-      return p;
-    };
-    program.place(to(box, { x: 10, duration: 1000, ease }), { at: 0 });
-    inPlace = true;
-    program.place(to(box, { x: 100, duration: 100, ease: 'linear' }), {
-      at: 50,
-    });
-    expect(inPlace).toBe(false);
-    program.reset({ at: 100 });
-    program.rewind(mark!);
-    expect(program.core.entries.map((e) => [e.kind, e.at])).toEqual([
-      ['place', 0],
-      ['place', 50],
-    ]);
-    expect(() => program.reset({ at: 10 })).toThrow(early('reset', 10, 50));
-  });
 });
