@@ -254,6 +254,13 @@ const chart = {
       other work and is replaced before it starts settles with the work of the
       draw that replaced it.
     </li>
+    <li>
+      A live media target's fallback and watchdog seeks are an exception: they
+      are work, but the standing verdict stays, so it doesn't say whether the
+      current frame shows (<a href="#/media/timeouts"
+        >timeoutMs and renderTimeoutMs</a
+      >).
+    </li>
   </ul>
   <p>
     A host that must not miss a late error takes the verdict in the same turn as

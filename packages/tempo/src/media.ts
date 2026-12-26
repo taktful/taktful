@@ -61,13 +61,14 @@ export interface MediaOptions {
    * How long each wait for the element may take (ms): for its data, for a
    * seek already in flight to end, and for the target's own seek to reach
    * `seeked`. Then the seek fails with a `'draw'` error, in `failure` until
-   * the next draw, and as the draw's verdict when that draw sought (a live
-   * fallback or watchdog seek keeps the earlier verdict). On a playing
-   * `loop` element it also limits how long a seek the target didn't make (a
-   * wrap, the page's) may go without its `seeked` and a draw after it: then
-   * the clip is paused and the last value drawn is sought, which isn't itself
-   * a failure. At most 2 147 483 647 (24.8 days), the longest delay a timer
-   * keeps; more is a build error. Default 10 000.
+   * the next draw, and as the draw's verdict when that draw sought. A live
+   * fallback or watchdog seek has no verdict of its own: the one that stood
+   * before it stays, also a failed jump's or stop's, even when the seek times
+   * out. On a playing `loop` element it also limits how long a seek the target
+   * didn't make (a wrap, the page's) may go without its `seeked` and a draw
+   * after it: then the clip is paused and the last value drawn is sought,
+   * which isn't itself a failure. At most 2 147 483 647 (24.8 days), the
+   * longest delay a timer keeps; more is a build error. Default 10 000.
    */
   timeoutMs?: number;
   /**
@@ -648,8 +649,9 @@ class MediaTarget implements Media {
 
   /**
    * A seek follow mode asks for: a jump's or a stop's is pending work with
-   * a verdict of its own; through the fallback and the watchdog the play's
-   * verdict stands.
+   * a verdict of its own; a fallback's or the watchdog's has none, and the
+   * standing verdict stays (the play's, a jump's or stop's, a refused
+   * play()'s), also when the seek fails (`#fail`).
    */
   #followSeek(frame: number, kind: SeekKind): void {
     if (this.#elementError) {
@@ -934,7 +936,11 @@ class MediaTarget implements Media {
     this.#voidPending = false;
   }
 
-  /** A seek that failed: its failure stands until the next record. */
+  /**
+   * A seek that failed: its failure stands until the next record. The
+   * standing verdict is left alone: it is this seek's own, a newer draw's,
+   * or, for a fallback or watchdog seek, the one that stood before it.
+   */
   #fail(w: Work, failure: TempoError): void {
     if (this.#running === w) {
       this.#running = undefined;
@@ -945,7 +951,6 @@ class MediaTarget implements Media {
     this.#settle(w, failure);
     this.#confirmed = undefined;
     this.#failure = failure;
-    this.#standing = w.d.promise;
     this.#follower.seekFailed();
     this.#pump();
   }
