@@ -1479,7 +1479,7 @@ describe('a long run is segmented a window at a time (§8.4)', () => {
         expect(costOf(20000) / once, `${name} by ${by}`).toBeLessThan(15);
       }
     }
-  }, 60_000);
+  });
 
   test('a run where no cut ends a segment costs at most what it does whole, and two windows', () => {
     // Each `/` with a mark after it is one segment `/́`, which no window
@@ -1509,7 +1509,7 @@ describe('a long run is segmented a window at a time (§8.4)', () => {
         );
       }
     }
-  }, 60_000);
+  });
 
   /** eachSegment()'s segments of `text` and their cost, and the whole's. */
   const costs = (
@@ -1542,7 +1542,7 @@ describe('a long run is segmented a window at a time (§8.4)', () => {
       expect(got, `${n}`).toEqual(whole);
       expect(cost, `${n}`).toBeLessThan(wholeCost / 20);
     }
-  }, 60_000);
+  });
 
   test('by words, a cut a mark follows does not end a grown window', () => {
     // Marked slashes, each `/́` one segment, with a real cut `/x` every
@@ -1555,7 +1555,7 @@ describe('a long run is segmented a window at a time (§8.4)', () => {
     const { got, whole, cost, wholeCost } = costs('word', text);
     expect(got).toEqual(whole);
     expect(cost).toBeLessThan(wholeCost / 20);
-  }, 60_000);
+  });
 
   test('by words, a cut before a prepended number sign ends a grown window', () => {
     // Sol: Node and Chromium 158 break `/؀a` after the `/`, so a grown
@@ -1566,7 +1566,7 @@ describe('a long run is segmented a window at a time (§8.4)', () => {
     const { got, whole, cost, wholeCost } = costs('word', text);
     expect(got).toEqual(whole);
     expect(cost).toBeLessThan(wholeCost / 20);
-  }, 60_000);
+  });
 
   test('by words, a cut before U+16FF0 or U+16FF1 ends a grown window', () => {
     // Sol, Opus: the Vietnamese reading marks are spacing marks, but every
@@ -1579,7 +1579,7 @@ describe('a long run is segmented a window at a time (§8.4)', () => {
       expect(got).toEqual(whole);
       expect(cost).toBeLessThan(wholeCost / 20);
     }
-  }, 60_000);
+  });
 
   test('by words, a new window whose first cut is past its margin grows before it is segmented', () => {
     // Marked cuts `/́`, no boundary, with a real cut `/x` 251 and 401 code
@@ -1599,7 +1599,7 @@ describe('a long run is segmented a window at a time (§8.4)', () => {
         windows * (piece.length + 16) ** 2
       );
     }
-  }, 60_000);
+  });
 });
 
 describe('the text around an inline element is read again only when it changes (§8.4)', () => {

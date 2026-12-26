@@ -1725,5 +1725,5 @@ describe('host renders with checkpoints (§6.17)', () => {
     );
     expect(startOvers).toBeGreaterThan(runs);
     expect(negativeFailed).toBeGreaterThan(0);
-  }, 60_000);
+  });
 });

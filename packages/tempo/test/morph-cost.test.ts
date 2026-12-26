@@ -112,8 +112,7 @@ test.each(Object.keys(CASES))(
     console.log(
       `${name}: check ${check.toFixed(1)} ms, pairing ${pairing.toFixed(1)} ms, frame ${write.toFixed(1)} ms`
     );
-  },
-  20_000
+  }
 );
 
 test('twenty targets each pair their own morph at the cap, within the bound', () => {
@@ -139,4 +138,4 @@ test('twenty targets each pair their own morph at the cap, within the bound', ()
   );
   expect(ms).toBeLessThan(20 * BOUND_MS);
   console.log(`twenty targets: ${ms.toFixed(1)} ms`);
-}, 60_000);
+});

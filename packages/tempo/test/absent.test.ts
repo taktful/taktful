@@ -1083,7 +1083,7 @@ describe('where absent goes', () => {
       );
       expect(message(() => p.place(adds(a, 300), { at: 10 }))).toBe('ok');
       expect(message(() => p.place(adds(a, 300), { at: 3010 }))).toBe('ok');
-    }, 30_000);
+    });
 
     test('an earlier placement that shows an absent set wins over one that only may', () => {
       const a = el('<div style="opacity: 0.5"></div>');

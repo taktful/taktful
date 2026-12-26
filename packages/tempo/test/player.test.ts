@@ -1184,7 +1184,7 @@ describe('a reset drops the periods before it, dormant targets included (§5.5 r
       expect(out.held).toBe(1);
       expect(out.alive).toBeLessThanOrEqual(1);
       expect(out.later).toBe(0);
-    }, 60_000);
+    });
 });
 
 describe('spent placements: live equals export, fuzzed (§5.7, §6 item 20)', () => {

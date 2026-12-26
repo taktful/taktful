@@ -1581,8 +1581,7 @@ describe('cusps are segment boundaries', () => {
         ).toBeLessThan(1e-6);
       }
     }
-    // Two to three seconds alone: past the default 5 s on a loaded runner.
-  }, 60_000);
+  });
 
   /**
    * One-decimal cubics with a cusp exact in decimal at p/q (Fable's
@@ -3567,7 +3566,7 @@ describe('closed within rounding (rule E, as morph decides it)', () => {
       // 22 of the 120 drawings close within rounding but not exactly (the
       // largest gap 4.0e-14); the rest close exactly (Fable).
       expect(near).toBeGreaterThan(20);
-    }, 20_000);
+    });
 
     test('random smooth loops closed in decimal, and just inside and just outside rule E', () => {
       let near = 0;
@@ -3632,7 +3631,7 @@ describe('closed within rounding (rule E, as morph decides it)', () => {
         }
       }
       expect(near).toBeGreaterThan(10);
-    }, 20_000);
+    });
 
     test('a square of 100 just inside and just outside rule E, where the closing line is a sliver', () => {
       // Without Z the tolerance on the 100 square is 2 · 4 · 2⁻⁵² · 100,

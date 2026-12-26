@@ -233,16 +233,6 @@ const SLOW: readonly (readonly [
   ],
 ];
 
-/**
- * Vitest's default 5 s is too short for these tests on a loaded machine: a
- * scaling row does about 0.35 s of CPU work, but took 5.7 s of wall time with
- * eleven busy processes (Opus), and Sol's pinned runs timed out on correct
- * code. Under heavier load the slowest correct scaling row took 21.2 s, so
- * the limit is 60 s, not 30 (Opus). A failing run stops early (`parseTime`,
- * `growth`), so the longer limit does not lengthen a red run.
- */
-const TIMEOUT = 60_000;
-
 describe('long values parse in linear time', () => {
   // The bound is in the name: vitest's `%` formats have no `%3$i`.
   test.each(
@@ -255,13 +245,9 @@ describe('long values parse in linear time', () => {
           bound,
         ] as const
     )
-  )(
-    '%s',
-    (_, make, n, bound) => {
-      expect(parseTime(make, n, bound)).toBeLessThan(within(bound));
-    },
-    TIMEOUT
-  );
+  )('%s', (_, make, n, bound) => {
+    expect(parseTime(make, n, bound)).toBeLessThan(within(bound));
+  });
 
   // Each from a length n to 10n. Before the fix the ratio was about 100, and
   // for `rgb(` alone, whose quadratic part was a fast `indexOf`, about 50 to
@@ -278,13 +264,9 @@ describe('long values parse in linear time', () => {
     // Path data is read by the grammar once, and given as its segments.
     ['path data', 2_000, (n: number) => 'M0 0' + 'L1-1'.repeat(n)],
     ['path() strings', 1_000, (n: number) => 'path("M0 0L1 1") '.repeat(n)],
-  ])(
-    '%s: 10 times as long takes under 30 times as long',
-    (_, n, make) => {
-      expect(growth(make(n), make(10 * n), 30)).toBeLessThan(30);
-    },
-    TIMEOUT
-  );
+  ])('%s: 10 times as long takes under 30 times as long', (_, n, make) => {
+    expect(growth(make(n), make(10 * n), 30)).toBeLessThan(30);
+  });
 
   // Writing, not parsing (moot round 5; Opus, Fable, Sol, Astra): the `/ *`
   // rule read the text written so far for the backslashes before each `/`,
@@ -309,8 +291,7 @@ describe('long values parse in linear time', () => {
         if (ms > 2000) break;
       }
       expect(best).toBeLessThan(within(250));
-    },
-    TIMEOUT
+    }
   );
 });
 

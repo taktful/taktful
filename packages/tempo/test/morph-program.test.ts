@@ -2573,8 +2573,7 @@ describe('idle work', () => {
           checked++;
         }
         expect(checked).toBeGreaterThan(30);
-      },
-      20_000
+      }
     );
   });
 });

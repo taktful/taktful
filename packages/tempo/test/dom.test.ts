@@ -578,14 +578,10 @@ describe('channels (§5.3.1)', () => {
       // round 5's mask (Fable, moot round 6): 680 ms for 16,000. main
       // resolves the first 20 and leaves the rest, in linear time.
       ['var(--none, \\) 32,000 times', 'var(--none, \\) '.repeat(32_000)],
-    ])(
-      '%s: under 500 ms',
-      (_, value) => {
-        const a = el('<div style="color: rgb(1, 2, 3)"></div>');
-        expect(time(a, value)).toBeLessThan(500);
-      },
-      60_000
-    );
+    ])('%s: under 500 ms', (_, value) => {
+      const a = el('<div style="color: rgb(1, 2, 3)"></div>');
+      expect(time(a, value)).toBeLessThan(500);
+    });
   });
 
   test('colours interpolate in OKLab with premultiplied alpha and are written as oklab()', () => {

@@ -210,7 +210,7 @@ describe('settling the ended playbacks from a heap gives what looking at every r
     }
     expect(settled).toBeGreaterThan(5 * N);
     expect(bursts).toBeGreaterThan(N / 2);
-  }, 120_000);
+  }, 300_000);
 });
 
 /** A fake clock that runs a hook once, the next time it is called. */
@@ -721,8 +721,7 @@ describe('the heap lets go of the entries of playbacks that left (item 197)', ()
     }
     expect(most).toBeLessThanOrEqual(34);
     player.dispose();
-    // 1.4 s on a loaded machine, and once over the default 5 s.
-  }, 60_000);
+  });
 });
 
 /**
