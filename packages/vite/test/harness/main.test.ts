@@ -345,6 +345,32 @@ describe('a graphic whose panel cannot be built', () => {
     }
   );
 
+  it('leaves nothing in the canvas: not the graphic before it, nor itself as it was before', async () => {
+    const [a, bad] = [graphic('a'), graphic('bad')];
+    await open([a, bad]);
+    const readable = bad.descriptor.getMockImplementation()!;
+    const broken = () => Promise.reject(new Error('no'));
+    bad.descriptor.mockImplementation(broken);
+    pick('bad');
+    await settle();
+    const text = () => $('.panel').textContent;
+    expect(text()).toContain('Cannot read the manifest of bad: ');
+    expect($('.canvas').childElementCount).toBe(0);
+    expect(a.of('dispose')).toHaveLength(1);
+
+    pick('a');
+    bad.descriptor.mockImplementation(readable);
+    pick('bad');
+    await settle();
+    expect(canvas()).toBe('bad');
+    bad.descriptor.mockImplementation(broken);
+    change(setting('Resolution'), '1280x720');
+    await settle();
+    expect(text()).toContain('Cannot read the manifest of bad: ');
+    expect($('.canvas').childElementCount).toBe(0);
+    expect(bad.of('dispose')).toHaveLength(1);
+  });
+
   it('shows the folders not listed with no graphic listed', async () => {
     await open([]);
     expect($('.panel').textContent).toContain('No graphics.');

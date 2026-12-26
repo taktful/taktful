@@ -570,6 +570,24 @@ function onSubmitKey(element: HTMLElement, submit: () => unknown) {
 }
 
 /**
+ * Takes the graphic there is out of the canvas. False when `turn` is over by
+ * then: the canvas is a newer mount's.
+ */
+async function emptyCanvas(turn: number): Promise<boolean> {
+  const leaving = mounted;
+  mounted = undefined;
+  try {
+    await leaving?.unmount();
+  } catch (error) {
+    // Out of the page all the same.
+    console.error(error);
+  }
+  if (turn !== generation) return false;
+  canvas.replaceChildren();
+  return true;
+}
+
+/**
  * Mounts a graphic, with the data stored for it, and `send` over that.
  * `restore`: put it back on air if it was (a reload for an edit, a change of
  * renderer settings); otherwise it loads off air, and is stored so. Gives the
@@ -600,17 +618,7 @@ async function mount(
   }
   const replaced = () => notMounted(`${id} was replaced before it was ready`);
 
-  const leaving = mounted;
-  mounted = undefined;
-  try {
-    await leaving?.unmount();
-  } catch (error) {
-    // Out of the page all the same.
-    console.error(error);
-  }
-  // Before the canvas is cleared: it is a newer mount's by now.
-  if (turn !== generation) return replaced();
-  canvas.replaceChildren();
+  if (!(await emptyCanvas(turn))) return replaced();
 
   // None stored, none sent: the graphic's defaults.
   const data = send ? { ...base, ...send } : stored(id).data;
@@ -948,6 +956,8 @@ async function render({ restore = false } = {}): Promise<void> {
       notListedBox
     );
     console.error(error);
+    // Not the graphic before it, nor this one as it was before an edit.
+    await emptyCanvas(turn);
     return;
   }
   fitScreen();
