@@ -115,7 +115,7 @@ body {
     position: absolute;
     outline: 2px dashed;
   }
-  span {
+  & span {
     position: absolute;
     bottom: 100%;
     padding: 2px 8px;
@@ -124,7 +124,7 @@ body {
   .action-safe {
     inset: 3.5%;
     color: rgb(80 220 255 / 90%);
-    span {
+    & span {
       right: 0;
     }
   }
@@ -149,15 +149,15 @@ body {
    */
   scroll-padding-bottom: min(240px, 40vh);
 
-  header p {
+  & header p {
     margin: 4px 0;
     color: var(--muted);
   }
-  h1 {
+  & h1 {
     margin: 4px 0;
     font-size: 18px;
   }
-  h2 {
+  & h2 {
     margin: 0 0 8px;
     font-size: 12px;
     font-weight: 600;
@@ -165,15 +165,15 @@ body {
     text-transform: uppercase;
     color: var(--muted);
   }
-  section {
+  & section {
     margin-top: 16px;
     padding-top: 16px;
     border-top: 1px solid var(--line);
   }
-  details {
+  & details {
     margin-top: 16px;
   }
-  pre {
+  & pre {
     overflow-x: auto;
     font-size: 12px;
   }
@@ -188,7 +188,7 @@ body {
   margin-bottom: 8px;
   scroll-margin-top: 8px;
 
-  kbd {
+  & kbd {
     padding: 0 6px;
     border: 1px solid var(--line);
     border-radius: 4px;
@@ -212,14 +212,14 @@ body {
     padding: 4px 10px;
     border-top: 1px solid var(--line);
   }
-  ul {
+  & ul {
     max-height: min(60vh, 560px);
     margin: 0;
     padding: 4px;
     overflow-y: auto;
     list-style: none;
   }
-  li {
+  & li {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
@@ -240,7 +240,7 @@ body {
       outline: 1px solid var(--muted);
     }
   }
-  strong,
+  & strong,
   .about {
     overflow-wrap: anywhere;
   }
@@ -344,7 +344,7 @@ input.step {
   border: 1px solid var(--line);
   border-radius: var(--radius);
 
-  button {
+  & button {
     justify-self: start;
   }
   .form .field {
@@ -366,15 +366,15 @@ input.step {
     /* Not as wide as its widest control. */
     min-width: 0;
 
-    input[type='checkbox'] {
+    & input[type='checkbox'] {
       justify-self: start;
     }
-    input[type='text'],
-    select[data-part='control'] {
+    & input[type='text'],
+    & select[data-part='control'] {
       width: 100%;
     }
-    input::placeholder,
-    textarea::placeholder {
+    & input::placeholder,
+    & textarea::placeholder {
       color: var(--muted);
       font-style: italic;
     }
@@ -388,7 +388,7 @@ input.step {
     gap: 2px 6px;
     min-width: 0;
 
-    label,
+    & label,
     .name {
       font-weight: 600;
       overflow-wrap: anywhere;
@@ -411,7 +411,7 @@ input.step {
   }
 
   .small,
-  select:is(.placeholder, .example, .more) {
+  & select:is(.placeholder, .example, .more) {
     width: auto;
     min-width: 0;
     padding: 2px 6px;
@@ -419,12 +419,12 @@ input.step {
     color: var(--muted);
   }
   /* A long example's label would widen the row past the panel. */
-  select:is(.placeholder, .example) {
+  & select:is(.placeholder, .example) {
     justify-self: start;
     max-width: 100%;
   }
   /* As wide as its longest item otherwise. */
-  select.more {
+  & select.more {
     max-width: 76px;
   }
   .small[aria-pressed='true'] {
@@ -459,7 +459,7 @@ input.step {
     .field:last-child {
       margin-bottom: 0;
     }
-    summary {
+    & summary {
       margin-bottom: 4px;
       color: var(--muted);
       cursor: pointer;
@@ -538,7 +538,7 @@ input.step {
         grid-template-columns: auto minmax(0, 1fr) auto;
         align-items: center;
 
-        label {
+        & label {
           font-weight: 400;
           color: var(--muted);
         }
@@ -551,7 +551,7 @@ input.step {
   .actions {
     flex-wrap: nowrap;
 
-    svg {
+    & svg {
       display: block;
       width: 12px;
       height: 16px;
@@ -584,7 +584,7 @@ input.step {
         min-width: 0;
         margin: 0;
       }
-      summary {
+      & summary {
         margin: 0;
       }
       .name {
@@ -644,7 +644,7 @@ input.step {
     /* Clear of the "…" at its end, for the field that gets the focus. */
     scroll-padding-inline-end: 40px;
   }
-  table.rows {
+  & table.rows {
     display: table;
     width: 100%;
     margin: 0;
@@ -656,13 +656,13 @@ input.step {
       text-align: start;
       vertical-align: top;
     }
-    th {
+    & th {
       font-size: 12px;
       font-weight: 400;
       color: var(--muted);
       overflow-wrap: anywhere;
     }
-    thead th {
+    & thead th {
       vertical-align: bottom;
       font-weight: 600;
     }
@@ -672,11 +672,11 @@ input.step {
     .row-menu {
       width: 36px;
     }
-    tbody th {
+    & tbody th {
       padding: 14px 3px 3px 0;
     }
     /* In view at the end of a table that scrolls. */
-    td.row-menu {
+    & td.row-menu {
       position: sticky;
       right: 0;
       padding: 12px 0 3px 4px;
@@ -703,7 +703,7 @@ input.step {
         display: none;
       }
     }
-    td.field {
+    & td.field {
       display: table-cell;
 
       > * + * {
@@ -715,12 +715,12 @@ input.step {
       .color {
         gap: 3px;
 
-        input[type='color'] {
+        & input[type='color'] {
           width: 24px;
           padding: 1px;
         }
       }
-      input[type='checkbox'] {
+      & input[type='checkbox'] {
         display: block;
         margin-top: 13px;
       }
@@ -729,7 +729,7 @@ input.step {
         display: none;
       }
       .cell-tools {
-        select {
+        & select {
           width: 100%;
           max-width: 100%;
         }
@@ -771,7 +771,7 @@ input.step {
       gap: 6px;
       font-size: 12px;
 
-      button {
+      & button {
         padding: 4px 8px;
       }
     }
@@ -832,7 +832,7 @@ input.step {
   display: flex;
   gap: 6px;
 
-  input[type='color'] {
+  & input[type='color'] {
     width: 40px;
     padding: 2px;
   }
@@ -846,34 +846,34 @@ input.step {
     12px/1.4 ui-monospace,
     monospace;
 
-  li {
+  & li {
     border-bottom: 1px solid var(--line);
     overflow-wrap: anywhere;
   }
-  details {
+  & details {
     margin: 0;
   }
   /* The call and its time on one line, how it went on the next. */
-  summary,
+  & summary,
   .page-error {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 2px 8px;
     padding: 6px 0;
   }
-  summary {
+  & summary {
     cursor: pointer;
 
     /* A grid has no marker of its own. */
-    code::before {
+    & code::before {
       content: '▸ ' / '';
       color: var(--muted);
     }
   }
-  details[open] > summary code::before {
+  & details[open] > summary code::before {
     content: '▾ ' / '';
   }
-  code,
+  & code,
   .result {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -918,7 +918,7 @@ input.step {
       padding: 2px 6px;
       font-size: 12px;
     }
-    pre {
+    & pre {
       max-height: 320px;
       margin: 0 0 6px;
       padding: 6px 8px;
@@ -963,21 +963,21 @@ input.step {
   padding: 8px 12px;
   color: var(--danger);
 
-  h2 {
+  & h2 {
     color: inherit;
   }
 
-  h3 {
+  & h3 {
     margin: 8px 0 4px;
     font-size: inherit;
   }
 
-  ul {
+  & ul {
     margin: 0;
     padding-left: 18px;
   }
 
-  li {
+  & li {
     overflow-wrap: anywhere;
     /* A syntax error comes with a frame of the code. */
     white-space: pre-wrap;
