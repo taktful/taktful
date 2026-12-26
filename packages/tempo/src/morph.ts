@@ -55,8 +55,11 @@ const REL = 1e-9;
 /** Normalised coordinates beyond this are refused, so every sum is finite. */
 const COORD_MAX = 1e150;
 const EPS = 2 ** -52;
-/** The written path's cap, in segments. */
+/** The cap in segments: of an authored end, and of the path between two. */
 const CAP = 1000;
+/** The cap of a captured morph's value, and of the path from or to one. */
+const CAP_HELD = 2000;
+const capText = (n: number): string => (n === CAP ? '1,000' : '2,000');
 
 /** Rule T: `|a − b| ≤ 1e-9 · max(|a|, |b|)`. */
 const tie = (a: number, b: number): boolean =>
@@ -478,9 +481,16 @@ function readEnd(v: Value | string, slot: MorphSlot | 'plan'): End | string {
 class Misfit extends Error {
   /** A geometry misfit of the pins: they drop, with a warning (§5.12). */
   readonly geometry: boolean;
-  constructor(message: string, geometry = false) {
+  /** The segment cap that is passed: an end's, or the written path's. */
+  readonly limit: 'from' | 'to' | 'written' | undefined;
+  constructor(
+    message: string,
+    geometry = false,
+    limit?: 'from' | 'to' | 'written'
+  ) {
     super(message);
     this.geometry = geometry;
+    this.limit = limit;
   }
 }
 
@@ -905,8 +915,13 @@ function checkOnce(
       throw new Misfit(`${name} has no subpath that draws anything`);
     let n = 0;
     for (const sp of sps) n += sp.segs.length;
-    if (n > CAP)
-      throw new Misfit(`${name} has ${n} segments, over the cap of 1,000`);
+    const cap = end.held === null ? CAP : CAP_HELD;
+    if (n > cap)
+      throw new Misfit(
+        `${name} has ${n} segments, over the cap of ${capText(cap)}`,
+        false,
+        name
+      );
     ends.push(sps);
   }
   const [F, T] = ends as [Sub[], Sub[]];
@@ -1118,9 +1133,12 @@ function checkOnce(
   T.forEach((t, j) => {
     if (!taken.has(j)) written += t.segs.length;
   });
-  if (written > CAP)
+  const cap = from.held === null && to.held === null ? CAP : CAP_HELD;
+  if (written > cap)
     throw new Misfit(
-      `the written path would have ${written} segments, over the cap of 1,000`
+      `the written path would have ${written} segments, over the cap of ${capText(cap)}`,
+      false,
+      'written'
     );
 
   return {
@@ -1609,7 +1627,12 @@ function binding(opts: Opts, slot: MorphSlot): MorphBinding {
         const { checked, dropped } = check(f, t, opts, slot);
         return { ok: true, checked, dropped };
       } catch (e) {
-        if (e instanceof Misfit) return { ok: false, why: e.message };
+        if (e instanceof Misfit)
+          return {
+            ok: false,
+            why: e.message,
+            ...(e.limit ? { limit: e.limit } : {}),
+          };
         throw e;
       }
     },

@@ -124,7 +124,8 @@ export interface MorphPairing {
 /**
  * The outcome of a morph's check (§5.12), decided from both ends: on the
  * part when both are authored, else stored with the capture. `dropped` names
- * the geometry misfit that dropped the pins.
+ * the geometry misfit that dropped the pins. `limit` says which segment cap
+ * a failed check passed, if any: an end's own, or the written path's.
  */
 export type MorphCheck =
   | {
@@ -132,7 +133,11 @@ export type MorphCheck =
       readonly checked: MorphChecked;
       readonly dropped: string | null;
     }
-  | { readonly ok: false; readonly why: string };
+  | {
+      readonly ok: false;
+      readonly why: string;
+      readonly limit?: 'from' | 'to' | 'written';
+    };
 
 /** What core calls to morph (§5.12); made by `tempo/path`'s `morph()`. */
 export interface MorphBinding {

@@ -893,10 +893,12 @@ export class Core {
   }
 
   /**
-   * A captured start is checked against the capture as the entries so far
-   * resolve it (§5.3.3). Warnings found on the way are kept, and reported
-   * only once the placement is appended: a capture stored here is not
-   * computed again.
+   * A captured end is checked against the capture as the entries so far
+   * resolve it (§5.3.3), and a check that fails throws. One failure does
+   * not: a morph from or to a captured morph's value whose written path is
+   * over its cap plays as the discrete track, with a warning. Warnings found
+   * on the way are kept, and reported only once the placement is appended: a
+   * capture stored here is not computed again.
    */
   #checkCaptures(P: Placement, parts: readonly BPart[]): void {
     const held = {
@@ -943,9 +945,12 @@ export class Core {
       if (part.morph) {
         // A morph's ends are checked as a pairing, with no probes (§5.12):
         // a capture that is not path data, or fails the check, is a bind
-        // error here and the discrete switch after.
+        // error here and the discrete switch after. A captured morph's value
+        // whose written path alone is over its cap switches here too: it
+        // grew with the redirects before, so an author cannot rule it out,
+        // and a throw would leave a live graphic without its redirect.
         const m = stored?.morph;
-        if (m && !m.ok) {
+        if (m && !m.ok && !(C?.type === 'path' && m.limit === 'written')) {
           const keyword = keywordHint(part, C);
           throw bindError(
             `${where}: the captured ${capturedStart(part) ? 'start' : 'end'} does not morph: ${m.why}; give a${capturedStart(part) ? ' from' : ' to'} value${keyword ? `, or ${keyword}` : ''}`
