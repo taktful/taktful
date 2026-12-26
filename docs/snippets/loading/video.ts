@@ -10,8 +10,8 @@ import { defineGraphic, gdd } from 'taktful/schema';
 import wipeUrl from './wipe.webm?url';
 
 // A wipe timed to the take: 25 fps, 50 frames (2 s), with no sound. Live it
-// plays natively; in export each frame is sought, so every exported frame
-// shows the wipe's frame for its time.
+// plays natively; in export it stays paused and is sought to the wipe's frame
+// for each time.
 const descriptor = defineGraphic({
   id: 'wipe',
   name: 'Wipe',
