@@ -464,10 +464,15 @@ export function needsOf(imports: string[]): string[] {
 
 /**
  * A tempo page's specifier's name in a graphic: `@taktful/tempo/x` is
- * `taktful/x`; `@taktful/tempo` and `@taktful/html` are `taktful`.
+ * `taktful/x`; `@taktful/tempo`, `@taktful/tempo/media` and `@taktful/html`
+ * are `taktful`, which has no media entry of its own.
  */
 export function inGraphic(specifier: string): string | undefined {
-  if (specifier === '@taktful/tempo' || specifier === '@taktful/html')
+  if (
+    specifier === '@taktful/tempo' ||
+    specifier === '@taktful/tempo/media' ||
+    specifier === '@taktful/html'
+  )
     return 'taktful';
   const m = specifier.match(/^@taktful\/tempo\/(.+)$/);
   return m ? `taktful/${m[1]}` : undefined;

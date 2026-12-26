@@ -416,6 +416,7 @@ test("the tempo part's In a graphic line maps tempo's names and @taktful/html to
   expect(inGraphic('@taktful/tempo')).toBe('taktful');
   expect(inGraphic('@taktful/html')).toBe('taktful');
   expect(inGraphic('@taktful/tempo/split')).toBe('taktful/split');
+  expect(inGraphic('@taktful/tempo/media')).toBe('taktful');
   expect(inGraphic('vite')).toBeUndefined();
 });
 
