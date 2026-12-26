@@ -224,8 +224,9 @@
     until its source changes, which the element reports with
     <code>emptied</code>. A draw after that event waits for the new source's
     data, under <code>timeoutMs</code>, and its verdict is pending until its
-    frame shows. A draw in the task that sets the source comes before the event
-    and still gets the old error.
+    frame shows. A seek of the page's leaves the error in place, and the target
+    sends no seek while it stands. A draw in the task that sets the source comes
+    before the event and still gets the old error.
   </p>
   <p>
     A live fallback or watchdog seek has no verdict of its own: the one that

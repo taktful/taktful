@@ -1264,3 +1264,80 @@ describe('each wait for data gets the full timeoutMs', () => {
     rig.media.dispose();
   });
 });
+
+describe("a page seek while the element's error stands: no seek, and the error stays", () => {
+  const FAILED = /the element failed: decode error/;
+
+  /** A clip that failed: `live` while it played, else after a seek. */
+  async function failed(live: boolean): Promise<Rig> {
+    const rig = live ? await Rig.playing() : await Rig.loaded();
+    if (!live) {
+      await rig.draw(1000, 0, false);
+      await run(208);
+    }
+    rig.el.fail('decode error');
+    expect(rig.failure()?.message).toMatch(FAILED);
+    rig.el.seeks.length = 0;
+    rig.el.plays = 0;
+    return rig;
+  }
+
+  describe.each([
+    ['live', true],
+    ['off real time', false],
+  ])('%s', (_, live) => {
+    test.each([
+      ['its seeked comes', 30],
+      ['its seeked never comes', 1e6],
+    ])('%s', async (_name, seekMs) => {
+      const rig = await failed(live);
+      const failure = rig.failure();
+      const verdict = rig.verdict();
+      rig.el.seekMs = seekMs;
+      // Two of them: a frame that isn't shown can't be lost twice either.
+      for (let i = 0; i < 2; i++) {
+        rig.el.pageSeek(3 + i);
+        await run(208);
+        expect(rig.verdict()).toBe(verdict);
+        expect(await state(verdict)).toBe(failure);
+        expect(rig.failure()).toBe(failure);
+      }
+      await rig.draw(2000, 1000, live);
+      expect(await state(rig.verdict())).toBe(failure);
+      rig.el.pageSeek(5);
+      await run(208);
+      expect(await state(rig.verdict())).toBe(failure);
+      expect(rig.el.seeks).toEqual([]);
+      expect(rig.el.plays).toBe(0);
+
+      // A new source: one wait and one seek, not a frame lost twice.
+      rig.el.seekMs = 30;
+      rig.el.setSource();
+      await run(16);
+      const own = rig.verdict();
+      expect(await state(own)).toBe('pending');
+      rig.el.load({ duration: 40 });
+      await run(300);
+      expect(rig.el.seeks).toEqual([centre(50)]);
+      expect(rig.verdict()).toBe(own);
+      expect(await state(own)).toBe(undefined);
+      expect(rig.failure()).toBe(undefined);
+      rig.media.dispose();
+    });
+  });
+
+  test('a stream keeps its refusal', async () => {
+    const rig = new Rig();
+    rig.el.load({ duration: Infinity });
+    const failure = rig.failure();
+    expect(failure?.message).toMatch(/stream/);
+    const verdict = rig.verdict();
+    rig.el.pageSeek(3);
+    await run(208);
+    expect(rig.verdict()).toBe(verdict);
+    expect(await state(verdict)).toBe(failure);
+    expect(rig.failure()).toBe(failure);
+    expect(rig.el.seeks).toEqual([]);
+    rig.media.dispose();
+  });
+});

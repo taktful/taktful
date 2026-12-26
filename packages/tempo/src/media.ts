@@ -1138,13 +1138,17 @@ class MediaTarget implements Media {
    * The frame shown is no longer known: the last record is queued again,
    * once; a second such void before that seek ends is a failure. Once it has
    * ended, shown or failed (two source changes with a `timeoutMs` without data
-   * between them), the next void starts a wait of its own.
+   * between them), the next void starts a wait of its own. While an error of
+   * the element stands there is no void: no frame is shown.
    */
   #onVoid(why: string): void {
     if (this.#disposed) return;
     this.#dropJudgement();
     this.#confirmed = undefined;
     if (this.#element.readyState < 1) this.#metadata = false;
+    // No seek can show a frame while the element's error stands, so the error
+    // stays the verdict. `emptied` ends the error before it comes here.
+    if (this.#elementError) return;
     // A queued seek's frame is decided again (a new source, a new duration).
     if (this.#queued) this.#queued.frame = undefined;
     if (this.#voidPending) {
