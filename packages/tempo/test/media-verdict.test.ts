@@ -7,7 +7,8 @@ import { FakeMedia, Frames, settle } from './support/fake-media.ts';
 // `media.failure`. A jump's, a stop's and a seek-mode draw's seek has a
 // verdict of its own; a live fallback's or the watchdog's has none. A later
 // seek that shows its frame ends the failure, with no draw, and a failed
-// standing verdict gives way to that seek's, whichever kind it is.
+// standing verdict gives way to that seek's, whichever kind it is. Data that
+// comes with no seek queued or running starts one.
 
 let frames: Frames;
 let warnings: string[];
@@ -717,6 +718,216 @@ describe('a later seek that shows its frame ends the failure, with no draw after
     expect(await state(rig.verdict())).toBe(undefined);
     // The first capture keeps its error.
     expect(await state(jump)).toBe(failure);
+    rig.media.dispose();
+  });
+});
+
+describe('data that comes with no seek queued or running: one seek of the last value', () => {
+  const NO_DATA = /no data \(loadeddata\) within 100 ms/;
+
+  /** The source changes and its data doesn't come in time. */
+  async function lateSource(rig: Rig): Promise<Promise<unknown>> {
+    rig.el.seeks.length = 0;
+    rig.el.empty();
+    const waited = rig.verdict();
+    await run(112);
+    expect(rig.failure()?.message).toMatch(NO_DATA);
+    expect(await state(waited)).toBe(rig.failure());
+    expect(rig.verdict()).toBe(waited);
+    return waited;
+  }
+
+  /** The data comes: one seek to `frame`, with a verdict of its own. */
+  async function expectOneSeek(rig: Rig, frame: number): Promise<void> {
+    const before = rig.verdict();
+    const failure = rig.failure();
+    const plays = rig.el.plays;
+    expect(failure).toBeInstanceOf(Error);
+    rig.el.load({ duration: 40 });
+    const own = rig.verdict();
+    expect(own).not.toBe(before);
+    expect(await state(own)).toBe('pending');
+    await run(300);
+    expect(rig.el.seeks).toEqual([centre(frame)]);
+    expect(rig.verdict()).toBe(own);
+    expect(await state(own)).toBe(undefined);
+    expect(rig.failure()).toBe(undefined);
+    // The earlier capture keeps its error.
+    expect(await state(before)).toBe(failure);
+    expect(rig.el.paused).toBe(true);
+    expect(rig.el.plays).toBe(plays);
+  }
+
+  test.each([
+    ['off real time', false],
+    ['live', true],
+  ])('a frame held %s', async (_, realTime) => {
+    const rig = await Rig.loaded();
+    await rig.draw(1000, 0, realTime);
+    await run(208);
+    await lateSource(rig);
+    await expectOneSeek(rig, 25);
+    // The frame shows, so the same value drawn again starts no seek.
+    const shown = rig.verdict();
+    await rig.draw(1000, 16, realTime);
+    expect(rig.verdict()).toBe(shown);
+    await run(208);
+    expect(rig.el.seeks.length).toBe(1);
+    rig.media.dispose();
+  });
+
+  test('after a stop: the clip stays paused', async () => {
+    const rig = await Rig.playing();
+    await rig.records(1, 20);
+    await rig.records(0, 1);
+    await run(208);
+    const frame = Math.floor((rig.value * FPS) / 1000);
+    await lateSource(rig);
+    await expectOneSeek(rig, frame);
+    rig.media.dispose();
+  });
+
+  test('after a jump that failed', async () => {
+    const rig = await Rig.playing();
+    await rig.jump(150);
+    await run(208);
+    expect(rig.failure()?.message).toMatch(LATE);
+    await lateSource(rig);
+    await expectOneSeek(rig, 200);
+    rig.media.dispose();
+  });
+
+  test.each([
+    ['at once, as src and then load() do', 0],
+    ['64 ms apart', 64],
+    ['112 ms apart', 112],
+  ])('two source changes %s', async (_, gap) => {
+    const rig = await Rig.loaded();
+    await rig.draw(1000, 0, false);
+    await run(208);
+    rig.el.seeks.length = 0;
+    rig.el.empty();
+    await run(gap);
+    rig.el.empty();
+    expect(rig.failure()?.message).toMatch(/was lost twice/);
+    // With no data the failure stands.
+    await run(208);
+    expect(rig.failure()?.message).toMatch(/was lost twice/);
+    expect(rig.el.seeks).toEqual([]);
+    await expectOneSeek(rig, 25);
+    rig.media.dispose();
+  });
+
+  test('a source that fails, then a good one', async () => {
+    const rig = await Rig.loaded();
+    await rig.draw(1000, 0, false);
+    await run(208);
+    rig.el.seeks.length = 0;
+    rig.el.empty();
+    rig.el.fail('not supported');
+    expect(rig.failure()?.message).toMatch(/the element failed/);
+    await run(112);
+    rig.el.error = null;
+    rig.el.empty();
+    await run(112);
+    await expectOneSeek(rig, 25);
+    rig.media.dispose();
+  });
+
+  test('while an export waits: its draw fails, and the next draw shares the seek', async () => {
+    const rig = await Rig.loaded();
+    rig.el.seeks.length = 0;
+    rig.el.empty();
+    await rig.draw(2000, 0, false);
+    const first = rig.verdict();
+    await run(112);
+    expect(String(await state(first))).toMatch(NO_DATA);
+    rig.el.load({ duration: 40 });
+    const own = rig.verdict();
+    await run(32);
+    await rig.draw(2000, 40, false);
+    expect(rig.verdict()).toBe(own);
+    expect(await state(own)).toBe('pending');
+    await run(300);
+    expect(await state(own)).toBe(undefined);
+    expect(rig.el.seeks).toEqual([centre(50)]);
+    expect(String(await state(first))).toMatch(NO_DATA);
+    rig.media.dispose();
+  });
+
+  test('a draw before the seek is sent aims it anew', async () => {
+    const rig = await Rig.loaded();
+    await lateSource(rig);
+    rig.el.load({ duration: 40 });
+    const own = rig.verdict();
+    await run(32);
+    await rig.draw(3000, 0, false);
+    expect(rig.verdict()).toBe(own);
+    await run(300);
+    expect(rig.el.seeks).toEqual([centre(75)]);
+    expect(await state(own)).toBe(undefined);
+    expect(rig.failure()).toBe(undefined);
+    rig.media.dispose();
+  });
+
+  test('one that fails is not repeated', async () => {
+    const rig = await Rig.loaded();
+    await lateSource(rig);
+    rig.el.seekMs = 150;
+    rig.el.load({ duration: 40 });
+    const own = rig.verdict();
+    await run(500);
+    const failure = rig.failure();
+    expect(failure?.message).toMatch(LATE);
+    expect(await state(own)).toBe(failure);
+    rig.el.dispatchEvent(new Event('loadeddata'));
+    await run(500);
+    expect(rig.el.seeks.length).toBe(1);
+    expect(rig.verdict()).toBe(own);
+    expect(rig.failure()).toBe(failure);
+    rig.media.dispose();
+  });
+
+  test('on a hidden page it fails, until the next draw', async () => {
+    const rig = await Rig.loaded();
+    await lateSource(rig);
+    const page = Object.assign(new EventTarget(), {
+      visibilityState: 'hidden',
+    });
+    vi.stubGlobal('document', page);
+    rig.el.load({ duration: 40 });
+    await settle();
+    const own = rig.verdict();
+    expect(rig.failure()?.message).toMatch(/the page is hidden/);
+    expect(await state(own)).toBe(rig.failure());
+    expect(rig.el.seeks).toEqual([]);
+    page.visibilityState = 'visible';
+    await rig.draw(0, 0, false);
+    await run(300);
+    expect(rig.el.seeks).toEqual([centre(0)]);
+    expect(await state(rig.verdict())).toBe(undefined);
+    expect(rig.failure()).toBe(undefined);
+    rig.media.dispose();
+  });
+
+  test('none after dispose()', async () => {
+    const rig = await Rig.loaded();
+    await lateSource(rig);
+    rig.media.dispose();
+    rig.el.load({ duration: 40 });
+    await run(300);
+    expect(rig.el.seeks).toEqual([]);
+  });
+
+  test('a second loadeddata of the same load leaves a playing clip alone', async () => {
+    const rig = await Rig.playing();
+    const play = rig.verdict();
+    rig.el.dispatchEvent(new Event('loadeddata'));
+    expect(rig.el.paused).toBe(false);
+    await rig.records(1, 20);
+    expect(rig.el.seeks).toEqual([]);
+    expect(rig.el.pauses).toBe(0);
+    expect(rig.verdict()).toBe(play);
     rig.media.dispose();
   });
 });

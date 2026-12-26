@@ -1068,18 +1068,18 @@ class MediaTarget implements Media {
   #onLoadedData(): void {
     if (this.#disposed) return;
     if (!this.#metadata && this.#element.readyState >= 1) this.#onMetadata();
+    const load = !this.#data;
     this.#data = true;
     this.#clearDataTimer();
     this.#delivered(LOAD_FRAMES, LOAD_MS);
-    if (this.#initial) {
-      // The initial time, whatever drew first; a seek a draw before data
-      // queued is it already.
-      this.#initial = false;
-      if (!this.#queued && !this.#running) {
-        this.#lastValue = this.time;
-        this.#want(this.time);
-      }
+    // Every load ends in a seek: the one queued already, or, when none is (the
+    // first load, a wait for data that failed, a frame lost twice), one for
+    // the last value. Once a load, so another loadeddata stops no play.
+    if (load && !this.#queued && !this.#running) {
+      if (this.#initial) this.#lastValue = this.time;
+      this.#want(this.#lastValue);
     }
+    this.#initial = false;
     this.#pump();
   }
 
