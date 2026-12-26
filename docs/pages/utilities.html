@@ -299,7 +299,8 @@ const failure = await verdict; // undefined, or the draw's TempoError</code></pr
     after function values and relative values are resolved) and for every
     baseline read from the object. A throw is a bind error, with the thrown
     error as <code>cause</code>, so <code>place()</code> refuses the animation,
-    live and in export alike.
+    live and in export alike. A command on the program or player that is placing
+    the animation <a href="#/program/place-and-write">throws there</a>.
   </p>
   <div data-demo="utilities-accepts"></div>
   <p>
@@ -401,7 +402,9 @@ const failure = await verdict; // undefined, or the draw's TempoError</code></pr
             >play: the player is disposed</code
           >), or a program used wrongly: placing something that is not an
           animation, a placement, reset or mark of another program, a rewind
-          past a truncate.
+          past a truncate, a command from a function value or other code that
+          <code>place()</code> or <code>play()</code> calls
+          <a href="#/program/place-and-write">while it binds</a>.
         </td>
       </tr>
       <tr>

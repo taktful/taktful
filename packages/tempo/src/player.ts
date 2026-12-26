@@ -219,12 +219,12 @@ export class Playback {
    * after a cancel leaves `released` false.
    */
   finish(options: { at?: Ms } = {}): void {
-    this.#player.control(this, 'finish', options.at);
+    this.#player.control(this, 'finish', options);
   }
 
   /** Freezes it at the command time. On an ended playback, see `finish`. */
   cancel(options: { at?: Ms } = {}): void {
-    this.#player.control(this, 'cancel', options.at);
+    this.#player.control(this, 'cancel', options);
   }
 
   /**
@@ -232,7 +232,7 @@ export class Playback {
    * see `finish`.
    */
   release(options: { at?: Ms } = {}): void {
-    this.#player.control(this, 'release', options.at);
+    this.#player.control(this, 'release', options);
   }
 }
 
@@ -374,6 +374,7 @@ export class Player {
   }
 
   #guard(what: string): void {
+    this.#core.notBinding(what);
     if (this.#disposed)
       throw new TempoError('state', `${what}: the player is disposed`);
   }
@@ -1137,16 +1138,23 @@ export class Player {
     }
   }
 
-  /** Places an animation at the command time, or at an allowed `at`. */
+  /**
+   * Places an animation at the command time, or at an allowed `at`. Writes
+   * the state there first, then binds the animation. While it binds, a
+   * command on the player or its playbacks (from a function value, a getter,
+   * an ease, a value map or a value check) throws a `state` error before it
+   * does anything, `after()` and `outside()` included.
+   */
   play(anim: Animation, options: { at?: Ms } = {}): Playback {
     this.#guard('play');
     const steps = (at: Ms): Playback => {
-      const P = this.#core.place(anim, at, (t) => {
+      const prepare = (t: Ms) => {
         this.#write(t, false);
         // A settlement in it calls the clock's timer cancellation: as after
         // the drain, before anything is appended.
         this.#guard('play');
-      });
+      };
+      const P = this.#core.place(anim, at, prepare, 'play');
       const pb = new Playback(this, P);
       this.#byPlacement.set(P, pb);
       this.#spendableUpdate(P);
@@ -1200,9 +1208,10 @@ export class Player {
   control(
     pb: Playback,
     kind: 'finish' | 'cancel' | 'release',
-    at: Ms | undefined
+    options: { at?: Ms }
   ): void {
     this.#guard(kind);
+    const { at } = options;
     // Dropped as spent with no control, in the current period: what the
     // control would append shows nothing, so it appends nothing, but it
     // drains and writes as on the kept placement (§5.7).
@@ -1355,6 +1364,7 @@ export class Player {
    * time pinned there (§5.7). Returns a promise of its result.
    */
   after<T>(previous: Playback | Ms, fn: (t: Ms) => T): Promise<T | undefined> {
+    this.#core.notBinding('after');
     let resolve!: (v: unknown) => void;
     let reject!: (e: unknown) => void;
     const promise = new Promise<T | undefined>((res, rej) => {
@@ -1420,6 +1430,7 @@ export class Player {
    * are for export checkpoints, on a manual program (§5.7).
    */
   update(render?: () => void): UpdateResult {
+    this.#core.notBinding('update');
     if (arguments.length > 1) {
       throw new TempoError(
         'state',
@@ -1460,6 +1471,7 @@ export class Player {
 
   /** Runs `fn` now, or at the end of the frame window; returns a promise of its result. */
   outside<T>(fn: () => T): Promise<T | undefined> {
+    this.#core.notBinding('outside');
     if (this.#window) {
       return new Promise<T | undefined>((resolve, reject) => {
         this.#window!.outside.push({
@@ -1492,6 +1504,7 @@ export class Player {
   }
 
   invalidate(target: object): void {
+    this.#core.notBinding('invalidate');
     this.#core.invalidate(target);
   }
 
@@ -1500,6 +1513,7 @@ export class Player {
    * drawn after every write get one last draw with `unbound: true`.
    */
   dispose(): void {
+    this.#core.notBinding('dispose');
     if (this.#disposed) return;
     this.#disposed = true;
     // A throw from the clock's code (the frame unsubscribe, the idle

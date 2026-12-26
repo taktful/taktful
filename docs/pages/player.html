@@ -67,6 +67,16 @@ const player = createPlayer();</code></pre>
     values) and writes the program's state at once, before it returns, so code
     that reads the page next sees the animation's first frame.
   </p>
+  <p>
+    While the command binds, a function value, a getter, an ease, a value map or
+    a value check it calls cannot run a command on the player or its playbacks.
+    The command throws a <code>TempoError</code> with code
+    <code>'state'</code> before it does anything. <code>dispose()</code>,
+    <code>after()</code> and <code>outside()</code> throw too, inside and
+    outside the frame window; the last two return no promise and never run their
+    function. The rules are those of
+    <a href="#/program/place-and-write">place()</a>.
+  </p>
   <div data-demo="player-play"></div>
   <p>
     There is no start in the future: <code>at</code> can be earlier than now,
@@ -482,7 +492,9 @@ const player = createPlayer();</code></pre>
     <code>player.outside(fn)</code> runs <code>fn</code> now when called outside
     the window, and at the window's end otherwise, and returns a promise of its
     result. Host code that reaches the player from an event handler, a timer or
-    a promise goes through it.
+    a promise goes through it. Called from a function value or other code that
+    <a href="#/player/play">play()</a> runs while it binds, it throws at once
+    and does not run <code>fn</code>.
   </p>
   <div data-demo="player-outside"></div>
 </section>
@@ -508,6 +520,14 @@ const player = createPlayer();</code></pre>
     code disposes it leaves the page as the command left it, without putting the
     painted frame back. Call <code>reset()</code> first if the page should go
     back to its rest state.
+  </p>
+  <p>
+    Called while <code>play()</code> binds an animation, from a function value,
+    a getter, an ease, a value map or a value check it calls,
+    <code>dispose()</code> throws a <code>TempoError</code> with code
+    <code>'state'</code> and disposes nothing. If the error escapes,
+    <code>play()</code> throws it and plays nothing (see
+    <a href="#/player/play">play()</a>).
   </p>
   <p>
     If the player has written anything, <code>dispose()</code> draws each
