@@ -137,6 +137,12 @@ export type MorphCheck =
       readonly ok: false;
       readonly why: string;
       readonly limit?: 'from' | 'to' | 'written';
+      /**
+       * With `limit` 'from' or 'to', that end's count and its cap, for a
+       * message that names the end itself: `1001 segments, over the 1,000 a
+       * morph can take`.
+       */
+      readonly over?: string;
     };
 
 /** What core calls to morph (§5.12); made by `tempo/path`'s `morph()`. */

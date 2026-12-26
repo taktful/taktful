@@ -429,14 +429,18 @@ class Misfit extends Error {
   readonly geometry: boolean | 'count';
   /** The segment cap that is passed: an end's, or the written path's. */
   readonly limit: 'from' | 'to' | 'written' | undefined;
+  /** Where one end alone passes its cap: its count and the cap, for people. */
+  readonly over: string | undefined;
   constructor(
     message: string,
     geometry: boolean | 'count' = false,
-    limit?: 'from' | 'to' | 'written'
+    limit?: 'from' | 'to' | 'written',
+    over?: string
   ) {
     super(message);
     this.geometry = geometry;
     this.limit = limit;
+    this.over = over;
   }
 }
 
@@ -974,7 +978,8 @@ function checkOnce(
       throw new Misfit(
         `${name} has ${n} segments, over the cap of ${capText(cap)}`,
         false,
-        name
+        name,
+        `${n} segments, over the ${capText(cap)} a morph can take`
       );
     ends.push(sps);
   }
@@ -1743,6 +1748,7 @@ function binding(opts: Opts, slot: MorphSlot): MorphBinding {
             ok: false,
             why: e.message,
             ...(e.limit ? { limit: e.limit } : {}),
+            ...(e.over ? { over: e.over } : {}),
           };
         throw e;
       }
