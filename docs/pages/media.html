@@ -61,11 +61,13 @@
       natively while the timeline moves <code>time</code> at 1×. A hold or the
       end of the track pauses it and seeks the exact frame; a cut (a
       <code>seq</code> of two clips, a <code>finish()</code>) more than two
-      frames off pauses, seeks and plays on. A rate other than 1×
-      (<code>speed()</code>, an eased <code>warp()</code>,
-      <code>reverse()</code>) isn't played: after three such intervals the clip
-      is sought to each frame instead, with one console warning, until the
-      timeline moves at 1× again.
+      frames off pauses, seeks and plays on, and so does a clip that drifts far
+      off while its rate can't be corrected (<a href="#/media/sync"
+        >sync and sound</a
+      >). A rate other than 1× (<code>speed()</code>, an eased
+      <code>warp()</code>, <code>reverse()</code>) isn't played: after three
+      such intervals the clip is sought to each frame instead, with one console
+      warning, until the timeline moves at 1× again.
     </li>
   </ul>
 </section>
@@ -165,7 +167,7 @@
   <p>
     A clip that plays steadily live at 1× waits for neither, except at a
     <code>loop</code> clip's wrap (below); the seeks live play does make (a
-    hold, a cut, the fallback) wait under both.
+    hold, a cut, a clip that drifted, the fallback) wait under both.
   </p>
   <ul>
     <li>
@@ -191,8 +193,11 @@
     <code>media.failure</code>. It is also the draw's
     <a href="#/utilities/draw-verdict">verdict</a> when the draw sought: on a
     clock that isn't real time, before a live clip has data, or at a live jump
-    or stop. The target logs nothing, and it doesn't retry a failed seek by
-    itself, except that data loading starts a seek, as below.
+    or stop. The seek of a clip that drifted (<a href="#/media/sync"
+      >sync and sound</a
+    >) is a jump here and below, with a verdict of its own. The target logs
+    nothing for a failed seek, and it doesn't retry one by itself, except that
+    data loading starts a seek, as below.
   </p>
   <p>
     The seek's failure stays in <code>media.failure</code> until the target acts
@@ -335,7 +340,7 @@
     is audible it doesn't, as that would change the sound. The choice is made at
     each start and again when the volume changes.
     <code>'catch-up'</code> corrects an audible clip too, both ways, and
-    <code>'none'</code> corrects none. A clip without sound needs
+    <code>'none'</code> changes no clip's rate. A clip without sound needs
     <code>muted</code> set (in code: <code>video.muted = true</code>) to be
     corrected.
   </p>
@@ -375,15 +380,33 @@
     warning comes at the first failure, and no more until the clip stops.
   </p>
   <p>
-    An audible clip gets no correction under <code>'auto'</code>: set
-    <code>sync</code> explicitly, <code>'none'</code> to keep the sound as
-    recorded, or <code>'catch-up'</code> to keep the picture on time, and say
-    why in the code. For an audible clip the time a seek takes stays as lag.
-    <code>'none'</code> changes no rate, but a <code>loop</code> clip that is
-    more than two frames off after a wrap is still paused and sought (<a
+    If rate correction cannot act, a moving clip can be paused and sought after
+    its distance from the timeline grows by more than 500 ms while silent, or
+    one second while audible, beyond its settled landing (where its start left
+    it, read at the first check at least 100 ms into the play at which the clip
+    has moved); the limit is never less than two media frames. The excess must
+    appear at two consecutive checks. These recoveries are at least ten seconds
+    apart and apply with every <code>sync</code> setting. They can skip or
+    repeat picture and sound, and a slow seek can leave the clip further behind.
+    A stationary or ended clip is left alone, as is the last second of a clip
+    without <code>loop</code> (by its frames or by its file, whichever ends
+    first). A console warning comes at the first such seek, and no more until
+    the clip stops. This recovers what a clip loses after its start; it doesn't
+    limit how far off the clip can be. The seeks after a
+    <code>loop</code> clip's wrap are separate and can come at each wrap (<a
       href="#/media/limits"
       >Limits</a
-    >).
+    >). An export still seeks each frame.
+  </p>
+  <p>
+    An audible clip gets no correction under <code>'auto'</code>: set
+    <code>sync</code> explicitly, <code>'none'</code> to keep the sound at the
+    rate it was recorded, or <code>'catch-up'</code> to keep the picture on
+    time, and say why in the code. For an audible clip the time a seek takes
+    stays as lag. <code>'none'</code> changes no rate, but it doesn't rule out a
+    seek, which interrupts the sound: a clip that drifts as far as above is
+    paused and sought, and so is a <code>loop</code> clip that is more than two
+    frames off after a wrap (<a href="#/media/limits">Limits</a>).
   </p>
 </section>
 
@@ -424,7 +447,15 @@
       Live, the clip is corrected when the timeline has moved more than two
       frames from where the clip should be, observed up to one draw late. That
       bound is on the timeline, not on the frame on screen: decoder lag and an
-      unfinished seek can leave the picture further behind.
+      unfinished seek can leave the picture further behind. Where no correction
+      can act, the clip is sought only once it is 500 ms (silent) or 1 s
+      (audible) further off than its start left it, at most once in 10 seconds
+      (<a href="#/media/sync">sync and sound</a>).
+    </li>
+    <li>
+      The distance is the element's <code>currentTime</code> against the
+      timeline. On a host that can't decode the clip in time, the picture can be
+      behind that by a second or more.
     </li>
     <li>
       After a seek the clip is the seek's own time behind (four animation frames
@@ -456,9 +487,10 @@
     </li>
     <li>
       A clip whose own clock runs fast drifts ahead. It is held back where a
-      correction is allowed; otherwise a clip without <code>loop</code> stays
-      ahead until the next stop or cut, and a <code>loop</code> clip is sought
-      at a wrap.
+      correction is allowed; otherwise it stays ahead until the next stop or
+      cut, or until it is far enough ahead to be sought (<a href="#/media/sync"
+        >sync and sound</a
+      >), and a <code>loop</code> clip is also sought at a wrap.
     </li>
   </ul>
   <h3>Native loops</h3>
@@ -489,19 +521,22 @@
       7&ndash;42 ms ahead on small clips and about level on large ones, with
       occasional laps 93&ndash;103 ms behind; Chromium 158 lands 1&ndash;40 ms
       behind, up to 133 ms at 1080p50 and about 235 ms when frames stall; a clip
-      with a sound track, unmuted, lands 76&ndash;432 ms behind in both. So in
-      Chrome 115 a small silent clip at 50 fps is held back up to once a lap,
-      for 0.1 to 0.3 seconds. These are checks of the sampled position, made up
-      to one draw late, not a bound on the picture: while a correction runs the
-      clip can stay more than two frames off, and decoding and the seeks add
-      their own error. The 250 ms is what one second at 1.25× or 0.75× closes;
-      it promises no time to recover. A clip with no correction (<code
-        >sync: 'none'</code
-      >, <code>'auto'</code> on an audible clip, or one whose last correction in
+      with a sound track, unmuted, lands 144&ndash;256 ms behind idle and up to
+      about 600 ms behind under load, in both. So in Chrome 115 a small silent
+      clip at 50 fps is held back up to once a lap, for 0.1 to 0.3 seconds.
+      These are checks of the sampled position, made up to one draw late, not a
+      bound on the picture: while a correction runs the clip can stay more than
+      two frames off, and decoding and the seeks add their own error. The 250 ms
+      is what one second at 1.25× or 0.75× closes; it promises no time to
+      recover. A clip with no correction (<code>sync: 'none'</code>,
+      <code>'auto'</code> on an audible clip, or one whose last correction in
       this play gave up, also while the next is tried) is sought at each wrap
       that leaves it more than two frames off: ahead, the picture goes back and
-      repeats a little; behind, it stays its seek's own time behind. An audible
-      clip meant to loop seamlessly needs its sound outside the clip.
+      repeats a little; behind, it stays its seek's own time behind. Between
+      wraps such a clip is sought as any other is (<a href="#/media/sync"
+        >sync and sound</a
+      >), with its distance taken modulo the loop. An audible clip meant to loop
+      seamlessly needs its sound outside the clip.
     </li>
     <li>
       <strong
