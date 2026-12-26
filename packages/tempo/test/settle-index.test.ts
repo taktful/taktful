@@ -721,7 +721,8 @@ describe('the heap lets go of the entries of playbacks that left (item 197)', ()
     }
     expect(most).toBeLessThanOrEqual(34);
     player.dispose();
-  });
+    // 1.4 s on a loaded machine, and once over the default 5 s.
+  }, 60_000);
 });
 
 /**

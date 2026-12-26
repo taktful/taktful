@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { eachSegment, lines, split } from '../src/split.ts';
 import { createProgram, fromTo } from '../src/index.ts';
 import { TempoError } from '../src/errors.ts';
+import { cpuMs } from './support/cpu-clock.ts';
 
 describe('split (§8.4)', () => {
   test('characters by grapheme, whitespace kept as text', () => {
@@ -1228,15 +1229,15 @@ describe('words keep their punctuation (§8.4)', () => {
 });
 
 describe('a long run without spaces splits in linear time (§8.4)', () => {
-  /** The fastest of three splits of `text` by words, in ms. */
-  const time = (text: string): number => {
+  /** The least CPU time of `times` splits of `text` by words, in ms. */
+  const time = (text: string, times = 3): number => {
     let best = Infinity;
-    for (let n = 0; n < 3; n++) {
+    for (let n = 0; n < times; n++) {
       const el = document.createElement('p');
       el.textContent = text;
-      const t0 = performance.now();
+      const t0 = cpuMs();
       split(el, { by: 'words' });
-      best = Math.min(best, performance.now() - t0);
+      best = Math.min(best, cpuMs() - t0);
     }
     return best;
   };
@@ -1262,13 +1263,23 @@ describe('a long run without spaces splits in linear time (§8.4)', () => {
     }
   });
 
-  test('ten times the text in well under a hundred times the time', () => {
+  // The least time of each length, for up to six rounds, until one passes: on
+  // a loaded machine a split can take several times its own time, even on the
+  // CPU clock. Eight times the text took 6 to 14 times as long, and 180 or
+  // more with the run sliced at each token, so the bound is about twice the
+  // one and under the 64 of a square.
+  test('eight times the text in well under sixty-four times the time', () => {
     time('a/'.repeat(100)); // warm up
     for (const [name, text] of runs) {
-      const once = Math.max(time(text), 1);
-      expect(time(text.repeat(10)), name).toBeLessThan(30 * once);
+      let short = Infinity;
+      let long = Infinity;
+      for (let round = 0; round < 6 && !(long / short < 30); round++) {
+        short = Math.min(short, time(text.slice(0, 4000)));
+        long = Math.min(long, time(text.repeat(2), 1));
+      }
+      expect(long / short, name).toBeLessThan(30);
     }
-  });
+  }, 300_000);
 });
 
 describe('a long run is segmented a window at a time (§8.4)', () => {
