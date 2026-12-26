@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'vitest';
-import { createProgram, set, to } from '../src/index.ts';
+import {
+  createPlayer,
+  createProgram,
+  set,
+  to,
+  type Placed,
+  type Program,
+} from '../src/index.ts';
+import { FakeClock } from './support/fake-clock.ts';
 
 // Issue 1, item 215: a write run from user code inside a write (a setter,
 // a getter, isConnected) moves neither the version nor the generation when
@@ -452,4 +460,174 @@ describe('a reset run from the write place() makes before it binds (item 318)', 
       expect(box.x).toBe(0);
     }
   );
+});
+
+// Issue 1, item 319: the program's last time is the latest of its entries',
+// also when user code run from inside place() appended an entry later than
+// the placement. It used to be the placement's, so an entry between the two
+// was accepted: a reset there hid the later reset's period for good, and a
+// control could come before its placement's start.
+describe('the last time after place() when user code in it appended a later entry (item 319)', () => {
+  const early = (what: string, at: number) =>
+    expect.objectContaining({
+      code: 'time',
+      message: `${what}: at ${at} is before the last entry's at 200; entries are appended in time order`,
+    });
+  const entries = (program: Program) =>
+    program.core.entries.map((e) => [e.kind, e.at]);
+  const linear = { duration: 100, ease: 'linear' } as const;
+
+  test.each(['draw', 'setter'] as const)(
+    'a reset at 200 from a %s in the first write: a place at 60 and a reset at 80 are refused',
+    (from) => {
+      let armed = false;
+      const reset = () => {
+        if (!armed) return;
+        armed = false;
+        program.reset({ at: 200 });
+      };
+      const program = createProgram({
+        draw: () => {
+          if (from === 'draw') reset();
+        },
+      });
+      const box = { x: 0 };
+      const { t: other } = counted(() => {
+        if (from === 'setter') reset();
+      });
+      program.place(set(box, { x: -5 }), { at: 0 });
+      program.place(to(other, { x: 1, duration: 1000, ease: 'linear' }), {
+        at: 0,
+      });
+      armed = true;
+      program.place(to(box, { x: 100, ...linear }), { at: 50 });
+      expect(armed).toBe(false);
+      const after = [
+        ['place', 0],
+        ['place', 0],
+        ['reset', 200],
+        ['place', 50],
+      ];
+      expect(entries(program)).toEqual(after);
+
+      const late = { y: 0 };
+      expect(() => program.place(set(late, { y: 1 }), { at: 60 })).toThrow(
+        early('place', 60)
+      );
+      expect(() => program.reset({ at: 80 })).toThrow(early('reset', 80));
+      expect(entries(program)).toEqual(after);
+      expect(program.core.periods.map((p) => p.at)).toEqual([-Infinity, 200]);
+
+      // The latest time itself is accepted, and the reset's period shows.
+      program.place(set(late, { y: 1 }), { at: 200 });
+      program.write(150);
+      expect([box.x, late.y]).toEqual([-5, 0]);
+      program.write(200);
+      expect([box.x, late.y]).toEqual([100, 1]);
+      expect(program.check()).toEqual([]);
+    }
+  );
+
+  test.each(['finish', 'cancel', 'release'] as const)(
+    'a place at 200 from the first write: a %s of it at 60 is refused',
+    (control) => {
+      let inner: Placed | undefined;
+      let armed = false;
+      const late = { y: 0 };
+      const program = createProgram({
+        draw: () => {
+          if (!armed) return;
+          armed = false;
+          inner = program.place(to(late, { y: 1, ...linear }), { at: 200 });
+        },
+      });
+      armed = true;
+      program.place(to({ x: 0 }, { x: 100, ...linear }), { at: 50 });
+      const after = [
+        ['place', 200],
+        ['place', 50],
+      ];
+      expect(entries(program)).toEqual(after);
+      expect(() => program[control](inner!, { at: 60 })).toThrow(
+        early(control, 60)
+      );
+      expect(entries(program)).toEqual(after);
+      program.write(250);
+      expect(late.y).toBe(0.5);
+      program[control](inner!, { at: 200 });
+      expect(entries(program)).toEqual([...after, [control, 200]]);
+    }
+  );
+
+  test('a reset at 200 from an ease the capture check calls, so after the placement', () => {
+    let armed = false;
+    let inPlace = false;
+    const program = createProgram({
+      // Armed when the first write is done: the next call of the ease is
+      // from the check, with the placement already among the entries.
+      draw: () => {
+        armed = inPlace;
+      },
+    });
+    const box = { x: 0 };
+    const ease = (p: number) => {
+      if (armed) {
+        armed = inPlace = false;
+        program.reset({ at: 200 });
+      }
+      return p;
+    };
+    program.place(to(box, { x: 10, duration: 1000, ease }), { at: 0 });
+    inPlace = true;
+    program.place(to(box, { x: 100, ...linear }), { at: 50 });
+    expect(inPlace).toBe(false);
+    const after = [
+      ['place', 0],
+      ['place', 50],
+      ['reset', 200],
+    ];
+    expect(entries(program)).toEqual(after);
+    expect(() => program.place(set(box, { x: 7 }), { at: 60 })).toThrow(
+      early('place', 60)
+    );
+    expect(entries(program)).toEqual(after);
+  });
+
+  // The player holds the time of a command run from inside play() at the
+  // play's, so its last time cannot pass the play's this way.
+  test('a player refuses the later reset itself', () => {
+    const clock = new FakeClock();
+    let nested: (() => void) | undefined;
+    const player = createPlayer({
+      clock,
+      draw: () => {
+        const run = nested;
+        nested = undefined;
+        run?.();
+      },
+    });
+    const box = { x: 0 };
+    player.play(set(box, { x: -5 }), { at: 0 });
+    clock.moveTo(50);
+    let error: unknown;
+    nested = () => {
+      try {
+        player.reset({ at: 200 });
+      } catch (e) {
+        error = e;
+      }
+      player.reset();
+    };
+    player.play(to(box, { x: 100, ...linear }), { at: 50 });
+    expect(error).toMatchObject({
+      code: 'time',
+      message:
+        'reset: at 200 is not allowed; it must be at or after 50 and at most the command time 50',
+    });
+    expect(player.core.entries.map((e) => [e.kind, e.at])).toEqual([
+      ['reset', 50],
+      ['place', 50],
+    ]);
+    expect(player.core.lastAt).toBe(50);
+  });
 });
