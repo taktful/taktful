@@ -20,7 +20,9 @@ import {
 // video is seeking, and a seek in the same
 // write as each kind of showing, in Chromium and in Chrome 115, and the
 // showings again under page load (30 ms of work in every animation frame,
-// the browser on one CPU).
+// the browser on one CPU). Follow mode has the loop checks: a native loop's
+// wraps, page seeks on a looping play far off and a little ahead, and a
+// player's reset.
 
 /** Chrome for Testing 115, where it is installed. */
 const CHROME_115 =
@@ -60,6 +62,7 @@ interface Lab {
     clip?: 'plain' | 'audible' | 'small50';
     laps: number;
     pageSeek?: boolean;
+    pageLead?: number;
   }): Promise<{
     plays: number;
     failure?: string;
@@ -69,12 +72,18 @@ interface Lab {
       at: number;
       offset: number;
       offLine: number;
+      ahead: number;
       late: number;
-      verdict: 'none' | 'left to the catch-up' | 'jump';
+      verdict: 'none' | 'left to the correction' | 'jump';
       pausedMs?: number;
-      catchUpMs: number;
+      correctedMs: number;
     }[];
     sought?: { events: string[]; aim?: number; timeline: number[] };
+    /** From the page's seek ahead to the target's return to 1×. */
+    lead?: {
+      writes: { kind: string; rate?: number }[];
+      checked: { ahead: number }[];
+    };
   }>;
 }
 
@@ -510,6 +519,39 @@ async function nativeLoop(page: Page, maxPlays: number): Promise<void> {
 }
 
 /**
+ * Page code seeks a silent 50p loop a little ahead of the timeline, mid-lap
+ * (issue 1 item 261): the target slows it to 0.75× until it is back, and
+ * makes no pause, seek or play() of its own. The seek takes time off the
+ * lead, so a run with no such write where no two records in a row read the
+ * clip more than two frames and at most 250 ms ahead shows nothing, and is
+ * made again from further ahead.
+ */
+async function heldBack(page: Page): Promise<void> {
+  await open(page);
+  const seen: number[][] = [];
+  for (const pageLead of [160, 200, 240]) {
+    const { failure, lead } = await lab<
+      [{ laps: number; clip: 'small50'; pageLead: number }],
+      LoopResult
+    >(page, 'loopPlay', { laps: 2, clip: 'small50', pageLead });
+    expect(failure).toBe(undefined);
+    const leads = lead!.checked.map((c) => Math.round(c.ahead));
+    seen.push(leads.slice(0, 10));
+    const held = lead!.checked.map((c) => c.ahead > 40 && c.ahead <= 250);
+    const writes = lead!.writes.map((w) => w.rate ?? w.kind);
+    const sought = writes.some((w) => typeof w === 'string');
+    if (!sought && !held.some((h, i) => h && held[i + 1])) continue;
+    expect(writes, `${pageLead} ms ahead: ${leads.join(' ')}`).toEqual([
+      0.75, 1,
+    ]);
+    return;
+  }
+  throw new Error(
+    `no two records in a row read the clip 40–250 ms ahead: ${JSON.stringify(seen)}`
+  );
+}
+
+/**
  * A target made while the video is seeking, its readyState dropped to 1 by
  * the seek: a seek by page code, and the old target's own seek, disposed
  * and made again in one task (an export's rewind). The new target's first
@@ -610,6 +652,13 @@ test.describe('in Chromium', () => {
     await nativeLoop(page, 2);
   });
 
+  test('a loop a page seek leaves ahead: held back at 0.75×', async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await heldBack(page);
+  });
+
   test("a player's reset two frames into a play: paused at once, on frame 0", async ({
     page,
   }) => {
@@ -698,6 +747,16 @@ test.describe('in Chrome 115', () => {
     test.setTimeout(120_000);
     const page = await browser!.newPage({ baseURL });
     await nativeLoop(page, 4);
+    await page.close();
+  });
+
+  test('a loop a page seek leaves ahead: held back at 0.75×', async ({
+    baseURL,
+  }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    test.setTimeout(60_000);
+    const page = await browser!.newPage({ baseURL });
+    await heldBack(page);
     await page.close();
   });
 
