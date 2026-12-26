@@ -36,6 +36,7 @@ import {
 import { openCard } from './form/rows.ts';
 import {
   kindOf,
+  nameOf,
   schemaAt,
   type ObjectSchema,
   type PropertySchema,
@@ -57,7 +58,7 @@ export type FormData =
   | {
       send: Record<string, unknown>;
       /** Top-level fields with something unfinished, left out of `send`. */
-      withheld: { key: string; why: string }[];
+      withheld: { name: string; why: string }[];
     }
   | { error: string };
 
@@ -103,8 +104,8 @@ const layoutKey = (list: Path): string =>
   pathKey(list.map((key) => (typeof key === 'number' ? 0 : key)));
 
 /** What a payload that is not sent, or an update without all fields, lacks. */
-export const withheldText = (withheld: { key: string; why: string }[]) =>
-  withheld.map(({ key, why }) => `${key} (${why})`).join(', ');
+export const withheldText = (withheld: { name: string; why: string }[]) =>
+  withheld.map(({ name, why }) => `${name} (${why})`).join(', ');
 
 let ids = 0;
 
@@ -462,6 +463,9 @@ export function buildForm(
     message.classList.toggle('error', failed);
   }
 
+  /** A top-level field as the form names it. */
+  const fieldName = (key: string) => nameOf(key, schemaAt(schema, [key]));
+
   function data(): FormData {
     const view = draft.view([]);
     if (view && isEdited(view)) {
@@ -484,7 +488,7 @@ export function buildForm(
         Object.entries(draft.value).filter(([key]) => !keys.has(key))
       ),
       withheld: [...keys].map((key) => ({
-        key,
+        name: fieldName(key),
         why: reasonsUnder(ctx, [key]).join(', '),
       })),
     };
@@ -549,8 +553,9 @@ export function buildForm(
     // It may take one that is not as OGraf has it; Apply checks the shape.
     if (kind === 'schedule') return undefined;
     const keys = [...new Set(problems.map(({ path }) => String(path[0])))];
+    const names = (of: string[]) => of.map(fieldName).join(', ');
     if (how() === 'auto') {
-      return `Held back from Update on change: ${keys.join(', ')}`;
+      return `Held back from Update on change: ${names(keys)}`;
     }
     // Of a key it does not know it has none, and its tag says so.
     const known = keys.filter((key) =>
@@ -558,8 +563,8 @@ export function buildForm(
     );
     if (known.length === 0) return undefined;
     return how() === 'load'
-      ? `The graphic will load without ${known.join(', ')}`
-      : `The graphic will keep its last good ${known.join(', ')}`;
+      ? `The graphic will load without ${names(known)}`
+      : `The graphic will keep its last good ${names(known)}`;
   }
 
   function wholeText(now: FormData): string | undefined {

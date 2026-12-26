@@ -1,7 +1,11 @@
 import type { ScheduledAction } from '@taktful/core';
 import { asObject } from './form/marks.ts';
 import { isRecord, parseJson } from './form/model.ts';
-import type { ObjectSchema, PropertySchema } from './form/schema.ts';
+import {
+  nameOf,
+  type ObjectSchema,
+  type PropertySchema,
+} from './form/schema.ts';
 
 /**
  * The schedule of a graphic in non-real time, as setActionsSchedule() takes
@@ -25,7 +29,7 @@ export function unwrapSchedule({
 }: Record<string, unknown>): { schedule: ScheduleEntry[] } | { error: string } {
   if (!Array.isArray(schedule)) return { error: 'Not a list of actions' };
   for (const [i, entry] of schedule.entries()) {
-    const at = `Entry ${i + 1}`;
+    const at = nameOf(i);
     if (!isRecord(entry)) return { error: `${at} is not an object` };
     if (!Number.isFinite(entry.timestamp)) {
       return { error: `${at}: "timestamp" is not a number of ms` };
