@@ -99,15 +99,18 @@ function duplicateRow(ctx: FormContext, path: Path): void {
     ctx,
     [...listOf(path), index + 1],
     structuredClone(ctx.draft.get(path)?.value),
-    `Row ${index + 1} duplicated`
+    `Row ${index + 1} duplicated`,
+    path
   );
 }
 
+/** `source`: the row above it that it is a copy of. */
 function insertRow(
   ctx: FormContext,
   path: Path,
   value: unknown,
-  message: string
+  message: string,
+  source?: Path
 ): void {
   const { draft } = ctx;
   const list = listOf(path);
@@ -117,6 +120,7 @@ function insertRow(
       keepCards(ctx, list, true);
     }
     draft.insertRow(list, index, value);
+    if (source) draft.copyEdited(source, path);
     if (isCard(ctx, path)) draft.setOpen(path, true);
     if (rowsIn(ctx, list)) showNewRow(ctx, path);
     else ctx.rebuild(list);

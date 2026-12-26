@@ -439,6 +439,28 @@ describe('row actions', () => {
     ]);
   });
 
+  it('duplicates what was edited in a row as edited, so no default is blamed for it', () => {
+    const cause = 'must be >= 0 (the default is the cause)';
+    const n = gdd.integer({ default: -1, minimum: 0 });
+    const built = form(gdd.object({ rows: gdd.list(gdd.object({ n })) }), {
+      rows: [{ n: -1 }, { n: -1 }],
+    });
+    const why = (i: number) =>
+      text(row(`rows/${i}/n`).querySelector('.problem')!);
+    expect([why(0), why(1)]).toEqual([cause, cause]);
+    // To the same as the default gives, by hand.
+    type(control('rows/0/n'), '-1');
+    click('rows/0', 'duplicate');
+    click('rows/2', 'duplicate');
+    expect(sent(built).rows).toEqual(Array(4).fill({ n: -1 }));
+    expect([0, 1, 2, 3].map(why)).toEqual([
+      'must be >= 0',
+      'must be >= 0',
+      cause,
+      cause,
+    ]);
+  });
+
   it('does not duplicate a row that is not all in the data, and says why', () => {
     const built = form(team, squad);
     const copy = part('players/0', 'duplicate');

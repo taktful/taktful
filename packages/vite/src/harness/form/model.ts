@@ -370,6 +370,13 @@ export class Draft {
     return this.#under(this.#edited, path).length > 0;
   }
 
+  /** The value at `to` is a copy of the one at `from`: edited where that is. */
+  copyEdited(from: Path, to: Path): void {
+    for (const at of this.#under(this.#edited, from)) {
+      this.#markEdited([...to, ...at.slice(from.length)]);
+    }
+  }
+
   #markEdited(path: Path): void {
     this.#edited.set(this.#place(path).id, true);
   }
