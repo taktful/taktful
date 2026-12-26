@@ -3,13 +3,17 @@ import {
   createPlayer,
   createProgram,
   fromTo,
+  set,
   to,
   type Mark,
   type Placed,
   type Playback,
+  type Program,
   type ResetHandle,
 } from '../src/index.ts';
 import { steadyIndexSwitch, steadySpan } from '../src/evaluate.ts';
+import type { Channel } from '../src/channels.ts';
+import type { Period } from '../src/model.ts';
 import type { Writer } from '../src/writer.ts';
 import { cpuMs } from './support/cpu-clock.ts';
 import { FakeClock } from './support/fake-clock.ts';
@@ -53,6 +57,62 @@ function recordOf(writer: Writer, ids: Map<object, string>): string {
   return out.sort().join(' ');
 }
 
+/**
+ * Each channel's list rises in program order, and in time unless the period
+ * has the channel as `unordered`: a composition finds by halving where the
+ * placements start that come later. Gives how many lists do not rise in time.
+ */
+function expectInOrder(periods: readonly Period[], what: string): number {
+  let falling = 0;
+  for (const { byChan, unordered } of periods)
+    for (const [chan, list] of byChan) {
+      let rises = true;
+      for (let i = 1; i < list.length; i++) {
+        const [a, b] = [list[i - 1]!, list[i]!];
+        if (a.at > b.at) rises = false;
+        if (a.index >= b.index || (!rises && !unordered.has(chan)))
+          throw new Error(
+            `${what}: ${a.index} at ${a.at} is before ${b.index} at ${b.at}`
+          );
+      }
+      if (!rises) falling++;
+    }
+  return falling;
+}
+
+/**
+ * A program whose `draw` can place: what `during(fn)` is given runs in the
+ * next draw, which is the next `place()`'s own if that place writes first.
+ */
+function placingInDraw() {
+  let armed: (() => void) | undefined;
+  const program = createProgram({
+    draw() {
+      const fn = armed;
+      armed = undefined;
+      fn?.();
+    },
+  });
+  return { program, during: (fn: () => void) => void (armed = fn) };
+}
+
+/**
+ * Has every composition of `program` step over each later placement, in the
+ * periods made later too: a reset writes in the one it makes.
+ */
+function stepOverEach(program: Program): void {
+  const { core } = program;
+  const { evaluator } = core;
+  const all = new Set<Channel>();
+  all.has = () => true;
+  const compositeKind = evaluator.compositeKind.bind(evaluator);
+  evaluator.compositeKind = (...args) => {
+    for (const period of core.periods)
+      (period as { unordered: Set<Channel> }).unordered = all;
+    return compositeKind(...args);
+  };
+}
+
 /** A rejected command's error, the same with the index and without. */
 function attempt(out: string[], fn: () => void): void {
   try {
@@ -68,16 +128,18 @@ function attempt(out: string[], fn: () => void): void {
  * A program with many placements on each of four channels, at times that
  * rise by steps, some zero; with controls, resets, truncates, marks and
  * rewinds among them, and writes at times before, at and after the latest
- * entry. Each write's page, record and check().
+ * entry. Now and then the draw of a `place()` places a later one first.
+ * Each write's page, record and check(). With `stepping`, no write halves.
  */
-function programRun(seed: number): string[] {
+function programRun(seed: number, stepping = false): string[] {
   const r = rng(seed);
   const w = world();
   const ids = new Map<object, string>([
     [w.A, 'A'],
     [w.B, 'B'],
   ]);
-  const program = createProgram();
+  const { program, during } = placingInDraw();
+  if (stepping) stepOverEach(program);
   let placed: Placed[] = [];
   let resets: ResetHandle[] = [];
   const marks: Mark[] = [];
@@ -90,6 +152,13 @@ function programRun(seed: number): string[] {
       t += pick(r, [0, 0, 5, 20, 60, 150]);
       attempt(out, () => {
         const anim = r() < 0.75 ? genTween(r, w) : genAnim(r, w, 2);
+        if (r() < 0.05) {
+          const later = genTween(r, w);
+          const at = t + pick(r, [0, 5, 60, 400]);
+          during(() =>
+            attempt(out, () => placed.push(program.place(later, { at })))
+          );
+        }
         placed.push(program.place(anim, { at: t }));
       });
     } else if (u < 0.6) {
@@ -171,6 +240,7 @@ function playerRun(seed: number): string[] {
     t += 16;
     clock.advance(t);
     clock.tick(t);
+    expectInOrder(player.core.periods, `seed ${seed}, frame ${f}`);
     out.push(
       `${t} ${snapshot([w.A, w.B])} ${recordOf(player.core.writer, ids)} ${JSON.stringify(player.check().map((v) => v.channel))} ${player.core.entries.length}`
     );
@@ -185,6 +255,7 @@ describe('the steady index gives what visiting every placement gives (items 196,
     const r = rng(20261211);
     let checked = 0;
     let deep = 0;
+    let falling = 0;
     for (let n = 0; n < N; n++) {
       const seed = Math.floor(r() * 1e9);
       // Spans are compared on the program the index keeps as commands
@@ -193,12 +264,13 @@ describe('the steady index gives what visiting every placement gives (items 196,
       indexed(true, () => {
         const rr = rng(seed);
         const w = world();
-        const program = createProgram();
+        const { program, during } = placingInDraw();
         const placed: Placed[] = [];
         const marks: Mark[] = [];
         const resets: ResetHandle[] = [];
         let t = 0;
         const compare = () => {
+          falling += expectInOrder(program.core.periods, `seed ${seed}`);
           for (const period of program.core.periods) {
             const ts = new Set<number>([t + 1e6]);
             for (const P of period.placements) {
@@ -229,6 +301,11 @@ describe('the steady index gives what visiting every placement gives (items 196,
           try {
             if (u < 0.7) {
               t += pick(rr, [0, 0, 5, 20, 60]);
+              if (rr() < 0.03) {
+                const later = genTween(rr, w);
+                const at = t + pick(rr, [5, 60, 400]);
+                during(() => placed.push(program.place(later, { at })));
+              }
               placed.push(program.place(genTween(rr, w), { at: t }));
             } else if (u < 0.8 && placed.length) {
               t += pick(rr, [0, 10]);
@@ -255,6 +332,7 @@ describe('the steady index gives what visiting every placement gives (items 196,
     }
     expect(checked).toBeGreaterThan(1000 * N);
     expect(deep).toBeGreaterThan(3 * N);
+    expect(falling).toBeGreaterThan(N);
   }, 120_000);
 
   test('random programs: writes with the index and without leave the same page, record and check()', () => {
@@ -269,8 +347,31 @@ describe('the steady index gives what visiting every placement gives (items 196,
         expect(on, `seed ${seed}, from 16`).toEqual(
           indexed(true, () => programRun(seed), 16)
         );
+      expect(on, `seed ${seed}, stepping`).toEqual(
+        indexed(true, () => programRun(seed, true))
+      );
     }
   }, 120_000);
+
+  test('a placement at 50 made after one at 100, which the draw of its own place() made: it shows at 60', () => {
+    const box = { x: 0 };
+    const { program, during } = placingInDraw();
+    program.place(set(box, { x: 1 }), { at: 0 });
+    during(() => program.place(set(box, { x: 3 }), { at: 100 }));
+    program.place(set(box, { x: 2 }), { at: 50 });
+    const period = program.core.period;
+    expect(period.placements.map((P) => P.at)).toEqual([0, 100, 50]);
+    for (const [T, x] of [
+      [40, 1],
+      [50, 2],
+      [60, 2],
+      // The latest in program order, not in time, shows.
+      [100, 2],
+    ] as const) {
+      program.write(T);
+      expect(box.x, `at ${T}`).toBe(x);
+    }
+  });
 
   test('a player dropping released and spent placements and the entries before a reset: frames with the index and without leave the same page, record and check()', () => {
     const r = rng(1871960);
@@ -370,6 +471,35 @@ function rising(n: number, work?: { n: number }): number {
 }
 
 /**
+ * n tweens of x placed at rising times, then a write during each: how often
+ * the writes read the channel's list, to compose it and to find where its
+ * value holds.
+ */
+function writesAfter(n: number): number {
+  const box = { x: 0 };
+  const program = createProgram();
+  for (let i = 0; i < n; i++)
+    program.place(to(box, { x: i + 1, duration: 10, ...lin }), { at: i * 10 });
+  const { byChan } = program.core.period;
+  const [chan, list] = [...byChan][0]!;
+  let reads = 0;
+  byChan.set(
+    chan,
+    new Proxy(list, {
+      get(l, key) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(l, key);
+      },
+    })
+  );
+  for (let i = 0; i < n; i++) {
+    program.write(i * 10 + 5);
+    expect(box.x).toBeCloseTo(i + 0.5, 9);
+  }
+  return reads;
+}
+
+/**
  * n plays on one object, then frames that each play a tween on another:
  * the steps the frame writes take to find where values hold.
  */
@@ -414,6 +544,15 @@ describe('finding where values hold grows with the commands, not the placements 
     const c = indexed(false, () => steps(200));
     const d = indexed(false, () => steps(800));
     expect(d / c).toBeGreaterThan(14);
+  });
+
+  // Stepping over every placement that starts later, the n writes read the
+  // list over n²/2 times: four times the placements, sixteen times the reads.
+  test('every placement first, then the writes: the reads grow about as the placements', () => {
+    const a = writesAfter(200);
+    const b = writesAfter(800);
+    expect(a).toBeGreaterThan(200);
+    expect(b / a).toBeLessThan(6);
   });
 
   // A frame with a command composes every channel again; on the one with
