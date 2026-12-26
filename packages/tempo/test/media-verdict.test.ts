@@ -6,7 +6,8 @@ import { FakeMedia, Frames, settle } from './support/fake-media.ts';
 // What a seek that fails leaves behind: the verdict a capture gives, and
 // `media.failure`. A jump's, a stop's and a seek-mode draw's seek has a
 // verdict of its own; a live fallback's or the watchdog's has none. A later
-// seek that shows its frame ends the failure, with no draw.
+// seek that shows its frame ends the failure, with no draw, and a failed
+// standing verdict gives way to that seek's, whichever kind it is.
 
 let frames: Frames;
 let warnings: string[];
@@ -187,6 +188,28 @@ class Rig {
     expect(this.el.seeks).toEqual([centre(200)]);
     this.el.seekMs = 10;
   }
+
+  /**
+   * Records at `rate` until the standing verdict, which fails or has failed,
+   * gives way to that of a later seek that showed its frame. Before that, each
+   * record finds the failed verdict standing and `media.failure` clear.
+   */
+  async recover(rate: number): Promise<void> {
+    const own = this.verdict();
+    let failed = 0;
+    for (let i = 0; i < 40 && this.verdict() === own; i++) {
+      await this.records(rate, 1);
+      if (this.verdict() !== own) break;
+      if ((await state(own)) !== 'pending') failed++;
+      expect(this.failure()).toBe(undefined);
+    }
+    expect(failed).toBeGreaterThan(0);
+    // The capture taken before keeps its error.
+    expect(await state(own)).toBeInstanceOf(Error);
+    expect(this.verdict()).not.toBe(own);
+    expect(await state(this.verdict())).toBe(undefined);
+    expect(this.failure()).toBe(undefined);
+  }
 }
 
 const LATE = /did not reach seeked within 100 ms/;
@@ -320,35 +343,43 @@ test.each([
   }
 );
 
-// Kept as it is (taktful#1 item 326): the fallback's seeks have no verdict to
-// put in place of a failed one.
-describe("a failed seek's own verdict stands through the fallback that follows", () => {
-  test("a jump's, over a cut too, until a stop", async () => {
+/**
+ * Two seeks of the page's, the second before the target has sought again; near
+ * the last value, so the next records don't jump.
+ */
+async function loseTwice(rig: Rig): Promise<void> {
+  for (const d of [10, 20]) {
+    rig.el.pageSeek((rig.value + d) / 1000);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(rig.failure()?.message).toMatch(/was lost twice/);
+}
+
+describe("a failed seek's verdict stands until a later seek shows its frame", () => {
+  test("a jump's, until a fallback seek; a cut after it adds none", async () => {
     const rig = await Rig.playing();
     await rig.jump(150);
     const jump = rig.verdict();
-    await rig.records(2, 40, () => expect(rig.verdict()).toBe(jump));
+    await rig.recover(2);
     rig.expectFallback();
     expect(String(await state(jump))).toMatch(LATE);
-    // The clip has recovered: later frames show, and nothing is outstanding.
-    expect(rig.el.seeks.length).toBeGreaterThan(5);
-    expect(rig.failure()).toBe(undefined);
+    const shown = rig.verdict();
+    await rig.records(2, 20, () => expect(rig.verdict()).toBe(shown));
     // A cut during the fallback is one more fallback seek, not a jump.
     await rig.draw(rig.value + 5000, rig.time + 16);
-    await rig.records(2, 10);
+    await rig.records(2, 10, () => expect(rig.verdict()).toBe(shown));
     expect(rig.el.seeks.at(-1)).toBeGreaterThan(13);
-    expect(rig.verdict()).toBe(jump);
     // The timeline stops.
     await rig.records(0, 1);
     const stop = rig.verdict();
-    expect(stop).not.toBe(jump);
+    expect(stop).not.toBe(shown);
     await rig.idle(200);
     expect(await state(stop)).toBe(undefined);
     expect(rig.verdict()).toBe(stop);
     rig.media.dispose();
   });
 
-  test("a draw's off real time, until the clip plays", async () => {
+  test("a draw's off real time, until a fallback seek", async () => {
     const rig = await Rig.loaded();
     rig.el.seekMs = 150;
     await rig.draw(4000, 0, false);
@@ -357,16 +388,204 @@ describe("a failed seek's own verdict stands through the fallback that follows",
     expect(rig.failure()?.message).toMatch(LATE);
     expect(await state(own)).toBe(rig.failure());
     rig.el.seekMs = 10;
-    await rig.records(2, 30, () => expect(rig.verdict()).toBe(own));
+    await rig.recover(2);
     rig.expectFallback();
-    expect(rig.el.seeks.length).toBeGreaterThan(5);
-    expect(rig.failure()).toBe(undefined);
+    const shown = rig.verdict();
+    await rig.records(2, 20, () => expect(rig.verdict()).toBe(shown));
     await rig.records(1, 20);
     expect(rig.el.paused).toBe(false);
-    expect(rig.verdict()).not.toBe(own);
+    expect(rig.verdict()).not.toBe(shown);
     expect(await state(rig.verdict())).toBe(undefined);
     rig.media.dispose();
   });
+
+  test("a stop's, until a fallback seek", async () => {
+    const rig = await Rig.fallback();
+    await rig.slowSeek(2, 150);
+    await rig.records(0, 1);
+    const stop = rig.verdict();
+    await run(208);
+    expect(String(await state(stop))).toMatch(LATE);
+    expect(rig.verdict()).toBe(stop);
+    await rig.recover(2);
+    rig.media.dispose();
+  });
+
+  test("a frame's lost twice, until a fallback seek", async () => {
+    const rig = await Rig.fallback();
+    await loseTwice(rig);
+    await rig.recover(2);
+    rig.media.dispose();
+  });
+
+  test("a frame's lost twice to the page's seeks, at rest: the target seeks no more", async () => {
+    const rig = await Rig.loaded();
+    await loseTwice(rig);
+    const lost = rig.verdict();
+    const failure = rig.failure();
+    await run(304);
+    expect(rig.el.seeks).toEqual([]);
+    expect(rig.verdict()).toBe(lost);
+    expect(await state(lost)).toBe(failure);
+    expect(rig.failure()).toBe(failure);
+    rig.media.dispose();
+  });
+
+  test('for good when no later seek shows its frame', async () => {
+    const rig = await Rig.playing();
+    await rig.jump(150);
+    const jump = rig.verdict();
+    rig.el.seekMs = 1e6;
+    await rig.records(2, 100, () => expect(rig.verdict()).toBe(jump));
+    rig.expectFallback();
+    expect(String(await state(jump))).toMatch(LATE);
+    await rig.idle(300);
+    expect(rig.verdict()).toBe(jump);
+    expect(rig.failure()).toBeInstanceOf(Error);
+    rig.media.dispose();
+  });
+
+  test('also when it was passed on to the running seek, which failed', async () => {
+    const rig = await Rig.loaded();
+    rig.el.seekMs = 160;
+    await rig.idle(16);
+    await rig.draw(400, 0);
+    await rig.records(400 / 16, 1);
+    const queued = rig.verdict();
+    await rig.records(400 / 16, 1);
+    // Back to the frame being sought: the queued seek isn't needed.
+    await rig.records(-800 / 16, 1);
+    expect(rig.value).toBe(400);
+    expect(rig.verdict()).toBe(queued);
+    await rig.idle(96);
+    expect(rig.el.seeks).toEqual([centre(10)]);
+    expect(rig.failure()?.message).toMatch(LATE);
+    expect(await state(queued)).toBe(rig.failure());
+    rig.el.seekMs = 10;
+    await rig.draw(432, rig.time + 16);
+    expect(rig.verdict()).toBe(queued);
+    await rig.idle(300);
+    expect(rig.verdict()).not.toBe(queued);
+    expect(await state(rig.verdict())).toBe(undefined);
+    expect(rig.failure()).toBe(undefined);
+    rig.media.dispose();
+  });
+
+  test("also when a page's seek passed it on to the queued seek, which failed", async () => {
+    const rig = await Rig.playing();
+    await rig.jump(90);
+    const jump = rig.verdict();
+    await rig.records(2, 2);
+    expect(await state(jump)).toBe('pending');
+    rig.el.seekMs = 150;
+    rig.el.pageSeek(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rig.verdict()).toBe(jump);
+    expect(await state(jump)).toBe('pending');
+    await run(320);
+    expect(rig.failure()).toBeInstanceOf(Error);
+    expect(await state(jump)).toBe(rig.failure());
+    expect(rig.verdict()).toBe(jump);
+    rig.el.seekMs = 10;
+    await rig.recover(2);
+    rig.media.dispose();
+  });
+
+  test('a fallback seek that throws at once leaves it, and one that shows ends it', async () => {
+    const rig = await Rig.playing();
+    await rig.jump(150);
+    const jump = rig.verdict();
+    await rig.records(2, 6);
+    rig.expectFallback();
+    expect(String(await state(jump))).toMatch(LATE);
+    let thrown = 0;
+    Object.defineProperty(rig.el, 'currentTime', {
+      configurable: true,
+      get: () => 0,
+      set: () => {
+        thrown++;
+        throw new Error('not now');
+      },
+    });
+    await rig.records(2, 10, () => expect(rig.verdict()).toBe(jump));
+    expect(thrown).toBeGreaterThan(1);
+    delete (rig.el as { currentTime?: number }).currentTime;
+    await rig.recover(2);
+    rig.media.dispose();
+  });
+
+  test('a fallback seek that a hidden page fails leaves it, and one that shows ends it', async () => {
+    const rig = await Rig.playing();
+    await rig.jump(150);
+    const jump = rig.verdict();
+    await rig.records(2, 6);
+    rig.expectFallback();
+    expect(String(await state(jump))).toMatch(LATE);
+    const page = Object.assign(new EventTarget(), {
+      visibilityState: 'hidden',
+    });
+    vi.stubGlobal('document', page);
+    let refused = 0;
+    await rig.records(2, 10, () => {
+      expect(rig.verdict()).toBe(jump);
+      if (/the page is hidden/.test(rig.failure()?.message ?? '')) refused++;
+    });
+    expect(refused).toBeGreaterThan(1);
+    page.visibilityState = 'visible';
+    await rig.recover(2);
+    rig.media.dispose();
+  });
+
+  test("once it has ended, a later fallback seek's timeout is only in media.failure", async () => {
+    const rig = await Rig.playing();
+    await rig.jump(150);
+    await rig.recover(2);
+    const shown = rig.verdict();
+    await rig.slowSeek(2, 150);
+    await rig.idle(112);
+    expect(rig.failure()?.message).toMatch(LATE);
+    expect(rig.verdict()).toBe(shown);
+    await rig.records(2, 20, () => expect(rig.verdict()).toBe(shown));
+    expect(rig.failure()).toBe(undefined);
+    expect(await state(shown)).toBe(undefined);
+    rig.media.dispose();
+  });
+
+  test.each([
+    ['draws off real time', false],
+    ['live jumps', true],
+  ])(
+    '%s: an older seek that shows leaves a newer pending verdict',
+    async (_, realTime) => {
+      const rig = await Rig.loaded();
+      if (realTime) await rig.records(0, 1);
+      await run(16);
+      rig.el.seekMs = 150;
+      await rig.draw(4000, 32, realTime);
+      await run(48);
+      rig.el.seekMs = 80;
+      await rig.draw(8000, 80, realTime);
+      for (let i = 0; i < 40 && rig.el.seeks.length < 2; i++) await run(16);
+      expect(rig.failure()?.message).toMatch(LATE);
+      await rig.draw(12000, 400, realTime);
+      // During the fallback only a stop has a verdict of its own.
+      if (realTime) await rig.records(0, 1);
+      const newest = rig.verdict();
+      for (let i = 0; i < 40 && rig.el.seeks.length < 3; i++) {
+        expect(rig.verdict()).toBe(newest);
+        expect(await state(newest)).toBe('pending');
+        await run(16);
+      }
+      // The second seek has shown its frame, and the third is on its way.
+      expect(rig.el.seeks).toEqual([centre(100), centre(200), centre(300)]);
+      expect(rig.verdict()).toBe(newest);
+      expect(await state(newest)).toBe('pending');
+      await run(300);
+      expect(rig.verdict()).toBe(newest);
+      expect(await state(newest)).toBe(undefined);
+      rig.media.dispose();
+    }
+  );
 });
 
 describe('a later seek that shows its frame ends the failure, with no draw after it', () => {
@@ -478,8 +697,7 @@ describe('a later seek that shows its frame ends the failure, with no draw after
     rig.media.dispose();
   });
 
-  // Kept as it is (taktful#1 item 326).
-  test("a failed jump's verdict stays when the fallback seek queued behind it shows", async () => {
+  test("the fallback seek queued behind a jump's: the verdict and media.failure change together", async () => {
     const rig = await Rig.playing();
     await rig.jump(150);
     const jump = rig.verdict();
@@ -489,10 +707,15 @@ describe('a later seek that shows its frame ends the failure, with no draw after
     await rig.idle(32);
     const failure = rig.failure();
     expect(failure?.message).toMatch(LATE);
-    await rig.idle(300);
-    expect(rig.el.seeks.length).toBe(2);
+    for (let i = 0; i < 40 && rig.failure(); i++) {
+      expect(rig.verdict()).toBe(jump);
+      await rig.idle(16);
+    }
     expect(rig.failure()).toBe(undefined);
-    expect(rig.verdict()).toBe(jump);
+    expect(rig.el.seeks.length).toBe(2);
+    expect(rig.verdict()).not.toBe(jump);
+    expect(await state(rig.verdict())).toBe(undefined);
+    // The first capture keeps its error.
     expect(await state(jump)).toBe(failure);
     rig.media.dispose();
   });

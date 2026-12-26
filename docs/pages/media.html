@@ -108,9 +108,10 @@
     after more than four of the target's own animation frames and no sooner than
     twice the longest of the last eight real-time write intervals. A hidden page
     delays it until frames return. That seek keeps the verdict that stood before
-    it, even when it <a href="#/media/timeouts">times out</a>. When you're done
-    with the target, call its own <code>dispose()</code>, as the function the
-    example returns does.
+    it, even when it <a href="#/media/timeouts">times out</a>, except that it
+    ends a failed seek's verdict when it shows its frame. When you're done with
+    the target, call its own <code>dispose()</code>, as the function the example
+    returns does.
   </p>
 </section>
 
@@ -202,8 +203,8 @@
     (If a new source's data itself arrives after the time ran out, the target
     makes no seek until the next draw.) If the browser refused
     <code>play()</code> and that still stands, <code>media.failure</code> then
-    has the refusal again. A verdict doesn't change: the failed draw's stays its
-    error.
+    has the refusal again. A verdict already taken doesn't change: the failed
+    draw's stays its error.
   </p>
   <p>
     A live fallback or watchdog seek has no verdict of its own: the one that
@@ -217,12 +218,21 @@
     for its own frame.
   </p>
   <p>
-    If a jump, a stop or a draw on a clock that isn't real time failed, or the
-    frame was lost twice, its verdict stays through the live fallback that
-    follows, even after the clip shows the right frames again. It ends when the
-    clip plays or stops, or at the target's next jump or draw on a clock that
-    isn't real time. A cut during the fallback isn't a jump: it is one more
-    fallback seek.
+    A failed verdict is the exception. If a jump, a stop or a draw on a clock
+    that isn't real time failed, or the frame was lost twice, its verdict stands
+    until a later seek shows its frame, a live fallback or watchdog seek too. A
+    verdict taken after that is that seek's, with no draw needed. It also ends
+    when the clip plays or stops, or at the target's next jump or draw on a
+    clock that isn't real time. A cut during the fallback isn't a jump: it is
+    one more fallback seek. If none of these happens, the failure stands.
+  </p>
+  <p>
+    With no draw after the failure, the verdict and
+    <code>media.failure</code> recover together. While draws go on,
+    <code>media.failure</code> clears at the next draw, but the verdict keeps
+    the error until a seek has shown its frame. A host that needs to know
+    whether the frame is right waits on the verdict; <code>frame()</code> reads
+    both.
   </p>
   <ul>
     <li>
