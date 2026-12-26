@@ -1,6 +1,6 @@
 import { GraphicData } from '@taktful/core';
 import { gdd, Type } from '@taktful/schema';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import nameOrTitle from '../../../../docs/snippets/manifest/name-or-title.ts';
 import type { ObjectSchema } from '../../src/harness/form.ts';
 import { markOf } from '../../src/harness/form/marks.ts';
@@ -239,6 +239,52 @@ describe('in non-real time', () => {
     expect(sends.toStore).toBeUndefined();
     expect(sends.state.note).toContain('shows {"x":1}');
     expect(sends.state.note).toContain('Reload with data shows this one again');
+  });
+});
+
+describe('the state', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('is the same object, with nothing merged again, until a call is sent or answered', () => {
+    const { sends } = pair(ab, { a: 1 });
+    const seen = new Set([sends.state]);
+    const merge = vi.spyOn(GraphicData.prototype, 'merge');
+    const isKept = () => {
+      const { state } = sends;
+      merge.mockClear();
+      expect(sends.state).toBe(state);
+      expect(merge).not.toHaveBeenCalled();
+      expect(seen.has(state)).toBe(false);
+      seen.add(state);
+      return state;
+    };
+    const first = sends.send({ a: 2 });
+    const sent = isKept();
+    expect(sent).toMatchObject({ held: { a: 1 }, data: { a: 1 } });
+    expect(sent.last.get('a')?.verdict).toBe('in flight');
+    sends.settle(first, true);
+    const taken = isKept();
+    expect(taken).toMatchObject({ held: { a: 2 }, data: { a: 2 } });
+    expect(taken.last.get('a')?.verdict).toBe('taken');
+    const second = sends.send({ a: 3 });
+    isKept();
+    sends.settle(second, false);
+    const refused = isKept();
+    expect(refused).toMatchObject({ held: { a: 2 }, data: { a: 2 } });
+    expect(refused.last.get('a')?.verdict).toBe('refused');
+  });
+
+  it('loses its note once what the graphic holds loads on its own', () => {
+    const sends = Sends.loadedWith(
+      one as unknown as ObjectSchema,
+      { x: 1 },
+      { x: 'bad', y: 2 }
+    );
+    expect(sends.state.note).toContain('shows {"x":1}');
+    sends.settle(sends.send({ x: 3, y: null }), true);
+    expect(sends.state).toMatchObject({ held: { x: 3 }, note: undefined });
   });
 });
 
