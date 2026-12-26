@@ -304,13 +304,14 @@
       1.25×, back to 1× once it is less than a frame behind.
     </li>
     <li>
-      <strong>Ahead</strong> by more than two frames at two draws in a row, it
-      is held back at 0.75×, with no pause and no seek, back to 1× once it reads
-      less than a frame ahead. When the page is busy the target reads the clip
-      some time after the frame's time, and the clip has played on meanwhile. To
-      start a hold-back the target takes that time off by the player's clock; to
-      end one it uses the position as read, or ends it when nothing is left once
-      the time is taken off.
+      <strong>Ahead</strong> by more than two frames at two checks in a row (one
+      check for each frame time the clip is drawn at, however often it is drawn
+      then), it is held back at 0.75×, with no pause and no seek, back to 1×
+      once it reads less than a frame ahead. When the page is busy the target
+      reads the clip some time after the frame's time, and the clip has played
+      on meanwhile. To start a hold-back the target takes that time off by the
+      player's clock; to end one it uses the position as read, or ends it when
+      nothing is left once the time is taken off.
     </li>
   </ul>
   <p>

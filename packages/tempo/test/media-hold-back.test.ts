@@ -384,11 +384,16 @@ describe('the end', () => {
     expect(log.rates).toEqual([0.75, 1]);
   });
 
-  test('a failed seek puts 1× back', () => {
-    const { f, log, hold } = playing();
-    hold();
+  test.each([
+    ['hold-back', 60, 0.75],
+    ['catch-up', -60, 1.25],
+  ])('a failed seek during a %s puts 1× back', (_, lead, rate) => {
+    const { f, log, at } = playing();
+    at(40, lead);
+    at(60, lead);
+    expect(log.rates).toEqual([rate]);
     f.seekFailed();
-    expect(log.rates).toEqual([0.75, 1]);
+    expect(log.rates).toEqual([rate, 1]);
   });
 });
 
