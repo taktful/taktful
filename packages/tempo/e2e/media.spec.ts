@@ -267,16 +267,23 @@ async function diagnose(
     fields.timeout ??= name;
     return undefined;
   };
-  const save = async (name: string, picture: Buffer) => {
-    const path = test.info().outputPath(name);
-    writeFileSync(path, picture);
+  const write = async (name: string, picture: Buffer) => {
+    writeFileSync(test.info().outputPath(name), picture);
     files.push(name);
-    await test.info().attach(name, { path, contentType: 'image/png' });
   };
+  const attach = (name: string) =>
+    test.info().attach(name, {
+      path: test.info().outputPath(name),
+      contentType: 'image/png',
+    });
   const video = page.locator('video');
   const read = (picture: Buffer) =>
     lab<[string, Clip], number>(page, 'read', picture.toString('base64'), clip);
 
+  // Written before the page is asked anything, so a state read that hangs
+  // until the deadline still leaves the picture.
+  const first = `wrong-${n}-first.png`;
+  await step('save first', () => write(first, png));
   const state = await step('state', () =>
     page.evaluate(() => {
       const { currentTime, seeking, readyState } =
@@ -285,13 +292,17 @@ async function diagnose(
     })
   );
   Object.assign(fields, state);
-  await step('save first', () => save(`wrong-${n}-first.png`, png));
+  if (files.includes(first)) await step('attach first', () => attach(first));
 
   await step('wait 1 s', () => new Promise<void>((r) => setTimeout(r, 1000)));
   const again = await step('picture after 1 s', () => video.screenshot());
   if (again) {
     // Saved before it is read, so an unreadable picture is kept too.
-    await step('save after 1 s', () => save(`wrong-${n}-1s.png`, again));
+    const second = `wrong-${n}-1s.png`;
+    await step('save after 1 s', async () => {
+      await write(second, again);
+      await attach(second);
+    });
     fields.shownAfter1s = await step('read after 1 s', () => read(again));
   }
 
