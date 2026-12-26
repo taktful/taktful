@@ -369,6 +369,24 @@ describe('a list that can be a table', () => {
     );
     expect(widths.map(Math.round)).toEqual([0, 0, 110, 110, 0, 0]);
   });
+
+  it('needs 126 px for a colour with alpha', () => {
+    const kit = gdd.object({
+      color: gdd.colorRRGGBB(),
+      shade: gdd.colorRRGGBBAA(),
+    });
+    // 84 for the controls, 12 around the list, 110 and 126.
+    expect(fits(kit, ['kits'], 331)).toBe(false);
+    expect(fits(kit, ['kits'], 332)).toBe(true);
+
+    form(gdd.object({ kits: gdd.list(kit) }), { kits: [] }, undefined, wide);
+    const table = row('kits').querySelector('table')!;
+    expect(table.style.minWidth).toBe('320px');
+    const widths = [...table.tHead!.querySelectorAll('th')].map(
+      (th) => (parseFloat(th.style.width || '0') / 100) * 320
+    );
+    expect(widths.map(Math.round)).toEqual([0, 110, 126, 0]);
+  });
 });
 
 describe('a table', () => {

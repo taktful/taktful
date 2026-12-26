@@ -14,6 +14,9 @@ export default ografElement(descriptor, {
         if (url) img.src = url;
         else img.removeAttribute('src');
         img.alt = alt;
+        img.style.boxShadow = data.rings
+          .map(({ colour }, i) => `0 0 0 ${8 * (i + 1)}px ${colour}`)
+          .join();
       },
     };
   },

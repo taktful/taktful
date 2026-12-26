@@ -12,6 +12,7 @@ import type { Path } from './model.ts';
 import { pasteCells } from './paste.ts';
 import { rowActions } from './rows.ts';
 import {
+  hasAlpha,
   itemsOf,
   kindOf,
   misfit,
@@ -85,20 +86,26 @@ const columnsOf = (items: PropertySchema): Column[] =>
 export const columnCount = (list: PropertySchema): number =>
   columnsOf(itemsOf(list) ?? {}).length;
 
-/** The least width of a column: a colour has a swatch beside its text. */
+/** The least width of a column. A colour has a swatch beside its text. */
 const COLUMN = 80;
 const COLOR_COLUMN = 110;
+/** With the two digits of its alpha. */
+const ALPHA_COLUMN = 126;
 /** The width of a row's name and its "…" together. */
 const ROW_CONTROLS = 84;
 /** What the border and padding of each object around a list take, about. */
 const INSET = 12;
 
-const isColor = ({ prop }: Column) => kindOf(prop).kind === 'color';
+/** The least width of a column of colours; none for another. */
+function colorWidth({ prop }: Column): number | undefined {
+  if (kindOf(prop).kind !== 'color') return undefined;
+  return hasAlpha(prop) ? ALPHA_COLUMN : COLOR_COLUMN;
+}
 
 /** The width a table with these columns takes at least. */
 const tableWidth = (columns: Column[]) =>
   columns.reduce(
-    (sum, column) => sum + (isColor(column) ? COLOR_COLUMN : COLUMN),
+    (sum, column) => sum + (colorWidth(column) ?? COLUMN),
     ROW_CONTROLS
   );
 
@@ -155,9 +162,8 @@ export function tableOf(
             ${label} ${hidden && html`<span class="tag">hidden</span>`}
           </th>`;
           // Its part of a wider table too. The others share the rest.
-          if (isColor(column)) {
-            th.style.width = `${(100 * COLOR_COLUMN) / least}%`;
-          }
+          const width = colorWidth(column);
+          if (width) th.style.width = `${(100 * width) / least}%`;
           return th;
         })}
         <th scope="col" class="row-menu">
