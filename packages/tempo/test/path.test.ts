@@ -1581,7 +1581,8 @@ describe('cusps are segment boundaries', () => {
         ).toBeLessThan(1e-6);
       }
     }
-  });
+    // Two to three seconds alone: past the default 5 s on a loaded runner.
+  }, 60_000);
 
   /**
    * One-decimal cubics with a cusp exact in decimal at p/q (Fable's
