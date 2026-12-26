@@ -1,8 +1,8 @@
 /**
  * Follow mode's classification (the media target on a real clock): which
- * records play, pause, seek or speed up the clip. Pure: it reads and moves
- * the element only through a `FollowPort`, so it runs on a modelled element
- * and a fake clock in a test. The media target wires it to the element.
+ * records play, pause, seek, speed up or slow down the clip. Pure: it reads
+ * and moves the element only through a `FollowPort`, so it runs on a modelled
+ * element and a fake clock in a test. The media target wires it to the element.
  *
  * A turn a player marked unbound ends in a stop (`end()`). Each other
  * acted-on record (a turn's last write) is classified in order: the
@@ -28,8 +28,11 @@ export interface FollowPort {
   position(): number;
   /** The frame the last requested seek fetches, while one runs or is queued. */
   pendingSeek(): number | undefined;
-  /** Whether a catch-up is allowed now (`sync`, and for `'auto'` silence). */
-  catchUpAllowed(): boolean;
+  /**
+   * Whether the rate may be corrected now, either way (`sync`, and for
+   * `'auto'` silence).
+   */
+  correctionAllowed(): boolean;
   pause(): void;
   play(): void;
   /** Latest-wins; a frame already shown or already coming starts nothing. */
@@ -54,8 +57,29 @@ const ONE_X = 0.001;
 const UNCHANGED = 1e-3;
 /** The rate a lagging clip catches up at. */
 const CATCH_UP = 1.25;
-/** What one second at 1.25× closes against a 1× line (ms): §6's limit. */
-const CATCH_UP_LIMIT = 250;
+/** The rate a clip that is ahead is held back at. */
+const HOLD_BACK = 0.75;
+/** What one second at 1.25× or 0.75× closes against a 1× line (ms): §6's limit. */
+const CORRECTION_LIMIT = 250;
+
+/** A running rate correction: a catch-up or a hold-back. */
+interface Correction {
+  readonly rate: typeof CATCH_UP | typeof HOLD_BACK;
+  /** The progress check's start: the record's time, and how far off it was. */
+  readonly since: number;
+  readonly by: number;
+}
+
+/** Where the clip is against the play's line, read once per record (ms). */
+interface Sample {
+  /** The line less the position as read: above 0, the clip is behind. */
+  off: number;
+  /**
+   * How far ahead the clip was at the record's time: what it played between
+   * that time and the read is taken off. 0 when it isn't ahead.
+   */
+  ahead: number;
+}
 
 /** The classification's state, saved around a prediction. */
 interface Saved {
@@ -67,8 +91,9 @@ interface Saved {
   fallback: { slope: number; ones: number; cut: boolean } | undefined;
   warned: boolean;
   refused: boolean;
-  catchUp: boolean;
-  catching: { since: number; lag: number } | undefined;
+  allowed: boolean;
+  correction: Correction | undefined;
+  aheads: number;
   gaveUp: boolean;
   last: Point | undefined;
 }
@@ -92,8 +117,12 @@ export class Follower {
   #warned = false;
   /** play() was refused: no start again until the history is cleared. */
   #refused = false;
-  #catchUp = false;
-  #catching: { since: number; lag: number } | undefined;
+  /** Whether this play's rate may be corrected. */
+  #allowed = false;
+  #correction: Correction | undefined;
+  /** 1× records in a row more than two frames ahead, with no correction. */
+  #aheads = 0;
+  /** A correction made no headway: none for the rest of this play. */
   #gaveUp = false;
   /** The last record, for the watchdog. */
   #last: Point | undefined;
@@ -116,16 +145,17 @@ export class Follower {
   }
 
   /**
-   * What `record(v, t)` would do, with nothing done: the plays and seeks it
-   * would ask for, in order. The state is put back after. `pendsAfter(f)`
-   * says which frame a seek it asked for leaves pending (undefined when the
-   * frame already shows).
+   * What `record(v, t, judge, now)` would do, with nothing done: the plays
+   * and seeks it would ask for, in order. The state is put back after.
+   * `pendsAfter(f)` says which frame a seek it asked for leaves pending
+   * (undefined when the frame already shows).
    */
   predict(
     v: number,
     t: number,
     pendsAfter: (frame: number) => number | undefined,
-    judge = false
+    judge = false,
+    now?: () => number
   ): Predicted[] {
     const real = this.#port;
     const out: Predicted[] = [];
@@ -136,7 +166,7 @@ export class Follower {
       frameOf: (x) => real.frameOf(x),
       position: () => real.position(),
       pendingSeek: () => (pending ? pending.frame : real.pendingSeek()),
-      catchUpAllowed: () => real.catchUpAllowed(),
+      correctionAllowed: () => real.correctionAllowed(),
       pause: () => {},
       play: () => void out.push({ kind: 'play' }),
       seek: (frame, seek) => {
@@ -148,7 +178,7 @@ export class Follower {
     };
     const saved = this.#save();
     try {
-      this.record(v, t, judge);
+      this.record(v, t, judge, now);
     } finally {
       this.#restore(saved);
       this.#port = real;
@@ -166,8 +196,9 @@ export class Follower {
       fallback: this.#fallback && { ...this.#fallback },
       warned: this.#warned,
       refused: this.#refused,
-      catchUp: this.#catchUp,
-      catching: this.#catching,
+      allowed: this.#allowed,
+      correction: this.#correction,
+      aheads: this.#aheads,
       gaveUp: this.#gaveUp,
       last: this.#last,
     };
@@ -182,8 +213,9 @@ export class Follower {
     this.#fallback = s.fallback;
     this.#warned = s.warned;
     this.#refused = s.refused;
-    this.#catchUp = s.catchUp;
-    this.#catching = s.catching;
+    this.#allowed = s.allowed;
+    this.#correction = s.correction;
+    this.#aheads = s.aheads;
     this.#gaveUp = s.gaveUp;
     this.#last = s.last;
   }
@@ -202,48 +234,55 @@ export class Follower {
    * `seeking` the target didn't cause on its looping play (a native wrap, a
    * page seek) reached `seeked`: if the record leaves the play running (no
    * stop, jump, discontinuity or fallback), the clip is judged against the
-   * play's line (§6).
+   * play's line (§6). `now` reads the clock `t` is on; without it the clip
+   * is taken as read at `t`.
    */
-  record(v: number, t: number, judge = false): void {
+  record(v: number, t: number, judge = false, now?: () => number): void {
     const before = this.#mode;
-    // On a judged record the catch-up waits for the judgement (§6 reads a
-    // catch-up "running or allowed, not given up" before this record's own
-    // check): left to the catch-up, it then runs; within two frames the
-    // wrap starts or ends nothing; a jump ends the play.
-    this.#deferCatch = judge;
-    this.#catchDue = false;
-    try {
-      this.#classify(v, t);
-    } finally {
-      this.#deferCatch = false;
-    }
-    let due = this.#catchDue;
-    this.#catchDue = false;
-    if (judge && before === 'playing' && this.#mode === 'playing') {
-      if (this.#judge(v, t) !== 'left') due = false;
-    }
-    if (due && this.#mode === 'playing') this.#catch(t);
+    this.#checkDue = false;
+    this.#classify(v, t);
+    const due = this.#checkDue && this.#correctable;
+    const line = this.#line;
+    if (before !== 'playing' || this.#mode !== 'playing' || !line) return;
+    if (!judge && !due) return;
+    const s = this.#sample(line, t, now);
+    // The rate is corrected after the judgement: within two frames a wrap
+    // starts and ends nothing, and a jump ends the play.
+    if (judge && this.#judge(v, t, s) !== 'left') return;
+    if (due) this.#correct(t, s);
   }
 
-  /** A judged record's catch-up, held until after the judgement. */
-  #deferCatch = false;
-  #catchDue = false;
+  /** Set by a 1× record on a playing clip: the rate is to be checked. */
+  #checkDue = false;
+
+  /** The rate may be corrected, and no correction has given up. */
+  get #correctable(): boolean {
+    return this.#allowed && !this.#gaveUp;
+  }
+
+  /** The position and the time it is read at, side by side. */
+  #sample(line: Line, t: number, now: (() => number) | undefined): Sample {
+    const position = this.#port.position();
+    const late = now ? now() - t : 0;
+    const off = this.#wrap(line.v + (t - line.t) - position);
+    const played = late > 0 ? late * (this.#correction?.rate ?? 1) : 0;
+    return { off, ahead: Math.max(0, -off - played) };
+  }
 
   /**
    * A loop's wrap or a page seek, judged by its effect: within two frames
-   * of the play's line, nothing; behind by more than two frames and at most
-   * 250 ms with a catch-up allowed and not given up, left to the catch-up;
-   * otherwise a jump of the record's frame.
+   * of the play's line, nothing; further off, at most 250 ms and with a
+   * correction allowed and not given up, left to the correction; otherwise a
+   * jump of the record's frame. A clip that is ahead is measured at the
+   * record's time when a correction is allowed, else as read.
    */
-  #judge(v: number, t: number): 'none' | 'left' | 'jump' {
-    const line = this.#line;
-    if (!line) return 'none';
-    const F = this.#port.frameMs;
-    const off = this.#wrap(line.v + (t - line.t) - this.#port.position());
-    if (Math.abs(off) <= 2 * F) return 'none';
-    if (off > 0 && off <= CATCH_UP_LIMIT && this.#catchUp && !this.#gaveUp) {
-      return 'left';
+  #judge(v: number, t: number, s: Sample): 'none' | 'left' | 'jump' {
+    const d = s.off < 0 && this.#correctable ? s.ahead : Math.abs(s.off);
+    if (d <= 2 * this.#port.frameMs) {
+      this.#aheads = 0;
+      return 'none';
     }
+    if (d <= CORRECTION_LIMIT && this.#correctable) return 'left';
     this.#jumpTo(v, t);
     // A jump's record is the new reference (§7 point 3), also when it came
     // with no time since the one before.
@@ -308,13 +347,11 @@ export class Follower {
       this.#offRate = 0;
       if (this.#far(v, t)) this.#jumpTo(v, t);
       else if (this.#mode === 'paused') this.#start(t);
-      else if (this.#mode === 'playing') {
-        if (this.#deferCatch) this.#catchDue = true;
-        else this.#catch(t);
-      }
+      else if (this.#mode === 'playing') this.#checkDue = true;
     } else {
       // 6. Off-rate.
       this.#offRate++;
+      this.#aheads = 0;
       if (this.#offRate >= 3) this.#enterFallback(v, r);
       else if (this.#far(v, t)) this.#jumpTo(v, t);
     }
@@ -345,6 +382,7 @@ export class Follower {
     if (this.#mode === 'waiting') this.#mode = 'paused';
     this.#jump = undefined;
     this.#line = undefined;
+    this.#endCorrection();
   }
 
   /**
@@ -363,7 +401,7 @@ export class Follower {
     this.#mode = 'paused';
     this.#refused = true;
     this.#line = undefined;
-    this.#endCatchUp();
+    this.#clearCorrection();
     // The promise can settle after the last draw.
     if (this.#last) {
       this.#port.seek(this.#port.frameOf(this.#last.v), 'fallback');
@@ -381,14 +419,11 @@ export class Follower {
     }
   }
 
-  /** `sync: 'auto'` decides again: an unmute ends a catch-up at once. */
+  /** `sync: 'auto'` decides again: an unmute ends a correction at once. */
   volumeChanged(): void {
     if (this.#mode === 'paused') return;
-    this.#catchUp = this.#port.catchUpAllowed();
-    if (!this.#catchUp && this.#catching) {
-      this.#catching = undefined;
-      this.#port.rate(1);
-    }
+    this.#allowed = this.#port.correctionAllowed();
+    if (!this.#allowed) this.#endCorrection();
   }
 
   // ---- the line -----------------------------------------------------------
@@ -430,12 +465,19 @@ export class Follower {
     this.#line = undefined;
     this.#warned = false;
     this.#refused = false;
-    this.#endCatchUp();
+    this.#clearCorrection();
   }
 
-  #endCatchUp(): void {
-    if (this.#catching) this.#port.rate(1);
-    this.#catching = undefined;
+  /** Back to 1×, with no count towards a hold-back. */
+  #endCorrection(): void {
+    if (this.#correction) this.#port.rate(1);
+    this.#correction = undefined;
+    this.#aheads = 0;
+  }
+
+  /** As `#endCorrection()`, and the next play may correct again. */
+  #clearCorrection(): void {
+    this.#endCorrection();
     this.#gaveUp = false;
   }
 
@@ -446,7 +488,7 @@ export class Follower {
     const f = this.#port.frameOf(v);
     this.#jump = { t, v: this.#centre(f) };
     this.#line = undefined;
-    this.#endCatchUp();
+    this.#clearCorrection();
     this.#port.seek(f, 'jump');
   }
 
@@ -460,9 +502,8 @@ export class Follower {
 
   /** A 1× record starts the play, now or when the running seek confirms. */
   #start(t: number): void {
-    this.#catchUp = this.#port.catchUpAllowed();
-    this.#catching = undefined;
-    this.#gaveUp = false;
+    this.#allowed = this.#port.correctionAllowed();
+    this.#clearCorrection();
     const pending = this.#port.pendingSeek();
     if (pending !== undefined) {
       this.#line = this.#jump ?? { t, v: this.#centre(pending) };
@@ -474,38 +515,52 @@ export class Follower {
     this.#port.play();
   }
 
-  /** 1.25× while more than two frames behind the line, 1× a frame early. */
-  #catch(t: number): void {
-    if (!this.#catchUp || this.#gaveUp || !this.#line) return;
+  /**
+   * The rate, checked at a 1× record. More than two frames behind the line:
+   * 1.25× until less than one frame behind. More than two frames ahead at
+   * two such records in a row: 0.75× until less than one frame ahead as
+   * read, or not ahead at the record's time, so late reads don't slow a clip
+   * that is behind. The record that ends one correction starts no other.
+   */
+  #correct(t: number, { off, ahead }: Sample): void {
     const F = this.#port.frameMs;
-    const lag = this.#wrap(
-      this.#line.v + (t - this.#line.t) - this.#port.position()
-    );
-    const c = this.#catching;
+    const c = this.#correction;
     if (!c) {
-      if (lag > 2 * F) {
-        this.#catching = { since: t, lag };
-        this.#port.rate(CATCH_UP);
+      if (off > 2 * F) this.#begin({ rate: CATCH_UP, since: t, by: off });
+      else if (ahead <= 2 * F) this.#aheads = 0;
+      else if (++this.#aheads === 2) {
+        this.#begin({ rate: HOLD_BACK, since: t, by: -off });
       }
       return;
     }
-    if (lag < F) {
-      this.#catching = undefined;
-      this.#port.rate(1);
+    const holding = c.rate === HOLD_BACK;
+    const by = holding ? -off : off;
+    if (by < F || (holding && ahead === 0)) {
+      this.#endCorrection();
       return;
     }
-    if (t - c.since >= 1000) {
-      if (lag > c.lag) {
-        this.#catching = undefined;
-        this.#gaveUp = true;
-        this.#port.rate(1);
-        this.#port.warn(
-          `media: the clip fell further behind (${Math.round(lag)} ms) through a second at ${CATCH_UP}×; it plays at 1× for the rest of this play`
-        );
-      } else {
-        this.#catching = { since: t, lag };
-      }
+    if (t - c.since < 1000) return;
+    // A host that ignores the rate keeps a lead as it is, so an unchanged
+    // lead is no headway either.
+    if (holding ? by < c.by : by <= c.by) {
+      this.#correction = { rate: c.rate, since: t, by };
+      return;
     }
+    this.#endCorrection();
+    this.#gaveUp = true;
+    const what = holding
+      ? 'came no closer to the timeline'
+      : 'fell further behind';
+    const where = `${Math.round(by)} ms${holding ? ' ahead' : ''}`;
+    this.#port.warn(
+      `media: the clip ${what} (${where}) through a second at ${c.rate}×; it plays at 1× for the rest of this play`
+    );
+  }
+
+  #begin(c: Correction): void {
+    this.#correction = c;
+    this.#aheads = 0;
+    this.#port.rate(c.rate);
   }
 
   #enterFallback(v: number, r: number): void {
@@ -513,7 +568,7 @@ export class Follower {
     this.#mode = 'paused';
     this.#jump = undefined;
     this.#line = undefined;
-    this.#endCatchUp();
+    this.#clearCorrection();
     this.#fallback = { slope: r, ones: 0, cut: false };
     if (!this.#warned) {
       this.#warned = true;

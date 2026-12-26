@@ -159,15 +159,32 @@ describe("a native loop's wrap", () => {
     expect(l.media.failure).toBe(undefined);
   });
 
-  test('a wrap ahead by more than two frames is one jump of the record’s frame; the wrap after it is caught up', async () => {
+  test('a wrap at most 250 ms ahead is held back to the timeline: 0.75×, then 1×, with no pause, seek or second play()', async () => {
     const l = await looping({ wrap: { early: 100 } });
+    l.play(4);
+    await l.run(500);
+    const v = verdict(l.el);
+    await untilWrapped(l, 1, 0);
+    l.el.nativeWrap = {};
+    await l.run(1000);
+    expect(l.rates).toEqual([0.75, 1]);
+    expect(l.el.seeks).toEqual([]);
+    expect(l.el.pauses).toBe(0);
+    expect(l.el.plays).toBe(1);
+    expect(verdict(l.el)).toBe(v);
+    expect(warnings).toEqual([]);
+    expect(l.media.failure).toBe(undefined);
+  });
+
+  test('a wrap ahead by more than 250 ms is one jump of the record’s frame; the wrap after it is caught up', async () => {
+    const l = await looping({ wrap: { early: 400 } });
     l.play(4);
     await untilWrapped(l, 1, 0);
     l.el.nativeWrap = { loss: 100 };
     await l.run(100);
     expect(l.el.seeks).toHaveLength(1);
     const frame = Math.floor(l.el.seeks[0]! * 25);
-    expect(frame).toBeGreaterThanOrEqual(45);
+    expect(frame).toBeGreaterThanOrEqual(38);
     expect(l.el.pauses).toBe(1);
     // The next wrap lands behind, inside the catch-up's limit: no second jump.
     await untilWrapped(l, 2, 300);
@@ -198,7 +215,7 @@ describe("a native loop's wrap", () => {
   });
 
   test('a capture during a judgement’s jump gets the jump’s verdict', async () => {
-    const l = await looping({ wrap: { early: 100 } });
+    const l = await looping({ wrap: { early: 100 }, sync: 'none' });
     l.play(4);
     await untilWraps(l, 1, 0);
     // Through the wrap's seeked and the record that judges it.

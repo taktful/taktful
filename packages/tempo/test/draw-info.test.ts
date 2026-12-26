@@ -21,6 +21,9 @@ import { FakeClock } from './support/fake-clock.ts';
 
 const lin = { ease: 'linear' } as const;
 
+/** What every draw of a player on a real clock carries, beside its time. */
+const live = { realTime: true, now: expect.any(Function) };
+
 interface Recorder {
   x: number;
   seen: [x: number, info: DrawInfo | undefined][];
@@ -59,7 +62,7 @@ describe('DrawInfo', () => {
     const infos = r.seen.map(([, info]) => info);
     expect(infos.length).toBeGreaterThan(1);
     for (const info of infos) expect(info?.realTime).toBe(true);
-    expect(infos.at(-1)).toEqual({ time: 40, realTime: true });
+    expect(infos.at(-1)).toEqual({ time: 40, ...live });
     p.dispose();
   });
 
@@ -71,7 +74,9 @@ describe('DrawInfo', () => {
       p.play(fromTo(r, { x: 0 }, { x: 100, duration: 100, ...lin }));
       clock.advance(20);
       clock.tick();
-      expect(r.seen.at(-1)?.[1]).toEqual({ time: 20, realTime });
+      const info = r.seen.at(-1)?.[1];
+      expect(info).toEqual({ time: 20, ...(realTime ? live : { realTime }) });
+      expect('now' in info!).toBe(realTime);
       p.dispose();
     }
   });
@@ -85,6 +90,39 @@ describe('DrawInfo', () => {
     clock.advance(20);
     clock.tick();
     expect(r.seen.at(-1)?.[1]?.realTime).toBe(false);
+    p.dispose();
+  });
+
+  test("now reads the player's clock, with its receiver and on its own base: one function for every draw, an unbound one's too", () => {
+    // `now()` needs `this`, and the clock is not on performance.now()'s base.
+    const clock = new FakeClock();
+    clock.t = 5e6;
+    const p = createPlayer({ clock });
+    const r = recorder(true);
+    const late: number[] = [];
+    const slow = {
+      x: 0,
+      [drawTarget]() {
+        clock.moveTo(clock.t + 7);
+      },
+    };
+    const draw = r[drawTarget];
+    r[drawTarget] = (info?: DrawInfo) => {
+      late.push(info!.now!() - info!.time);
+      draw(info);
+    };
+    // Drawn before `r`: its work counts as lateness.
+    p.play(fromTo(slow, { x: 0 }, { x: 100, duration: 100, ...lin }));
+    p.play(fromTo(r, { x: 0 }, { x: 100, duration: 100, ...lin }));
+    r.seen.length = late.length = 0;
+    clock.advance(5e6 + 40);
+    clock.tick();
+    expect(late.at(-1)).toBe(7);
+    p.reset();
+    const infos = r.seen.map(([, info]) => info!);
+    expect(infos.at(-1)!.unbound).toBe(true);
+    expect(new Set(infos.map((info) => info.now)).size).toBe(1);
+    expect(infos[0]!.now!()).toBe(clock.t);
     p.dispose();
   });
 
@@ -212,11 +250,9 @@ describe('DrawInfo.unbound and the reset’s extra draw (item 213)', () => {
     a.seen.length = 0;
     p.reset();
     // The reset's write puts a's baseline back: a change, unbound.
-    expect(a.seen).toEqual([
-      [0, { time: after(40), realTime: true, unbound: true }],
-    ]);
+    expect(a.seen).toEqual([[0, { time: after(40), ...live, unbound: true }]]);
     p.play(set(b, { x: 5 }));
-    expect(b.seen.at(-1)).toEqual([5, { time: after(40), realTime: true }]);
+    expect(b.seen.at(-1)).toEqual([5, { time: after(40), ...live }]);
     p.dispose();
   });
 
@@ -247,11 +283,11 @@ describe('DrawInfo.unbound and the reset’s extra draw (item 213)', () => {
     pb.release();
     clock.advance(40);
     clock.tick();
-    expect(each.seen.at(-1)).toEqual([0, { time: 40, realTime: true }]);
+    expect(each.seen.at(-1)).toEqual([0, { time: 40, ...live }]);
     each.seen.length = 0;
     p.reset();
     expect(each.seen).toEqual([
-      [0, { time: after(40), realTime: true, unbound: true }],
+      [0, { time: after(40), ...live, unbound: true }],
     ]);
     for (let t = 60; t <= 120; t += 20) {
       clock.advance(t);
@@ -310,8 +346,8 @@ describe('DrawInfo.unbound and the reset’s extra draw (item 213)', () => {
     // draw and drew its period's drawers (item 222). Nothing draws it
     // unbound again.
     expect(each.seen).toEqual([
-      [0, { time: after(40), realTime: true, unbound: true }],
-      [0, { time: after(40), realTime: true }],
+      [0, { time: after(40), ...live, unbound: true }],
+      [0, { time: after(40), ...live }],
     ]);
     p.dispose();
   });
@@ -338,7 +374,7 @@ describe('DrawInfo.unbound and the reset’s extra draw (item 213)', () => {
     clock.advance(40);
     clock.tick();
     expect(each.seen).toEqual([
-      [0, { time: after(40), realTime: true, unbound: true }],
+      [0, { time: after(40), ...live, unbound: true }],
     ]);
     p.dispose();
   });
@@ -395,9 +431,9 @@ describe('DrawInfo.unbound and the reset’s extra draw (item 213)', () => {
     // play's own draw, bound; the second reset's extra draw, in its write.
     // The first reset's pass then has nothing left to draw.
     expect(each.seen).toEqual([
-      [0, { time: after(40), realTime: true, unbound: true }],
-      [0, { time: after(40), realTime: true }],
-      [0, { time: after(40), realTime: true, unbound: true }],
+      [0, { time: after(40), ...live, unbound: true }],
+      [0, { time: after(40), ...live }],
+      [0, { time: after(40), ...live, unbound: true }],
     ]);
     clock.advance(60);
     clock.tick();
@@ -452,7 +488,7 @@ describe('DrawInfo.unbound and the reset’s extra draw (item 213)', () => {
     clock.hook = () => p.reset();
     p.reset();
     expect(each.seen).toEqual([
-      [0, { time: after(40), realTime: true, unbound: true }],
+      [0, { time: after(40), ...live, unbound: true }],
     ]);
     clock.advance(60);
     clock.tick();
@@ -471,16 +507,13 @@ describe('DrawInfo.unbound and the reset’s extra draw (item 213)', () => {
     a.seen.length = 0;
     p.reset();
     expect(a.seen).toEqual([
-      [0, { time: expect.any(Number), realTime: true, unbound: true }],
-      [40, { time: 40, realTime: true, unbound: true }],
+      [0, { time: expect.any(Number), ...live, unbound: true }],
+      [40, { time: 40, ...live, unbound: true }],
     ]);
     clock.paint();
     clock.advance(60);
     clock.tick();
-    expect(a.seen.at(-1)).toEqual([
-      0,
-      { time: 60, realTime: true, unbound: true },
-    ]);
+    expect(a.seen.at(-1)).toEqual([0, { time: 60, ...live, unbound: true }]);
     p.dispose();
   });
 
@@ -637,8 +670,8 @@ describe("a program's draws are its written period's (item 221)", () => {
         // write's and the window's redraw at the frame's time.
         p.play(delay(set(second, { x: 1 }), 100));
         expect(second.seen).toEqual([
-          [0, { time: nextUp(20), realTime: true }],
-          [0, { time: 20, realTime: true }],
+          [0, { time: nextUp(20), ...live }],
+          [0, { time: 20, ...live }],
         ]);
         p.dispose();
       } finally {
@@ -681,7 +714,7 @@ describe('a write run from a draw ends the pass it ran from (item 222)', () => {
         // Once, by the reset's write, unbound; not again by the frame's
         // pass, after it.
         expect(second.seen).toEqual([
-          [0, { time: expect.any(Number), realTime: true, unbound: true }],
+          [0, { time: expect.any(Number), ...live, unbound: true }],
         ]);
         p.dispose();
       } finally {
@@ -903,7 +936,7 @@ describe('a write run from a draw ends the pass it ran from (item 222)', () => {
         // Changed by the frame's write, then put back by the reset's: drawn
         // once, by the reset's write, at its baseline.
         expect(seen).toEqual([
-          [0, { time: expect.any(Number), realTime: true, unbound: true }],
+          [0, { time: expect.any(Number), ...live, unbound: true }],
         ]);
         p.dispose();
       } finally {
@@ -951,7 +984,7 @@ describe('a write run from a draw ends the pass it ran from (item 222)', () => {
         // Once, by the reset's write, unbound; not again by the frame's
         // pass, after it.
         expect(seen).toEqual([
-          { time: expect.any(Number), realTime: true, unbound: true },
+          { time: expect.any(Number), ...live, unbound: true },
         ]);
         p.dispose();
       } finally {
@@ -1001,7 +1034,7 @@ describe('a write run from a draw ends the pass it ran from (item 222)', () => {
         resetFromGetter = true;
         p.reset();
         expect(resetFromGetter).toBe(false);
-        const unbound = { time: nextUp(20), realTime: true, unbound: true };
+        const unbound = { time: nextUp(20), ...live, unbound: true };
         expect(seen).toEqual([
           ['t', unbound],
           ['u', unbound],
@@ -1368,7 +1401,7 @@ describe('the draw pass’s guards (item 229)', () => {
         clock.tick(40);
         expect(resetFromDraw).toBe(false);
         expect(second.seen).toEqual([
-          [0, { time: 50, realTime: true, unbound: true }],
+          [0, { time: 50, ...live, unbound: true }],
         ]);
         expect(hosted).toEqual([50]);
         b.explode = false;
@@ -1470,7 +1503,7 @@ describe('the draw pass’s guards (item 229)', () => {
         expect(disposeFromDraw).toBe(false);
         expect(first.seen.map(([, info]) => info?.unbound)).toEqual([true]);
         expect(second.seen).toEqual([
-          [0, { time: after(40), realTime: true, unbound: true }],
+          [0, { time: after(40), ...live, unbound: true }],
         ]);
         expect(reads).toBe(1);
       } finally {
@@ -1584,9 +1617,7 @@ describe.each([true, false])(
         }
         last.seen.length = 0;
         p.reset();
-        expect(last.seen).toEqual([
-          [0, { time: 0, realTime: true, unbound: true }],
-        ]);
+        expect(last.seen).toEqual([[0, { time: 0, ...live, unbound: true }]]);
       }
     );
 
@@ -1607,7 +1638,7 @@ describe.each([true, false])(
       p.play(set(r, { x: 1 }));
       clock.paint();
       expect(r.seen.filter(([, info]) => info?.unbound)).toEqual([
-        [0, { time: nextUp(40), realTime: true, unbound: true }],
+        [0, { time: nextUp(40), ...live, unbound: true }],
       ]);
     });
 
@@ -1675,9 +1706,7 @@ describe.each([true, false])(
           }),
         })
       );
-      expect(last.seen).toEqual([
-        [0, { time: 0, realTime: true, unbound: true }],
-      ]);
+      expect(last.seen).toEqual([[0, { time: 0, ...live, unbound: true }]]);
     });
 
     test('after a write whose setter threw, a later dispose still draws once', () => {
@@ -1739,9 +1768,7 @@ describe.each([true, false])(
       armed = true;
       clock.advance(40);
       expect(() => p.write()).toThrow('later setter');
-      expect(r.seen).toEqual([
-        [40, { time: 40, realTime: true, unbound: true }],
-      ]);
+      expect(r.seen).toEqual([[40, { time: 40, ...live, unbound: true }]]);
     });
   }
 );

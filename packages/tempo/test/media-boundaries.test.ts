@@ -88,7 +88,7 @@ test('repeated predictions are inert and agree with actual actions across 3000 c
       frameOf: (v) => Math.floor((((v % 4000) + 4000) % 4000) / 40),
       position: () => s.pos,
       pendingSeek: () => s.pending,
-      catchUpAllowed: () => s.allowed,
+      correctionAllowed: () => s.allowed,
       pause: () => log.push(['pause']),
       play: () => log.push(['play']),
       seek: (frame, kind) => {
@@ -297,7 +297,7 @@ test('a prediction leaves the watchdog on the last acted-on record', () => {
     frameOf: (v) => Math.floor(v / 40),
     position: () => pos,
     pendingSeek: () => undefined,
-    catchUpAllowed: () => true,
+    correctionAllowed: () => true,
     pause: () => {},
     play: () => {},
     seek: (x) => seeks.push(x),
@@ -335,7 +335,7 @@ test('predicting the first catch-up leaves its actual rate change for the record
     frameOf: (v) => Math.floor(v / 40),
     position: () => pos,
     pendingSeek: () => undefined,
-    catchUpAllowed: () => true,
+    correctionAllowed: () => true,
     pause: () => {},
     play: () => {},
     seek: () => {},
@@ -361,7 +361,7 @@ test('captures do not count extra 1x intervals toward the fallback exit', () => 
     frameOf: (v) => Math.floor(v / 40),
     position: () => pos,
     pendingSeek: () => pending,
-    catchUpAllowed: () => true,
+    correctionAllowed: () => true,
     pause: () => {},
     play: () => {},
     seek: (x) => {
@@ -391,7 +391,7 @@ test('a judgement jump on a sub-ms record establishes the reference for its next
     frameOf: (v) => Math.floor((((v % 2000) + 2000) % 2000) / 40),
     position: () => pos,
     pendingSeek: () => undefined,
-    catchUpAllowed: () => false,
+    correctionAllowed: () => false,
     pause: () => {},
     play: () => {
       plays++;

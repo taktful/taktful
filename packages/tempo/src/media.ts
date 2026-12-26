@@ -29,15 +29,19 @@ import { fromTo } from './tween.ts';
  *
  * - **Follow mode**, for a write on a real clock (a player on a clock
  *   whose `realTime` is not `false`): the element plays natively while the
- *   timeline moves it at 1×, and is paused and sought at a stop, a jump or
- *   a rate it doesn't play (the classification in `media-follow.ts`).
+ *   timeline moves it at 1×, its rate corrected when it drifts from the
+ *   timeline, and is paused and sought at a stop, a jump or a rate it
+ *   doesn't play (the classification in `media-follow.ts`).
  *
  * Its `drawVerdict` and `drawFailure` live on the element, so a host that
  * sees only the page (an export, `frame()`) finds them, and they mark the
  * element as having a target, across copies of the library.
  */
 
-/** Whether to speed a lagging clip up to catch up with the timeline. */
+/**
+ * Whether to correct a playing clip's rate when it is off the timeline: 1.25×
+ * while it is behind, 0.75× while it is ahead.
+ */
 export type MediaSync = 'auto' | 'catch-up' | 'none';
 
 export interface MediaOptions {
@@ -52,9 +56,10 @@ export interface MediaOptions {
    */
   frames?: number;
   /**
-   * `'auto'` (default): catch up while the element is silent (`muted` or
-   * `volume` 0), not while it is audible. `'catch-up'` and `'none'` force
-   * one.
+   * `'auto'` (default): correct the rate, up when the clip is behind the
+   * timeline and down when it is ahead, while the element is silent (`muted`
+   * or `volume` 0), not while it is audible. `'catch-up'` always corrects it,
+   * both ways, and `'none'` never does.
    */
   sync?: MediaSync;
   /**
@@ -473,7 +478,7 @@ class MediaTarget implements Media {
       // An unbound turn ends in a stop: its seek's verdict.
       return this.#unboundTurn
         ? this.#peekFrame(this.#frameOf(r.value), r.value)
-        : this.#predictFollow(r.value, r.info!.time);
+        : this.#predictFollow(r.value, r.info!);
     }
     // Before any draw too: the initial seek's verdict once it is queued, else
     // the one made with the target.
@@ -552,7 +557,8 @@ class MediaTarget implements Media {
       // The first record after a judged seek's seeked judges it.
       const judge = this.#judgement?.seeked === true;
       if (judge) this.#dropJudgement();
-      this.#follower.record(r.value, r.info!.time, judge);
+      const { time, now } = r.info!;
+      this.#follower.record(r.value, time, judge, now);
       this.#unreserve();
       this.#check();
       return;
@@ -597,15 +603,16 @@ class MediaTarget implements Media {
    * seek's verdict (reserved when it will be new work), a play the play's,
    * and anything else the standing promise.
    */
-  #predictFollow(v: number, t: number): Promise<TempoError | undefined> {
+  #predictFollow(v: number, info: DrawInfo): Promise<TempoError | undefined> {
     const actions = this.#follower.predict(
       v,
-      t,
+      info.time,
       (f) =>
         !this.#running && this.#confirmed === f && this.#element.paused
           ? undefined
           : f,
-      this.#judgement?.seeked === true
+      this.#judgement?.seeked === true,
+      info.now
     );
     let verdict = this.#standing;
     for (const a of actions) {
@@ -631,7 +638,7 @@ class MediaTarget implements Media {
         if (!w) return undefined;
         return w.frame ?? (this.#metadata ? this.#frameOf(w.value) : undefined);
       },
-      catchUpAllowed: () =>
+      correctionAllowed: () =>
         this.#sync === 'catch-up' ||
         (this.#sync === 'auto' && (el.muted || el.volume === 0)),
       pause: () => {
