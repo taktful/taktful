@@ -31,7 +31,8 @@ import { fromTo } from './tween.ts';
  *   whose `realTime` is not `false`): the element plays natively while the
  *   timeline moves it at 1×, its rate corrected when it drifts from the
  *   timeline, and is paused and sought at a stop, a jump or a rate it
- *   doesn't play (the classification in `media-follow.ts`).
+ *   doesn't play, and when it drifts far off while its rate can't be
+ *   corrected (the classification in `media-follow.ts`).
  *
  * Its `drawVerdict` and `drawFailure` live on the element, so a host that
  * sees only the page (an export, `frame()`) finds them, and they mark the
@@ -60,6 +61,11 @@ export interface MediaOptions {
    * timeline and down when it is ahead, while the element is silent (`muted`
    * or `volume` 0), not while it is audible. `'catch-up'` always corrects it,
    * both ways, and `'none'` never does.
+   * With every setting, a moving clip whose rate can't be corrected then (also
+   * for a time after a correction that didn't help) is paused and sought when
+   * it is more than 500 ms while silent, or 1 s while audible, further off
+   * than its start left it, and never for less than two frames: at most once
+   * in 10 s, and not in the last second of a clip without `loop`.
    */
   sync?: MediaSync;
   /**
@@ -179,6 +185,18 @@ interface Judgement {
 interface Record_ {
   value: number;
   info: DrawInfo | undefined;
+  /**
+   * Whether it judges a seek (`#judgement`), once a capture has predicted it:
+   * a `seeking` or `seeked` after the capture leaves that to a later record.
+   */
+  judge?: boolean;
+  /**
+   * The frame its value shows, once a capture has given that frame's verdict
+   * (off real time, or at an unbound turn's stop): the record's seek is for
+   * it, also when `loop` or the duration changed since. A follow-mode record's
+   * is the follower's to keep.
+   */
+  frame?: number;
 }
 
 function mediaError(message: string, options?: { cause: unknown }): TempoError {
@@ -499,25 +517,30 @@ class MediaTarget implements Media {
         .promise;
     }
     if (r) {
-      if (!this.#follows(r)) return this.#peek(r.value);
+      if (!this.#follows(r)) return this.#peek(r);
       // An unbound turn ends in a stop: its seek's verdict.
       return this.#unboundTurn
-        ? this.#peekFrame(this.#frameOf(r.value), r.value)
-        : this.#predictFollow(r.value, r.info!);
+        ? this.#peekFrame(this.#capturedFrame(r), r.value)
+        : this.#predictFollow(r);
     }
     // Before any draw too: the initial seek's verdict once it is queued, else
     // the one made with the target.
     return this.#standing;
   }
 
-  /** What `#want(value)` will give, with nothing started. */
-  #peek(value: number): Promise<TempoError | undefined> {
+  /** The frame of a record's value, kept for when the record is acted on. */
+  #capturedFrame(r: Record_): number {
+    return (r.frame ??= this.#frameOf(r.value));
+  }
+
+  /** What `#want()` will give for the record, with nothing started. */
+  #peek(r: Record_): Promise<TempoError | undefined> {
     if (this.#elementError) return this.#elementVerdict(this.#elementError);
     const queued = this.#queued;
     if (!this.#metadata || !this.#data) {
-      return queued?.d.promise ?? this.#reserve(undefined, value).d.promise;
+      return queued?.d.promise ?? this.#reserve(undefined, r.value).d.promise;
     }
-    return this.#peekFrame(this.#frameOf(value), value);
+    return this.#peekFrame(this.#capturedFrame(r), r.value);
   }
 
   /** What `#wantFrame(f)` will give, with nothing started. */
@@ -575,14 +598,16 @@ class MediaTarget implements Media {
         // The player reset or was disposed. Stop at the last record's
         // value, at any distance (§7).
         this.#dropJudgement();
-        this.#follower.end(r.value, r.info!.time);
+        this.#follower.end(r.value, r.info!.time, r.frame);
         this.#unreserve();
         this.#check();
         return;
       }
-      // The first record after a judged seek's seeked judges it.
-      const judge = this.#judgement?.seeked === true;
-      if (judge) this.#dropJudgement();
+      // The first record after a judged seek's seeked judges it. A further
+      // seek since the capture keeps the judgement for the record after it.
+      const seeked = this.#judgement?.seeked === true;
+      const judge = r.judge ?? seeked;
+      if (judge && seeked) this.#dropJudgement();
       const { time, now } = r.info!;
       this.#follower.record(r.value, time, judge, now);
       this.#unreserve();
@@ -594,7 +619,7 @@ class MediaTarget implements Media {
     this.#follower.reset();
     const el = this.#element;
     if (!el.paused) this.#pause();
-    this.#want(r.value);
+    this.#want(r.value, r.frame);
     this.#unreserve();
     this.#check();
   }
@@ -629,16 +654,17 @@ class MediaTarget implements Media {
    * seek's verdict (reserved when it will be new work), a play the play's,
    * and anything else the standing promise.
    */
-  #predictFollow(v: number, info: DrawInfo): Promise<TempoError | undefined> {
+  #predictFollow(r: Record_): Promise<TempoError | undefined> {
+    const v = r.value;
+    const { time, now } = r.info!;
+    r.judge ??= this.#judgement?.seeked === true;
     const actions = this.#follower.predict(
       v,
-      info.time,
-      (f) =>
-        !this.#running && this.#confirmed === f && this.#element.paused
-          ? undefined
-          : f,
-      this.#judgement?.seeked === true,
-      info.now
+      time,
+      // As #wantFrame() has it, also when the page plays the clip.
+      (f) => (!this.#running && this.#confirmed === f ? undefined : f),
+      r.judge,
+      now
     );
     let verdict = this.#standing;
     for (const a of actions) {
@@ -653,6 +679,7 @@ class MediaTarget implements Media {
   /** What the classification reads and moves. */
   #port(): FollowPort {
     const el = this.#element;
+    const silent = () => el.muted || el.volume === 0;
     return {
       frameMs: 1000 / this.#frameRate,
       loopMs: () =>
@@ -669,14 +696,21 @@ class MediaTarget implements Media {
           (Number.isFinite(el.duration) &&
             el.duration > 0 &&
             positionMs >= el.duration * 1000 - 1e-3)),
+      endMs: () => {
+        if (el.loop) return undefined;
+        const picture = (this.#count() / this.#frameRate) * 1000;
+        const file = el.duration * 1000;
+        return file > 0 ? Math.min(picture, file) : picture;
+      },
+      silent,
+      toJudge: () => this.#judgement !== undefined && !this.#judgement.seeked,
       pendingSeek: () => {
         const w = this.#queued ?? this.#running;
         if (!w) return undefined;
         return w.frame ?? (this.#metadata ? this.#frameOf(w.value) : undefined);
       },
       correctionAllowed: () =>
-        this.#sync === 'catch-up' ||
-        (this.#sync === 'auto' && (el.muted || el.volume === 0)),
+        this.#sync === 'catch-up' || (this.#sync === 'auto' && silent()),
       pause: () => {
         this.#playGen++;
         // The target's own seek fetches the frame now.
@@ -764,8 +798,11 @@ class MediaTarget implements Media {
     return Math.min(count - 1, Math.max(0, f));
   }
 
-  /** Asks for the frame `value` shows: no work if it shows or is coming. */
-  #want(value: number): void {
+  /**
+   * Asks for the frame `value` shows: no work if it shows or is coming. With
+   * data, `frame` is that frame when a capture has read it.
+   */
+  #want(value: number, frame?: number): void {
     if (this.#elementError) {
       // The element's error stands: no seek can show the frame.
       this.#standing = this.#elementVerdict(this.#elementError);
@@ -784,7 +821,7 @@ class MediaTarget implements Media {
       this.#armDataTimer();
       return;
     }
-    this.#wantFrame(this.#frameOf(value), value);
+    this.#wantFrame(frame ?? this.#frameOf(value), value);
   }
 
   #wantFrame(f: number, value: number): void {

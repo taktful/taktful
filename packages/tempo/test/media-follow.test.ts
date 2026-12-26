@@ -369,11 +369,15 @@ describe('drift and catch-up', () => {
     expect(lag(sim)).toBeLessThan(2 * sim.frameMs + 20);
   });
 
-  test('catch-up that cannot keep up: back to 1×, with one warning', () => {
+  test('catch-up that cannot keep up: back to 1×, then a seek once it is 500 ms off, with a warning each', () => {
     const sim = take({ clipRate: 0.7, catchUp: true }, (s) => clip(s, 0, 8000));
-    sim.run(5000);
+    sim.run(1700);
     expect(sim.count('warn')).toBe(1);
     expect(sim.rate).toBe(1);
+    expect(sim.count('jump')).toBe(0);
+    sim.run(3300);
+    expect(sim.count('warn')).toBe(2);
+    expect(sim.count('jump')).toBe(1);
   });
 
   test('no catch-up when not allowed: the lag stays', () => {
@@ -492,6 +496,9 @@ describe('the classification, record by record, at exact rates', () => {
       frameOf: (v) => Math.max(0, Math.floor(v / 20 + 1e-6)),
       position: () => pos,
       atEnd: () => false,
+      endMs: () => undefined,
+      silent: () => true,
+      toJudge: () => false,
       pendingSeek: () => undefined,
       correctionAllowed: () => false,
       pause: () => void log.pauses++,
@@ -639,6 +646,9 @@ describe("a loop's wrap or a page seek, judged at the first record after its see
       frameOf: (v) => Math.floor((((v % 2000) + 2000) % 2000) / 20 + 1e-6),
       position: () => state.pos,
       atEnd: () => false,
+      endMs: () => undefined,
+      silent: () => true,
+      toJudge: () => false,
       pendingSeek: () => undefined,
       correctionAllowed: () => state.catchUp,
       pause: () => void log.pauses++,
@@ -727,6 +737,9 @@ describe("a loop's wrap or a page seek, judged at the first record after its see
       frameOf: (v) => Math.floor(v / 20),
       position: () => 0,
       atEnd: () => false,
+      endMs: () => undefined,
+      silent: () => true,
+      toJudge: () => false,
       pendingSeek: () => undefined,
       correctionAllowed: () => true,
       pause: () => {},

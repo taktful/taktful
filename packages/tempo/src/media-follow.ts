@@ -31,6 +31,18 @@ export interface FollowPort {
    * position as `position()` gave it.
    */
   atEnd(positionMs: number): boolean;
+  /**
+   * Where a clip without `loop` ends (ms): by its frame count or by the file,
+   * whichever is first. Undefined on a `loop` element.
+   */
+  endMs(): number | undefined;
+  /** The element makes no sound now: `muted`, or `volume` 0. */
+  silent(): boolean;
+  /**
+   * A seek the target didn't make on its looping play (a native wrap, a page
+   * seek) runs: a record after it is judged.
+   */
+  toJudge(): boolean;
   /** The frame the last requested seek fetches, while one runs or is queued. */
   pendingSeek(): number | undefined;
   /**
@@ -78,6 +90,24 @@ const CORRECTION_LIMIT = 250;
  * the play ends.
  */
 const RETRY_AFTER = 10_000;
+/**
+ * How much further from the timeline than its start left it a playing clip may
+ * get, when no correction can act, before it is sought (ms): silent, and
+ * audible, where a seek also breaks the sound. Never less than two frames. The
+ * start's own distance isn't counted, so a slow seek isn't the reason for the
+ * next one.
+ */
+const SEEK_LIMIT = 500;
+const SEEK_LIMIT_AUDIBLE = 1000;
+/** The least time between two such seeks, in record time (ms). */
+const SEEK_AFTER = 10_000;
+/** A clip without `loop` isn't sought this close to its end (ms). */
+const SEEK_TAIL = 1000;
+/**
+ * How long after a play's first check its landing may be read (ms): a clip
+ * with a sound track stands still for 50 to 100 ms after `play()`.
+ */
+const LANDS_AFTER = 100;
 
 /** A running rate correction: a catch-up or a hold-back. */
 interface Correction {
@@ -97,8 +127,14 @@ interface Correction {
   readonly resumed?: number;
 }
 
-/** Where the clip is against the play's line, read once per record (ms). */
+/**
+ * What decides a record's seek beside its value: where the clip is against the
+ * play's line (ms), and what holds for it. Read once per record.
+ */
 interface Sample {
+  /** Whether the clip was at its end, and whether it was silent. */
+  ended: boolean;
+  silent: boolean;
   /** The position as read. */
   position: number;
   /** How long after the record's time it was read. */
@@ -110,6 +146,44 @@ interface Sample {
    * that time and the read is taken off. 0 when it isn't ahead.
    */
   ahead: number;
+  /** Whether the play's rate might be corrected then. */
+  allowed: boolean;
+  /** `toJudge()` and `endMs()` of the port. */
+  toJudge: boolean;
+  end: number | undefined;
+}
+
+/**
+ * What a record goes by, read once: by its first prediction, if it has one, so
+ * that a verdict captured before the record is the record's own, also when the
+ * page or an event changed the element between them.
+ */
+interface Reading {
+  /** The record it is for. */
+  readonly t: number;
+  readonly v: number;
+  /** `loopMs()` of the port, and the frame the value shows. */
+  readonly loopMs: number | undefined;
+  readonly frame: number;
+  /** The frame at the position of a clip at rest, once it is asked for. */
+  rest?: number;
+  /** A playing clip against its line, once it is asked for. */
+  playing?: { readonly line: Line; readonly sample: Sample };
+}
+
+/** How far off a play is, from check to check. Replaced, never changed. */
+interface Drift {
+  /** The play's first check: the record's time. */
+  readonly since: number;
+  /** The position at the last check. */
+  readonly position: number;
+  /**
+   * How far off the start left the clip, either way: undefined until it is
+   * read, then the same until the next `play()`.
+   */
+  readonly landing: number | undefined;
+  /** Past the limit at the last check: 1 behind, -1 ahead, 0 not past it. */
+  readonly past: number;
 }
 
 /** The classification's state, saved around a prediction. */
@@ -129,6 +203,9 @@ interface Saved {
   retryAfter: number;
   warnedRate: boolean;
   last: Point | undefined;
+  drift: Drift | undefined;
+  seekAt: number;
+  warnedSeek: boolean;
 }
 
 /** What a record would do, as `Follower.predict()` gives it. */
@@ -172,6 +249,17 @@ export class Follower {
   #warnedRate = false;
   /** The last record, for the watchdog. */
   #last: Point | undefined;
+  /** This play's distance from its line, from its first check. */
+  #drift: Drift | undefined;
+  /**
+   * The record time from which a clip that drifted may be sought again. A jump
+   * or a cut leaves it, as it leaves `#retryAfter`.
+   */
+  #seekAt = -Infinity;
+  /** The warning of such a seek was given since the last stop. */
+  #warnedSeek = false;
+  /** The record's reading. Not saved around `predict()`: the record uses it. */
+  #read: Reading | undefined;
 
   constructor(port: FollowPort) {
     this.#port = port;
@@ -212,6 +300,9 @@ export class Follower {
       frameOf: (x) => real.frameOf(x),
       position: () => real.position(),
       atEnd: (positionMs) => real.atEnd(positionMs),
+      endMs: () => real.endMs(),
+      silent: () => real.silent(),
+      toJudge: () => real.toJudge(),
       pendingSeek: () => (pending ? pending.frame : real.pendingSeek()),
       correctionAllowed: () => real.correctionAllowed(),
       pause: () => {},
@@ -225,7 +316,7 @@ export class Follower {
     };
     const saved = this.#save();
     try {
-      this.record(v, t, judge, now);
+      this.#record(v, t, judge, now);
     } finally {
       this.#restore(saved);
       this.#port = real;
@@ -250,6 +341,9 @@ export class Follower {
       retryAfter: this.#retryAfter,
       warnedRate: this.#warnedRate,
       last: this.#last,
+      drift: this.#drift,
+      seekAt: this.#seekAt,
+      warnedSeek: this.#warnedSeek,
     };
   }
 
@@ -269,6 +363,9 @@ export class Follower {
     this.#retryAfter = s.retryAfter;
     this.#warnedRate = s.warnedRate;
     this.#last = s.last;
+    this.#drift = s.drift;
+    this.#seekAt = s.seekAt;
+    this.#warnedSeek = s.warnedSeek;
   }
 
   /**
@@ -277,6 +374,7 @@ export class Follower {
    */
   reset(): void {
     if (this.#mode === 'playing') this.#port.pause();
+    this.#read = undefined;
     this.#ref = undefined;
     this.#last = undefined;
     this.#mode = 'paused';
@@ -292,40 +390,74 @@ export class Follower {
    * is taken as read at `t`.
    */
   record(v: number, t: number, judge = false, now?: () => number): void {
+    this.#record(v, t, judge, now);
+    this.#read = undefined;
+  }
+
+  #record(v: number, t: number, judge: boolean, now?: () => number): void {
+    const kept = this.#read;
+    if (!kept || kept.t !== t || kept.v !== v) {
+      const port = this.#port;
+      this.#read = { t, v, loopMs: port.loopMs(), frame: port.frameOf(v) };
+    }
     const before = this.#mode;
     this.#checkDue = false;
     this.#classify(v, t);
-    const due = this.#checkDue && this.#correctable(t);
+    const checked = this.#checkDue;
     const line = this.#line;
     if (before !== 'playing' || this.#mode !== 'playing' || !line) return;
-    if (!judge && !due) return;
+    if (!judge && !checked) return;
     const s = this.#sample(line, t, now);
+    // At every check, also one a correction takes: the landing is read, and the
+    // record after a give-up is the second of two.
+    const drifted = checked && this.#drifted(v, t, s);
     // The rate is corrected after the judgement: within two frames a wrap
     // starts and ends nothing, and a jump ends the play.
     if (judge && this.#judge(v, t, s) !== 'left') return;
-    if (due) this.#correct(t, s);
+    if (!checked) return;
+    // Whether to seek is decided by what was allowed at the read. A correction
+    // needs it now: an unmute since then has ended it.
+    if (drifted && !this.#correctable(t, s.allowed)) this.#seekDrifted(t, s);
+    else if (this.#correctable(t, this.#allowed)) this.#correct(t, s);
   }
 
   /**
-   * Set by a 1× record on a playing clip: the rate is to be checked. Not
+   * Set by a 1× record on a playing clip: its distance is to be checked. Not
    * saved around `predict()`, as `record()` resets it first.
    */
   #checkDue = false;
 
   /** The rate may be corrected at `t`: allowed, and no give-up's wait runs. */
-  #correctable(t: number): boolean {
-    return this.#allowed && (this.#retryAt === undefined || t >= this.#retryAt);
+  #correctable(t: number, allowed: boolean): boolean {
+    return allowed && (this.#retryAt === undefined || t >= this.#retryAt);
   }
 
-  /** The position and the time it is read at, side by side. */
+  /**
+   * The position and the time it is read at, side by side: once for a record,
+   * at its first prediction if it has one.
+   */
   #sample(line: Line, t: number, now: (() => number) | undefined): Sample {
+    const reading = this.#read!;
+    if (reading.playing?.line === line) return reading.playing.sample;
     const position = this.#port.position();
     const read = now ? now() - t : 0;
     // Not `Math.max()`: a clock that gives no number counts as on time.
     const late = read > 0 ? read : 0;
     const off = this.#wrap(line.v + (t - line.t) - position);
     const played = late * (this.#correction?.rate ?? 1);
-    return { position, late, off, ahead: Math.max(0, -off - played) };
+    const sample: Sample = {
+      position,
+      late,
+      off,
+      ahead: Math.max(0, -off - played),
+      ended: this.#port.atEnd(position),
+      silent: this.#port.silent(),
+      allowed: this.#allowed,
+      toJudge: this.#port.toJudge(),
+      end: this.#port.endMs(),
+    };
+    reading.playing = { line, sample };
+    return sample;
   }
 
   /**
@@ -338,18 +470,64 @@ export class Follower {
    * record's time when a correction is trusted, else as read.
    */
   #judge(v: number, t: number, s: Sample): 'none' | 'left' | 'jump' {
-    const trusted = this.#allowed && this.#retryAt === undefined;
+    const trusted = s.allowed && this.#retryAt === undefined;
     const d = s.off < 0 && trusted ? s.ahead : Math.abs(s.off);
     if (d <= 2 * this.#port.frameMs) {
       this.#aheads = 0;
       return 'none';
     }
     if (d <= CORRECTION_LIMIT && trusted) return 'left';
-    this.#jumpTo(v, t);
+    this.#jumpTo(t);
     // A jump's record is the new reference (§7 point 3), also when it came
     // with no time since the one before.
     this.#ref = { t, v };
     return 'jump';
+  }
+
+  /**
+   * Whether the clip has drifted so far that a seek should bring it back, when
+   * no correction can: at two checks in a row, on the same side, further off
+   * than its start left it by more than the limit, and moving between them. A
+   * clip that stands (a stall, a pause by the page) isn't sought: a seek
+   * wouldn't start it. Nor is one at its end or with the timeline in its last
+   * second: past the end, by its frames or by the file, a jump would be to a
+   * frame the timeline isn't at, and each later record would ask for another.
+   */
+  #drifted(v: number, t: number, s: Sample): boolean {
+    const w = this.#drift;
+    const { position, off, ahead, end } = s;
+    const since = w?.since ?? t;
+    const moved =
+      w !== undefined &&
+      !s.toJudge &&
+      this.#wrap(position - w.position) > STANDS;
+    const by = Math.max(off, ahead);
+    const landing =
+      w?.landing ?? (moved && t - since >= LANDS_AFTER ? by : undefined);
+    const limit = Math.max(
+      s.silent ? SEEK_LIMIT : SEEK_LIMIT_AUDIBLE,
+      2 * this.#port.frameMs
+    );
+    const past =
+      landing !== undefined && by > landing + limit ? Math.sign(off) : 0;
+    this.#drift = { since, position, landing, past };
+    if (past === 0 || past !== w?.past || !moved || s.ended) return false;
+    return end === undefined || (v >= 0 && v + SEEK_TAIL < end);
+  }
+
+  /**
+   * A jump of a clip that drifted, at most once in SEEK_AFTER, also when the
+   * seek fails. What the seek takes is the next play's landing.
+   */
+  #seekDrifted(t: number, { off, ahead }: Sample): void {
+    if (t < this.#seekAt) return;
+    this.#seekAt = t + SEEK_AFTER;
+    this.#jumpTo(t);
+    if (this.#warnedSeek) return;
+    this.#warnedSeek = true;
+    this.#port.warn(
+      `media: the clip was ${Math.round(Math.max(off, ahead))} ms ${off < 0 ? 'ahead of' : 'behind'} the timeline, with no rate correction to bring it back; it is paused and sought, at most once in ${SEEK_AFTER / 1000} s`
+    );
   }
 
   #classify(v: number, t: number): void {
@@ -358,7 +536,7 @@ export class Follower {
     // 0. The first record: compared with the frame shown.
     if (!ref) {
       this.#ref = { t, v };
-      if (this.#far(v, t)) this.#jumpTo(v, t);
+      if (this.#far(v, t)) this.#jumpTo(t);
       return;
     }
     const dt = t - ref.t;
@@ -369,13 +547,13 @@ export class Follower {
       this.#mode = 'paused';
       this.#clearHistory();
       this.#ref = { t, v };
-      if (this.#far(v, t)) this.#jumpTo(v, t);
+      if (this.#far(v, t)) this.#jumpTo(t);
       return;
     }
     // 2. Unchanged: a stop once 1 ms has passed since the reference.
     if (Math.abs(raw) <= UNCHANGED) {
       if (dt >= 1) {
-        this.#stop(v);
+        this.#stop(this.#read!.frame);
         this.#ref = { t, v };
       }
       return;
@@ -383,7 +561,7 @@ export class Follower {
     // A refused play stays silent until the next start. Seek even a
     // change too small to count as a jump, keeping the refusal's verdict.
     if (this.#refused) {
-      this.#port.seek(this.#port.frameOf(v), 'fallback');
+      this.#port.seek(this.#read!.frame, 'fallback');
       this.#ref = { t, v };
       return;
     }
@@ -392,7 +570,7 @@ export class Follower {
     // too: a jump only when more than two frames off.
     if (Math.abs(dt) < 1) {
       if (this.#far(v, t)) {
-        this.#jumpTo(v, t);
+        this.#jumpTo(t);
         this.#ref = { t, v };
       }
       return;
@@ -407,15 +585,15 @@ export class Follower {
     if (oneX) {
       // 5. 1×.
       this.#offRate = 0;
-      if (this.#far(v, t)) this.#jumpTo(v, t);
+      if (this.#far(v, t)) this.#jumpTo(t);
       else if (this.#mode === 'paused') this.#start(t);
       else if (this.#mode === 'playing') this.#checkDue = true;
     } else {
       // 6. Off-rate.
       this.#offRate++;
       this.#aheads = 0;
-      if (this.#offRate >= 3) this.#enterFallback(v, r);
-      else if (this.#far(v, t)) this.#jumpTo(v, t);
+      if (this.#offRate >= 3) this.#enterFallback(r);
+      else if (this.#far(v, t)) this.#jumpTo(t);
     }
     this.#ref = { t, v };
   }
@@ -424,11 +602,13 @@ export class Follower {
    * The play that bound the target ended (an unbound turn, §7): a stop at
    * `v` at any distance and any `Δt`. A play or a pending start ends, the
    * history is cleared, and the record is the reference: a later measured
-   * 1× interval starts the play again, after the stop's seek.
+   * 1× interval starts the play again, after the stop's seek. `frame` is the
+   * one `v` shows, when it was read before.
    */
-  end(v: number, t: number): void {
+  end(v: number, t: number, frame = this.#port.frameOf(v)): void {
+    this.#read = undefined;
     this.#last = { t, v };
-    this.#stop(v);
+    this.#stop(frame);
     this.#ref = { t, v };
   }
 
@@ -490,9 +670,9 @@ export class Follower {
 
   // ---- the line -----------------------------------------------------------
 
-  /** The nearest representative modulo the loop's length. */
+  /** The nearest representative modulo the loop's length, in a record. */
   #wrap(d: number): number {
-    const L = this.#port.loopMs();
+    const L = this.#read!.loopMs;
     if (!L) return d;
     return d - L * Math.round(d / L);
   }
@@ -510,7 +690,10 @@ export class Follower {
     }
     const pending = this.#port.pendingSeek();
     if (pending !== undefined) return this.#centre(pending);
-    return this.#centre(this.#port.frameOf(this.#port.position()));
+    const rest = (this.#read!.rest ??= this.#port.frameOf(
+      this.#port.position()
+    ));
+    return this.#centre(rest);
   }
 
   /** More than two frames off the play's line. */
@@ -532,6 +715,8 @@ export class Follower {
     // give-up doesn't cause, so the next play starts at the first wait. A
     // jump keeps it: on a loop a give-up leads to one at the next wrap.
     this.#retryAfter = RETRY_AFTER;
+    this.#seekAt = -Infinity;
+    this.#warnedSeek = false;
     this.#clearCorrection();
   }
 
@@ -549,10 +734,10 @@ export class Follower {
   }
 
   /** Pause, two frames, seek; paused until a 1× interval. */
-  #jumpTo(v: number, t: number): void {
+  #jumpTo(t: number): void {
     if (this.#mode === 'playing') this.#port.pause();
     this.#mode = 'paused';
-    const f = this.#port.frameOf(v);
+    const f = this.#read!.frame;
     this.#jump = { t, v: this.#centre(f) };
     this.#line = undefined;
     this.#clearCorrection();
@@ -560,15 +745,21 @@ export class Follower {
   }
 
   /** Pause, two frames, seek the exact frame; the history is cleared. */
-  #stop(v: number): void {
+  #stop(frame: number): void {
     if (this.#mode === 'playing') this.#port.pause();
     this.#mode = 'paused';
     this.#clearHistory();
-    this.#port.seek(this.#port.frameOf(v), 'stop');
+    this.#port.seek(frame, 'stop');
   }
 
-  /** A 1× record starts the play, now or when the running seek confirms. */
+  /**
+   * A 1× record starts the play, now or when the running seek confirms. What
+   * may be corrected, and where the play starts, are read now, also after a
+   * prediction: they decide nothing of this record's, and the next ones go by
+   * where the clip is.
+   */
   #start(t: number): void {
+    this.#drift = undefined;
     this.#allowed = this.#port.correctionAllowed();
     this.#clearCorrection();
     const pending = this.#port.pendingSeek();
@@ -598,12 +789,11 @@ export class Follower {
    * second must close more than a frame of it.
    *
    * A clip at its end can't follow a line that goes on: its rate is put back
-   * to 1×, and that is no give-up. A limit past which a clip without `loop`
-   * is sought (issue 1, item 332) must leave a clip at its end alone too.
+   * to 1×, and that is no give-up.
    */
   #correct(t: number, s: Sample): void {
     const { position, late, off, ahead } = s;
-    if (this.#port.atEnd(position)) {
+    if (s.ended) {
       this.#endCorrection();
       return;
     }
@@ -681,7 +871,7 @@ export class Follower {
     this.#port.rate(c.rate);
   }
 
-  #enterFallback(v: number, r: number): void {
+  #enterFallback(r: number): void {
     if (this.#mode === 'playing') this.#port.pause();
     this.#mode = 'paused';
     this.#jump = undefined;
@@ -694,7 +884,7 @@ export class Follower {
         `media: the timeline moves the clip at ${formatRate(r)}×, which follow mode does not play; it seeks each frame until three intervals measure 1×`
       );
     }
-    this.#port.seek(this.#port.frameOf(v), 'fallback');
+    this.#port.seek(this.#read!.frame, 'fallback');
   }
 
   #inFallback(
@@ -708,12 +898,12 @@ export class Follower {
     const fb = this.#fallback!;
     const predicted = ref.v + fb.slope * dt;
     const near = Math.abs(this.#wrap(v - predicted)) <= 2 * this.#port.frameMs;
-    this.#port.seek(this.#port.frameOf(v), 'fallback');
+    this.#port.seek(this.#read!.frame, 'fallback');
     this.#ref = { t, v };
     if (oneX) {
       fb.ones++;
       if (fb.cut || fb.ones >= 3) {
-        this.#exitFallback(v, t);
+        this.#exitFallback(t);
         return;
       }
     } else {
@@ -724,10 +914,10 @@ export class Follower {
   }
 
   /** Seek and confirm the current frame, then play: a jump's line. */
-  #exitFallback(v: number, t: number): void {
+  #exitFallback(t: number): void {
     this.#fallback = undefined;
     this.#offRate = 0;
-    const f = this.#port.frameOf(v);
+    const f = this.#read!.frame;
     this.#jump = { t, v: this.#centre(f) };
     this.#port.seek(f, 'fallback');
     this.#start(t);

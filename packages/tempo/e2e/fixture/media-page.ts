@@ -6,6 +6,7 @@ import alphaUrl from './clips/alpha.webm?url';
 import plainUrl from './clips/plain.webm?url';
 import audibleUrl from './clips/audible.webm?url';
 import small50Url from './clips/small50.webm?url';
+import long50Url from './clips/long50.webm?url';
 import {
   createPlayer,
   createProgram,
@@ -15,7 +16,12 @@ import {
   type Program,
 } from '../../src/index.ts';
 import { Follower } from '../../src/media-follow.ts';
-import { createMedia, mediaTime, type Media } from '../../src/media.ts';
+import {
+  createMedia,
+  mediaTime,
+  type Media,
+  type MediaSync,
+} from '../../src/media.ts';
 
 const CLIPS = { alpha: alphaUrl, plain: plainUrl } as const;
 type Clip = keyof typeof CLIPS;
@@ -27,6 +33,12 @@ const LOOPS = {
   small50: { url: small50Url, frameRate: 50, frames: 200 },
 } as const;
 type LoopClip = keyof typeof LOOPS;
+/** The clips a play without `loop` takes. */
+const LONG = {
+  plain: LOOPS.plain,
+  small50: LOOPS.small50,
+  long50: { url: long50Url, frameRate: 50, frames: 1000 },
+} as const;
 
 let box: HTMLDivElement | undefined;
 let video: HTMLVideoElement | undefined;
@@ -726,23 +738,28 @@ interface ClipSample {
  * track to `to` ms, up to `until` on the track: what each record found, the
  * target's writes to the element, and the console's warnings. With `stand` the
  * page pauses the clip, once the track is at `at` ms and the catch-up a play
- * starts with is over, and plays it on `ms` later.
+ * starts with is over, and plays it on `ms` later. With `slow` the page sets
+ * the clip's rate, once, when the track is at `at` ms.
  */
 async function clipPlay(opts: {
-  clip: 'plain' | 'small50';
+  clip: keyof typeof LONG;
   to: number;
   until: number;
+  sync?: MediaSync;
   stand?: { at: number; ms: number };
+  slow?: { at: number; rate: number };
 }): Promise<{
   duration: number;
   /** When the page paused the clip, and when it played it on. */
   stood?: { from: number; to: number };
+  /** When the page set the rate. */
+  slowed?: number;
   samples: ClipSample[];
   writes: Write[];
   warnings: string[];
   failure?: string;
 }> {
-  const { url, frameRate, frames } = LOOPS[opts.clip];
+  const { url, frameRate, frames } = LONG[opts.clip];
   media?.dispose();
   box?.remove();
   media = undefined;
@@ -756,7 +773,11 @@ async function clipPlay(opts: {
   const data = loaded(video);
   video.src = url;
   await data;
-  const target = createMedia(video, { frameRate, frames });
+  const target = createMedia(video, {
+    frameRate,
+    frames,
+    sync: opts.sync,
+  });
   media = target;
   const el = video;
   const samples: ClipSample[] = [];
@@ -791,7 +812,7 @@ async function clipPlay(opts: {
   try {
     player.play(mediaTime(target, { to: opts.to }));
     let stood: { from: number; to: number } | undefined;
-    const { stand } = opts;
+    const { stand, slow } = opts;
     if (stand) {
       const steady = () => target.time >= stand.at && el.playbackRate === 1;
       if (!(await until(steady, stand.at + 5000)))
@@ -804,10 +825,18 @@ async function clipPlay(opts: {
       stood = { from, to: performance.now() };
       await own.play.call(el);
     }
+    let slowed: number | undefined;
+    if (slow) {
+      if (!(await until(() => target.time >= slow.at, slow.at + 5000)))
+        throw new Error(`the track did not reach ${slow.at} ms`);
+      setNative(el, 'playbackRate', slow.rate);
+      slowed = performance.now();
+    }
     if (!(await until(() => target.time >= opts.until, opts.until + 5000)))
       throw new Error(`the track did not reach ${opts.until} ms`);
     return {
       stood,
+      slowed,
       duration: el.duration * 1000,
       samples: [...samples],
       writes: [...writes],

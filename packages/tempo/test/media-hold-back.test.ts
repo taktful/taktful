@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   createPlayer,
   drawTarget,
+  drawVerdict,
   fromTo,
+  repeat,
   type DrawInfo,
 } from '../src/index.ts';
 import { createMedia, mediaTime, type MediaSync } from '../src/media.ts';
@@ -36,7 +38,14 @@ function playing(o: { allowed?: boolean; loop?: boolean } = {}) {
     /** Reads of the position and of the clock, in order. */
     reads: [] as string[],
   };
-  const state = { pos: 0, allowed: o.allowed ?? true, ended: false };
+  const state = {
+    pos: 0,
+    allowed: o.allowed ?? true,
+    ended: false,
+    end: undefined as number | undefined,
+    silent: true,
+    toJudge: false,
+  };
   let pending: number | undefined;
   const port: FollowPort = {
     frameMs: 20,
@@ -47,6 +56,9 @@ function playing(o: { allowed?: boolean; loop?: boolean } = {}) {
       return state.pos;
     },
     atEnd: () => state.ended,
+    endMs: () => state.end,
+    silent: () => state.silent,
+    toJudge: () => state.toJudge,
     pendingSeek: () => pending,
     correctionAllowed: () => state.allowed,
     pause: () => void log.pauses++,
@@ -688,12 +700,14 @@ describe('after a give-up', () => {
     d.quiet(d.giveUp('catch-up'), 20_000, 'catch-up');
   });
 
-  test('a clip without loop that stands still through two tries catches up at the third', () => {
+  test('a clip without loop that loses ground through two tries catches up at the third', () => {
     const d = drive({ loop: false });
     let pos = 20;
-    const still = (t: number) => t > 1000 && t <= 13_500;
+    // Under 500 ms in all, past which it is sought in the wait.
+    const slow = (t: number) =>
+      (t > 1000 && t <= 2500) || (t > 12_400 && t <= 13_500);
     for (let t = 40; t <= 100_000; t += 20) {
-      if (!still(t)) pos += 20 * (d.log.rates.at(-1) ?? 1);
+      pos += 20 * (slow(t) ? 0.9 : (d.log.rates.at(-1) ?? 1));
       d.step(pos - t);
     }
     expect(d.log.rates).toEqual([1.25, 1, 1.25, 1, 1.25, 1]);
@@ -1122,9 +1136,10 @@ describe('through a player', () => {
   });
 
   /**
-   * A clip at 50 fps without loop, 10 s unless `seconds` says, played by a
-   * player whose clock is `base` ms off the page's: for as long as its
-   * `frames`, or to `to` (ms).
+   * A clip at 50 fps, 10 s unless `seconds` says, played by a player whose
+   * clock is `base` ms off the page's: for as long as its `frames`, or to `to`
+   * (ms), `laps` times. `drawn` is called after each draw, before the target acts on it, and
+   * `found` with the element before the target is made.
    */
   async function live(
     o: {
@@ -1136,17 +1151,25 @@ describe('through a player', () => {
       seconds?: number;
       frames?: number;
       to?: number;
+      laps?: number;
+      loop?: boolean;
+      timeoutMs?: number;
+      drawn?: () => void;
+      found?: (el: FakeMedia) => void;
     } = {}
   ) {
     const seconds = o.seconds ?? 10;
     const el = new FakeMedia();
     el.muted = o.muted ?? true;
+    el.loop = o.loop ?? false;
     el.load({ duration: seconds });
     await vi.advanceTimersByTimeAsync(0);
+    o.found?.(el);
     const media = createMedia(el as unknown as HTMLMediaElement, {
       frameRate: 50,
       frames: o.frames ?? seconds * 50,
       ...(o.sync ? { sync: o.sync } : {}),
+      ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}),
     });
     const rates: number[] = [];
     const rate = Object.getOwnPropertyDescriptor(
@@ -1168,6 +1191,12 @@ describe('through a player', () => {
     const draw = (media as any)[drawTarget].bind(media);
     if (o.noReader) {
       (media as any)[drawTarget] = ({ now, ...info }: DrawInfo) => draw(info);
+    }
+    if (o.drawn) {
+      (media as any)[drawTarget] = (info: DrawInfo) => {
+        draw(info);
+        o.drawn!();
+      };
     }
     const player = createPlayer({ clock });
     const run = async (ms: number) => {
@@ -1193,7 +1222,8 @@ describe('through a player', () => {
     player.play(
       fromTo(work, { x: 0 }, { x: 1, duration: 10_000, ease: 'linear' })
     );
-    player.play(mediaTime(media, o.to === undefined ? {} : { to: o.to }));
+    const clip = mediaTime(media, o.to === undefined ? {} : { to: o.to });
+    player.play(o.laps ? repeat(clip, { iterations: o.laps }) : clip);
     await run(500);
     expect(el.plays).toBe(1);
     rates.length = el.seeks.length = 0;
@@ -1210,27 +1240,46 @@ describe('through a player', () => {
     expect(l.el.plays).toBe(1);
   });
 
-  test('a clip without loop that stands still 1.5 s: given up, then caught up 10 s later, with no seek or second play()', async () => {
+  test('a clip without loop that loses ground through a try: given up, then caught up 10 s later, with no seek or second play()', async () => {
     const l = await live({ seconds: 30 });
     const behind = () => l.media.time - l.el.currentTime * 1000;
-    // Frozen while the page runs: each frame's time is taken from the clip.
-    for (let ms = 0; ms < 1504; ms += 16) {
-      l.el.stall(16);
+    // Slow while the page runs: a part of each frame's time is taken from it.
+    for (let ms = 0; ms < 3000 && l.rates.length < 2; ms += 16) {
+      l.el.stall(6);
       await l.run(16);
     }
     expect(l.rates).toEqual([1.25, 1]);
     const lag = behind();
-    expect(lag).toBeGreaterThan(1000);
+    expect(lag).toBeGreaterThan(200);
+    expect(lag).toBeLessThan(500);
     await l.run(9000);
     expect(l.rates).toEqual([1.25, 1]);
     expect(Math.abs(behind() - lag)).toBeLessThan(20);
-    await l.run(9000);
+    await l.run(4000);
     expect(l.rates).toEqual([1.25, 1, 1.25, 1]);
     expect(Math.abs(behind())).toBeLessThan(40);
     expect(l.el.seeks).toEqual([]);
     expect(l.el.pauses).toBe(0);
     expect(l.el.plays).toBe(1);
     expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
+  test('a clip without loop that stands still 1.5 s: given up, then sought when it moves', async () => {
+    const l = await live({ seconds: 30 });
+    await freeze(l, 1504);
+    expect(l.rates).toEqual([1.25, 1]);
+    expect(l.media.time - l.el.currentTime * 1000).toBeGreaterThan(1000);
+    expect(l.el.seeks).toEqual([]);
+    await l.run(100);
+    expect(l.el.seeks).toHaveLength(1);
+    expect(l.el.pauses).toBe(1);
+    expect(l.el.plays).toBe(2);
+    expect(console.warn).toHaveBeenCalledTimes(2);
+    await l.run(3000);
+    expect(Math.abs(l.media.time - l.el.currentTime * 1000)).toBeLessThan(60);
+    expect(l.el.seeks).toHaveLength(1);
+    expect(l.el.plays).toBe(2);
+    expect(console.warn).toHaveBeenCalledTimes(2);
   });
 
   /** The clip stands for `ms` while the page runs. */
@@ -1257,9 +1306,13 @@ describe('through a player', () => {
     }
   );
 
-  test.each([300, 600, 1000])(
-    'a clip that stands still %i ms on a host that ignores the rate: given up a second after it moves',
-    async (ms) => {
+  test.each([
+    [300, 0],
+    [600, 1],
+    [1000, 1],
+  ])(
+    'a clip that stands still %i ms on a host that ignores the rate: given up a second after it moves, then seeks: %i',
+    async (ms, seeks) => {
       const l = await live({ seconds: 30 });
       Object.defineProperty(l.el, 'playbackRate', {
         get: () => 1,
@@ -1269,10 +1322,10 @@ describe('through a player', () => {
       await l.run(900);
       expect(l.rates).toEqual([1.25]);
       await l.run(200);
-      expect(l.rates).toEqual([1.25, 1]);
-      expect(console.warn).toHaveBeenCalledTimes(1);
-      expect(l.el.seeks).toEqual([]);
-      expect(l.el.plays).toBe(1);
+      expect(l.rates.slice(0, 2)).toEqual([1.25, 1]);
+      expect(console.warn).toHaveBeenCalledTimes(1 + seeks);
+      expect(l.el.seeks).toHaveLength(seeks);
+      expect(l.el.plays).toBe(1 + seeks);
     }
   );
 
@@ -1357,6 +1410,417 @@ describe('through a player', () => {
     await l.run(1000);
     expect(l.rates).toEqual(rates);
     expect(l.el.seeks).toEqual([]);
+  });
+
+  test.each<[string, Parameters<typeof live>[0], number, number]>([
+    ['none, silent', { sync: 'none' }, 450, 0],
+    ['none, silent', { sync: 'none' }, 560, 1],
+    ['none, audible', { sync: 'none', muted: false }, 950, 0],
+    ['none, audible', { sync: 'none', muted: false }, 1060, 1],
+    ['auto, audible', { muted: false }, 950, 0],
+    ['auto, audible', { muted: false }, 1060, 1],
+  ])(
+    'no correction (%s, %o): %i ms lost gives %i seeks',
+    async (_, o, ms, seeks) => {
+      const l = await live(o);
+      l.el.stall(ms);
+      // Past the stall itself: the clip moves again.
+      await l.run(ms + 1000);
+      expect(l.el.seeks).toHaveLength(seeks);
+      expect(l.el.pauses).toBe(seeks);
+      expect(l.el.plays).toBe(1 + seeks);
+      expect(console.warn).toHaveBeenCalledTimes(seeks);
+      const off = Math.abs(l.media.time - l.el.currentTime * 1000);
+      // The seek's own time stays: no correction makes it up.
+      if (seeks) expect(off).toBeLessThan(100);
+      else expect(Math.abs(off - ms)).toBeLessThan(40);
+    }
+  );
+
+  test('a clip whose rate the page halves under none is sought once, and plays at 1× from there', async () => {
+    const l = await live({ sync: 'none', seconds: 30 });
+    l.el.playbackRate = 0.5;
+    await l.run(1600);
+    expect(l.el.seeks).toHaveLength(1);
+    expect(l.el.playbackRate).toBe(1);
+    await l.run(12_000);
+    expect(l.el.seeks).toHaveLength(1);
+    expect(l.el.pauses).toBe(1);
+    expect(l.el.plays).toBe(2);
+    expect(Math.abs(l.media.time - l.el.currentTime * 1000)).toBeLessThan(100);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
+  // The clip loses it with the timeline at about 1.2 s.
+  test.each<[string, Parameters<typeof live>[0], number]>([
+    ['a 5 s file with 100 frames', { seconds: 5, frames: 100 }, 0],
+    ['a 10 s file with 100 frames', { seconds: 10, frames: 100 }, 0],
+    ['a 2 s file with 500 frames', { seconds: 2, frames: 500 }, 0],
+    ['a 10 s file with 150 frames', { seconds: 10, frames: 150 }, 1],
+    ['a 3 s file with 500 frames', { seconds: 3, frames: 500 }, 1],
+    ['a loop of 2 s', { seconds: 2, loop: true }, 1],
+  ])('600 ms lost near the end of %s (%o): %i seeks', async (_, o, seeks) => {
+    const l = await live({ sync: 'none', to: 5000, ...o });
+    await l.run(700);
+    l.el.stall(600);
+    await l.run(o!.loop ? 500 : 3300);
+    expect(l.el.seeks).toHaveLength(seeks);
+    expect(l.el.pauses).toBe(seeks);
+    expect(l.el.plays).toBe(1 + seeks);
+  });
+
+  test('a page seek on a loop is judged as a wrap, not sought for drift while it runs', async () => {
+    const l = await live({ sync: 'none', seconds: 3, loop: true });
+    l.el.seekMs = 200;
+    await l.run(1000);
+    l.el.pageSeek(l.el.currentTime - 0.8);
+    await l.run(160);
+    expect(l.el.pauses).toBe(0);
+    l.el.seekMs = 30;
+    await l.run(500);
+    expect(l.el.seeks).toHaveLength(1);
+    expect(l.el.plays).toBe(2);
+    // A wrap's jump gives no warning.
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  test.each<[string, number, unknown]>([
+    ['confirms', 30, undefined],
+    ['times out', 1e6, expect.stringMatching(/seek/)],
+  ])(
+    'a verdict taken before the seek starts is the seek’s: it %s',
+    async (_, seekMs, outcome) => {
+      let el: FakeMedia | undefined;
+      let before: Promise<unknown> | undefined;
+      const verdict = (): Promise<unknown> => (el as any)[drawVerdict]();
+      const l = await live({
+        sync: 'none',
+        timeoutMs: 300,
+        drawn: () => {
+          if (el) before = verdict();
+        },
+      });
+      el = l.el;
+      el.seekMs = seekMs;
+      el.stall(600);
+      const got: unknown[] = [];
+      for (let ms = 0; ms < 2000 && !el.seeks.length; ms += 16) {
+        await l.run(16);
+      }
+      expect(el.seeks).toHaveLength(1);
+      expect(verdict()).toBe(before);
+      void before!.then((e) => got.push(e instanceof Error ? e.message : e));
+      await settle();
+      expect(got).toEqual([]);
+      await l.run(400);
+      expect(got).toEqual([outcome]);
+    }
+  );
+
+  describe('an event between a capture and its record', () => {
+    /**
+     * A play, and a page's listener for `type` from before the target's own:
+     * once armed, it draws the timeline's next value and takes the verdict,
+     * and only then does the target hear of the event, still before the record
+     * is acted on.
+     */
+    async function early(type: string, o: Parameters<typeof live>[0]) {
+      let armed: { v: number; t: number } | undefined;
+      let captured: Promise<unknown> | undefined;
+      const l = await live({
+        timeoutMs: 300,
+        ...o,
+        found: (el) =>
+          el.addEventListener(type, () => {
+            if (!armed) return;
+            l.media.time = armed.v + Date.now() - armed.t;
+            armed = undefined;
+            l.draw({ time: Date.now(), realTime: true, now: () => Date.now() });
+            captured = verdict();
+          }),
+      });
+      const verdict = (): Promise<unknown> => (l.el as any)[drawVerdict]();
+      return {
+        ...l,
+        verdict,
+        /** `event` comes `ms` after the last draw; the listener's verdict. */
+        async during(event: () => void, ms = 16) {
+          armed = { v: l.media.time, t: Date.now() };
+          await vi.advanceTimersByTimeAsync(ms);
+          event();
+          await settle();
+          expect(captured).toBeDefined();
+          // In an object: a promise returned as it is would be waited for.
+          return { captured: captured! };
+        },
+        /** The clip is `ms` further behind at once, and moves on. */
+        lose(ms: number) {
+          l.el.stall(ms);
+          vi.setSystemTime(Date.now() + ms);
+        },
+      };
+    }
+
+    /** How a verdict ends, in a list that stays empty until it does. */
+    function ends(p: Promise<unknown>): unknown[] {
+      const got: unknown[] = [];
+      void p.then((e) => got.push(e instanceof Error ? e.message : e));
+      return got;
+    }
+
+    const outcomes: [string, number, unknown][] = [
+      ['confirms', 30, undefined],
+      ['times out', 1e6, expect.stringMatching(/did not reach seeked/)],
+    ];
+
+    test.each(outcomes)(
+      'an unmute ends the catch-up at once; the seek comes at the next record, with a verdict of its own: it %s',
+      async (_, seekMs, outcome) => {
+        const l = await early('volumechange', { seconds: 30 });
+        l.lose(1200);
+        await l.run(48);
+        expect(l.rates).toEqual([1.25]);
+        l.el.seekMs = seekMs;
+        const { captured } = await l.during(() =>
+          l.el.setVolume({ muted: false })
+        );
+        expect(l.rates).toEqual([1.25, 1]);
+        expect(l.el.pauses).toBe(0);
+        expect(l.verdict()).toBe(captured);
+        const first = ends(captured);
+        await l.run(16);
+        expect(first).toEqual([undefined]);
+        expect(l.el.pauses).toBe(1);
+        expect(l.verdict()).not.toBe(captured);
+        const next = ends(l.verdict());
+        await settle();
+        expect(next).toEqual([]);
+        await l.run(500);
+        expect(l.el.seeks).toHaveLength(1);
+        expect(next).toEqual([outcome]);
+      }
+    );
+
+    test.each(outcomes)(
+      'a mute starts no catch-up in place of the seek the verdict is for: it %s',
+      async (_, seekMs, outcome) => {
+        const l = await early('volumechange', { seconds: 30, muted: false });
+        l.lose(1200);
+        await l.run(16);
+        expect(l.el.pauses).toBe(0);
+        l.el.seekMs = seekMs;
+        const { captured } = await l.during(() =>
+          l.el.setVolume({ muted: true })
+        );
+        expect(l.el.pauses).toBe(1);
+        expect(l.rates).toEqual([]);
+        expect(l.verdict()).toBe(captured);
+        const got = ends(captured);
+        await settle();
+        expect(got).toEqual([]);
+        await l.run(500);
+        expect(l.el.seeks).toHaveLength(1);
+        expect(got).toEqual([outcome]);
+      }
+    );
+
+    test.each(outcomes)(
+      'a page seek on a loop doesn’t take the place of the drift’s: it %s',
+      async (_, seekMs, outcome) => {
+        const l = await early('seeking', {
+          sync: 'none',
+          seconds: 5,
+          loop: true,
+        });
+        l.lose(700);
+        await l.run(16);
+        expect(l.el.pauses).toBe(0);
+        // The page's own seek is quick.
+        l.el.seekMs = 10;
+        const { captured } = await l.during(() =>
+          l.el.foreignSeek(l.el.currentTime + 0.01)
+        );
+        l.el.seekMs = seekMs;
+        expect(l.el.pauses).toBe(1);
+        expect(l.verdict()).toBe(captured);
+        const got = ends(captured);
+        await settle();
+        expect(got).toEqual([]);
+        await l.run(500);
+        expect(l.el.seeks).toHaveLength(1);
+        expect(got).toEqual([outcome]);
+      }
+    );
+
+    test('a page seek that ends then is judged at the next record', async () => {
+      const l = await early('seeked', { sync: 'none', seconds: 3, loop: true });
+      l.el.seekMs = 8;
+      l.el.foreignSeek(l.el.currentTime - 0.3);
+      // Its `seeked` comes 8 ms after the last draw.
+      const { captured } = await l.during(() => {}, 8);
+      expect(l.el.pauses).toBe(0);
+      expect(l.verdict()).toBe(captured);
+      await l.run(16);
+      expect(l.el.pauses).toBe(1);
+      expect(l.verdict()).not.toBe(captured);
+      await l.run(300);
+      expect(l.el.seeks).toHaveLength(1);
+      expect(l.media.failure).toBeUndefined();
+    });
+
+    test('a further page seek keeps the jump that the one before it led to', async () => {
+      const l = await early('seeking', {
+        sync: 'none',
+        seconds: 3,
+        loop: true,
+      });
+      l.el.seekMs = 8;
+      l.el.foreignSeek(l.el.currentTime - 0.3);
+      // Its `seeked` comes with no draw yet.
+      const { captured } = await l.during(() =>
+        l.el.foreignSeek(l.el.currentTime + 0.01)
+      );
+      expect(l.el.pauses).toBe(1);
+      expect(l.verdict()).toBe(captured);
+      const got = ends(captured);
+      await settle();
+      expect(got).toEqual([]);
+      await l.run(300);
+      expect(l.el.seeks).toHaveLength(1);
+      expect(got).toEqual([undefined]);
+    });
+
+    test('a further page seek after one that left the clip in place is judged by a later record', async () => {
+      const l = await early('seeking', {
+        sync: 'none',
+        seconds: 3,
+        loop: true,
+      });
+      l.el.seekMs = 8;
+      l.el.foreignSeek(l.el.currentTime + 0.01);
+      const { captured } = await l.during(() =>
+        // Read by the capture where it was.
+        l.el.foreignSeek(l.el.currentTime)
+      );
+      expect(l.el.pauses).toBe(0);
+      expect(l.verdict()).toBe(captured);
+      l.el.stall(300);
+      await l.run(32);
+      expect(l.el.pauses).toBe(1);
+    });
+  });
+
+  describe('`loop` taken off beside a capture', () => {
+    /**
+     * The player's next draw and a capture, `loop` taken off before or after
+     * it, all before the record is acted on.
+     */
+    async function off(
+      l: Awaited<ReturnType<typeof live>>,
+      when: 'before' | 'after',
+      seekMs: number
+    ) {
+      await vi.advanceTimersByTimeAsync(16);
+      const { pauses } = l.el;
+      l.clock.advance(Date.now());
+      l.clock.tick(Date.now());
+      if (when === 'before') l.el.loop = false;
+      const captured = verdict(l.el);
+      l.el.loop = false;
+      l.el.seekMs = seekMs;
+      expect(l.el.pauses).toBe(pauses);
+      await settle();
+      expect(verdict(l.el)).toBe(captured);
+      // In an object: a promise returned as it is would be waited for.
+      return { captured };
+    }
+    const verdict = (el: FakeMedia): Promise<unknown> =>
+      (el as any)[drawVerdict]();
+    function ends(p: Promise<unknown>): unknown[] {
+      const got: unknown[] = [];
+      void p.then((e) => got.push(e instanceof Error ? e.message : e));
+      return got;
+    }
+    const outcomes: [string, number, unknown][] = [
+      ['confirms', 30, undefined],
+      ['times out', 1e6, expect.stringMatching(/did not reach seeked/)],
+    ];
+    const secondLap = async () => {
+      const l = await live({
+        sync: 'none',
+        seconds: 3,
+        loop: true,
+        laps: 3,
+        timeoutMs: 300,
+      });
+      await l.run(3000);
+      expect(l.media.time).toBeLessThan(1000);
+      expect(l.el.pauses).toBe(0);
+      expect(l.el.seeks).toEqual([]);
+      return l;
+    };
+
+    test.each(outcomes)(
+      'after it, in a second lap: the record plays on as captured, and the next one seeks, with a verdict of its own: it %s',
+      async (_, seekMs, outcome) => {
+        const l = await secondLap();
+        const { captured } = await off(l, 'after', seekMs);
+        expect(l.el.pauses).toBe(0);
+        const first = ends(captured);
+        await l.run(16);
+        expect(first).toEqual([undefined]);
+        expect(l.el.pauses).toBe(1);
+        expect(verdict(l.el)).not.toBe(captured);
+        const next = ends(verdict(l.el));
+        await settle();
+        expect(next).toEqual([]);
+        await l.run(500);
+        expect(l.el.seeks.length).toBeGreaterThan(0);
+        expect(next).toEqual([outcome]);
+      }
+    );
+
+    test.each(outcomes)(
+      'before it, in a second lap: the captured verdict is the seek’s: it %s',
+      async (_, seekMs, outcome) => {
+        const l = await secondLap();
+        const { captured } = await off(l, 'before', seekMs);
+        expect(l.el.pauses).toBe(1);
+        const got = ends(captured);
+        await settle();
+        expect(got).toEqual([]);
+        await l.run(500);
+        expect(got).toEqual([outcome]);
+      }
+    );
+
+    test.each(outcomes)(
+      'after it, as a clip that drifted wraps: the seek captured is made: it %s',
+      async (_, seekMs, outcome) => {
+        const l = await live({
+          sync: 'none',
+          seconds: 5,
+          loop: true,
+          to: 10_000,
+          timeoutMs: 300,
+        });
+        // The next draw finds the clip in this lap, the one after it wrapped.
+        while (l.el.currentTime * 1000 + 32 < 5000) await l.run(16);
+        l.el.stall(700);
+        vi.setSystemTime(Date.now() + 700);
+        await l.run(16);
+        expect(l.el.pauses).toBe(0);
+        expect(l.el.currentTime).toBeGreaterThan(4.9);
+        expect(l.el.currentTime * 1000 + 16).toBeGreaterThanOrEqual(5000);
+        const { captured } = await off(l, 'after', seekMs);
+        expect(l.el.pauses).toBe(1);
+        const got = ends(captured);
+        await settle();
+        expect(got).toEqual([]);
+        await l.run(500);
+        expect(got).toEqual([outcome]);
+      }
+    );
   });
 
   test.each([0, 30, -30, 5e6])(
