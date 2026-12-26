@@ -1,13 +1,15 @@
 import { describe, expect, test } from 'vitest';
-import { createProgram, type Program } from '../src/program.ts';
+import { createProgram, type Mark, type Program } from '../src/program.ts';
 import {
   createPlayer,
   fromTo,
   hold,
   marker,
+  par,
   seq,
   set,
   to,
+  type Animation,
   type Placed,
 } from '../src/index.ts';
 import { FakeClock } from './support/fake-clock.ts';
@@ -892,5 +894,249 @@ describe("the program's last time after a rewind (item 319)", () => {
     expect(nested).toBe(false);
     expect(error).toEqual(early('reset', 80, 200));
     expect(() => program.reset({ at: 220 })).toThrow(early('reset', 220, 250));
+  });
+});
+
+// A first write whose user code places later than the placement it belongs to
+// leaves a placement that starts before an earlier entry on the same channel.
+// A rewind past it puts back the channel's first time and order mark: they
+// used to stay, so the channel showed its baseline from the dropped start.
+describe('a rewind past a placement that starts before an earlier entry on its channel (item 322)', () => {
+  /**
+   * Places at `times` in turn, each from the first write of the one before
+   * it, so the entries are in the opposite order. `marks[n]` is the mark
+   * with `n` entries.
+   */
+  function nested(times: readonly number[]) {
+    const box = { x: 0 };
+    let depth = 0;
+    const program: Program = createProgram({ draw: () => place() });
+    const marks: Mark[] = [program.mark()];
+    const place = () => {
+      const at = times[depth];
+      if (at === undefined) return;
+      depth++;
+      program.place(set(box, { x: at }), { at });
+      marks.push(program.mark());
+    };
+    place();
+    expect(program.core.entries.map((e) => e.at)).toEqual([...times].reverse());
+    const state = () => {
+      const { entries, lastAt, period } = program.core;
+      return {
+        entries: entries.map((e) => e.at),
+        lastAt,
+        firstAt: [...period.firstAt.values()],
+        unordered: period.unordered.size > 0,
+      };
+    };
+    return { program, box, marks, state };
+  }
+
+  test('a set at 50 whose first draw places the same property at 200 and marks: nothing has started at 100', () => {
+    const { program, box, marks, state } = nested([50, 200]);
+    expect(program.sample(100).has(box)).toBe(true);
+    program.rewind(marks[1]!);
+    expect(state()).toEqual({
+      entries: [200],
+      lastAt: 200,
+      firstAt: [200],
+      unordered: false,
+    });
+    expect(program.sample(100).has(box)).toBe(false);
+    // The property is the host's until 200, so its write is no violation.
+    program.write(100);
+    box.x = 7;
+    expect(program.check()).toEqual([]);
+    program.write(200);
+    expect(box.x).toBe(200);
+  });
+
+  test('a channel already unordered before the dropped placement stays so, with its own first time', () => {
+    const { program, box, marks, state } = nested([50, 200, 300]);
+    program.rewind(marks[2]!);
+    expect(state()).toEqual({
+      entries: [300, 200],
+      lastAt: 300,
+      firstAt: [200],
+      unordered: true,
+    });
+    expect(program.sample(100).has(box)).toBe(false);
+    // The later entry shows from its start on, also at 300.
+    expect(program.sample(250).get(box)?.get('x')).toMatchObject({ n: 200 });
+    expect(program.sample(350).get(box)?.get('x')).toMatchObject({ n: 200 });
+  });
+
+  test('a rewind that drops several, all at once or one at a time: the first time and the order mark of the entries left', () => {
+    const times = [50, 100, 150, 200];
+    const left = [
+      { entries: [200], lastAt: 200, firstAt: [200], unordered: false },
+      { entries: [200, 150], lastAt: 200, firstAt: [150], unordered: true },
+      {
+        entries: [200, 150, 100],
+        lastAt: 200,
+        firstAt: [100],
+        unordered: true,
+      },
+    ];
+    for (const n of [1, 2, 3]) {
+      const { program, box, marks, state } = nested(times);
+      program.rewind(marks[n]!);
+      expect(state()).toEqual(left[n - 1]);
+      expect(program.sample(75).has(box)).toBe(false);
+    }
+    const { program, marks, state } = nested(times);
+    for (const n of [3, 2, 1]) {
+      program.rewind(marks[n]!);
+      expect(state()).toEqual(left[n - 1]);
+    }
+  });
+
+  test('random programs whose first writes place, reset and mark: after each rewind, the indexes and samples of a program given only the entries left', () => {
+    interface Target {
+      x: number;
+      y: number;
+    }
+    type Make = (targets: readonly Target[]) => Animation;
+    /** An entry as it was appended, to append to another program. */
+    type Logged =
+      | { at: number; reset: true }
+      | { at: number; reset: false; make: Make; keys: string[] };
+    const NAMES = ['a', 'b', 'c'];
+    const TIMES = Array.from({ length: 40 }, (_, i) => i * 50 - 25);
+    const targetsOf = (): Target[] => NAMES.map(() => ({ x: 0, y: 0 }));
+
+    const genPlace = (r: R): { make: Make; keys: string[] } => {
+      const tracks = Array.from({ length: int(r, 1, 3) }, () => ({
+        i: int(r, 0, 2),
+        key: pick(r, ['x', 'y'] as const),
+        value: pick(r, [int(r, 1, 50), `+=${int(r, 1, 5)}`]),
+        duration: pick(r, [0, 50, 150]),
+      }));
+      const marked = r() < 0.3;
+      return {
+        make: (targets) =>
+          par(
+            ...tracks.map(({ i, key, value, duration }) =>
+              duration === 0 && typeof value === 'number'
+                ? set(targets[i]!, { [key]: value })
+                : to(targets[i]!, { [key]: value, duration, ease: 'linear' })
+            ),
+            ...(marked ? [marker('m')] : [])
+          ),
+        keys: tracks.map(({ i, key }) => `${NAMES[i]}.${key}`),
+      };
+    };
+
+    const shape = (p: Program, targets: readonly object[]) => {
+      const { core } = p;
+      const name = (t: object) => NAMES[targets.indexOf(t as Target)];
+      return {
+        entries: core.entries.map((e) => [e.kind, e.at, e.index]),
+        lastAt: core.lastAt,
+        periods: core.periods.map((per) => ({
+          at: per.at,
+          placements: per.placements.map((P) => P.index),
+          byChan: [...per.byChan].map(([c, l]) => [
+            name(c.target),
+            c.name,
+            l.map((P) => P.index),
+            per.firstAt.get(c),
+            per.unordered.has(c),
+          ]),
+          sizes: [per.firstAt.size, per.unordered.size],
+          byTarget: [...per.byTarget].map(([t, cs]) => [
+            name(t),
+            cs.map((c) => c.name),
+          ]),
+          awake: [...per.awake].map(name),
+          withMarkers: per.withMarkers.map((P) => P.index),
+        })),
+        samples: TIMES.map((T) =>
+          [...p.sample(T)].map(([t, m]) => [name(t), [...m]])
+        ),
+      };
+    };
+
+    const r = rng(322);
+    const seen = { rewinds: 0, early: 0, several: 0 };
+    for (let k = 0; k < 300; k++) {
+      const seed = Math.floor(r() * 1e9);
+      const ra = rng(seed);
+      const targets = targetsOf();
+      let log: Logged[] = [];
+      let marks: Mark[] = [];
+      let depth = 0;
+      const place = (at: number) => {
+        const { make, keys } = genPlace(ra);
+        program.place(make(targets), { at });
+        log.push({ at, reset: false, make, keys });
+      };
+      const mark = () => {
+        if (log.length > 0 && ra() < 0.6) marks.push(program.mark());
+      };
+      // User code of the first write: it may append later entries, whose
+      // own first writes may too, and mark before and after them.
+      const program: Program = createProgram({
+        draw: () => {
+          if (depth === 0 || depth > 4 || ra() < 0.15) return;
+          depth++;
+          mark();
+          const at = Math.max(program.core.lastAt, 0) + int(ra, 0, 4) * 50;
+          if (ra() < 0.08) {
+            log.push({ at, reset: true });
+            program.reset({ at });
+          } else place(at);
+          mark();
+          depth--;
+        },
+      });
+      for (let step = 0; step < 10; step++) {
+        if (marks.length === 0 || ra() < 0.75) {
+          depth = 1;
+          place(Math.max(program.core.lastAt, 0) + int(ra, 0, 2) * 50);
+          depth = 0;
+          mark();
+          continue;
+        }
+        const n = int(ra, 0, marks.length - 1);
+        const target = marks[n]!;
+        const dropped = log.slice(target.entries);
+        program.rewind(target);
+        marks = marks.slice(0, n + 1);
+        log = log.slice(0, target.entries);
+        // Another program, given the entries left in their order. Core's own
+        // place() takes a time before the last entry's.
+        const others = targetsOf();
+        const other = createProgram();
+        for (const e of log) {
+          if (e.reset) other.core.reset(e.at);
+          else other.core.place(e.make(others), e.at, () => {});
+        }
+        expect(shape(program, targets), `seed ${seed}, step ${step}`).toEqual(
+          shape(other, others)
+        );
+        seen.rewinds++;
+        // Per property, the dropped placements that start before one left in
+        // their period: the last one left, up to the first dropped reset.
+        const early = new Map<string, number>();
+        const kept = log.slice(log.findLastIndex((e) => e.reset) + 1);
+        for (const e of dropped) {
+          if (e.reset) break;
+          for (const key of new Set(e.keys)) {
+            if (
+              kept.some((q) => !q.reset && q.at > e.at && q.keys.includes(key))
+            )
+              early.set(key, (early.get(key) ?? 0) + 1);
+          }
+        }
+        if (early.size > 0) seen.early++;
+        if ([...early.values()].some((c) => c > 1)) seen.several++;
+      }
+    }
+    // The seeds reach what the restore is for.
+    expect(seen.rewinds, JSON.stringify(seen)).toBeGreaterThan(300);
+    expect(seen.early, JSON.stringify(seen)).toBeGreaterThan(50);
+    expect(seen.several, JSON.stringify(seen)).toBeGreaterThan(10);
   });
 });
