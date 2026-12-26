@@ -497,3 +497,63 @@ describe('a later seek that shows its frame ends the failure, with no draw after
     rig.media.dispose();
   });
 });
+
+describe('each wait for data gets the full timeoutMs', () => {
+  const NO_DATA = /no data \(loadeddata\) within 100 ms/;
+
+  /** The standing verdict is pending 96 ms from now, and has failed at 112. */
+  async function expectFullWait(rig: Rig): Promise<void> {
+    const own = rig.verdict();
+    await run(96);
+    expect(await state(own)).toBe('pending');
+    expect(rig.failure()).toBe(undefined);
+    await run(16);
+    expect(String(await state(own))).toMatch(NO_DATA);
+    expect(rig.failure()).toBe(await own);
+    rig.media.dispose();
+  }
+
+  test('a draw after two source changes 80 ms apart', async () => {
+    const rig = await Rig.loaded();
+    rig.el.empty();
+    await run(80);
+    rig.el.empty();
+    await rig.draw(1000, 0, false);
+    await expectFullWait(rig);
+  });
+
+  test('a source change while a draw waits for the first data', async () => {
+    const rig = new Rig();
+    await rig.draw(1000, 0, false);
+    await run(80);
+    rig.el.empty();
+    await expectFullWait(rig);
+  });
+
+  test("a draw after a page's seek that lost a new source's frame again", async () => {
+    const rig = await Rig.loaded();
+    rig.el.empty();
+    await run(16);
+    rig.el.load({ duration: 40, data: false });
+    await run(64);
+    rig.el.pageSeek(3);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rig.failure()?.message).toMatch(/was lost twice/);
+    await rig.draw(1000, 0, false);
+    await expectFullWait(rig);
+  });
+
+  test("one more draw doesn't extend the wait", async () => {
+    const rig = new Rig();
+    await rig.draw(1000, 0, false);
+    const first = rig.verdict();
+    await run(64);
+    await rig.draw(2000, 64, false);
+    expect(rig.verdict()).toBe(first);
+    await run(32);
+    expect(await state(first)).toBe('pending');
+    await run(16);
+    expect(String(await state(first))).toMatch(NO_DATA);
+    rig.media.dispose();
+  });
+});
