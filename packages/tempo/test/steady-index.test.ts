@@ -349,19 +349,24 @@ describe('the steady index gives what visiting every placement gives (items 196,
   });
 });
 
-/** n tweens of x, one placement each at rising times, a write after each. */
+/**
+ * n tweens of x, one placement each at rising times, a write after each: the
+ * CPU time of all the placements and writes together, in ms. The tweens are
+ * made before it starts.
+ */
 function rising(n: number, work?: { n: number }): number {
   const box = { x: 0 };
   const program = createProgram();
   program.core.steadyWork = work;
-  let ms = 0;
-  for (let i = 0; i < n; i++) {
-    program.place(to(box, { x: i + 1, duration: 10, ...lin }), { at: i * 10 });
-    const t0 = cpuMs();
+  const tweens = Array.from({ length: n }, (_, i) =>
+    to(box, { x: i + 1, duration: 10, ...lin })
+  );
+  const t0 = cpuMs();
+  tweens.forEach((tween, i) => {
+    program.place(tween, { at: i * 10 });
     program.write(i * 10 + 5);
-    ms += cpuMs() - t0;
-  }
-  return ms;
+  });
+  return cpuMs() - t0;
 }
 
 /**
@@ -423,20 +428,30 @@ describe('finding where values hold grows with the commands, not the placements 
     expect(d / c).toBeGreaterThan(8);
   });
 
-  // On the CPU clock, the writes alone. The least time of each count, for up
-  // to six rounds, until one passes: on a loaded machine a run can take ten
-  // times its own time, even on that clock. Three runs of the short count to
-  // one of the long, since a slow short run would hide a visit to every
-  // placement. Sixteen times the placements took 10 to 32 times as long with
-  // the index and 110 or more without it, so the bound is about twice the one
-  // and half the other.
+  // The least CPU time of each count, for up to six rounds, until one passes:
+  // on a loaded machine a run can take ten times its own time, even on that
+  // clock. Three measurements of the short count to one of the long, since a
+  // slow short one would hide a visit to every placement. The clock can advance
+  // in steps of 4 ms, so a run is timed as a whole, and a measurement repeats
+  // it until 20 ms have passed. Sixteen times the placements took 11 to 22
+  // times as long with the index and 78 or more without it, so the bound is
+  // about twice the one and half the other.
   test('placements at rising times, a write after each: about linear in CPU time', () => {
+    const time = (n: number) => {
+      let ms = 0;
+      let runs = 0;
+      while (ms < 20) {
+        ms += rising(n);
+        runs++;
+      }
+      return ms / runs;
+    };
     let short = Infinity;
     let long = Infinity;
-    for (let round = 0; round < 6 && !(long / short < 60); round++) {
-      for (let i = 0; i < 3; i++) short = Math.min(short, rising(1000));
-      long = Math.min(long, rising(16_000));
+    for (let round = 0; round < 6 && !(long / short < 40); round++) {
+      for (let i = 0; i < 3; i++) short = Math.min(short, time(1000));
+      long = Math.min(long, time(16_000));
     }
-    expect(long / short).toBeLessThan(60);
+    expect(long / short).toBeLessThan(40);
   }, 300_000);
 });
