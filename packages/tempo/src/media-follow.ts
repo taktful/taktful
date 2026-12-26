@@ -60,6 +60,12 @@ type Line = Point;
 const ONE_X = 0.001;
 /** An unchanged value: at most 1 µs apart (ms). */
 const UNCHANGED = 1e-3;
+/**
+ * A clip within this of where a catch-up found it stands still (ms). The
+ * `currentTime` of a clip that starts creeps by a small step before it
+ * repeats exactly.
+ */
+const STANDS = 1;
 /** The rate a lagging clip catches up at. */
 const CATCH_UP = 1.25;
 /** The rate a clip that is ahead is held back at. */
@@ -79,12 +85,24 @@ interface Correction {
   /** The progress check's start: the record's time, and how far off it was. */
   readonly since: number;
   readonly by: number;
+  /**
+   * A catch-up's, until the clip first moves: where the clip was when it
+   * started, and whether a later record found it still there.
+   */
+  readonly start?: { readonly position: number; readonly stood: boolean };
+  /**
+   * In the second that a clip which stood still gets once it moves: how far
+   * behind it was at that second's start, when it was read.
+   */
+  readonly resumed?: number;
 }
 
 /** Where the clip is against the play's line, read once per record (ms). */
 interface Sample {
   /** The position as read. */
   position: number;
+  /** How long after the record's time it was read. */
+  late: number;
   /** The line less the position as read: above 0, the clip is behind. */
   off: number;
   /**
@@ -302,10 +320,12 @@ export class Follower {
   /** The position and the time it is read at, side by side. */
   #sample(line: Line, t: number, now: (() => number) | undefined): Sample {
     const position = this.#port.position();
-    const late = now ? now() - t : 0;
+    const read = now ? now() - t : 0;
+    // Not `Math.max()`: a clock that gives no number counts as on time.
+    const late = read > 0 ? read : 0;
     const off = this.#wrap(line.v + (t - line.t) - position);
-    const played = late > 0 ? late * (this.#correction?.rate ?? 1) : 0;
-    return { position, off, ahead: Math.max(0, -off - played) };
+    const played = late * (this.#correction?.rate ?? 1);
+    return { position, late, off, ahead: Math.max(0, -off - played) };
   }
 
   /**
@@ -569,38 +589,53 @@ export class Follower {
    * read, or not ahead at the record's time, so late reads don't slow a clip
    * that is behind. The record that ends one correction starts no other. One
    * that makes no headway through a second gives up: 1×, and none until its
-   * wait is over.
+   * wait is over. No headway is a lag that grew or a lead that didn't shrink.
+   *
+   * A catch-up that starts on a clip standing still, as while the page or the
+   * element is held up, gets a second from the clip's first move forward, once
+   * (`#resumed()`). A host that ignores the rate keeps the lag as it was then,
+   * but for noise in the reads and a clock a little off the page's, so that
+   * second must close more than a frame of it.
    *
    * A clip at its end can't follow a line that goes on: its rate is put back
    * to 1×, and that is no give-up. A limit past which a clip without `loop`
    * is sought (issue 1, item 332) must leave a clip at its end alone too.
    */
-  #correct(t: number, { position, off, ahead }: Sample): void {
+  #correct(t: number, s: Sample): void {
+    const { position, late, off, ahead } = s;
     if (this.#port.atEnd(position)) {
       this.#endCorrection();
       return;
     }
     const F = this.#port.frameMs;
-    const c = this.#correction;
-    if (!c) {
-      if (off > 2 * F) this.#begin({ rate: CATCH_UP, since: t, by: off });
-      else if (ahead <= 2 * F) this.#aheads = 0;
+    if (!this.#correction) {
+      if (off > 2 * F) {
+        const start = { position, stood: false };
+        this.#begin({ rate: CATCH_UP, since: t, by: off, start });
+      } else if (ahead <= 2 * F) this.#aheads = 0;
       else if (++this.#aheads === 2) {
         this.#begin({ rate: HOLD_BACK, since: t, by: -off });
       }
       return;
     }
-    const holding = c.rate === HOLD_BACK;
+    const holding = this.#correction.rate === HOLD_BACK;
     const by = holding ? -off : off;
     if (by < F || (holding && ahead === 0)) {
       this.#clearCorrection();
       this.#retryAfter = RETRY_AFTER;
       return;
     }
+    const c = (this.#correction = this.#resumed(this.#correction, t, s));
     if (t - c.since < 1000) return;
     // A host that ignores the rate keeps a lead as it is, so an unchanged
     // lead is no headway either.
-    if (holding ? by < c.by : by <= c.by) {
+    const headway =
+      c.resumed !== undefined
+        ? by + late < c.resumed - F
+        : holding
+          ? by < c.by
+          : by <= c.by;
+    if (headway) {
       this.#correction = { rate: c.rate, since: t, by };
       return;
     }
@@ -610,13 +645,34 @@ export class Follower {
     this.#retryAfter = 2 * wait;
     if (this.#warnedRate) return;
     this.#warnedRate = true;
-    const what = holding
-      ? 'came no closer to the timeline'
-      : 'fell further behind';
+    const what =
+      c.resumed !== undefined
+        ? 'came no more than a frame closer to the timeline'
+        : holding
+          ? 'came no closer to the timeline'
+          : 'fell further behind';
     const where = `${Math.round(by)} ms${holding ? ' ahead' : ''}`;
     this.#port.warn(
       `media: the clip ${what} (${where}) through a second at ${c.rate}×; it plays at 1×, and may be corrected again after ${wait / 1000} s, then after twice as long each time that fails`
     );
+  }
+
+  /**
+   * The running correction after a record that found the clip at `position`. A
+   * catch-up's clip that stood still and now moves forward, with more to make
+   * up than at the start, has its second start again; any first move ends the
+   * wait for one. A new object, never a change to `c`: `predict()` keeps `c`.
+   */
+  #resumed(c: Correction, t: number, { position, late, off }: Sample) {
+    const { rate, since, by, start } = c;
+    if (!start) return c;
+    const moved = this.#wrap(position - start.position);
+    if (Math.abs(moved) <= STANDS) {
+      return start.stood ? c : { ...c, start: { ...start, stood: true } };
+    }
+    return start.stood && moved > 0 && off > by
+      ? { rate, since: t, by: off, resumed: off + late }
+      : { rate, since, by };
   }
 
   #begin(c: Correction): void {

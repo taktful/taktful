@@ -22,7 +22,8 @@ import {
 // showings again under page load (30 ms of work in every animation frame,
 // the browser on one CPU). Follow mode has the loop checks: a native loop's
 // wraps, page seeks on a looping play far off and a little ahead, a player's
-// reset, and a track that runs past its clip's end.
+// reset, a track that runs past its clip's end, and a clip that stands still
+// for a while.
 
 /** Chrome for Testing 115, where it is installed. */
 const CHROME_115 =
@@ -67,6 +68,7 @@ interface Lab {
     clip: 'plain' | 'small50';
     to: number;
     until: number;
+    stand?: { at: number; ms: number };
   }): Promise<ClipResult>;
   loopPlay(opts: {
     clip?: 'plain' | 'audible' | 'small50';
@@ -100,6 +102,8 @@ interface Lab {
 interface ClipResult {
   /** The file's (ms). */
   duration: number;
+  /** When the page paused the clip, and when it played it on. */
+  stood?: { from: number; to: number };
   /** The element at each record (ms). */
   samples: {
     at: number;
@@ -657,6 +661,61 @@ async function pastTheEnd(page: Page): Promise<void> {
 }
 
 /**
+ * The page holds a clip still for 600 ms (issue 1 item 336). The catch-up that
+ * starts meanwhile goes on through the clip's move and ends normally: 1.25×,
+ * then 1×, with no warning, seek or second play().
+ */
+async function heldStill(page: Page): Promise<void> {
+  await open(page);
+  const { stood, samples, writes, warnings, failure } = await lab<
+    [
+      {
+        clip: 'small50';
+        to: number;
+        until: number;
+        stand: { at: number; ms: number };
+      },
+    ],
+    ClipResult
+  >(page, 'clipPlay', {
+    clip: 'small50',
+    to: 5000,
+    until: 4300,
+    stand: { at: 500, ms: 600 },
+  });
+  const catchUp = writes.find((w) => w.at > stood!.from && w.rate === 1.25);
+  const start = samples.findIndex((s) => s.at >= (catchUp?.at ?? Infinity) - 1);
+  const at = samples[start]?.position ?? NaN;
+  const moved = samples.findIndex(
+    (s, i) => i > start && Math.abs(s.position - at) > 1
+  );
+  const log = [
+    `held still ${JSON.stringify(stood)}; the first move after the catch-up's start: ${samples[moved]!.position - at} ms`,
+    `the steps before it: ${samples
+      .slice(start, moved)
+      .map((s) => s.position - at)
+      .filter((d) => d !== 0)
+      .join(', ')}`,
+    ...samples.slice(moved - 2, moved + 3).map((s) => JSON.stringify(s)),
+    `the last: ${JSON.stringify(samples.at(-1))}`,
+    `writes: ${JSON.stringify(writes)}`,
+  ].join('\n');
+  test.info().annotations.push({ type: 'the first move', description: log });
+  // The catch-up started on the clip standing still.
+  expect(catchUp!.at, log).toBeGreaterThan(stood!.from);
+  expect(catchUp!.at, log).toBeLessThan(stood!.to);
+  expect(
+    writes.filter((w) => w.at > stood!.from).map((w) => w.rate ?? w.kind),
+    log
+  ).toEqual([1.25, 1]);
+  // Caught up when 1× came back: within two frames at 50 fps.
+  const back = samples.findLast((s) => s.at <= writes.at(-1)!.at)!;
+  expect(back.value - back.position, log).toBeLessThan(40);
+  expect(warnings, log).toEqual([]);
+  expect(failure).toBe(undefined);
+}
+
+/**
  * A target made while the video is seeking, its readyState dropped to 1 by
  * the seek: a seek by page code, and the old target's own seek, disposed
  * and made again in one task (an export's rewind). The new target's first
@@ -832,6 +891,12 @@ test.describe('in Chromium', () => {
     await pastTheEnd(page);
   });
 
+  test('a clip the page holds still for 600 ms: caught up at once, with no warning', async ({
+    page,
+  }) => {
+    await heldStill(page);
+  });
+
   test("a player's reset two frames into a play: paused at once, on frame 0", async ({
     page,
   }) => {
@@ -946,6 +1011,15 @@ test.describe('in Chrome 115', () => {
     test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
     const page = await browser!.newPage({ baseURL });
     await pastTheEnd(page);
+    await page.close();
+  });
+
+  test('a clip the page holds still for 600 ms: caught up at once, with no warning', async ({
+    baseURL,
+  }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    const page = await browser!.newPage({ baseURL });
+    await heldStill(page);
     await page.close();
   });
 
