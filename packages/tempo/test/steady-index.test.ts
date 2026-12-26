@@ -11,7 +11,7 @@ import {
 } from '../src/index.ts';
 import { steadyIndexSwitch, steadySpan } from '../src/evaluate.ts';
 import type { Writer } from '../src/writer.ts';
-import { cpuClock, cpuMs } from './support/cpu-clock.ts';
+import { cpuMs } from './support/cpu-clock.ts';
 import { FakeClock } from './support/fake-clock.ts';
 import { genAnim, genTween, int, pick, shuffle, world } from './support/gen.ts';
 import { rng } from './support/helpers.ts';
@@ -423,18 +423,20 @@ describe('finding where values hold grows with the commands, not the placements 
     expect(d / c).toBeGreaterThan(8);
   });
 
-  // On the CPU clock, the writes alone: visiting every placement, 1000
-  // placements took about 38 ms and 4000 about 410 ms (11 times as long);
-  // with the index, 10 and 28 ms. Each round runs both counts in turn, and
-  // the least of each is taken.
+  // On the CPU clock, the writes alone. The least time of each count, for up
+  // to six rounds, until one passes: on a loaded machine a run can take ten
+  // times its own time, even on that clock. Three runs of the short count to
+  // one of the long, since a slow short run would hide a visit to every
+  // placement. Sixteen times the placements took 10 to 32 times as long with
+  // the index and 110 or more without it, so the bound is about twice the one
+  // and half the other.
   test('placements at rising times, a write after each: about linear in CPU time', () => {
-    rising(100);
-    const best = [Infinity, Infinity];
-    for (let round = 0; round < 3; round++) {
-      for (const j of round % 2 ? [1, 0] : [0, 1])
-        best[j] = Math.min(best[j]!, rising(j ? 4000 : 1000));
-      if (round >= 1 && best[1]! / best[0]! < 7) break;
+    let short = Infinity;
+    let long = Infinity;
+    for (let round = 0; round < 6 && !(long / short < 60); round++) {
+      for (let i = 0; i < 3; i++) short = Math.min(short, rising(1000));
+      long = Math.min(long, rising(16_000));
     }
-    expect(best[1]! / Math.max(best[0]!, cpuClock ? 4 : 1)).toBeLessThan(7);
-  }, 60_000);
+    expect(long / short).toBeLessThan(60);
+  }, 300_000);
 });
