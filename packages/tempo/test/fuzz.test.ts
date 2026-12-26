@@ -77,7 +77,7 @@ describe('fuzz against the reference evaluator (§6.1)', () => {
       }
     }
     expect(checked).toBeGreaterThan(2000);
-  }, 60_000);
+  });
 
   test('with value maps, some failing between their ends: sample(T) equals the reference (§4.3)', () => {
     const r = rng(20261117);
@@ -131,7 +131,7 @@ describe('fuzz against the reference evaluator (§6.1)', () => {
     }
     expect(checked).toBeGreaterThan(2000);
     expect(mapped).toBeGreaterThan(100);
-  }, 60_000);
+  });
 
   test('with morphs, some failing after a control: sample(T) equals the reference (§5.12)', () => {
     const r = rng(20261118);
@@ -210,7 +210,7 @@ describe('fuzz against the reference evaluator (§6.1)', () => {
       }
     }
     expect(checked).toBeGreaterThan(2000);
-  }, 60_000);
+  });
 
   test('written values do not depend on the order of seeks (§6.2)', () => {
     const r = rng(42);
@@ -240,7 +240,7 @@ describe('fuzz against the reference evaluator (§6.1)', () => {
       }
       for (const s of results.slice(1)) expect(s).toEqual(results[0]);
     }
-  }, 60_000);
+  });
 
   test('appending an entry at c leaves every sample before c unchanged (§6.3)', () => {
     const r = rng(7);
@@ -273,7 +273,7 @@ describe('fuzz against the reference evaluator (§6.1)', () => {
       const got = before.map((T) => key(program.core.sampleChannels(T)));
       expect(got).toEqual(want);
     }
-  }, 60_000);
+  });
 
   test('a write right after appends at its time equals a full write', () => {
     const r = rng(99);
@@ -290,7 +290,7 @@ describe('fuzz against the reference evaluator (§6.1)', () => {
       });
     }
     expect(compared).toBeGreaterThan(300);
-  }, 60_000);
+  });
 
   test('reverse(a) at t is a at d - t, with fills swapped (§5.2, round 3, finding 7)', () => {
     const r = rng(5021);
@@ -344,7 +344,7 @@ describe('fuzz against the reference evaluator (§6.1)', () => {
       }
     }
     expect(checked).toBeGreaterThan(2000);
-  }, 60_000);
+  });
 });
 
 // §6 item 19: quiet times (§5.4.6). The skip leaves out only empty stacks,
@@ -651,7 +651,7 @@ describe('quiet times: the skip changes nothing (§5.4.6, §6 item 19)', () => {
       if (!(nextUp(S + q1) - S > q1)) roundOneWrong++;
     }
     expect(roundOneWrong).toBeGreaterThan(0);
-  }, 60_000);
+  });
 
   /**
    * A long program of placements that mostly let go, with controls and a
@@ -990,5 +990,5 @@ describe('quiet times: the skip changes nothing (§5.4.6, §6 item 19)', () => {
           }
     expect(samples).toBeGreaterThan(35000);
     expect(invariants).toBeGreaterThan(5000);
-  }, 60_000);
+  });
 });

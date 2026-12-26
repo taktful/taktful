@@ -19,5 +19,5 @@ describe('live equals export, fuzzed (§6.3, §6.4)', () => {
         }
       }
     }
-  }, 60_000);
+  });
 });

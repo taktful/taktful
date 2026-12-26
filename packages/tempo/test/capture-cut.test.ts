@@ -278,22 +278,22 @@ describe('a capture with the cut gives what it gave without it', () => {
 
   test('random programs', () => {
     for (let seed = 1; seed <= N; seed++) same(randomRun(seed, 'plain'));
-  }, 60_000);
+  });
 
   test('random programs, the cut from 8 children as in the library', () => {
     const min = captureCut.min;
     expect(min).toBe(8);
     for (let seed = 1; seed <= N / 3; seed++)
       same(randomRun(seed + 5000, 'plain', [16, 32]), min);
-  }, 60_000);
+  });
 
   test('random programs with value maps', () => {
     for (let seed = 1; seed <= N / 3; seed++) same(randomRun(seed, 'maps'));
-  }, 60_000);
+  });
 
   test('random programs with morphs', () => {
     for (let seed = 1; seed <= N / 3; seed++) same(randomRun(seed, 'morphs'));
-  }, 60_000);
+  });
 });
 
 /** A box per test, and a run of steps on it. */

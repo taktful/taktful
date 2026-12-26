@@ -477,5 +477,5 @@ describe('a place looks up only the targets it binds (Sol, round 8)', () => {
       b.stage.remove();
     }
     expect(comparisons).toBe(10240);
-  }, 60_000);
+  });
 });

@@ -784,7 +784,7 @@ describe('a marker is decided by its program time (§5.8, rounding)', () => {
       expect(byName(seen), ctx).toEqual(byName(whole));
       if (control?.kind !== 'cancel') expect(byName(whole), ctx).toEqual(want);
     }
-  }, 30_000);
+  });
 });
 
 // The counted walk: what it reports is what the walk of every copy reports,
@@ -1060,7 +1060,7 @@ describe('repeats are counted, and report what walking every copy does (§5.8)',
       expect(trees).toBeGreaterThan(120 * N);
       expect(crossings).toBeGreaterThan(20000 * N);
     },
-    30_000 * N
+    60_000 * N
   );
 
   test(
@@ -1126,7 +1126,7 @@ describe('repeats are counted, and report what walking every copy does (§5.8)',
       expect(trees).toBeGreaterThan(100 * N);
       expect(counted).toBeGreaterThan(200 * N);
     },
-    30_000 * N
+    60_000 * N
   );
 
   test(
@@ -1201,7 +1201,7 @@ describe('repeats are counted, and report what walking every copy does (§5.8)',
       expect(intervals).toBeGreaterThan(1500 * N);
       expect(crossings).toBeGreaterThan(100_000 * N);
     },
-    30_000 * N
+    60_000 * N
   );
 
   test('a range that empties at a cut below a counted repeat', () => {
@@ -1426,7 +1426,7 @@ describe('repeats are counted, and report what walking every copy does (§5.8)',
       }
     }
     expect(reports).toBeGreaterThan(2000);
-  }, 30_000);
+  });
 
   test('a counted marker keeps its precedence (§5.4.2)', () => {
     // The rank above the repeat.
@@ -2033,7 +2033,7 @@ describe('markers at extreme times (§5.8 "Several crossings.")', () => {
       }
       expect(crossings > 10n ** 15n).toBe(true);
     },
-    30_000 * N
+    60_000 * N
   );
 
   /**
@@ -2189,14 +2189,14 @@ describe('markers at extreme times (§5.8 "Several crossings.")', () => {
       expect(trees).toBeGreaterThan(15 * N);
       expect(crossings > 10n ** 6n).toBe(true);
     },
-    30_000 * N
+    60_000 * N
   );
 
   test(
     'past 2^53 copies over a child that is not summed: every copy that starts where a copy of the window starts, in every report',
     () => {
       // 2.6 s alone, 5.2 s in a full run on a loaded machine (issue 1, item
-      // 218): the default 5 s is not enough.
+      // 218): 5 s is not enough.
       // Astra: a warp whose bound before its child is walked overflows
       // (D + D - D) leaves the loop's child not summed, so the copies of the
       // window are walked; their ends are doubles 4 apart at 2^54, and the
@@ -2301,7 +2301,7 @@ describe('markers at extreme times (§5.8 "Several crossings.")', () => {
       }
       expect(crossed).toBeGreaterThan(100 * N);
     },
-    30_000 * N
+    60_000 * N
   );
 
   test('past 2^53 over a child that is not summed: the window is found by the copies’ starts, never by a quotient', () => {
@@ -2558,7 +2558,7 @@ describe('periods and copy counts at the ends of the doubles (§5.8 "Several cro
         },
       ]);
     }
-  }, 30_000);
+  });
 
   test('the last copy of 10^18 is copy 10^18 - 1', () => {
     // As a double the last index is 10^18: one copy too many, were it
@@ -2785,7 +2785,7 @@ describe('periods and copy counts at the ends of the doubles (§5.8 "Several cro
       expect(trees).toBeGreaterThan(60 * N);
       expect(crossings).toBeGreaterThan(1000 * N);
     },
-    30_000 * N
+    60_000 * N
   );
 
   test('a marker more than a period past its copy: the window of copies decides', () => {
@@ -4461,9 +4461,7 @@ describe('what a report costs, in nodes the walk comes to (§5.8 "Several crossi
           expect(counting(0, () => p.markersBetween(a, b))).toEqual(want);
         }
       }
-      // About 4.5 s alone at a load of 2: the default 5 s is not enough on
-      // a shared machine.
-    }, 30_000);
+    });
 
     test("a yoyo's reversed copies covered from neither side", () => {
       // Markers 2^60 times a rounding before and after: in a yoyo loop the
