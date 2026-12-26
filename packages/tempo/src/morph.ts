@@ -1,10 +1,10 @@
 import {
   bindError,
   buildError,
+  checkKeyList,
   isArray,
   notPlain,
   ownCopy,
-  ownOptions,
   ownEntries,
   shownValue,
 } from './errors.ts';
@@ -18,33 +18,47 @@ import {
   type MorphSpec,
 } from './model.ts';
 import {
-  cuspPieces,
-  hodograph,
-  closingSliver,
-  normalisePath,
-  paramAtLength,
-  stopOf,
-  type Cubic,
-} from './path-geometry.ts';
+  cutSide,
+  matchRow,
+  measure,
+  paramAt,
+  reversed as reversedSegs,
+  revCubic,
+  rowMisfit,
+  splitAt,
+  tie,
+  type Measured,
+  type Row,
+  type Seg,
+} from './morph-match.ts';
+import { closingSliver, normalisePath, type Cubic } from './path-geometry.ts';
 import type { HeldSubpath, PathCss, PathValue, Value } from './values.ts';
 
 /**
  * Morph (§5.12): makes any two paths match, by a function of the two end
  * values and the options alone. Step 1 normalises both ends; step 2 pairs
- * subpaths by area; step 3 cuts segments to equal counts; step 4 chooses
- * directions by units, so neither end's filled region changes; step 5
- * collapses partner-less subpaths into their host's partner; step 6 rotates
- * starts; step 7 writes. Checking (steps 1 and 2, the rules, the pins, the
- * cap) and pairing (steps 3 to 6) are separate: the check is cheap and runs
- * at bind and at every capture, the pairing when a value between the ends is
- * first needed.
+ * subpaths by area, or by segment count where a captured path has grown long;
+ * step 4 chooses directions by units, so neither end's filled region changes;
+ * step 5 collapses partner-less subpaths into their host's partner. Two
+ * closed subpaths are then matched (step 6b, `morph-match.ts`): joined where
+ * their outlines look alike, and both cut at every joint of either. The
+ * other pairs are aligned: step 3 cuts the side with fewer segments to equal
+ * counts and step 6a rotates starts. Both give a row of positions, which
+ * cuts the pair; step 7 writes. Checking (steps 1 and 2, the rules, the pins,
+ * the cap) and pairing (steps 3 to 6) are separate: the check is cheap and
+ * runs at bind and at every capture, the pairing when a value between the
+ * ends is first needed.
  *
  * Core reaches this module only through the `morph()` object a track
  * carries, so a program that never morphs loads no path geometry.
  *
- * Every comparison with a tolerance is one of four rules: T (two values tie
+ * Every comparison with a tolerance is one of ten rules: T (two values tie
  * within 1e-9 of the larger), Z (an area within 1e-9 of its box is 0), V (a
- * vote that cancels within 1e-9) and E (ends that meet within rounding). The
+ * vote that cancels within 1e-9) and E (ends that meet within rounding); and
+ * in Match P (places within 1e-9 of a turn), U (coordinates within 1e-12 of
+ * a scaled box), A (directions in line within a sine of 1e-9), C (costs
+ * within 1e-9 a sample), R (the nearest joint at 7/8 of the next one's
+ * distance or less) and S (a box with no width, 1e-9 of its length). The
  * values compared use only `+ − × ÷` and `Math.sqrt`, in the orders given,
  * so without arcs every decision is the same on every engine.
  */
@@ -60,10 +74,6 @@ const CAP = 1000;
 /** The cap of a captured morph's value, and of the path from or to one. */
 const CAP_HELD = 2000;
 const capText = (n: number): string => (n === CAP ? '1,000' : '2,000');
-
-/** Rule T: `|a − b| ≤ 1e-9 · max(|a|, |b|)`. */
-const tie = (a: number, b: number): boolean =>
-  Math.abs(a - b) <= REL * Math.max(Math.abs(a), Math.abs(b));
 
 /** The first index whose value ties with the exact greatest. */
 function argmaxTie(vals: ArrayLike<number>): number {
@@ -83,109 +93,42 @@ function argminTie(vals: ArrayLike<number>): number {
 
 // --- Cubics ------------------------------------------------------------------
 
-/** A cubic: `x0 y0 x1 y1 x2 y2 x3 y3`. */
-type Seg = readonly number[];
-
-/** de Casteljau's split of `s` at `t`: the left and the right piece. */
-function splitAt(s: Seg, t: number): [Seg, Seg] {
-  const [x0, y0, x1, y1, x2, y2, x3, y3] = s as Cubic;
-  const u = 1 - t;
-  const ax = u * x0 + t * x1;
-  const ay = u * y0 + t * y1;
-  const bx = u * x1 + t * x2;
-  const by = u * y1 + t * y2;
-  const cx = u * x2 + t * x3;
-  const cy = u * y2 + t * y3;
-  const dx = u * ax + t * bx;
-  const dy = u * ay + t * by;
-  const ex = u * bx + t * cx;
-  const ey = u * by + t * cy;
-  const fx = u * dx + t * ex;
-  const fy = u * dy + t * ey;
-  return [
-    [x0, y0, ax, ay, dx, dy, fx, fy],
-    [fx, fy, ex, ey, cx, cy, x3, y3],
-  ];
-}
-
-interface Piece {
-  readonly t0: number;
-  readonly t1: number;
-  readonly L: number;
-  /** The length before this piece. */
-  readonly at: number;
-}
-
-interface Measured {
-  readonly pieces: readonly Piece[];
-  readonly total: number;
-}
-
 /**
- * A segment measured as §5.12 measures it: §5.12's lengths over its pieces
- * between cusps, none on a cubic that stops without reversing, zero-length
- * pieces left out.
+ * `s` in `k` pieces of equal length (step 3), with the parameters the pieces
+ * start at. The cut parameters are made ordered, each raised to the one
+ * before when lower, a guard against rounding: two cuts within the
+ * inversion's stop or `t`'s resolution of each other (beside a cusp) can come
+ * out of order; a cut at the one before gives a piece of one point. A segment
+ * that measures 0 is cut at `j/k`.
  */
-function measure(s: Seg): Measured {
-  const c = s as Cubic;
-  const h = hodograph(c);
-  const pieces: Piece[] = [];
-  let total = 0;
-  for (const { t0, t1, L } of cuspPieces(c, h, stopOf(h) !== null)) {
-    pieces.push({ t0, t1, L, at: total });
-    total += L;
-  }
-  return { pieces, total };
-}
-
-/** The parameter at length `want`: §5.12's inversion on the last piece starting at or before it. */
-function paramAt(s: Seg, m: Measured, want: number): number {
-  let p = m.pieces[0]!;
-  for (const q of m.pieces) if (q.at <= want) p = q;
-  return paramAtLength(s as Cubic, p.L, want - p.at, p.t0, p.t1);
-}
-
-/**
- * `s` in `k` pieces of equal length (step 3). The cut parameters are made
- * ordered, each raised to the one before when lower, a guard against
- * rounding: two cuts within the inversion's stop or `t`'s resolution of
- * each other (beside a cusp) can come out of order; a cut at the one before
- * gives a piece of one point. A segment that measures 0 is cut at `j/k`.
- */
-function splitEqual(s: Seg, k: number, m: Measured): Seg[] {
-  if (k === 1) return [s];
+function splitEqual(
+  s: Seg,
+  k: number,
+  m: Measured
+): { segs: Seg[]; ts: number[] } {
   const L = m.total;
-  const out: Seg[] = [];
+  const segs: Seg[] = [];
+  const ts = [0];
   let rest = s;
   let t0 = 0;
   for (let j = 1; j < k; j++) {
-    let t = L ? paramAt(s, m, (j * L) / k) : j / k;
+    const t = Math.min(1, L ? paramAt(s, m, (j * L) / k) : j / k);
     if (!(t > t0)) {
       const x = rest[0]!;
       const y = rest[1]!;
-      out.push([x, y, x, y, x, y, x, y]);
+      segs.push([x, y, x, y, x, y, x, y]);
+      ts.push(t0);
       continue;
     }
-    if (t > 1) t = 1;
     const [a, b] = splitAt(rest, (t - t0) / (1 - t0));
-    out.push(a);
+    segs.push(a);
+    ts.push(t);
     rest = b;
     t0 = t;
   }
-  out.push(rest);
-  return out;
+  segs.push(rest);
+  return { segs, ts };
 }
-
-const revCubic = (s: Seg): Seg => [
-  s[6]!,
-  s[7]!,
-  s[4]!,
-  s[5]!,
-  s[2]!,
-  s[3]!,
-  s[0]!,
-  s[1]!,
-];
 
 /** A cubic's share of the signed area, `½∮(x dy − y dx)`, its points relative to `(ox, oy)`. */
 function cubicArea(s: Seg, ox: number, oy: number): number {
@@ -479,13 +422,16 @@ function readEnd(v: Value | string, slot: MorphSlot | 'plan'): End | string {
 }
 
 class Misfit extends Error {
-  /** A geometry misfit of the pins: they drop, with a warning (§5.12). */
-  readonly geometry: boolean;
+  /**
+   * A misfit that drops the pins, with a warning (§5.12): `'count'` where the
+   * subpaths then pair by segment count.
+   */
+  readonly geometry: boolean | 'count';
   /** The segment cap that is passed: an end's, or the written path's. */
   readonly limit: 'from' | 'to' | 'written' | undefined;
   constructor(
     message: string,
-    geometry = false,
+    geometry: boolean | 'count' = false,
     limit?: 'from' | 'to' | 'written'
   ) {
     super(message);
@@ -574,6 +520,33 @@ function rankByArea(subs: readonly Sub[]): number[] {
   return out;
 }
 
+/**
+ * The other pairing of step 2: by the rank of the subpaths' segment counts,
+ * greatest first, equal counts in the order by area. `least` is the count the
+ * written path then has, which no other pairing goes below.
+ */
+function rankByCount(
+  F: readonly Sub[],
+  T: readonly Sub[],
+  rf: readonly number[],
+  rt: readonly number[]
+): { partner: (number | null)[]; least: number } {
+  const ranked = (subs: readonly Sub[], order: readonly number[]) =>
+    [...order].sort((i, j) => subs[j]!.segs.length - subs[i]!.segs.length);
+  const f = ranked(F, rf);
+  const t = ranked(T, rt);
+  const partner = F.map((): number | null => null);
+  let least = 0;
+  for (let r = 0; r < Math.max(f.length, t.length); r++) {
+    least += Math.max(
+      r < f.length ? F[f[r]!]!.segs.length : 0,
+      r < t.length ? T[t[r]!]!.segs.length : 0
+    );
+    if (r < f.length && r < t.length) partner[f[r]!] = t[r]!;
+  }
+  return { partner, least };
+}
+
 const meets = (a: Box, b: Box): boolean =>
   a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
 const within = (a: Box, b: Box): boolean =>
@@ -617,12 +590,16 @@ export interface MorphPlan {
   fillRule: FillRule;
   /** Per `from` subpath: its `to` partner, or null. */
   order: (number | null)[];
-  /** Per `from` subpath: the rotation, or null where none was searched. */
-  start: (number | null)[];
   /** Per subpath of each end: reversed. */
   reverse: { from: boolean[]; to: boolean[] };
-  /** Per `from` subpath: step 3's counts per segment of the side cut, or null. */
-  pieces: (number[] | null)[];
+  /**
+   * Per `from` subpath: which point of `from` meets which of `to`, as
+   * `[from position, to position]` in drawing order, or null without a
+   * partner. A position `i + t` is the point at `t` of segment `i`, counted
+   * after `reverse`, so an integer is a segment's start. Both paths are cut
+   * at every entry, and each entry starts one written segment.
+   */
+  match: ([number, number][] | null)[];
   /** Per subpath of each end: a partner-less subpath's host at that end, or null. */
   host: { from: (number | null)[]; to: (number | null)[] };
   /** Each end's segment counts after step 1. */
@@ -636,12 +613,12 @@ export interface MorphOptions {
   orient?: Orient;
   fillRule?: FillRule;
   order?: readonly (number | null)[];
-  start?: readonly (number | null)[];
   reverse?: {
     readonly from: readonly boolean[];
     readonly to: readonly boolean[];
   };
-  pieces?: readonly (readonly number[] | null)[];
+  /** Null searches; a row names every segment start of both subpaths. */
+  match?: readonly (readonly (readonly [number, number])[] | null)[];
   host?: {
     readonly from: readonly (number | null)[];
     readonly to: readonly (number | null)[];
@@ -661,11 +638,10 @@ interface Opts {
   readonly orient: Orient | undefined;
   readonly fillRule: FillRule | undefined;
   readonly order: readonly (number | null)[] | undefined;
-  readonly start: readonly (number | null)[] | undefined;
   readonly reverse:
     | { readonly from: readonly boolean[]; readonly to: readonly boolean[] }
     | undefined;
-  readonly pieces: readonly (readonly number[] | null)[] | undefined;
+  readonly match: readonly (Readonly<Row> | null)[] | undefined;
   readonly host:
     | {
         readonly from: readonly (number | null)[];
@@ -684,9 +660,8 @@ const OPTION_KEYS = [
   'orient',
   'fillRule',
   'order',
-  'start',
   'reverse',
-  'pieces',
+  'match',
   'host',
   'segments',
   'closed',
@@ -696,12 +671,11 @@ const isIndex = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= 0;
 
 /**
- * The options' types (§5.12), a build error otherwise: entries of `order`,
- * `start` and `host` non-negative integers or null, of `pieces` arrays of
- * positive integers or null, of `segments` non-negative integers, of
- * `reverse` and `closed` booleans; `pieces` only with both `segments` and
- * `order`, `host` only with `order`; under `orient: 'keep'` no `start` but
- * nulls and no `reverse` but falses.
+ * The options' types (§5.12), a build error otherwise: entries of `order`
+ * and `host` non-negative integers or null, of `match` arrays of
+ * `[from position, to position]` or null, of `segments` non-negative
+ * integers, of `reverse` and `closed` booleans; `host` only with `order`;
+ * under `orient: 'keep'` no `reverse` but falses.
  */
 function checkOptions(fn: string, options: unknown): Opts {
   const fail = (why: string): never => {
@@ -714,7 +688,14 @@ function checkOptions(fn: string, options: unknown): Opts {
   if (notOptions !== undefined)
     return fail(`options must be a plain object, got ${notOptions}`);
   // The keys are checked before any value is read (§4.3).
-  const o = ownOptions(fn, options, OPTION_KEYS);
+  const o = ownCopy(options, (keys) => {
+    for (const k of ['start', 'pieces'])
+      if (keys.includes(k))
+        fail(
+          `${k} is no longer an option; pin with match, from a new morphPlan()`
+        );
+    checkKeyList(fn, keys, OPTION_KEYS);
+  });
   const list = <T>(
     name: string,
     v: unknown,
@@ -773,14 +754,6 @@ function checkOptions(fn: string, options: unknown): Opts {
           'a non-negative integer or null'
         )
       : undefined,
-    start: has('start')
-      ? list<number | null>(
-          'start',
-          o.start,
-          indexOrNull,
-          'a non-negative integer or null'
-        )
-      : undefined,
     reverse: has('reverse')
       ? ends<boolean>(
           'reverse',
@@ -789,19 +762,29 @@ function checkOptions(fn: string, options: unknown): Opts {
           'a boolean'
         )
       : undefined,
-    pieces: has('pieces')
-      ? list<unknown>('pieces', o.pieces, () => true, '').map((x, i) => {
-          // Each row is read once into a copy, which is checked and kept,
-          // so a getter can't answer the check and the copy differently.
-          const bad = (): never =>
-            fail(
-              `pieces[${i}] must be an array of positive integers or null, got ${shownValue(x)}`
+    match: has('match')
+      ? list<unknown>('match', o.match, () => true, '').map((row, i) => {
+          // Each row and entry is read once into a copy, which is checked
+          // and kept, so a getter can't answer the two differently.
+          if (row === null) return null;
+          if (!isArray(row))
+            return fail(
+              `match[${i}] must be an array of [from position, to position] or null, got ${shownValue(row)}`
             );
-          if (x === null) return null;
-          if (!isArray(x)) return bad();
-          return ownEntries(x, (n) => {
-            if (!(isIndex(n) && n >= 1)) bad();
-          }) as number[];
+          return ownEntries(row).map((e, k): [number, number] => {
+            const bad = (v: unknown): never =>
+              fail(
+                `match[${i}][${k}] must be [from position, to position], two finite numbers of at least 0, got ${shownValue(v)}`
+              );
+            if (!isArray(e)) return bad(e);
+            const at = ownEntries(e, (x) => {
+              if (!(typeof x === 'number' && Number.isFinite(x) && x >= 0))
+                bad(x);
+            }) as number[];
+            if (at.length !== 2) return bad(e);
+            // -0 is 0, and a plan that has passed through JSON says so.
+            return [at[0]! + 0, at[1]! + 0];
+          });
         })
       : undefined,
     host: has('host')
@@ -824,17 +807,9 @@ function checkOptions(fn: string, options: unknown): Opts {
         )
       : undefined,
   };
-  if (out.pieces && (!out.segments || !out.order))
-    fail(
-      'pieces needs both segments and order: a plan pins its pieces for its segment counts and its pairing'
-    );
   if (out.host && !out.order)
     fail('host needs order: a plan pins its hosts for its pairing');
   if (out.orient === 'keep') {
-    if (out.start?.some((k) => k !== null))
-      fail(
-        "start with orient: 'keep', which rotates nothing; give null for each subpath"
-      );
     if (out.reverse && [...out.reverse.from, ...out.reverse.to].some(Boolean))
       fail(
         "reverse with orient: 'keep', which reverses nothing; give false for each subpath"
@@ -845,9 +820,8 @@ function checkOptions(fn: string, options: unknown): Opts {
 
 const NO_PINS = {
   order: undefined,
-  start: undefined,
   reverse: undefined,
-  pieces: undefined,
+  match: undefined,
   host: undefined,
   segments: undefined,
   closed: undefined,
@@ -860,7 +834,7 @@ interface Checked extends MorphChecked {
   readonly T: readonly Sub[];
   readonly unitF: readonly number[];
   readonly unitT: readonly number[];
-  /** Per `from` subpath, its partner: pinned or by area. */
+  /** Per `from` subpath, its partner: pinned, by area or by segment count. */
   readonly partner: readonly (number | null)[];
   /** The options the fit gives: the pins, or none after a drop. */
   readonly opts: Opts;
@@ -868,16 +842,93 @@ interface Checked extends MorphChecked {
   readonly keep: boolean;
   /** The `path()` the written value goes in: the `to` end's. */
   readonly css: PathCss | null;
-  /** The written path's segments. */
-  readonly written: number;
+  /** An end is a held value, whose short joints Match drops where it can. */
+  readonly held: boolean;
+  /** Match's samples per outline, or 0 where every pair is aligned. */
+  readonly samples: number;
+  /** The estimate of the pairing's time, in ms, for idle work. */
+  readonly ms: number;
+}
+
+/**
+ * Match's samples per outline, by the path's number of pairs to match, so
+ * that the whole search is at most 262,144 squared distances; 0 for more
+ * pairs than are matched.
+ */
+const samplesFor = (pairs: number): number =>
+  pairs <= 16 ? 128 : pairs <= 64 ? 64 : 0;
+
+/**
+ * The pairing's time, estimated from counts: ms per segment that measuring,
+ * joining and cutting may write, and ms per squared distance of the offset
+ * search. The two are set from the cases of `morph-cost.test.ts`: at or over
+ * each one there, and at the limits within one idle period of 50 ms. It is
+ * not a bound on the time: curves whose handles are hundreds of times the
+ * size of the shape can take two to three times their estimate, as they did
+ * before outlines were matched. Constants that covered them would leave no
+ * large morph for idle work.
+ */
+const MATCH_MS_PER_SEGMENT = 0.04;
+const MATCH_MS_PER_DISTANCE = 0.00002;
+/** An aligned path's time: ms per written segment, and the most it asks for. */
+const ALIGN_MS_PER_SEGMENT = 0.025;
+const ALIGN_MS_MAX = 45;
+
+/** Whether a pair is matched, if its directions agree: both closed, neither of no area. */
+const matchable = (f: Sub, t: Sub, keep: boolean): boolean =>
+  !keep && f.closed && t.closed && f.area !== 0 && t.area !== 0;
+
+/** The written path's count, from the check's counts alone. */
+interface Counts {
+  /** With every pair aligned that has no row: the least it can be. */
+  readonly min: number;
+  /** With every pair matched that may be: the most it can be. */
+  readonly bound: number;
+  /** The pairs that may be matched. */
+  readonly pairs: number;
+}
+
+function countWritten(
+  F: readonly Sub[],
+  T: readonly Sub[],
+  partner: readonly (number | null)[],
+  rows: Opts['match'],
+  keep: boolean
+): Counts {
+  let min = 0;
+  let bound = 0;
+  let pairs = 0;
+  const taken = new Set(partner);
+  F.forEach((f, i) => {
+    const j = partner[i] ?? null;
+    const n = f.segs.length;
+    const m = j === null ? 0 : T[j]!.segs.length;
+    const row = rows?.[i];
+    if (row) {
+      min += row.length;
+      bound += row.length;
+      return;
+    }
+    const may = j !== null && matchable(f, T[j]!, keep);
+    if (may) pairs++;
+    min += Math.max(n, m);
+    bound += may ? n + m : Math.max(n, m);
+  });
+  T.forEach((t, j) => {
+    if (taken.has(j)) return;
+    min += t.segs.length;
+    bound += t.segs.length;
+  });
+  return { min, bound, pairs };
 }
 
 /**
  * The check (§5.12): steps 1 and 2 on both ends, refusing a coordinate
  * outside ±1e150 and an end over the cap before any area; the fill rules and
  * geometry boxes; the pins, the geometry misfits first; then the written
- * count against the cap, on the pairing the fit gives. A geometry misfit
- * drops every pin and checks again; anything else that fails is a `Misfit`.
+ * count against the cap, on the pairing the fit gives, and whether its pairs
+ * are matched. A geometry misfit drops every pin and checks again; anything
+ * else that fails is a `Misfit`.
  */
 function check(
   from: End,
@@ -890,7 +941,8 @@ function check(
   } catch (e) {
     if (!(e instanceof Misfit) || !e.geometry) throw e;
     // orient and fillRule are the author's, and stay.
-    const checked = checkOnce(from, to, { ...options, ...NO_PINS }, slot);
+    const free = { ...options, ...NO_PINS };
+    const checked = checkOnce(from, to, free, slot, e.geometry === 'count');
     return { checked, dropped: e.message };
   }
 }
@@ -902,8 +954,10 @@ function checkOnce(
   from: End,
   to: End,
   opts: Opts,
-  slot: MorphSlot | 'plan'
+  slot: MorphSlot | 'plan',
+  byCount = false
 ): Checked {
+  const held = from.held !== null || to.held !== null;
   // Steps 1 and 2: each end refused before anything is summed.
   const ends: Sub[][] = [];
   for (const [name, end] of [
@@ -968,10 +1022,6 @@ function checkOnce(
         throw new Misfit(
           `offset-path takes one subpath, and ${name} has ${sps.length}`
         );
-    if (opts.start?.some((k) => k !== null))
-      throw new Misfit(
-        "start on offset-path, which morphs with orient: 'keep'"
-      );
     if (
       opts.reverse &&
       [...opts.reverse.from, ...opts.reverse.to].some(Boolean)
@@ -1050,7 +1100,8 @@ function checkOnce(
         'the pins do not fit: order names a subpath of to twice'
       );
     partner = [...o];
-  } else {
+  } else if (byCount) partner = rankByCount(F, T, rf, rt).partner;
+  else {
     partner = F.map(() => null);
     for (let r = 0; r < Math.min(rf.length, rt.length); r++)
       partner[rf[r]!] = rt[r]!;
@@ -1058,44 +1109,28 @@ function checkOnce(
   const taken = new Set(partner.filter((p): p is number => p !== null));
 
   // The other pins, from steps 1 and 2 alone, so the pairing cannot fail.
-  if (opts.start) {
-    if (opts.start.length !== F.length)
+  if (opts.match) {
+    // The counts and closures of a held end are not the author's, so a row
+    // that does not fit one is stale, not wrong.
+    if (opts.match.length !== F.length)
       throw new Misfit(
-        `the pins do not fit: start has ${opts.start.length} entries for ${F.length} subpaths of from`
+        `match has ${opts.match.length} entries for ${F.length} subpaths of from`,
+        held
       );
-    if (!keep)
-      opts.start.forEach((k, i) => {
-        if (k === null) return;
-        const j = partner[i];
-        if (j === null || (!F[i]!.closed && !T[j!]!.closed))
-          throw new Misfit(
-            `the pins do not fit: start[${i}] is on a pair with no rotation (an open pair, or a subpath with no partner)`
-          );
-        const n = Math.max(F[i]!.segs.length, T[j!]!.segs.length);
-        if (k >= n)
-          throw new Misfit(
-            `the pins do not fit: start[${i}] is ${k}, and the pair has ${n} segments`
-          );
-      });
-  }
-  if (opts.pieces) {
-    if (opts.pieces.length !== F.length)
-      throw new Misfit(
-        `the pins do not fit: pieces has ${opts.pieces.length} entries for ${F.length} subpaths of from`
-      );
-    opts.pieces.forEach((c, i) => {
-      const j = partner[i];
-      if (c === null || j === null) return;
-      const nf = F[i]!.segs.length;
-      const nt = T[j!]!.segs.length;
-      if (nf === nt) return;
-      if (
-        c.length !== Math.min(nf, nt) ||
-        c.reduce((a, b) => a + b, 0) !== Math.max(nf, nt)
-      )
-        throw new Misfit(
-          `the pins do not fit: pieces[${i}] needs ${Math.min(nf, nt)} counts summing to ${Math.max(nf, nt)}`
-        );
+    opts.match.forEach((row, i) => {
+      if (!row) return;
+      const j = partner[i] ?? null;
+      const why =
+        j === null
+          ? 'it is on a subpath without a partner'
+          : rowMisfit(
+              row,
+              segF[i]!,
+              segT[j]!,
+              F[i]!.closed && !keep,
+              T[j]!.closed && !keep
+            );
+      if (why !== null) throw new Misfit(`match[${i}]: ${why}`, held);
     });
   }
   if (opts.host) {
@@ -1124,22 +1159,34 @@ function checkOnce(
     }
   }
 
-  // The cap, on the pairing the fit gives.
-  let written = 0;
-  F.forEach((f, i) => {
-    const j = partner[i] ?? null;
-    written += Math.max(f.segs.length, j === null ? 0 : T[j]!.segs.length);
-  });
-  T.forEach((t, j) => {
-    if (!taken.has(j)) written += t.segs.length;
-  });
-  const cap = from.held === null && to.held === null ? CAP : CAP_HELD;
-  if (written > cap)
+  // The cap, from counts alone. A path from or to a held value that would
+  // pass an authored one's cap is paired by segment count where that writes
+  // less: pins drop for it.
+  let count = countWritten(F, T, partner, opts.match, keep);
+  if (held && count.min > CAP) {
+    const least = rankByCount(F, T, rf, rt);
+    if (count.min > least.least) {
+      if (Object.keys(NO_PINS).some((k) => opts[k as keyof Opts] !== undefined))
+        throw new Misfit(
+          `the pins would write ${count.min} segments, and pairing by segment count ${least.least}`,
+          'count'
+        );
+      partner = least.partner;
+      count = countWritten(F, T, partner, undefined, keep);
+    }
+  }
+  const cap = held ? CAP_HELD : CAP;
+  if (count.min > cap) {
+    const free = countWritten(F, T, partner, undefined, keep);
     throw new Misfit(
-      `the written path would have ${written} segments, over the cap of ${capText(cap)}`,
+      `${opts.match && free.min <= cap ? 'match: ' : ''}the written path would have ${count.min} segments, over the cap of ${capText(cap)}`,
       false,
       'written'
     );
+  }
+  // Matched only where every pair could write all of both sides' segments
+  // and stay in an authored path's cap, held or not.
+  const samples = count.bound <= CAP ? samplesFor(count.pairs) : 0;
 
   return {
     morphChecked: true,
@@ -1151,7 +1198,13 @@ function checkOnce(
     opts,
     fillRule,
     keep,
-    written,
+    held,
+    samples,
+    ms:
+      samples > 0 && count.pairs > 0
+        ? MATCH_MS_PER_SEGMENT * count.bound +
+          MATCH_MS_PER_DISTANCE * samples * samples * count.pairs
+        : Math.min(ALIGN_MS_MAX, ALIGN_MS_PER_SEGMENT * count.min),
     css: to.css ? { rule: to.rule, box: to.box, boxFirst: to.boxFirst } : null,
   };
 }
@@ -1176,15 +1229,7 @@ interface Pairing extends MorphPairing {
   readonly css: PathCss | null;
 }
 
-const reversed = (sp: Sub): Sub => ({
-  ...sp,
-  segs: sp.segs.slice().reverse().map(revCubic),
-});
-
-const rotated = (sp: Sub, k: number): Sub => ({
-  ...sp,
-  segs: [...sp.segs.slice(k), ...sp.segs.slice(0, k)],
-});
+const reversed = (sp: Sub): Sub => ({ ...sp, segs: reversedSegs(sp.segs) });
 
 /** The segment starts relative to the subpath's centre; with `end`, the last end too. */
 function pointsOf(sp: Sub, end: boolean): [Float64Array, Float64Array] {
@@ -1277,6 +1322,44 @@ function pieceCounts(lengths: readonly number[], want: number): number[] {
   return c;
 }
 
+/** One side of an aligned pair: cut to the pair's count, and per segment where its pieces start. */
+interface AlignedSide {
+  readonly sp: Sub;
+  readonly ts: readonly (readonly number[])[];
+}
+
+/** Step 3 on one side: `want` pieces, the segments' counts by their lengths. */
+function cutTo(sp: Sub, want: number): AlignedSide {
+  if (sp.segs.length === want) return { sp, ts: sp.segs.map(() => [0]) };
+  const meas = sp.segs.map(measure);
+  const counts = pieceCounts(
+    meas.map((m) => m.total),
+    want
+  );
+  const cut = sp.segs.map((s, i) => splitEqual(s, counts[i]!, meas[i]!));
+  return {
+    sp: { ...sp, segs: cut.flatMap((c) => c.segs) },
+    ts: cut.map((c) => c.ts),
+  };
+}
+
+/** An aligned side's piece starts as positions on the directed side, from start `k`. */
+function positionsOf(
+  { ts }: AlignedSide,
+  reverse: boolean,
+  k: number
+): number[] {
+  const n = ts.length;
+  const at = reverse
+    ? ts
+        .flatMap((cuts, i) =>
+          cuts.map((t) => n - 1 - i + (t === 0 ? 0 : 1 - t))
+        )
+        .sort((a, b) => a - b)
+    : ts.flatMap((cuts, i) => cuts.map((t) => i + t));
+  return [...at.slice(k), ...at.slice(0, k)];
+}
+
 /** Steps 3 to 6 (§5.12) on ends that passed the check. */
 function pair(ck: Checked): Pairing {
   const { F, T, unitF, unitT, partner, opts, fillRule, keep } = ck;
@@ -1298,28 +1381,20 @@ function pair(ck: Checked): Pairing {
       pairs.push({ fi: null, ti: j, f: t, t, lone: 'to', rel: false });
   });
 
-  // Step 3.
-  const pieces: (number[] | null)[] = F.map(() => null);
-  for (const p of pairs) {
-    if (p.lone) continue;
-    const nf = p.f.segs.length;
-    const nt = p.t.segs.length;
-    if (nf === nt) continue;
-    const cutF = nf < nt;
-    const sp = cutF ? p.f : p.t;
-    const want = Math.max(nf, nt);
-    const meas = sp.segs.map(measure);
-    const c = opts.pieces?.[p.fi!]
-      ? [...opts.pieces[p.fi!]!]
-      : pieceCounts(
-          meas.map((m) => m.total),
-          want
-        );
-    pieces[p.fi!] = c;
-    const segs = sp.segs.flatMap((s, i) => splitEqual(s, c[i]!, meas[i]!));
-    if (cutF) p.f = { ...sp, segs };
-    else p.t = { ...sp, segs };
-  }
+  // Step 3, for the pairs that are aligned and for step 4's search, on the
+  // sides as they are before step 4 reverses any.
+  const cuts = new Map<Pair, { f: AlignedSide; t: AlignedSide }>();
+  const aligned = (p: Pair) => {
+    let c = cuts.get(p);
+    if (!c) {
+      const f = F[p.fi!]!;
+      const t = T[p.ti!]!;
+      const want = Math.max(f.segs.length, t.segs.length);
+      c = { f: cutTo(f, want), t: cutTo(t, want) };
+      cuts.set(p, c);
+    }
+    return c;
+  };
 
   // Step 4.
   const reverse = { from: F.map(() => false), to: T.map(() => false) };
@@ -1375,8 +1450,9 @@ function pair(ck: Checked): Pairing {
           let c0 = 0;
           let c1 = 0;
           for (const p of e.ps) {
-            const s0 = search(p.f, p.t);
-            const s1 = search(p.f, reversed(p.t));
+            const { f, t } = aligned(p);
+            const s0 = search(f.sp, t.sp);
+            const s1 = search(f.sp, reversed(t.sp));
             searches.set(p, [s0, s1]);
             c0 += s0.cost;
             c1 += s1.cost;
@@ -1501,20 +1577,56 @@ function pair(ck: Checked): Pairing {
     else p.f = copy;
   }
 
-  // Step 6.
-  const start = F.map((): number | null => null);
+  // Step 6: a row per pair, given, matched (6b) or aligned (6a), and both
+  // sides cut at its positions.
+  const match = F.map((): Row | null => null);
   for (const p of pairs) {
-    if (p.lone || keep) continue;
-    if (!p.f.closed && !p.t.closed) continue;
-    let k = opts.start?.[p.fi!] ?? null;
-    if (k === null) {
-      const cached = !reverse.from[p.fi!] && searches.get(p);
-      k = (cached ? cached[p.rel ? 1 : 0] : search(p.f, p.t)).k!;
+    if (p.lone) continue;
+    const i = p.fi!;
+    const f = F[i]!;
+    const t = T[p.ti!]!;
+    const revF = reverse.from[i]!;
+    const revT = reverse.to[p.ti!]!;
+    const given = opts.match?.[i];
+    let row: Row | null = given ? given.map(([a, b]) => [a, b]) : null;
+    // Matched only where both sides now run the same way round.
+    if (
+      !row &&
+      ck.samples > 0 &&
+      matchable(f, t, keep) &&
+      (f.area < 0 !== revF) === (t.area < 0 !== revT)
+    )
+      row = matchRow(p.f.segs, p.t.segs, ck.held, ck.samples);
+    if (!row) {
+      const c = aligned(p);
+      let k = 0;
+      if (!keep && (f.closed || t.closed)) {
+        const cached = !revF && searches.get(p);
+        k = (
+          cached
+            ? cached[p.rel ? 1 : 0]
+            : search(
+                revF ? reversed(c.f.sp) : c.f.sp,
+                revT ? reversed(c.t.sp) : c.t.sp
+              )
+        ).k!;
+      }
+      const onFrom = f.closed && !t.closed;
+      const a = positionsOf(c.f, revF, onFrom ? k : 0);
+      const b = positionsOf(c.t, revT, onFrom ? 0 : k);
+      row = a.map((v, e) => [v, b[e]!]);
     }
-    start[p.fi!] = k;
-    if (p.f.closed && p.t.closed) p.t = rotated(p.t, k);
-    else if (p.f.closed) p.f = rotated(p.f, k);
-    else p.t = rotated(p.t, k);
+    match[i] = row;
+    const side = (sp: Sub, s: 0 | 1): Sub => ({
+      ...sp,
+      segs: cutSide(
+        sp.segs,
+        row.map((e) => e[s]),
+        sp.closed && !keep
+      ),
+    });
+    p.f = side(p.f, 0);
+    p.t = side(p.t, 1);
   }
 
   return {
@@ -1525,9 +1637,8 @@ function pair(ck: Checked): Pairing {
       orient: keep ? 'keep' : 'auto',
       fillRule,
       order: [...partner],
-      start,
       reverse,
-      pieces,
+      match,
       host,
       segments: {
         from: F.map((s) => s.segs.length),
@@ -1642,7 +1753,7 @@ function binding(opts: Opts, slot: MorphSlot): MorphBinding {
       return { type: 'path', subpaths: heldAt(pg, p), css: pg.css };
     },
     same: sameEnd,
-    written: (checked) => (checked as Checked).written,
+    idleMs: (checked) => (checked as Checked).ms,
   };
 }
 

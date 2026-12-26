@@ -1103,17 +1103,18 @@ export class Player {
   }
 
   /**
-   * Pairs one morph ahead: the one that plays next whose estimate of 0.025
-   * ms per written segment fits the time left. A miss counts only in a
-   * period of `IDLE_SHORT_MS` or more. Asks for the next idle period while
-   * one is left. It computes no capture, never warns and writes nothing.
+   * Pairs one morph ahead: the one that plays next whose estimate, which
+   * the check made from its counts, fits the time left. A miss counts only
+   * in a period of `IDLE_SHORT_MS` or more. Asks for the next idle period
+   * while one is left. It computes no capture, never warns and writes
+   * nothing.
    */
   #onIdle(remaining: () => Ms): void {
     if (this.#disposed) return;
     const left = this.#core.idleMorph(
       this.#latestWritten,
-      (segments) => remaining() >= IDLE_MS_PER_SEGMENT * segments,
-      IDLE_SHORT_MS / IDLE_MS_PER_SEGMENT
+      (ms) => remaining() >= ms,
+      IDLE_SHORT_MS
     );
     if (left) this.#askIdle();
   }
@@ -1569,15 +1570,8 @@ export class Player {
 }
 
 /**
- * Idle work's estimate of a pairing's cost (§5.12): the slowest named case
- * at the cap, 25 ms for 1,000 segments, on the development machine.
- */
-const IDLE_MS_PER_SEGMENT = 0.025;
-
-/**
  * The idle period, in ms, a morph's miss needs to count (§5.12): a period
  * on a busy page too short for most pairings is not held against a part.
- * Passed to the scan as written segments at `IDLE_MS_PER_SEGMENT`.
  */
 const IDLE_SHORT_MS = 5;
 

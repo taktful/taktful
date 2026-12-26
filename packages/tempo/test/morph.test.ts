@@ -9,7 +9,12 @@ import {
   to,
   timeline,
 } from '../src/index.ts';
-import { morph, morphPlan, type MorphPlan } from '../src/path.ts';
+import {
+  morph,
+  morphPlan,
+  type MorphOptions,
+  type MorphPlan,
+} from '../src/path.ts';
 import { morphInternals } from '../src/morph.ts';
 import { morphKey } from '../src/model.ts';
 import {
@@ -95,7 +100,14 @@ describe('options', () => {
     buildError(() => morph({ order: [-1] }), /order\[0\] must be/);
     buildError(() => morph({ order: [1.5] }), /order\[0\] must be/);
     buildError(() => morph({ order: 0 as never }), /order must be an array/);
-    buildError(() => morph({ start: ['1' as never] }), /start\[0\]/);
+    // The two options that match replaced, before any value is read.
+    for (const k of ['start', 'pieces'])
+      buildError(
+        () => morph({ [k]: 'x', ordr: 1 } as never),
+        new RegExp(
+          `^morph: ${k} is no longer an option; pin with match, from a new morphPlan\\(\\)$`
+        )
+      );
     buildError(
       () => morph({ reverse: { from: [1 as never], to: [] } }),
       /reverse.from\[0\] must be a boolean/
@@ -260,26 +272,21 @@ describe('options', () => {
       expect(reads).toBe(1);
     });
 
-    test('a pieces row is read once, so its check and its copy agree', () => {
-      // Sol, Fable (review round 2): the row was checked, then copied with a
-      // second read, which a getter could answer with a zero count.
-      const reads = [0, 0, 0];
-      const first = [2, 1, 1];
-      const second = [0, 2, 2];
-      const row: number[] = [];
-      for (let i = 0; i < 3; i++) {
-        Object.defineProperty(row, String(i), {
+    test('a match entry is read once, so its check and its copy agree', () => {
+      // A second read could answer with another position than the one checked.
+      const reads = [0, 0];
+      const entry: number[] = [];
+      for (let i = 0; i < 2; i++) {
+        Object.defineProperty(entry, String(i), {
           enumerable: true,
-          get: () => (++reads[i]! === 1 ? first[i] : second[i]),
+          get: () => (++reads[i]! === 1 ? 0 : -1),
         });
       }
-      const plan = morphPlan(TRI, SQ, {
-        order: [0],
-        segments: { from: [3], to: [4] },
-        pieces: [row],
+      const plan = morphPlan(SQ, SQ, {
+        match: [[entry as never, [1, 1], [2, 2], [3, 3]]],
       });
-      expect(plan.pieces).toEqual([[2, 1, 1]]);
-      expect(reads).toEqual([1, 1, 1]);
+      expect(plan.match[0]![0]).toEqual([0, 0]);
+      expect(reads).toEqual([1, 1]);
     });
 
     test('a non-enumerable option is ignored', () => {
@@ -462,15 +469,27 @@ describe('options', () => {
       expect(host.log).toEqual(['get length', 'gopd 0']);
     });
 
-    test('a pieces row is read once, length and entries', () => {
-      const row = spy([2, 1, 1], { grow: 2, fill: 1, getAs: 0 });
-      const plan = morphPlan(SQ, TRI, {
-        order: [0],
-        segments: { from: [4], to: [3] },
-        pieces: [row.proxy],
-      });
-      expect(plan.pieces).toEqual([[2, 1, 1]]);
+    test('a match row and its entries are read once, length and items', () => {
+      const entries = [
+        [0, 0],
+        [1, 1],
+        [2, 2],
+      ].map((e) => spy(e, { grow: 2, fill: 1, getAs: 0 }));
+      const row = spy(
+        entries.map((e) => e.proxy),
+        { grow: 2, fill: [0, 0] as never, getAs: [0, 0] as never }
+      );
+      const plan = morphPlan(TRI, TRI, { match: [row.proxy as never] });
+      expect(plan.match).toEqual([
+        [
+          [0, 0],
+          [1, 1],
+          [2, 2],
+        ],
+      ]);
       expect(row.log).toEqual(['get length', 'gopd 0', 'gopd 1', 'gopd 2']);
+      for (const e of entries)
+        expect(e.log).toEqual(['get length', 'gopd 0', 'gopd 1']);
     });
 
     test('an accessor index runs with the array as this, and a getter with its own call property still runs', () => {
@@ -545,38 +564,75 @@ describe('options', () => {
     });
   });
 
-  test('pieces are positive integers, with segments and order; host needs order', () => {
-    const segments = { from: [3], to: [4] };
-    buildError(
-      () => morph({ order: [0], segments, pieces: [[0, 2, 2]] }),
-      /pieces\[0\] must be an array of positive integers/
-    );
-    buildError(
-      () => morph({ order: [0], segments, pieces: [[2.5, 1, 0.5]] }),
-      /pieces\[0\]/
-    );
-    buildError(
-      () => morph({ pieces: [null] }),
-      /pieces needs both segments and order/
-    );
-    buildError(
-      () => morph({ order: [0], pieces: [null] }),
-      /pieces needs both segments and order/
-    );
+  test('match rows are arrays of pairs of finite numbers of at least 0', () => {
+    const row =
+      /match\[0\] must be an array of \[from position, to position\] or null, got /;
+    const entry =
+      /match\[0\]\[1\] must be \[from position, to position\], two finite numbers of at least 0, got /;
+    const bad = (match: unknown, re: RegExp) =>
+      buildError(() => morph({ match } as never), re);
+    bad(0, /match must be an array, got 0/);
+    bad([0], row);
+    bad([{ 0: [0, 0], length: 1 }], row);
+    bad([undefined], row);
+    // A hole is undefined, at each level.
+    bad(new Array(1), row);
+    bad([[[0, 0], , [2, 2]]], entry);
+    for (const e of [
+      0,
+      null,
+      [],
+      [1],
+      [1, 1, 1],
+      [1, , 1],
+      [1, '1'],
+      [1, 1n],
+      [1, null],
+      [1, NaN],
+      [Infinity, 1],
+      [-0.001, 1],
+      [1, -1],
+      { 0: 1, 1: 1, length: 2 },
+    ])
+      bad([[[0, 0], e]], entry);
+    expect(() =>
+      morph({
+        match: [
+          null,
+          [],
+          [
+            [0, 0],
+            [1.5, 0.25],
+          ],
+        ],
+      })
+    ).not.toThrow();
+    // -0 is 0, so a plan reads the same after JSON.
+    const plan = morphPlan(TRI, TRI, {
+      match: [
+        [
+          [-0, -0],
+          [1, 1],
+          [2, 2],
+        ],
+      ],
+    });
+    expect(Object.is(plan.match[0]![0]![0], 0)).toBe(true);
+    expect(Object.is(plan.match[0]![0]![1], 0)).toBe(true);
+  });
+
+  test('host needs order; match needs no other pin', () => {
     buildError(
       () => morph({ host: { from: [null], to: [null] } }),
       /host needs order/
     );
-    expect(() =>
-      morph({ order: [0], segments, pieces: [[2, 1, 1]] })
-    ).not.toThrow();
+    const { order: _o, segments: _s, ...rest } = morphPlan(SQ, TRI);
+    expect(morphPlan(SQ, TRI, { match: rest.match })).toEqual(
+      morphPlan(SQ, TRI)
+    );
   });
 
-  test("under orient: 'keep', a start or reverse is a build error, but nulls and falses pass", () => {
-    buildError(
-      () => morph({ orient: 'keep', start: [1] }),
-      /start with orient: 'keep'/
-    );
+  test("under orient: 'keep', a reverse is a build error, but falses pass, and a match row pins", () => {
     buildError(
       () => morph({ orient: 'keep', reverse: { from: [true], to: [false] } }),
       /reverse with orient: 'keep'/
@@ -584,27 +640,40 @@ describe('options', () => {
     expect(() =>
       morph({
         orient: 'keep',
-        start: [null],
+        match: [null],
         reverse: { from: [false], to: [false] },
       })
     ).not.toThrow();
+    const match: MorphOptions['match'] = [
+      [
+        [0, 0],
+        [1, 0.25],
+        [2, 1],
+        [3, 2],
+      ],
+    ];
+    expect(morphPlan(SQ, TRI, { orient: 'keep', match }).match).toEqual(match);
   });
 
-  test("under orient: 'keep', start and reverse still need one entry per subpath (Astra, Sol)", () => {
+  test("under orient: 'keep', match and reverse still need one entry per subpath (Astra, Sol)", () => {
     const one = 'M0 0L10 0L10 10Z';
-    for (const options of [
-      { orient: 'keep', start: [] },
-      { orient: 'keep', reverse: { from: [], to: [] } },
-      { orient: 'keep', reverse: { from: [false], to: [false, false] } },
-      { orient: 'keep', start: [null, null] },
+    const reverse =
+      /the pins do not fit: reverse\.(from|to) has \d entries for 1 subpaths/;
+    const match = /^morphPlan: match has \d entries for 1 subpaths of from/;
+    for (const [options, why] of [
+      [{ orient: 'keep', match: [] }, match],
+      [{ orient: 'keep', reverse: { from: [], to: [] } }, reverse],
+      [
+        { orient: 'keep', reverse: { from: [false], to: [false, false] } },
+        reverse,
+      ],
+      [{ orient: 'keep', match: [null, null] }, match],
     ] as const)
-      expect(() => morphPlan(one, one, options)).toThrow(
-        /the pins do not fit: (start|reverse\.(from|to)) has \d entries for 1 subpaths/
-      );
+      expect(() => morphPlan(one, one, options)).toThrow(why);
     expect(() =>
       morphPlan(one, one, {
         orient: 'keep',
-        start: [null],
+        match: [null],
         reverse: { from: [false], to: [false] },
       })
     ).not.toThrow();
@@ -792,15 +861,20 @@ describe('bind errors', () => {
       () => place(SQ + sq(200, 0, 10), TRI + sq(300, 0, 10), { order: [1, 1] }),
       /order names a subpath of to twice/
     );
-    // 0 ≤ k < n, never modulo n.
-    bindError(
-      () => place(SQ, TRI, { start: [4] }),
-      /start\[0\] is 4, and the pair has 4/
-    );
-    expect(() => place(SQ, TRI, { start: [3] })).not.toThrow();
-    bindError(
-      () => place('M0 0 L10 0', 'M0 5 L10 5', { start: [0] }),
-      /no rotation/
+    const misfit = (
+      a: string,
+      b: string,
+      match: MorphOptions['match'],
+      re: RegExp,
+      more: MorphOptions = {}
+    ) => bindError(() => place(a, b, { match, ...more }), re);
+    misfit(SQ, TRI, [], /match has 0 entries for 1 subpaths of from/);
+    misfit(
+      SQ + sq(200, 0, 10),
+      TRI,
+      [null, [[0, 0]]],
+      /match\[1\]: it is on a subpath without a partner/,
+      { order: [0, null] }
     );
   });
 });
@@ -1026,7 +1100,13 @@ describe('the coordinate bound and the host clamp', () => {
 describe('step 3: equal pieces', () => {
   test('a line cut into three is cut at its thirds', () => {
     const { pg } = pairOf('M0 0 L90 0', 'M0 10 L10 10 L20 10 L30 10');
-    expect(pg.plan.pieces).toEqual([[3]]);
+    expect(pg.plan.match).toEqual([
+      [
+        [0, 0],
+        [1 / 3, 1],
+        [2 / 3, 2],
+      ],
+    ]);
     const cut = (pg as never as { pairs: { f: { segs: number[][] } }[] })
       .pairs[0]!.f.segs;
     expect(cut[1]![0]).toBeCloseTo(30, 9);
@@ -1058,8 +1138,9 @@ describe('step 3: equal pieces', () => {
       ).join('') +
       ' Z';
     const cuts = (k: number) =>
+      // Under 'keep', whose pieces are of equal length, as an open pair's.
       (
-        pairOf(from(k), to(k)).pg as never as {
+        pairOf(from(k), to(k), { orient: 'keep' }).pg as never as {
           pairs: { f: { segs: number[][] } }[];
         }
       ).pairs[0]!.f.segs;
@@ -1083,7 +1164,9 @@ describe('step 3: equal pieces', () => {
   test('a subpath of only zero-length segments reaches any count', () => {
     const seven = 'M0 0 L1 0 L2 0 L3 1 L2 2 L1 2 L0 1 Z';
     const { pg } = pairOf('M5 5 Z', seven);
-    expect(pg.plan.pieces).toEqual([[7]]);
+    expect(pg.plan.match[0]).toEqual(
+      Array.from({ length: 7 }, (_, i) => [i / 7, i])
+    );
     expect(frameAt(pg, 0.5)).not.toMatch(/NaN/);
   });
 
@@ -1261,7 +1344,7 @@ describe('plans', () => {
 
   test('a plan passed back reproduces the pairing, under each fillRule and keep (P-S9)', () => {
     const R = rng(9);
-    let startOnReversed = 0;
+    let rowOnReversed = 0;
     for (let i = 0; i < 120; i++) {
       const a = opusShape(R);
       const b = opusShape(R);
@@ -1273,17 +1356,17 @@ describe('plans', () => {
       ] as const) {
         const pl = replay(a, b, opts);
         if (
-          pl.start.some(
-            (k, fi) =>
-              k !== null &&
+          pl.match.some(
+            (row, fi) =>
+              row !== null &&
               (pl.reverse.from[fi] || pl.reverse.to[pl.order[fi]!])
           )
         )
-          startOnReversed++;
+          rowOnReversed++;
       }
     }
-    // A pinned start counts the reversed side's segments.
-    expect(startOnReversed).toBeGreaterThan(0);
+    // A row's positions count the reversed side's segments.
+    expect(rowOnReversed).toBeGreaterThan(0);
   });
 
   test("Astra's host under an ulp: automatic varies, the plan gives one point (P-S6)", () => {
@@ -1419,8 +1502,14 @@ describe('a capture between the ends is taken as already normalised (P-U6)', () 
       [4, true],
     ]);
     const next = morphPlan(A, B) && pairOf(cap, C).pg.plan;
-    expect(next.pieces).toEqual([null]);
-    expect(next.start).toEqual([0]);
+    expect(next.match).toEqual([
+      [
+        [0, 0],
+        [1, 1],
+        [2, 2],
+        [3, 3],
+      ],
+    ]);
     // Read as path data at full precision, it would have a fifth segment.
     const s = cap.subpaths[0]!;
     const asData =
@@ -1465,9 +1554,11 @@ describe('a capture between the ends is taken as already normalised (P-U6)', () 
     const circle =
       'M150 100 A50 50 0 0 1 100 150 A50 50 0 0 1 50 100 A50 50 0 0 1 100 50 A50 50 0 0 1 150 100 Z';
     const c1 = heldAt(pairOf(ring, disc).pg, 0.4);
-    const c2 = heldAt(pairOf(c1, tri).pg, 0.3);
+    const second = pairOf(c1, tri).pg;
+    const c2 = heldAt(second, 0.3);
     const third = pairOf(c2, circle).pg;
-    expect(third.plan.segments.from.every((n) => n === 4)).toBe(true);
+    // One segment per entry of the second pairing's row; the hole has none.
+    expect(third.plan.segments.from).toEqual([second.plan.match[0]!.length, 4]);
     expect(third.plan.closed.from.every(Boolean)).toBe(true);
     const re = pairOf(c2, circle, JSON.parse(JSON.stringify(third.plan)));
     expect(re.dropped).toBe(null);
@@ -1512,7 +1603,9 @@ describe('writing', () => {
     const mid = at(500) as PathValue;
     expect(mid.type).toBe('path');
     expect(formatValue(mid)).toBe(frameAt(pairOf(SQ, TRI).pg, 0.5));
-    expect(formatValue(mid)).toMatch(/^M[-\d. ]+(C[-\d. ]+){4}Z$/);
+    // One segment per entry of the plan's row.
+    expect(morphPlan(SQ, TRI).match[0]).toHaveLength(5);
+    expect(formatValue(mid)).toMatch(/^M[-\d. ]+(C[-\d. ]+){5}Z$/);
     for (const n of formatValue(mid).match(/-?[\d.]+/g)!)
       expect(n.split('.')[1]?.length ?? 0).toBeLessThanOrEqual(6);
   });

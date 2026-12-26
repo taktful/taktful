@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest';
 import { createProgram, fromTo } from '../src/index.ts';
+import { morphInternals } from '../src/morph.ts';
 import { morph } from '../src/path.ts';
+import { cpuMs } from './support/cpu-clock.ts';
 import { checkOf, frameAt, pairOf } from './support/morph-helpers.ts';
 
 // The cost at the cap (§5.12): the design's named cases check,
@@ -95,15 +97,7 @@ test.each(Object.keys(CASES))(
     t = performance.now();
     const frame = frameAt(pg, 0.5);
     const write = performance.now() - t;
-    const written = pg.plan.order.reduce<number>(
-      (s, j, i) =>
-        s +
-        Math.max(
-          pg.plan.segments.from[i]!,
-          j === null ? 0 : pg.plan.segments.to[j]!
-        ),
-      0
-    );
+    const written = pg.pairs.reduce((n, p) => n + p.f.segs.length, 0);
     expect(written).toBeLessThanOrEqual(1000);
     expect(frame).not.toMatch(/NaN|Infinity/);
     expect(check).toBeLessThan(BOUND_MS);
@@ -112,6 +106,92 @@ test.each(Object.keys(CASES))(
     console.log(
       `${name}: check ${check.toFixed(1)} ms, pairing ${pairing.toFixed(1)} ms, frame ${write.toFixed(1)} ms`
     );
+  }
+);
+
+// The estimate that decides whether a pairing fits an idle period. Its
+// constants cover the cases here on the machine they were set on, where the
+// largest took 0.78 of its estimate. A few curves whose handles are long and
+// opposed, cut into hundreds of pieces, take two to three times theirs, as
+// they did before pairs were matched: finding a place by length along such a
+// curve costs about 0.1 ms.
+const back = (n: number, h: number, r: number, o = 0) =>
+  'M' +
+  Array.from({ length: n }, (_, i) => {
+    const a = (2 * Math.PI * i) / n;
+    const [x, y] = [Math.cos(a), Math.sin(a)];
+    const c = i ? `C${x * h + o} ${y * h} ${-x * h} ${-y * h + o} ` : '';
+    return `${c}${x * r} ${y * r}`;
+  }).join('') +
+  'Z';
+const saw = (n: number, ph = 0) =>
+  'M' +
+  Array.from({ length: n }, (_, i) => {
+    const a = (2 * Math.PI * i) / n + ph;
+    const r = i % 2 ? 400 : 330;
+    return `${(500 + r * Math.cos(a)).toFixed(3)} ${(500 + r * Math.sin(a)).toFixed(3)}`;
+  }).join('L') +
+  'Z';
+const petals = (k: number, ph: number) => (x: number, y: number) => {
+  const w = (2 * Math.PI) / k;
+  const at = (a: number, r: number) =>
+    `${(x + 9 + r * Math.cos(a)).toFixed(3)} ${(y + 9 + r * Math.sin(a)).toFixed(3)}`;
+  return (
+    `M${at(ph, 6)}` +
+    Array.from({ length: k }, (_, i) => {
+      const a = w * i + ph;
+      return `C${at(a + w * 0.2, 11)} ${at(a + w * 0.8, 9)} ${at(a + w, 6)}`;
+    }).join('') +
+    'Z'
+  );
+};
+const grid = (n: number, s: (x: number, y: number) => string) =>
+  Array.from({ length: n }, (_, i) =>
+    s((i % 25) * 20, Math.floor(i / 25) * 20)
+  ).join('');
+
+const MATCHED: Record<string, [string, string]> = {
+  'a square to a ring of 996': [square, ring(996)],
+  'two rings of 500': [ring(500), ring(500, 480, 480, 300, 5, 0.4)],
+  'two saws of 500, corners at every joint': [saw(500), saw(500, 0.4)],
+  '500 opposed handles to 500': [back(500, 100, 40), back(500, 110, 35, 20)],
+  '500 long opposed handles to 500': [
+    back(500, 1000, 1),
+    back(500, 1050, 1, 0.1),
+  ],
+  '992 zero lines at one joint to a square': [
+    `M0 0${'h0'.repeat(992)}h100v100h-100Z`,
+    square,
+  ],
+  '16 pairs of 30 and 32 curves': [
+    grid(16, petals(30, 0)),
+    grid(16, petals(32, 0.3)),
+  ],
+  '64 pairs of 7 and 8 curves': [
+    grid(64, petals(7, 0)),
+    grid(64, petals(8, 0.3)),
+  ],
+};
+
+test.each(Object.keys(MATCHED))(
+  '%s: matched, and near its estimate',
+  (name) => {
+    const [a, b] = MATCHED[name]!;
+    const { checked } = pairOf(a, b);
+    expect(checked.samples).toBeGreaterThan(0);
+    // Within one idle period of 50 ms, so that idle work can take it.
+    expect(checked.ms).toBeLessThan(50);
+    let best = Infinity;
+    for (let i = 0; i < 8; i++) {
+      const t = cpuMs();
+      morphInternals.pair(checked);
+      best = Math.min(best, cpuMs() - t);
+    }
+    console.log(
+      `${name}: ${best.toFixed(1)} ms, estimated ${checked.ms.toFixed(1)} ms`
+    );
+    // Not the estimate itself: a busy machine also slows the CPU time.
+    expect(best).toBeLessThan(2 * checked.ms);
   }
 );
 
