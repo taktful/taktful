@@ -5,6 +5,7 @@
 import alphaUrl from './clips/alpha.webm?url';
 import plainUrl from './clips/plain.webm?url';
 import audibleUrl from './clips/audible.webm?url';
+import small50Url from './clips/small50.webm?url';
 import {
   createPlayer,
   createProgram,
@@ -13,10 +14,19 @@ import {
   to,
   type Program,
 } from '../../src/index.ts';
+import { Follower } from '../../src/media-follow.ts';
 import { createMedia, mediaTime, type Media } from '../../src/media.ts';
 
 const CLIPS = { alpha: alphaUrl, plain: plainUrl } as const;
 type Clip = keyof typeof CLIPS;
+
+/** The clips a looping play takes; `audible` is played with its sound. */
+const LOOPS = {
+  plain: { url: plainUrl, frameRate: 25, frames: 50 },
+  audible: { url: audibleUrl, frameRate: 25, frames: 50 },
+  small50: { url: small50Url, frameRate: 50, frames: 200 },
+} as const;
+type LoopClip = keyof typeof LOOPS;
 
 let box: HTMLDivElement | undefined;
 let video: HTMLVideoElement | undefined;
@@ -253,22 +263,127 @@ interface PageSeek {
   timeline: number[];
 }
 
+/** One wrap of a looping play, at the record that judged it. */
+interface Wrap {
+  /** `performance.now()` at the record. */
+  at: number;
+  /** The clip minus the timeline, modulo the loop (ms): positive is ahead. */
+  offset: number;
+  /** The clip minus the play's line, which the target judges by (ms). */
+  offLine: number;
+  /**
+   * How long after the record's time the position was read (ms): a clip on
+   * time reads this much ahead.
+   */
+  late: number;
+  verdict: 'none' | 'left to the catch-up' | 'jump';
+  /** From the jump's pause() to the play() after it (ms). */
+  pausedMs?: number;
+  /** How long the clip played at the catch-up's rate before the next wrap (ms). */
+  catchUpMs: number;
+}
+
 /**
- * A looping play on a real clock: a `loop` element (silent, or the clip with
- * a tone and not muted), played by a player for `laps` laps of 2 s. With
- * `pageSeek`, page code seeks the playing element half a lap off the
- * timeline once the timeline is 1 s in, and what follows is told in order.
+ * Tells what the target does at each wrap of `el`'s looping play: wraps the
+ * follower's `record()`, and asks its `predict()` for the verdict first. The
+ * play's line is private, so it is kept here by the follower's own rule: the
+ * jump's frame centre at the jump, else the clip's position when it plays (the
+ * frame of the seek it waited for, or where it stood) at the start's record.
+ */
+function watchWraps(
+  el: HTMLVideoElement,
+  frameMs: number,
+  lap: number
+): { wraps: Wrap[]; stop(): void } {
+  const wraps: Wrap[] = [];
+  let line: { t: number; v: number } | undefined;
+  let jumped = false;
+  let startedAt: number | undefined;
+  let pausedAt: number | undefined;
+  let catchingFrom: number | undefined;
+  let predicting = false;
+  const nearest = (d: number) => d - lap * Math.round(d / lap);
+  const { record } = Follower.prototype;
+  Follower.prototype.record = function (v, t, judge = false) {
+    if (predicting) return record.call(this, v, t, judge);
+    const before = this.mode;
+    const position = el.currentTime * 1000;
+    const at = performance.now();
+    predicting = true;
+    const actions = this.predict(v, t, (f) => f, judge);
+    predicting = false;
+    const jump = actions.find((a) => a.kind === 'seek' && a.seek === 'jump');
+    if (judge && before === 'playing' && line) {
+      const offLine = nearest(position - (line.v + (t - line.t)));
+      wraps.push({
+        at,
+        offset: nearest(position - v),
+        offLine,
+        late: at - t,
+        verdict: jump
+          ? 'jump'
+          : Math.abs(offLine) > 2 * frameMs
+            ? 'left to the catch-up'
+            : 'none',
+        catchUpMs: 0,
+      });
+    }
+    // The start plays inside the record, or later when it waits for a seek.
+    if (before === 'paused' && !jumped) startedAt = t;
+    record.call(this, v, t, judge);
+    if (jump?.kind === 'seek') {
+      line = { t, v: (jump.frame + 0.5) * frameMs };
+      jumped = true;
+    }
+    const catching = el.playbackRate > 1;
+    if (catching) catchingFrom ??= performance.now();
+    else if (catchingFrom !== undefined) {
+      const wrap = wraps.at(-1);
+      if (wrap) wrap.catchUpMs += performance.now() - catchingFrom;
+      catchingFrom = undefined;
+    }
+  };
+  const pause = el.pause.bind(el);
+  el.pause = () => {
+    pausedAt = performance.now();
+    pause();
+  };
+  const play = el.play.bind(el);
+  el.play = () => {
+    if (!jumped && startedAt !== undefined) {
+      line = { t: startedAt, v: el.currentTime * 1000 };
+    }
+    const wrap = wraps.at(-1);
+    if (wrap?.verdict === 'jump' && pausedAt !== undefined) {
+      wrap.pausedMs ??= performance.now() - pausedAt;
+    }
+    return play();
+  };
+  return {
+    wraps,
+    stop: () => void (Follower.prototype.record = record),
+  };
+}
+
+/**
+ * A looping play on a real clock: a `loop` element (the clip `plain` when
+ * none is given), played by a player for `laps` laps. With `pageSeek`, page
+ * code seeks the playing element half a lap off the timeline once the
+ * timeline is half a lap in, and what follows is told in order.
  */
 async function loopPlay(opts: {
-  audible?: boolean;
+  clip?: LoopClip;
   laps: number;
   pageSeek?: boolean;
 }): Promise<{
   plays: number;
   failure?: string;
   paused: boolean;
+  wraps: Wrap[];
   sought?: PageSeek;
 }> {
+  const { url, frameRate, frames } = LOOPS[opts.clip ?? 'plain'];
+  const lap = (frames / frameRate) * 1000;
   media?.dispose();
   box?.remove();
   media = undefined;
@@ -276,16 +391,17 @@ async function loopPlay(opts: {
   box.className = 'box';
   video = document.createElement('video');
   video.loop = true;
-  video.muted = !opts.audible;
+  video.muted = opts.clip !== 'audible';
   video.preload = 'auto';
   box.append(video);
   document.body.append(box);
   const data = loaded(video);
-  video.src = opts.audible ? audibleUrl : plainUrl;
+  video.src = url;
   await data;
-  const target = createMedia(video, { frameRate: 25, frames: 50 });
+  const target = createMedia(video, { frameRate, frames });
   media = target;
   const el = video;
+  const watch = watchWraps(el, 1000 / frameRate, lap);
   let plays = 0;
   const play = el.play.bind(el);
   el.play = () => {
@@ -297,25 +413,32 @@ async function loopPlay(opts: {
   // The same timeline counted on through the laps: `target.time` starts over
   // at each.
   const line = { ms: 0 };
-  const duration = opts.laps * 2000;
+  const duration = opts.laps * lap;
   player.play(to(line, { ms: duration, duration, ease: 'linear' }));
-  const sought = opts.pageSeek ? await seekByPage(el, target, line) : undefined;
-  await new Promise((r) => setTimeout(r, opts.laps * 2000 + 500));
-  const result = {
-    plays,
-    failure: target.failure?.message,
-    paused: el.paused,
-    sought,
-  };
-  player.dispose();
-  return result;
+  try {
+    const sought = opts.pageSeek
+      ? await seekByPage(el, target, line, lap)
+      : undefined;
+    await new Promise((r) => setTimeout(r, duration + 500));
+    return {
+      plays,
+      failure: target.failure?.message,
+      paused: el.paused,
+      wraps: watch.wraps,
+      sought,
+    };
+  } finally {
+    player.dispose();
+    watch.stop();
+  }
 }
 
 /** Seeks the looping play half a lap off, and tells what follows. */
 async function seekByPage(
   el: HTMLVideoElement,
   target: Media,
-  line: { readonly ms: number }
+  line: { readonly ms: number },
+  lap: number
 ): Promise<PageSeek> {
   const until = (over: () => boolean, ms: number) =>
     new Promise<boolean>((resolve) => {
@@ -328,7 +451,10 @@ async function seekByPage(
       check();
     });
   if (
-    !(await until(() => target.time >= 1000 && !el.paused && !el.seeking, 5000))
+    !(await until(
+      () => target.time >= lap / 2 && !el.paused && !el.seeking,
+      2.5 * lap
+    ))
   )
     throw new Error('the loop did not play in the second half of a lap');
   const events: PageSeek['events'] = [];
@@ -342,7 +468,7 @@ async function seekByPage(
     HTMLMediaElement.prototype,
     'currentTime'
   )!;
-  set!.call(el, ((target.time + 1000) % 2000) / 1000);
+  set!.call(el, ((target.time + lap / 2) % lap) / 1000);
   Object.defineProperty(el, 'currentTime', {
     configurable: true,
     get,
