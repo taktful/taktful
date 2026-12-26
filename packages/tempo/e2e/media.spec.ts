@@ -179,7 +179,147 @@ async function delivery(page: Page, clip: Clip): Promise<void> {
   );
 }
 
-/** Each kind of showing, with a seek in the same write, `trials` times. */
+/**
+ * One trial of a showing: a clip loaded hidden, a seek to `a` while hidden,
+ * then the showing with a seek to `b` in the same write. The frame on the
+ * first screenshot after the verdict, the screenshot, and how long it took.
+ */
+async function showingTrial(
+  page: Page,
+  clip: Clip,
+  kind: string,
+  a: number,
+  b: number
+): Promise<{ got: number; png: Buffer; ms: number }> {
+  const from = performance.now();
+  await lab(page, 'load', clip, { hidden: kind });
+  // A seek while hidden, awaited.
+  expect(await lab<[number], string | undefined>(page, 'show', a)).toBe(
+    undefined
+  );
+  const failure = await lab<[string, number], string | undefined>(
+    page,
+    'showWith',
+    kind,
+    b
+  );
+  expect(failure, kind).toBe(undefined);
+  const png = await page.locator('video').screenshot();
+  const got = await lab<[string, Clip], number>(
+    page,
+    'read',
+    png.toString('base64'),
+    clip
+  );
+  return { got, png, ms: performance.now() - from };
+}
+
+/** How long the diagnostics of one wrong trial may take. */
+const DIAGNOSTICS_MS = 15_000;
+
+/**
+ * What the page shows after a wrong first screenshot `png`, the test's `n`th:
+ * the element's state, the picture again after 1 s, and a seek to 20. They
+ * are there to compare a failure with item 317's observations (loading.html,
+ * Limits). A match is consistent with those but can't establish the cause.
+ *
+ * It never throws: a step's error is a field, and the next step runs. Past
+ * the deadline no step starts, since it would act on the next trial's video,
+ * and the result of the unfinished one is dropped.
+ */
+async function diagnose(
+  page: Page,
+  clip: Clip,
+  b: number,
+  n: number,
+  png: Buffer
+): Promise<Record<string, unknown>> {
+  const files: string[] = [];
+  const errors: Record<string, string> = {};
+  const fields: Record<string, unknown> = {
+    expectedTime: (b + 0.5) / 25,
+    files,
+    errors,
+  };
+  const LATE = Symbol('late');
+  let late = false;
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<typeof LATE>((resolve) => {
+    timer = setTimeout(() => {
+      late = true;
+      resolve(LATE);
+    }, DIAGNOSTICS_MS);
+  });
+  const step = async <T>(
+    name: string,
+    run: () => Promise<T>
+  ): Promise<T | undefined> => {
+    if (!late) {
+      try {
+        // The race also handles a rejection that comes after the deadline.
+        const result = await Promise.race([run(), deadline]);
+        if (result !== LATE) return result as T;
+      } catch (error) {
+        errors[name] = String(error);
+        return undefined;
+      }
+    }
+    fields.timeout ??= name;
+    return undefined;
+  };
+  const save = async (name: string, picture: Buffer) => {
+    const path = test.info().outputPath(name);
+    writeFileSync(path, picture);
+    files.push(name);
+    await test.info().attach(name, { path, contentType: 'image/png' });
+  };
+  const video = page.locator('video');
+  const read = (picture: Buffer) =>
+    lab<[string, Clip], number>(page, 'read', picture.toString('base64'), clip);
+
+  const state = await step('state', () =>
+    page.evaluate(() => {
+      const { currentTime, seeking, readyState } =
+        document.querySelector('video')!;
+      return { currentTime, seeking, readyState };
+    })
+  );
+  Object.assign(fields, state);
+  await step('save first', () => save(`wrong-${n}-first.png`, png));
+
+  await step('wait 1 s', () => new Promise<void>((r) => setTimeout(r, 1000)));
+  const again = await step('picture after 1 s', () => video.screenshot());
+  if (again) {
+    // Saved before it is read, so an unreadable picture is kept too.
+    await step('save after 1 s', () => save(`wrong-${n}-1s.png`, again));
+    fields.shownAfter1s = await step('read after 1 s', () => read(again));
+  }
+
+  // null: a verdict with no failure (JSON would drop undefined).
+  fields.failure20 = await step(
+    'seek to 20',
+    async () =>
+      (await lab<[number], string | undefined>(page, 'show', 20)) ?? null
+  );
+  const next = await step('picture at 20', () => video.screenshot());
+  if (next) fields.shown20 = await step('read at 20', () => read(next));
+  clearTimeout(timer);
+  return fields;
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((x, y) => x - y);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2
+    ? sorted[mid]!
+    : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * Each kind of showing, with a seek in the same write, `trials` times. A
+ * wrong first screenshot fails the test at its end, whatever its diagnostics
+ * show; the test's first three wrong trials get them.
+ */
 async function showings(
   page: Page,
   clip: Clip,
@@ -190,23 +330,38 @@ async function showings(
   if (load) await lab(page, 'busy', 30);
   const kinds = await lab<[], string[]>(page, 'kinds');
   const wrong: string[] = [];
+  const times: number[] = [];
   for (const kind of kinds) {
     for (let i = 0; i < trials; i++) {
       const [a, b] = [5 + i * 7, 30 + i * 5];
-      await lab(page, 'load', clip, { hidden: kind });
-      // A seek while hidden, awaited.
-      expect(await lab<[number], string | undefined>(page, 'show', a)).toBe(
-        undefined
-      );
-      const failure = await lab<[string, number], string | undefined>(
-        page,
-        'showWith',
-        kind,
-        b
-      );
-      expect(failure, kind).toBe(undefined);
-      const got = await shown(page, clip);
-      if (got !== b) wrong.push(`${kind}: ${b} showed ${got}`);
+      const { got, png, ms } = await showingTrial(page, clip, kind, a, b);
+      if (got !== b) {
+        const mismatch = {
+          test: test.info().titlePath.join(' › '),
+          clip,
+          kind,
+          a,
+          b,
+          shown: got,
+        };
+        const line = (fields: object) =>
+          `media: wrong frame: ${JSON.stringify(fields)}`;
+        // Printed before the diagnostics, so the log has it whatever follows.
+        const n = wrong.push(line(mismatch));
+        console.log(wrong[n - 1]);
+        if (n <= 3) {
+          const seen = await diagnose(page, clip, b, n, png);
+          wrong[n - 1] = line({
+            ...mismatch,
+            ...seen,
+            trialMs: Math.round(ms),
+            earlierTrials: times.length,
+            earlierMedianMs: times.length ? Math.round(median(times)) : 'none',
+          });
+          console.log(wrong[n - 1]);
+        }
+      }
+      times.push(ms);
     }
   }
   expect(wrong).toEqual([]);
