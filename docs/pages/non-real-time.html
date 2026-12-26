@@ -181,9 +181,11 @@
   </ul>
   <p>
     A <code>&lt;video&gt;</code> or <code>&lt;audio&gt;</code> runs on its own
-    clock, which no seek sets and the stage watch can't see. Hold it paused in
-    non-real time, or leave non-real time out for a clip timed to the animation
-    (<a href="#/loading/video">Video</a>).
+    clock, which no seek sets and the stage watch can't see. In a tempo graphic,
+    drive a clip timed to the animation with
+    <a href="#/media"><code>createMedia()</code></a
+    >, which seeks it to each frame. Hold any other paused in non-real time, or
+    leave non-real time out (<a href="#/loading/video">Video</a>).
   </p>
   <p>
     Hooks run more than once in non-real time: <code>update</code>,
