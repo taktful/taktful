@@ -1229,15 +1229,26 @@ describe('words keep their punctuation (§8.4)', () => {
 });
 
 describe('a long run without spaces splits in linear time (§8.4)', () => {
-  /** The least CPU time of `times` splits of `text` by words, in ms. */
+  /**
+   * The least CPU time a split of `text` by words took in `times` rounds, in
+   * ms. A round splits it until 20 ms have passed: the CPU clock advances at
+   * the scheduler's ticks, 1 to 4 ms apart on Linux, so one short split can
+   * read as no time at all.
+   */
   const time = (text: string, times = 3): number => {
     let best = Infinity;
-    for (let n = 0; n < times; n++) {
-      const el = document.createElement('p');
-      el.textContent = text;
+    for (let round = 0; round < times; round++) {
+      let splits = 0;
+      let ms = 0;
       const t0 = cpuMs();
-      split(el, { by: 'words' });
-      best = Math.min(best, cpuMs() - t0);
+      while (ms < 20) {
+        const el = document.createElement('p');
+        el.textContent = text;
+        split(el, { by: 'words' });
+        splits++;
+        ms = cpuMs() - t0;
+      }
+      best = Math.min(best, ms / splits);
     }
     return best;
   };
