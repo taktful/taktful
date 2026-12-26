@@ -120,9 +120,19 @@ async function looping(o: {
   return { el, media, player, rates, run, caps };
 }
 
+const scenarios = [
+  'early',
+  'earlyNone',
+  'loss',
+  'lossNone',
+  'stall',
+  'fallback',
+];
+
 async function scenario(name: string, capture: boolean) {
   const cfg: Record<string, Parameters<typeof looping>[0]> = {
     early: { wrap: { early: 100 }, capture },
+    earlyNone: { wrap: { early: 100 }, capture, sync: 'none' },
     loss: { wrap: { loss: 120 }, capture },
     lossNone: { wrap: { loss: 120 }, capture, sync: 'none' },
     stall: { wrap: { loss: 60 }, capture, stallEvery: 5 },
@@ -156,13 +166,22 @@ async function scenario(name: string, capture: boolean) {
   return { out, captures: l.caps.length, pending };
 }
 
-for (const name of ['early', 'loss', 'lossNone', 'stall', 'fallback']) {
+for (const name of scenarios) {
   test(`${name}: captures after each draw change nothing, and every one settles`, async () => {
     const plain = await scenario(name, false);
     warnings.length = 0;
     const caught = await scenario(name, true);
     expect(caught.out).toEqual(plain.out);
     expect(caught.pending).toEqual([]);
+    // An early wrap is held back, or a jump where no correction is allowed.
+    if (name === 'early') {
+      expect(plain.out.rates).toContain(0.75);
+      expect(plain.out.seeks).toEqual([]);
+    }
+    if (name === 'earlyNone') {
+      expect(plain.out.rates).toEqual([]);
+      expect(plain.out.seeks.length).toBeGreaterThan(1);
+    }
   });
 }
 
@@ -182,7 +201,7 @@ function follower(catchUp = true) {
     frameOf: (v) => Math.floor((((v % 2000) + 2000) % 2000) / 20 + 1e-6),
     position: () => state.pos,
     pendingSeek: () => undefined,
-    catchUpAllowed: () => catchUp,
+    correctionAllowed: () => catchUp,
     pause: () => void log.pauses++,
     play: () => void log.plays++,
     seek: (f) => {
@@ -228,7 +247,7 @@ test("a judged wrap on the catch-up's one-second check: left to the catch-up fir
   expect(f.mode).toBe('playing');
 });
 
-test('predict() leaves nothing behind across a fallback entry, a give-up and a judgement', () => {
+test('predict() leaves nothing behind across a fallback entry, a hold-back, a give-up and a judgement', () => {
   const { f, log: l, state } = follower(true);
   const snap = () => JSON.stringify({ mode: f.mode, fb: f.inFallback, l });
   // predict at every record; compare with a twin follower without predicts.
@@ -236,21 +255,40 @@ test('predict() leaves nothing behind across a fallback entry, a give-up and a j
   const steps: [number, number, number, boolean][] = [];
   for (let t = 40; t < 3000; t += 20) {
     const v = t < 600 ? t : t < 900 ? 600 + (t - 600) * 2 : 1200 + (t - 900);
-    const pos = t < 1500 ? v - 70 : (((v - 300) % 2000) + 2000) % 2000;
+    // Behind, ahead (60 ms read 10 ms late), then behind at a wrap.
+    const by = t < 300 ? -70 : t < 600 ? 60 : -70;
+    const pos = t < 1500 ? v + by : (((v - 300) % 2000) + 2000) % 2000;
     steps.push([v, t, pos, t === 1520]);
   }
   for (const [v, t, pos, judge] of steps) {
     state.pos = pos;
     twin.state.pos = pos;
+    const now = () => t + 10;
     const before = snap();
-    f.predict(v, t, (x) => x, judge);
-    f.predict(v, t, (x) => x, !judge);
+    f.predict(v, t, (x) => x, judge, now);
+    f.predict(v, t, (x) => x, !judge, now);
     expect(snap()).toBe(before);
-    f.record(v, t, judge);
-    twin.f.record(v, t, judge);
+    f.record(v, t, judge, now);
+    twin.f.record(v, t, judge, now);
     state.pos = twin.state.pos;
   }
+  expect(l.rates).toContain(1.25);
+  expect(l.rates).toContain(0.75);
   expect(JSON.stringify(l)).toBe(JSON.stringify(twin.log));
+});
+
+test('predict() counts nothing towards a hold-back: many before one real record leave it the first of two', () => {
+  const { f, log: l, state } = follower(true);
+  const now = (t: number) => () => t;
+  state.pos = 40 + 60;
+  for (let i = 0; i < 5; i++) f.predict(40, 40, (x) => x, false, now(40));
+  f.record(40, 40, false, now(40));
+  expect(l.rates).toEqual([]);
+  state.pos = 60 + 60;
+  for (let i = 0; i < 5; i++) f.predict(60, 60, (x) => x, false, now(60));
+  expect(l.rates).toEqual([]);
+  f.record(60, 60, false, now(60));
+  expect(l.rates).toEqual([0.75]);
 });
 
 const FPS = 25;
@@ -297,10 +335,11 @@ test('a reserved seek the record did not need, its replacement on the running se
   media.dispose();
 });
 
-for (const name of ['early', 'loss', 'lossNone', 'stall', 'fallback']) {
+for (const name of scenarios) {
   test(`${name}: a capture before each record acts is the promise a capture after it gives`, async () => {
     const cfg: Record<string, Parameters<typeof looping>[0]> = {
       early: { wrap: { early: 100 }, capture: false },
+      earlyNone: { wrap: { early: 100 }, capture: false, sync: 'none' },
       loss: { wrap: { loss: 120 }, capture: false },
       lossNone: { wrap: { loss: 120 }, capture: false, sync: 'none' },
       stall: { wrap: { loss: 60 }, capture: false, stallEvery: 5 },
@@ -337,8 +376,8 @@ for (const name of ['early', 'loss', 'lossNone', 'stall', 'fallback']) {
   });
 }
 
-test('within two frames ahead of the line (between one and two): nothing', () => {
-  const { f, log: l, state } = follower(true);
+test('within two frames ahead of the line (between one and two): nothing; past them with no correction allowed, a jump', () => {
+  const { f, log: l, state } = follower(false);
   state.pos = 1000 + 30;
   f.record(1000, 1000, true);
   expect(l.seeks).toEqual([]);

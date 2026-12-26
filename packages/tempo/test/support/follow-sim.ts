@@ -136,7 +136,7 @@ export class Sim {
       },
       position: () => this.pos,
       pendingSeek: () => this.#queued ?? this.#running?.frame,
-      catchUpAllowed: () => this.catchUp,
+      correctionAllowed: () => this.catchUp,
       pause: () => {
         if (!this.paused) {
           this.paused = true;

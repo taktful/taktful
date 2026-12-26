@@ -127,13 +127,16 @@
   </ul>
   <p>
     The method is called with the write's <code>DrawInfo</code>:
-    <code>{ time, realTime }</code>. <code>time</code> is the write's time (a
-    player's frame or timer time, a program's time); <code>realTime</code> is
+    <code>{ time, realTime, now }</code>. <code>time</code> is the write's time
+    (a player's frame or timer time, a program's time); <code>realTime</code> is
     <code>false</code> for every program's write and for a player on a clock
     that says <code>realTime: false</code> (<a href="#/clock/clock-interface"
       >the Clock interface</a
-    >), and <code>true</code> otherwise. A drawing that only depends on its
-    values ignores both.
+    >), and <code>true</code> otherwise. <code>now</code> is a function that
+    reads the player's clock, on the same base as <code>time</code>, so
+    <code>now() - time</code> is how late the draw is running, the work of
+    targets drawn before it included. Only a player on a real clock gives it. A
+    drawing that only depends on its values ignores all three.
   </p>
   <p>
     A draw sees the result of a <a href="#/value-maps">value map</a>. For a

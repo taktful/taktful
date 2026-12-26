@@ -492,7 +492,7 @@ describe('the classification, record by record, at exact rates', () => {
       frameOf: (v) => Math.max(0, Math.floor(v / 20 + 1e-6)),
       position: () => pos,
       pendingSeek: () => undefined,
-      catchUpAllowed: () => false,
+      correctionAllowed: () => false,
       pause: () => void log.pauses++,
       play: () => void log.plays++,
       seek: (f) => {
@@ -638,7 +638,7 @@ describe("a loop's wrap or a page seek, judged at the first record after its see
       frameOf: (v) => Math.floor((((v % 2000) + 2000) % 2000) / 20 + 1e-6),
       position: () => state.pos,
       pendingSeek: () => undefined,
-      catchUpAllowed: () => state.catchUp,
+      correctionAllowed: () => state.catchUp,
       pause: () => void log.pauses++,
       play: () => void log.plays++,
       seek: (f) => {
@@ -680,9 +680,9 @@ describe("a loop's wrap or a page seek, judged at the first record after its see
     expect(none.log.seeks).toEqual([50]);
   });
 
-  test('ahead by more than two frames: a jump of the record’s frame, and the jump’s line governs the next records', () => {
+  test('ahead by more than 250 ms: a jump of the record’s frame, and the jump’s line governs the next records', () => {
     const { f, log, state } = looping();
-    state.pos = 1000 + 60;
+    state.pos = 1010 + 251;
     f.record(1010, 1010, true);
     expect(log.seeks).toEqual([50]);
     expect(f.mode).toBe('paused');
@@ -725,7 +725,7 @@ describe("a loop's wrap or a page seek, judged at the first record after its see
       frameOf: (v) => Math.floor(v / 20),
       position: () => 0,
       pendingSeek: () => undefined,
-      catchUpAllowed: () => true,
+      correctionAllowed: () => true,
       pause: () => {},
       play: () => {},
       seek: () => {

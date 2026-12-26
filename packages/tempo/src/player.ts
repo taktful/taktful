@@ -17,7 +17,7 @@ import {
 } from './errors.ts';
 import { letGoSwitches, spentAt } from './evaluate.ts';
 import { Heap } from './heap.ts';
-import { drawFailure } from './keys.ts';
+import { drawFailure, type DrawInfo } from './keys.ts';
 import type { MarkerReport } from './markers.ts';
 import type { Control, Placement, Reset } from './model.ts';
 import {
@@ -241,6 +241,8 @@ export class Player {
   readonly #clock: Clock;
   /** Whether the clock is real time (`Clock.realTime`, read once: §5.7). */
   readonly #realTime: boolean;
+  /** `DrawInfo.now`, one per player: reads the clock, on a real one. */
+  readonly #now: (() => Ms) | undefined;
   readonly #draw: ((t: Ms) => void) | undefined;
   readonly #listeners: { [K in keyof Events]: Set<(e: Events[K]) => void> } = {
     marker: new Set(),
@@ -332,6 +334,7 @@ export class Player {
     this.#core = new Core(checkFlag(options.strict, 'createPlayer: strict'));
     this.#clock = options.clock ?? defaultClock();
     this.#realTime = this.#clock.realTime !== false;
+    this.#now = this.#realTime ? () => this.#clock.now() : undefined;
     this.#draw = options.draw;
     this.#core.onWarning = (message) =>
       this.deliver('error', () => this.#emit('warning', message));
@@ -423,6 +426,13 @@ export class Player {
 
   // Writes.
 
+  #drawInfo(time: Ms): DrawInfo {
+    const now = this.#now;
+    return now
+      ? { time, realTime: true, now }
+      : { time, realTime: this.#realTime };
+  }
+
   /**
    * Targets that draw themselves, then the host's `draw(time)`: every one
    * runs, and a draw error goes to `'error'`, never out of a command (§5.7).
@@ -430,7 +440,7 @@ export class Player {
   #safeDraw(t: Ms): void {
     // A draw that disposes the player ends this pass. Dispose draws separately.
     const nested = this.#core.drawTargets(
-      { time: t, realTime: this.#realTime },
+      this.#drawInfo(t),
       (source, e, failed) => this.#drawn(source, e, failed),
       (t) => this.#beforeDraw(t),
       () => this.#disposed,
@@ -1576,9 +1586,8 @@ export class Player {
 
   #drawEnd(): void {
     if (this.#latestWritten > -Infinity)
-      this.#core.drawEnd(
-        { time: this.#latestWritten, realTime: this.#realTime },
-        (target, e) => this.#drawn(target, e, true)
+      this.#core.drawEnd(this.#drawInfo(this.#latestWritten), (target, e) =>
+        this.#drawn(target, e, true)
       );
   }
 }

@@ -48,6 +48,13 @@ export interface DrawInfo {
    */
   readonly realTime: boolean;
   /**
+   * Reads the player's clock now, on the same base as `time`, so
+   * `now() - time` is how late the draw is running. The same function at
+   * every draw of a player on a real clock; absent when `realTime` is
+   * `false`, and in a program.
+   */
+  readonly now?: () => number;
+  /**
    * `true` on a player's draw of a target that has no binding in the
    * player's current period, the one its last reset began, whatever the
    * time written: the reset's write and the draws after it, until the
