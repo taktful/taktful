@@ -1415,7 +1415,21 @@ export class Evaluator {
         : undefined;
     const q = qi?.q;
     const max = letGoSwitches.index ? qi?.max : undefined;
-    for (let i = list.length - 1; i >= 0; i--) {
+    // The list rises in program order. If it rises in time too, the
+    // placements from `before` on and those that start after T are at its
+    // end, and halving finds the first of them; if not (`unordered`), the
+    // walk steps over each.
+    let top = list.length;
+    if (!period.unordered.has(chan)) {
+      let lo = 0;
+      while (lo < top) {
+        const mid = (lo + top) >> 1;
+        const P = list[mid]!;
+        if (P.at > T || (before && P.index >= before.index)) top = mid;
+        else lo = mid + 1;
+      }
+    }
+    for (let i = top - 1; i >= 0; i--) {
       const P = list[i]!;
       if (before && P.index >= before.index) continue;
       if (max !== undefined && (i & 31) === 31 && max[i >> 5]! < T) {
