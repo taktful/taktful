@@ -672,9 +672,7 @@ describe('the verdicts on random drafts', () => {
         expect(refusedWhole).toBeGreaterThan(50);
         expect(refusedWhole).toBeLessThan(1000);
       }
-    },
-    // Seconds alone, and more beside the other files.
-    30_000
+    }
   );
 
   it.each(Object.entries(roots))(

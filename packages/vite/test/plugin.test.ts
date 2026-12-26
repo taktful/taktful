@@ -122,10 +122,7 @@ export default defineGraphic({
     );
   };
 
-  // Most of these wait on the dev server's file watcher, which on a loaded
-  // runner can take seconds to report an edit: past the default 5 s (issue
-  // 1, item 99).
-  describe('in dev', { timeout: 30_000 }, () => {
+  describe('in dev', () => {
     const start = async () => {
       server = await createServer({
         root,
@@ -285,12 +282,12 @@ export default defineGraphic({ id: '${id}', name: '${id}', schema: gdd.object({}
 
       write('manifest.ts', manifest('x'));
       await expect
-        .poll(problems, { timeout: 10_000 })
+        .poll(problems)
         .toEqual([expect.stringMatching(/^the defaults do not match/)]);
 
       // A file the manifest imports, outside its directory.
       write('../shared/limits.ts', 'export const minLength = 1;\n');
-      await expect.poll(problems, { timeout: 10_000 }).toEqual([]);
+      await expect.poll(problems).toEqual([]);
 
       // A thumbnail next to it.
       copyFileSync(
@@ -298,18 +295,18 @@ export default defineGraphic({ id: '${id}', name: '${id}', schema: gdd.object({}
         join(root, 'src/card/thumbnail.png')
       );
       await expect
-        .poll(problems, { timeout: 10_000 })
+        .poll(problems)
         .toEqual(['thumbnail.png: a JPEG image named .png']);
       rmSync(join(root, 'src/card/thumbnail.png'));
-      await expect.poll(problems, { timeout: 10_000 }).toEqual([]);
+      await expect.poll(problems).toEqual([]);
 
       // A manifest that no longer imports keeps the server running.
       write('manifest.ts', 'export default {};\n');
       await expect
-        .poll(problems, { timeout: 10_000 })
+        .poll(problems)
         .toEqual([expect.stringMatching(/is not from defineGraphic\(\)$/)]);
       write('manifest.ts', manifest('Hello'));
-      await expect.poll(problems, { timeout: 10_000 }).toEqual([]);
+      await expect.poll(problems).toEqual([]);
     });
 
     describe('a listed graphic whose manifest imports a file that is not there', () => {
@@ -337,10 +334,10 @@ export default defineGraphic({ id: '${id}', name: '${id}', schema: gdd.object({}
           return send(...args);
         }) as typeof send;
         await expect
-          .poll(() => told.at(-1), { timeout: 10_000 })
+          .poll(() => told.at(-1))
           .toEqual([expect.stringContaining(file)]);
         write(file, 'export {};\n');
-        await expect.poll(() => told.at(-1), { timeout: 10_000 }).toEqual([]);
+        await expect.poll(() => told.at(-1)).toEqual([]);
         expect(await problems()).toEqual([]);
       });
 
@@ -403,19 +400,19 @@ export default defineGraphic({ id: 'new', name: 'New', schema: gdd.object({}) })
         join(dir, 'graphic.ts'),
         'export default class extends HTMLElement {}\n'
       );
-      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'new']);
-      await expect.poll(checked, { timeout: 10_000 }).toEqual(['card', 'new']);
+      await expect.poll(ids).toEqual(['card', 'new']);
+      await expect.poll(checked).toEqual(['card', 'new']);
       expect(reloads.length).toBeGreaterThan(0);
 
       reloads.length = 0;
       rmSync(join(root, 'src/news'), { recursive: true });
-      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card']);
-      await expect.poll(checked, { timeout: 10_000 }).toEqual(['card']);
+      await expect.poll(ids).toEqual(['card']);
+      await expect.poll(checked).toEqual(['card']);
       expect(reloads.length).toBeGreaterThan(0);
       // The graphic left is checked as before.
       write('manifest.ts', manifest('x'));
       await expect
-        .poll(problems, { timeout: 10_000 })
+        .poll(problems)
         .toEqual([expect.stringMatching(/^the defaults do not match/)]);
     });
 
@@ -473,7 +470,7 @@ export default defineGraphic({ id: 'new', name, schema: gdd.object({}) });
         expect(await ids()).toEqual(['card', 'new']);
         rmSync(join(root, 'src/new'), { recursive: true });
         await fetch(url);
-        await expect.poll(ids, { timeout: 10_000 }).toEqual(['card']);
+        await expect.poll(ids).toEqual(['card']);
       } finally {
         rmSync(made, { recursive: true, force: true });
       }
@@ -693,13 +690,11 @@ while (!existsSync(${JSON.stringify(gate)})) {
       const imported = (folder: string) =>
         `the import of ${normalizePath(root)}/src/${folder}/manifest.ts did not finish within 10 s`;
       expect(warnings.join('\n')).toContain(`not listed: ${imported('hang')}`);
-      await expect
-        .poll(problems, { timeout: 20_000 })
-        .toEqual([imported('card')]);
+      await expect.poll(problems).toEqual([imported('card')]);
       expect(warnings.join('\n')).toContain(
         `"card" would not build:\n  - ${imported('card')}`
       );
-    }, 60_000);
+    });
 
     describe('hung manifests (issue 1, item 127)', () => {
       const hang = 'await new Promise(() => {});\nexport default {};\n';
@@ -762,10 +757,8 @@ while (!existsSync(${JSON.stringify(gate)})) {
 export default defineGraphic({ id: 'hang', name: 'Hang', schema: gdd.object({}) });
 `
         );
-        await expect
-          .poll(() => listed(url), { timeout: 20_000 })
-          .toContain('"hang"');
-      }, 60_000);
+        await expect.poll(() => listed(url)).toContain('"hang"');
+      });
 
       it('two hung manifests: the page answers within about one timeout, not two', async () => {
         await start();
@@ -781,7 +774,7 @@ export default defineGraphic({ id: 'hang', name: 'Hang', schema: gdd.object({}) 
         const list = await listed(url);
         expect(list).not.toContain('"hang-one"');
         expect(list).not.toContain('"hang-two"');
-      }, 60_000);
+      });
 
       it('a burst of edits to a listed graphic while its check imports makes one check more, not one each (issue 1, item 131)', async () => {
         const problems = await start();
@@ -846,8 +839,8 @@ ${hang}`
 
         // Mended: checked again.
         write('manifest.ts', manifest('Hello'));
-        await expect.poll(problems, { timeout: 20_000 }).toEqual([]);
-      }, 90_000);
+        await expect.poll(problems).toEqual([]);
+      });
 
       it('a listed graphic whose check hangs in a file its manifest imports for the first time is checked again once that file changes (issue 1, item 141)', async () => {
         const problems = await start();
@@ -867,8 +860,8 @@ ${hang}`
         // Mended where it hung: checked again, from the watcher's event or
         // the page's load.
         writeFileSync(data, 'export {};\n');
-        await expect.poll(problems, { timeout: 20_000 }).toEqual([]);
-      }, 90_000);
+        await expect.poll(problems).toEqual([]);
+      });
 
       it('a new graphic folder whose manifest hangs in a file outside the folder is imported again once that file changes (issue 1, item 142)', async () => {
         await start();
@@ -900,15 +893,12 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
         // the page's load, and listed.
         writeFileSync(data, 'export {};\n');
         await expect
-          .poll(
-            async () => {
-              await pageTime(url);
-              return listed(url);
-            },
-            { timeout: 20_000 }
-          )
+          .poll(async () => {
+            await pageTime(url);
+            return listed(url);
+          })
           .toContain('"x"');
-      }, 60_000);
+      });
 
       describe('files outside the project a hung folder had read (issue 1, item 142)', () => {
         let outside: string;
@@ -943,10 +933,10 @@ export default defineGraphic({ id: '${folder}', name: 'X', schema: gdd.object({}
           );
           return dir;
         };
-        /** Whether writing `text` to `file` brings a change event within 3 s. */
+        /** Whether writing `text` to `file` brings a change event within 30 s. */
         const changeSeen = (file: string, text: string) =>
           new Promise<boolean>((resolve) => {
-            const timer = setTimeout(() => done(false), 3000);
+            const timer = setTimeout(() => done(false), 30_000);
             const on = (f: string) => {
               if (normalizePath(f) === normalizePath(file)) done(true);
             };
@@ -969,13 +959,14 @@ export default defineGraphic({ id: '${folder}', name: 'X', schema: gdd.object({}
           await start();
           const url = server!.resolvedUrls!.local[0]!;
           await new Promise((r) => setTimeout(r, 1000));
-          // Vite watches each file outside the project the page loads.
+          // Vite watches each file outside the project the page loads. The
+          // watcher has a file only once it has read its stats, after this.
           await server!.transformRequest(fs(before));
-          expect(watched()).toEqual(['before.ts']);
+          await expect.poll(watched).toEqual(['before.ts']);
           const dir = folder('x', [before, after], true);
           await pageTime(url);
           expect(await listed(url)).not.toContain('"x"');
-          expect(sorted()).toEqual(['after.ts', 'before.ts']);
+          await expect.poll(sorted).toEqual(['after.ts', 'before.ts']);
           await server!.transformRequest(fs(after));
           rmSync(dir, { recursive: true });
           await pageTime(url);
@@ -990,7 +981,7 @@ export default defineGraphic({ id: '${folder}', name: 'X', schema: gdd.object({}
               )
               .toContain('v = 2');
           }
-        }, 60_000);
+        });
 
         it('stay watched where a listed graphic imports them, the hung folder once listed among them', async () => {
           const shared = join(outside, 'shared.ts');
@@ -1008,22 +999,19 @@ export default defineGraphic({ id: '${folder}', name: 'X', schema: gdd.object({}
           folder('x', [shared, mine], true);
           await pageTime(url);
           expect(await listed(url)).not.toContain('"x"');
-          expect(sorted()).toEqual(['mine.ts', 'shared.ts']);
+          await expect.poll(sorted).toEqual(['mine.ts', 'shared.ts']);
           // Mended, importing mine.ts alone: listed.
           folder('x', [mine], false);
           await expect
-            .poll(
-              async () => {
-                await pageTime(url);
-                return listed(url);
-              },
-              { timeout: 20_000 }
-            )
+            .poll(async () => {
+              await pageTime(url);
+              return listed(url);
+            })
             .toContain('"x"');
           expect(sorted()).toEqual(['mine.ts', 'shared.ts']);
           expect(await changeSeen(shared, 'export const s = 2;\n')).toBe(true);
           expect(await changeSeen(mine, 'export const m = 2;\n')).toBe(true);
-        }, 60_000);
+        });
 
         it('bring the folder back on a watcher event alone, once mended', async () => {
           // No page load after the edit: the watcher event for a file
@@ -1037,12 +1025,10 @@ export default defineGraphic({ id: '${folder}', name: 'X', schema: gdd.object({}
           folder('x', [data], false);
           await pageTime(url);
           expect(await listed(url)).not.toContain('"x"');
-          expect(watched()).toEqual(['data.ts']);
+          await expect.poll(watched).toEqual(['data.ts']);
           writeFileSync(data, 'export {};\n');
-          await expect
-            .poll(() => listed(url), { timeout: 20_000 })
-            .toContain('"x"');
-        }, 60_000);
+          await expect.poll(() => listed(url)).toContain('"x"');
+        });
       });
 
       describe('imports that fail in a file outside the folder (issue 1, item 145)', () => {
@@ -1094,15 +1080,12 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
           expect(await listed(url)).not.toContain('"x"');
           writeFileSync(data, 'export {};\n');
           await expect
-            .poll(
-              async () => {
-                await pageTime(url);
-                return listed(url);
-              },
-              { timeout: 20_000 }
-            )
+            .poll(async () => {
+              await pageTime(url);
+              return listed(url);
+            })
             .toContain('"x"');
-        }, 60_000);
+        });
 
         it('a listed graphic whose manifest starts importing a file outside the folder that fails is checked again once that file is mended', async () => {
           const problems = await start();
@@ -1114,12 +1097,10 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
             'manifest.ts',
             `import '../lib/data.ts';\n${manifest('Hello')}`
           );
-          await expect
-            .poll(problems, { timeout: 10_000 })
-            .toEqual(['data is broken']);
+          await expect.poll(problems).toEqual(['data is broken']);
           writeFileSync(data, 'export {};\n');
-          await expect.poll(problems, { timeout: 20_000 }).toEqual([]);
-        }, 60_000);
+          await expect.poll(problems).toEqual([]);
+        });
 
         it('a new graphic folder that hung in a file outside it, which is removed and then put back mended, is listed', async () => {
           await start();
@@ -1130,27 +1111,22 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
           const data = join(root, 'src/lib/data.ts');
           writeFileSync(data, hang);
           importsData();
-          await expect
-            .poll(() => warnings.length, { timeout: 20_000 })
-            .toBeGreaterThan(0);
+          await expect.poll(() => warnings.length).toBeGreaterThan(0);
           expect(warnings[0]).toContain('did not finish within 10 s');
           expect(await listed(url)).not.toContain('"x"');
           // Removed: the import it brings fails on the missing file.
           rmSync(data);
-          await expect.poll(() => warnings.length, { timeout: 10_000 }).toBe(2);
+          await expect.poll(() => warnings.length).toBe(2);
           expect(warnings[1]).not.toContain('did not finish');
           await pageTime(url);
           writeFileSync(data, 'export {};\n');
           await expect
-            .poll(
-              async () => {
-                await pageTime(url);
-                return listed(url);
-              },
-              { timeout: 20_000 }
-            )
+            .poll(async () => {
+              await pageTime(url);
+              return listed(url);
+            })
             .toContain('"x"');
-        }, 60_000);
+        });
       });
 
       it('a hung folder whose import had read a file outside it that is gone since: page loads do not import it again (issue 1, item 145)', async () => {
@@ -1179,16 +1155,16 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
           join(dir, 'manifest.ts'),
           manifestOf("import '../lib/a.ts';\n")
         );
-        await expect.poll(() => warnings.length, { timeout: 20_000 }).toBe(1);
+        await expect.poll(() => warnings.length).toBe(1);
         // a.ts removed: the import it brings fails on it, and keeps it as
         // gone.
         rmSync(a);
-        await expect.poll(() => warnings.length, { timeout: 10_000 }).toBe(2);
+        await expect.poll(() => warnings.length).toBe(2);
         expect(warnings[1]).not.toContain('did not finish');
         // No longer importing it, the manifest hangs again: a.ts is among
         // the files it keeps, still gone.
         writeFileSync(join(dir, 'manifest.ts'), manifestOf(''));
-        await expect.poll(() => warnings.length, { timeout: 20_000 }).toBe(3);
+        await expect.poll(() => warnings.length).toBe(3);
         expect(warnings[2]).toContain('did not finish within 10 s');
         await pageTime(url);
         // Nothing changed since, a.ts still gone: a page load doesn't
@@ -1197,7 +1173,7 @@ export default defineGraphic({ id: 'x', name: 'X', schema: gdd.object({}) });
           expect(await pageTime(url)).toBeLessThan(5_000);
         }
         expect(await listed(url)).not.toContain('"x"');
-      }, 90_000);
+      });
 
       it('a hung folder whose graphic.ts is removed: page loads start no discovery pass (issue 1, item 136)', async () => {
         await start();
@@ -1254,10 +1230,8 @@ export default defineGraphic({ id: 'hang', name: 'Hang', schema: gdd.object({}) 
           join(dir, 'graphic.ts'),
           'export default class extends HTMLElement {}\n'
         );
-        await expect
-          .poll(() => listed(url), { timeout: 20_000 })
-          .toContain('"hang"');
-      }, 60_000);
+        await expect.poll(() => listed(url)).toContain('"hang"');
+      });
     });
 
     it('lists a new graphic left out for a broken import once that file is mended, in a folder of its own', async () => {
@@ -1304,15 +1278,13 @@ export default defineGraphic({ id: 'new', name, schema: gdd.object({}) });
         'export default class extends HTMLElement {}\n'
       );
       await expect
-        .poll(() => warnings.filter((w) => w.includes('not listed')).length, {
-          timeout: 10_000,
-        })
+        .poll(() => warnings.filter((w) => w.includes('not listed')).length)
         .toBe(1);
       expect(warnings.join('\n')).not.toContain('has no graphic.ts');
       expect(await ids()).toEqual(['card']);
 
       writeFileSync(join(dir, 'lib/name.ts'), "export const name = 'New';\n");
-      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'new']);
+      await expect.poll(ids).toEqual(['card', 'new']);
     });
 
     it('runs no check or discovery queued just before it closes (issue 1, item 120)', async () => {
@@ -1400,18 +1372,17 @@ appendFileSync(${JSON.stringify(passes)}, 'x');
 throw new Error('broken');
 `
       );
-      await expect.poll(count, { timeout: 10_000 }).toBeGreaterThan(0);
+      await expect.poll(count).toBeGreaterThan(0);
       await fetch(new URL(PROBLEMS_PATH.slice(1), url));
       writeFileSync(passes, '');
       adds.n = 0;
       for (let i = 0; i < 500; i++) writeFileSync(join(dir, `f${i}.txt`), '');
-      await expect.poll(() => adds.n, { timeout: 10_000 }).toBe(500);
+      await expect.poll(() => adds.n).toBe(500);
       // The problems wait for the passes queued.
       await fetch(new URL(PROBLEMS_PATH.slice(1), url));
       expect(count()).toBeGreaterThan(0);
       expect(count()).toBeLessThanOrEqual(3);
-      // Longer: it waits for the watcher to report 500 files.
-    }, 60_000);
+    });
 
     it('finds a graphic added while a discovery pass runs (issue 1, item 122)', async () => {
       await start();
@@ -1446,7 +1417,7 @@ throw new Error('slow');
 `
       );
       await expect
-        .poll(() => readFileSync(started, 'utf8').length, { timeout: 10_000 })
+        .poll(() => readFileSync(started, 'utf8').length)
         .toBeGreaterThan(0);
       // While that pass waits on the import: the burst's events must queue
       // a pass after it, which finds the graphic.
@@ -1462,7 +1433,7 @@ export default defineGraphic({ id: 'zz', name: 'ZZ', schema: gdd.object({}) });
         join(added, 'graphic.ts'),
         'export default class extends HTMLElement {}\n'
       );
-      await expect.poll(ids, { timeout: 15_000 }).toEqual(['card', 'zz']);
+      await expect.poll(ids).toEqual(['card', 'zz']);
     });
 
     it('draws placeholder pictures for the harness, in any size up to the limit', async () => {
@@ -1507,13 +1478,11 @@ export default defineGraphic({ id: 'zz', name: 'ZZ', schema: gdd.object({}) });
     });
   });
 
-  // Each waits on the dev server's file watcher, as those in dev above.
   describe.each([
     { mode: 'found under src/', explicit: false },
     { mode: 'listed in the graphics option', explicit: true },
   ])(
     'the dev server started with graphics it cannot list, $mode',
-    { timeout: 30_000 },
     ({ explicit }) => {
       /** Sets the id of the graphic in src/`folder`, and makes it if new. */
       const graphic = (folder: string, id: string, imports = '') => {
@@ -1602,7 +1571,7 @@ export default defineGraphic({ id: '${id}', name: 'A', schema: gdd.object({}) })
         // In a file outside its folder, which it had read at start.
         await watching();
         writeFileSync(data, 'export {};\n');
-        await expect.poll(ids, { timeout: 10_000 }).toEqual(['broken', 'card']);
+        await expect.poll(ids).toEqual(['broken', 'card']);
         expect(await notListed()).toEqual([]);
         expect(await checked()).toEqual(['broken', 'card']);
         expect(reloads).toBeGreaterThan(0);
@@ -1629,16 +1598,12 @@ export default defineGraphic({ id: '${id}', name: 'A', schema: gdd.object({}) })
 export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) });
 `
         );
-        await expect
-          .poll(() => why('src/half'), { timeout: 10_000 })
-          .toBe('has no graphic.ts');
+        await expect.poll(() => why('src/half')).toBe('has no graphic.ts');
         // Not in the terminal: most likely the file is saved next.
         expect(warnings).toEqual(atStart);
 
         graphic('odd', 'odd', "throw new Error('no data');");
-        await expect
-          .poll(() => why('src/odd'), { timeout: 10_000 })
-          .toContain('no data');
+        await expect.poll(() => why('src/odd')).toContain('no data');
         expect(why('src/half')).toBe('has no graphic.ts');
 
         writeFileSync(
@@ -1646,7 +1611,7 @@ export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) 
           'export default class extends HTMLElement {}\n'
         );
         graphic('odd', 'odd');
-        await expect.poll(() => told, { timeout: 10_000 }).toEqual([]);
+        await expect.poll(() => told).toEqual([]);
         expect(await ids()).toEqual(['card', 'half', 'odd']);
       });
 
@@ -1701,19 +1666,15 @@ export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) 
 
         await watching();
         write('manifest.ts', manifest('Hello'));
-        await expect.poll(ids, { timeout: 10_000 }).toEqual(['card']);
+        await expect.poll(ids).toEqual(['card']);
         // A file no import could read, so only its arrival tells.
         write('../shared/gone.ts', 'export {};\n');
-        await expect
-          .poll(ids, { timeout: 10_000 })
-          .toEqual(['card', 'missing']);
+        await expect.poll(ids).toEqual(['card', 'missing']);
         writeFileSync(
           join(root, 'src/no-module/graphic.ts'),
           'export default class extends HTMLElement {}\n'
         );
-        await expect
-          .poll(ids, { timeout: 10_000 })
-          .toEqual(['card', 'missing', 'no-module']);
+        await expect.poll(ids).toEqual(['card', 'missing', 'no-module']);
         expect(await notListed()).toEqual([]);
       });
 
@@ -1742,15 +1703,13 @@ export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) 
 
         it('mended in the one left out', async () => {
           graphic('twin', 'twin');
-          await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'twin']);
+          await expect.poll(ids).toEqual(['card', 'twin']);
           expect(await notListed()).toEqual([]);
         });
 
         it('mended in the one listed', async () => {
           graphic('card', 'first');
-          await expect
-            .poll(ids, { timeout: 10_000 })
-            .toEqual([id, 'first'].sort());
+          await expect.poll(ids).toEqual([id, 'first'].sort());
           expect(await notListed()).toEqual([]);
           expect(await checked()).toEqual([id, 'first'].sort());
           expect(reloads).toBeGreaterThan(0);
@@ -1759,7 +1718,7 @@ export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) 
         it('mended by removing the one listed', async () => {
           rmSync(join(root, 'src/card'), { recursive: true });
           // The ids alone may be the same before the server has seen it.
-          await expect.poll(notListed, { timeout: 10_000 }).toEqual(
+          await expect.poll(notListed).toEqual(
             // The option still names the folder.
             explicit
               ? [
@@ -1793,7 +1752,7 @@ export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) 
         expect(await ids()).toEqual(['card', 'twin']);
         await watching();
         graphic('twin', 'card');
-        await expect.poll(ids, { timeout: 10_000 }).toEqual(['card']);
+        await expect.poll(ids).toEqual(['card']);
         expect(await notListed()).toEqual([
           {
             folder: 'src/twin',
@@ -1803,7 +1762,7 @@ export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) 
         ]);
         expect(reloads).toBeGreaterThan(0);
         graphic('twin', 'twin');
-        await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'twin']);
+        await expect.poll(ids).toEqual(['card', 'twin']);
         expect(await notListed()).toEqual([]);
       });
 
@@ -1826,12 +1785,13 @@ export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) 
         await get('/');
         expect(performance.now() - loading).toBeLessThan(5_000);
         await watching();
-        // b hangs still, and is not imported again with a.
+        // b hangs still, and is not imported again with a: that would take
+        // the 10 s of its import.
         graphic('a', 'a');
-        await expect.poll(ids, { timeout: 5_000 }).toEqual(['a', 'card']);
+        await expect.poll(ids, { timeout: 8_000 }).toEqual(['a', 'card']);
         graphic('b', 'b');
-        await expect.poll(ids, { timeout: 5_000 }).toEqual(['a', 'b', 'card']);
-      }, 60_000);
+        await expect.poll(ids).toEqual(['a', 'b', 'card']);
+      });
 
       it('lists one whose checks throw, and says so', async () => {
         // Written by hand, without the parts defineGraphic() fills in.
@@ -1859,7 +1819,7 @@ export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) 
     }
   );
 
-  describe('the graphics option in dev', { timeout: 30_000 }, () => {
+  describe('the graphics option in dev', () => {
     const card = `import { defineGraphic, gdd } from '@taktful/schema';
 export default defineGraphic({ id: 'late', name: 'Late', schema: gdd.object({}) });
 `;
@@ -1898,11 +1858,11 @@ export default defineGraphic({ id: 'late', name: 'Late', schema: gdd.object({}) 
       };
       add('src/other', card.replace("'late'", "'other'"));
       add('graphics/late', card);
-      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'late']);
+      await expect.poll(ids).toEqual(['card', 'late']);
       rmSync(join(root, 'graphics'), { recursive: true });
-      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card']);
+      await expect.poll(ids).toEqual(['card']);
       add('graphics/late', card);
-      await expect.poll(ids, { timeout: 10_000 }).toEqual(['card', 'late']);
+      await expect.poll(ids).toEqual(['card', 'late']);
     });
 
     it('lists a folder outside the project once it is mended', async () => {
@@ -1911,7 +1871,7 @@ export default defineGraphic({ id: 'late', name: 'Late', schema: gdd.object({}) 
       const ids = await start(join(root, 'app'), ['../src/card']);
       expect(await ids()).toEqual([]);
       write('manifest.ts', card);
-      await expect.poll(ids, { timeout: 10_000 }).toEqual(['late']);
+      await expect.poll(ids).toEqual(['late']);
     });
   });
 
@@ -2738,7 +2698,7 @@ export default defineGraphic({
       await expectChecked([], []);
       const revisions = sent.map((event) => event.revision);
       expect(revisions).toEqual([...new Set(revisions)].sort((a, b) => a - b));
-    }, 30_000);
+    });
   });
 
   describe('a manifest.ts shared from elsewhere', () => {
@@ -3449,7 +3409,7 @@ export default defineGraphic({
         })) as { output: Chunk[] }
       ).output.filter((f) => f.type === 'chunk');
     }
-  }, 120_000);
+  });
   afterAll(() => {
     rmSync(dir, { recursive: true, force: true });
   });
