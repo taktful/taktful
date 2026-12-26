@@ -155,7 +155,7 @@
     carries it too, as do the player's final draws at disposal. Every player
     sets it, whatever its clock. A program never does, as a program can write an
     earlier period's time. An object that follows the writes reads it as the end
-    of the play that bound it: a <a href="#/loading/video">media target</a> on a
+    of the play that bound it: a <a href="#/media/reset">media target</a> on a
     real clock stops the clip there.
   </p>
   <h3>drawEachWrite</h3>
@@ -164,7 +164,7 @@
     while it is bound in the current period, whether the write changed it or
     not: a program's update writes twice, a player once per frame and at each
     command. It is for an object that follows the writes themselves, such as a
-    <a href="#/loading/video">media target</a>, which tells a hold from a value
+    <a href="#/media/clocks">media target</a>, which tells a hold from a value
     that keeps moving only by being drawn when nothing changed. Anything other
     than <code>true</code> opts nothing in.
   </p>
@@ -235,8 +235,8 @@ const chart = {
       meanwhile. Before the first draw every call returns one promise, resolved
       with the failure outstanding when the object was made, or, for an object
       that starts work of its own before any draw (a
-      <a href="#/loading/video">media target</a>'s initial seek), that work's;
-      once it is disposed, one promise resolved with <code>undefined</code>.
+      <a href="#/media">media target</a>'s initial seek), that work's; once it
+      is disposed, one promise resolved with <code>undefined</code>.
     </li>
     <li>
       A draw still pending when the object is disposed resolves with a failure,

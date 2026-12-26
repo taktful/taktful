@@ -220,8 +220,9 @@ const DIAGNOSTICS_MS = 15_000;
 /**
  * What the page shows after a wrong first screenshot `png`, the test's `n`th:
  * the element's state, the picture again after 1 s, and a seek to 20. They
- * are there to compare a failure with item 317's observations (loading.html,
- * Limits). A match is consistent with those but can't establish the cause.
+ * are there to compare a failure with item 317's observations (media.html,
+ * Measured hosts). A match is consistent with those but can't establish the
+ * cause.
  *
  * It never throws: a step's error is a field, and the next step runs. Past
  * the deadline no step starts, since it would act on the next trial's video,

@@ -340,6 +340,11 @@ export const NAV: NavPart[] = [
               '@taktful/tempo/shader',
             ],
           },
+          {
+            slug: 'media',
+            title: 'Video and audio targets',
+            imports: ['@taktful/tempo', '@taktful/tempo/media'],
+          },
         ],
       },
       {

@@ -1,6 +1,6 @@
 <h1>API index</h1>
 <p class="lede">
-  Every export of tempo's seven entry points, types included: what it is, and
+  Every export of tempo's eight entry points, types included: what it is, and
   the section that explains it. Where no section explains a type's fields, its
   description lists them. Selecting elements is not tempo's:
   <code>within()</code>, <code>html`…`</code>, <code>unsafeHTML()</code> and
@@ -1855,7 +1855,11 @@
           each frame where the clock is not real time, played natively where it
           is.
         </td>
-        <td><a href="#/loading/video">Loading: Video</a></td>
+        <td>
+          <a href="#/media/create-media"
+            >Video and audio targets: createMedia() and mediaTime()</a
+          >
+        </td>
       </tr>
       <tr>
         <td><code>mediaTime</code></td>
@@ -1864,7 +1868,11 @@
           <code>mediaTime(media, { from?, to? })</code>: a linear tween of
           <code>time</code> at 1×, <code>|to &minus; from|</code> long.
         </td>
-        <td><a href="#/loading/video">Loading: Video</a></td>
+        <td>
+          <a href="#/media/create-media"
+            >Video and audio targets: createMedia() and mediaTime()</a
+          >
+        </td>
       </tr>
       <tr>
         <td><code>Media</code></td>
@@ -1873,19 +1881,29 @@
           The target: <code>time</code>, <code>element</code>,
           <code>duration</code>, <code>failure</code>, <code>dispose()</code>.
         </td>
-        <td><a href="#/loading/video">Loading: Video</a></td>
+        <td>
+          <a href="#/media/create-media"
+            >Video and audio targets: createMedia() and mediaTime()</a
+          >
+        </td>
       </tr>
       <tr>
         <td><code>MediaOptions</code></td>
         <td>interface</td>
         <td><code>createMedia()</code>'s options.</td>
-        <td><a href="#/loading/video">Loading: Video</a></td>
+        <td>
+          <a href="#/media/create-media"
+            >Video and audio targets: createMedia() and mediaTime()</a
+          >
+        </td>
       </tr>
       <tr>
         <td><code>MediaSync</code></td>
         <td>type</td>
         <td><code>'auto' | 'catch-up' | 'none'</code>.</td>
-        <td><a href="#/loading/video">Loading: Video</a></td>
+        <td>
+          <a href="#/media/sync">Video and audio targets: sync and sound</a>
+        </td>
       </tr>
     </tbody>
   </table>
