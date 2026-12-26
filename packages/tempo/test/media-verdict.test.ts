@@ -799,10 +799,9 @@ describe('data that comes with no seek queued or running: one seek of the last v
   });
 
   test.each([
-    ['at once, as src and then load() do', 0],
+    ['with nothing between', 0],
     ['64 ms apart', 64],
-    ['112 ms apart', 112],
-  ])('two source changes %s', async (_, gap) => {
+  ])('two source changes %s: lost twice', async (_, gap) => {
     const rig = await Rig.loaded();
     await rig.draw(1000, 0, false);
     await run(208);
@@ -816,6 +815,96 @@ describe('data that comes with no seek queued or running: one seek of the last v
     expect(rig.failure()?.message).toMatch(/was lost twice/);
     expect(rig.el.seeks).toEqual([]);
     await expectOneSeek(rig, 25);
+    rig.media.dispose();
+  });
+
+  test('two source changes with a failed wait between: each has its own wait', async () => {
+    const rig = await Rig.loaded();
+    await rig.draw(1000, 0, false);
+    await run(208);
+    await lateSource(rig);
+    const first = rig.verdict();
+    const failure = rig.failure();
+    expect(await state(first)).toBe(failure);
+    rig.el.empty();
+    const second = rig.verdict();
+    expect(second).not.toBe(first);
+    expect(await state(second)).toBe('pending');
+    // No draw since: the first wait's failure stands until the second's.
+    expect(rig.failure()).toBe(failure);
+    await run(96);
+    expect(await state(second)).toBe('pending');
+    await run(16);
+    expect(rig.failure()?.message).toMatch(NO_DATA);
+    expect(rig.failure()).not.toBe(failure);
+    expect(await state(second)).toBe(rig.failure());
+    expect(rig.el.seeks).toEqual([]);
+    await expectOneSeek(rig, 25);
+    expect(await state(first)).toBe(failure);
+    rig.media.dispose();
+  });
+
+  test('a draw after the failed wait outlives the second source change', async () => {
+    const rig = await Rig.loaded();
+    await rig.draw(1000, 0, false);
+    await run(208);
+    await lateSource(rig);
+    await rig.draw(2000, 16, false);
+    const own = rig.verdict();
+    rig.el.empty();
+    expect(rig.verdict()).toBe(own);
+    expect(await state(own)).toBe('pending');
+    expect(rig.failure()).toBe(undefined);
+    await run(64);
+    rig.el.load({ duration: 40 });
+    await run(300);
+    expect(rig.el.seeks).toEqual([centre(50)]);
+    expect(rig.verdict()).toBe(own);
+    expect(await state(own)).toBe(undefined);
+    expect(rig.failure()).toBe(undefined);
+    rig.media.dispose();
+  });
+
+  test('a third source change during the second wait is lost twice', async () => {
+    const rig = await Rig.loaded();
+    await rig.draw(1000, 0, false);
+    await run(208);
+    await lateSource(rig);
+    rig.el.empty();
+    const second = rig.verdict();
+    await run(48);
+    rig.el.empty();
+    expect(rig.failure()?.message).toMatch(/was lost twice/);
+    expect(await state(second)).toBe(rig.failure());
+    rig.media.dispose();
+  });
+
+  test("a page seek's own seek that times out, then a source change: the draw behind it is shown", async () => {
+    const rig = await Rig.loaded();
+    await rig.draw(1000, 0, false);
+    await run(208);
+    rig.el.seeks.length = 0;
+    rig.el.pageSeek(3);
+    await vi.advanceTimersByTimeAsync(0);
+    const again = rig.verdict();
+    rig.el.seekMs = 150;
+    while (rig.el.seeks.length === 0) await run(16);
+    await rig.draw(2000, 16, false);
+    const own = rig.verdict();
+    expect(own).not.toBe(again);
+    while ((await state(again)) === 'pending') await run(16);
+    expect(rig.failure()?.message).toMatch(LATE);
+    expect(await state(own)).toBe('pending');
+    rig.el.empty();
+    expect(rig.verdict()).toBe(own);
+    expect(await state(own)).toBe('pending');
+    await run(64);
+    rig.el.seekMs = 30;
+    rig.el.load({ duration: 40 });
+    await run(300);
+    expect(rig.el.seeks).toEqual([centre(25), centre(50)]);
+    expect(await state(own)).toBe(undefined);
+    expect(rig.failure()).toBe(undefined);
     rig.media.dispose();
   });
 

@@ -285,7 +285,7 @@ class MediaTarget implements Media {
   #shownVerdict: Promise<TempoError | undefined>;
   /** `seeking` events our own seeks will fire. */
   #ours = 0;
-  /** A void re-queued the last record and its seek has not confirmed. */
+  /** A void re-queued the last record and its seek has not ended. */
   #voidPending = false;
   /**
    * A seek a capture reserved for the pending record, before the record is
@@ -952,6 +952,9 @@ class MediaTarget implements Media {
     if (w.timer !== undefined) clearTimeout(w.timer);
     w.timer = undefined;
     w.d.resolve(failure);
+    // The seek a void queued has ended, shown or failed: a later void is a
+    // first loss again.
+    this.#voidPending = false;
     if (failure) return;
     // The element shows this frame, so an earlier seek's failure is over, and
     // so is #failAll's copy of an element error, which `emptied` or new
@@ -964,9 +967,6 @@ class MediaTarget implements Media {
     // is a fallback or watchdog seek. A pending one (a newer draw's), a play's
     // and a refused play's stay.
     if (this.#failedVerdicts.has(this.#standing)) this.#standing = w.d.promise;
-    // The frame shown is settled, by a seek or none: a later void is a
-    // first loss again.
-    this.#voidPending = false;
   }
 
   /**
@@ -1136,10 +1136,9 @@ class MediaTarget implements Media {
 
   /**
    * The frame shown is no longer known: the last record is queued again,
-   * once; a second such void before that seek confirms is a failure. That
-   * holds also when the seek has failed in between (two source changes with a
-   * `timeoutMs` without data between them), unless everything failed
-   * (`#failAll`: an element error, a stream).
+   * once; a second such void before that seek ends is a failure. Once it has
+   * ended, shown or failed (two source changes with a `timeoutMs` without data
+   * between them), the next void starts a wait of its own.
    */
   #onVoid(why: string): void {
     if (this.#disposed) return;
@@ -1198,8 +1197,6 @@ class MediaTarget implements Media {
   #failAll(failure: TempoError): void {
     const works = [this.#running, this.#queued].filter((w): w is Work => !!w);
     this.#running = this.#queued = undefined;
-    // The seek a void queued is over: a later void is a first loss again.
-    this.#voidPending = false;
     // No seek waits for data any more: the next one gets the full wait.
     this.#clearDataTimer();
     this.#wait = undefined;
