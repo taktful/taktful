@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { createProgram, to } from '../src/index.ts';
+import { createProgram, set, to } from '../src/index.ts';
 
 // Issue 1, item 215: a write run from user code inside a write (a setter,
 // a getter, isConnected) moves neither the version nor the generation when
@@ -374,6 +374,82 @@ describe('a put-back whose setter writes before it assigns (item 228)', () => {
       program.write(600);
       expect(b.x).toBe(0.1);
       expect(program.check()).toEqual([]);
+    }
+  );
+});
+
+// Issue 1, item 318: place() writes the program's state at its time before
+// it binds. When a draw or a setter in that write resets the program, the
+// placement is appended after the reset, so it belongs to the period the
+// reset starts. The order of the entries decides this, not their times, as
+// it does for two placements. The reset has put the page back to its
+// baselines, and the placement binds against that page. In the period
+// before, it would come after the reset that ends the period, and with a
+// reset at its own time it would never show.
+describe('a reset run from the write place() makes before it binds (item 318)', () => {
+  const at = 50;
+  const shown = {
+    // The reset's time, then what the box shows at each time.
+    50: { 40: -5, 50: 0, 75: 25, 100: 50, 150: 100 },
+    100: { 40: -5, 50: -5, 75: -5, 100: 50, 150: 100 },
+    200: { 40: -5, 50: -5, 150: -5, 200: 100, 250: 100 },
+  };
+
+  test.each([
+    ['draw', 50],
+    ['draw', 100],
+    ['draw', 200],
+    ['setter', 50],
+    ['setter', 100],
+    ['setter', 200],
+  ] as const)(
+    'from a %s, at %i: the placement is in the new period, and shows from the reset on',
+    (from, resetAt) => {
+      let armed = false;
+      const reset = () => {
+        if (!armed) return;
+        armed = false;
+        program.reset({ at: resetAt });
+      };
+      const program = createProgram({
+        draw: () => {
+          if (from === 'draw') reset();
+        },
+      });
+      const box = { x: 0 };
+      const { t: other } = counted(() => {
+        if (from === 'setter') reset();
+      });
+      program.place(set(box, { x: -5 }), { at: 0 });
+      program.place(to(other, { x: 1, duration: 1000, ease: 'linear' }), {
+        at: 0,
+      });
+      armed = true;
+      const outer = program.place(
+        to(box, { x: 100, duration: 100, ease: 'linear' }),
+        { at }
+      );
+      expect(armed).toBe(false);
+      expect(program.core.entries.map((e) => [e.kind, e.at])).toEqual([
+        ['place', 0],
+        ['place', 0],
+        ['reset', resetAt],
+        ['place', at],
+      ]);
+      const [before, after] = program.core.periods;
+      expect(before!.placements.map((P) => P.at)).toEqual([0, 0]);
+      expect(after!.at).toBe(resetAt);
+      expect(after!.placements.map((P) => P.at)).toEqual([at]);
+      // It keeps its own start: at the reset it has already run from 50.
+      for (const [T, x] of Object.entries(shown[resetAt])) {
+        program.write(Number(T));
+        expect(box.x, `at ${T}`).toBe(x);
+      }
+      expect(program.check()).toEqual([]);
+      // The handle controls it.
+      program.release(outer, { at: 250 });
+      program.write(250);
+      expect(box.x).toBe(0);
     }
   );
 });
