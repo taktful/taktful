@@ -710,6 +710,97 @@ async function seekByPage(
   return { events: [...events], aim, timeline };
 }
 
+/** A record on a clip played once: the element as the record finds it. */
+interface ClipSample {
+  at: number;
+  /** The timeline's value and the clip's position (ms). */
+  value: number;
+  position: number;
+  rate: number;
+  ended: boolean;
+  paused: boolean;
+}
+
+/**
+ * A silent clip without `loop`, played by a player on a real clock along a 1×
+ * track to `to` ms, up to `until` on the track: what each record found, the
+ * target's writes to the element, and the console's warnings.
+ */
+async function clipPlay(opts: {
+  clip: 'plain' | 'small50';
+  to: number;
+  until: number;
+}): Promise<{
+  duration: number;
+  samples: ClipSample[];
+  writes: Write[];
+  warnings: string[];
+  failure?: string;
+}> {
+  const { url, frameRate, frames } = LOOPS[opts.clip];
+  media?.dispose();
+  box?.remove();
+  media = undefined;
+  box = document.createElement('div');
+  box.className = 'box';
+  video = document.createElement('video');
+  video.muted = true;
+  video.preload = 'auto';
+  box.append(video);
+  document.body.append(box);
+  const data = loaded(video);
+  video.src = url;
+  await data;
+  const target = createMedia(video, { frameRate, frames });
+  media = target;
+  const el = video;
+  const samples: ClipSample[] = [];
+  const writes: Write[] = [];
+  const warnings: string[] = [];
+  const write = (kind: Write['kind'], rate?: number) =>
+    void writes.push({ at: performance.now(), kind, rate });
+  onWrite(el, 'currentTime', () => write('seek'));
+  onWrite(el, 'playbackRate', (rate) => write('rate', rate));
+  for (const kind of ['play', 'pause'] as const) {
+    const native = el[kind].bind(el) as () => Promise<void>;
+    el[kind] = () => {
+      write(kind);
+      return native();
+    };
+  }
+  const { record } = Follower.prototype;
+  Follower.prototype.record = function (v, ...rest) {
+    samples.push({
+      at: performance.now(),
+      value: v,
+      position: el.currentTime * 1000,
+      rate: el.playbackRate,
+      ended: el.ended,
+      paused: el.paused,
+    });
+    record.call(this, v, ...rest);
+  };
+  const { warn } = console;
+  console.warn = (...args) => void warnings.push(args.join(' '));
+  const player = createPlayer();
+  try {
+    player.play(mediaTime(target, { to: opts.to }));
+    if (!(await until(() => target.time >= opts.until, opts.until + 5000)))
+      throw new Error(`the track did not reach ${opts.until} ms`);
+    return {
+      duration: el.duration * 1000,
+      samples: [...samples],
+      writes: [...writes],
+      warnings,
+      failure: target.failure?.message,
+    };
+  } finally {
+    player.dispose();
+    Follower.prototype.record = record;
+    console.warn = warn;
+  }
+}
+
 /**
  * A player's reset of a playing clip (§7's unbound turn): the clip (silent,
  * or with a tone and not muted) played by a player on a real clock until it
@@ -784,6 +875,7 @@ function busy(ms: number): void {
 
 const lab = {
   loopPlay,
+  clipPlay,
   resetPlay,
   remakeWhileSeeking,
   kinds: () => Object.keys(KINDS),

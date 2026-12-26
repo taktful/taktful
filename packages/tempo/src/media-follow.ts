@@ -26,6 +26,11 @@ export interface FollowPort {
   frameOf(value: number): number;
   /** The clip's position now (ms): `currentTime`. */
   position(): number;
+  /**
+   * Whether a clip without `loop` has played to its end. `positionMs` is its
+   * position as `position()` gave it.
+   */
+  atEnd(positionMs: number): boolean;
   /** The frame the last requested seek fetches, while one runs or is queued. */
   pendingSeek(): number | undefined;
   /**
@@ -78,6 +83,8 @@ interface Correction {
 
 /** Where the clip is against the play's line, read once per record (ms). */
 interface Sample {
+  /** The position as read. */
+  position: number;
   /** The line less the position as read: above 0, the clip is behind. */
   off: number;
   /**
@@ -186,6 +193,7 @@ export class Follower {
       loopMs: () => real.loopMs(),
       frameOf: (x) => real.frameOf(x),
       position: () => real.position(),
+      atEnd: (positionMs) => real.atEnd(positionMs),
       pendingSeek: () => (pending ? pending.frame : real.pendingSeek()),
       correctionAllowed: () => real.correctionAllowed(),
       pause: () => {},
@@ -297,7 +305,7 @@ export class Follower {
     const late = now ? now() - t : 0;
     const off = this.#wrap(line.v + (t - line.t) - position);
     const played = late > 0 ? late * (this.#correction?.rate ?? 1) : 0;
-    return { off, ahead: Math.max(0, -off - played) };
+    return { position, off, ahead: Math.max(0, -off - played) };
   }
 
   /**
@@ -562,8 +570,16 @@ export class Follower {
    * that is behind. The record that ends one correction starts no other. One
    * that makes no headway through a second gives up: 1×, and none until its
    * wait is over.
+   *
+   * A clip at its end can't follow a line that goes on: its rate is put back
+   * to 1×, and that is no give-up. A limit past which a clip without `loop`
+   * is sought (issue 1, item 332) must leave a clip at its end alone too.
    */
-  #correct(t: number, { off, ahead }: Sample): void {
+  #correct(t: number, { position, off, ahead }: Sample): void {
+    if (this.#port.atEnd(position)) {
+      this.#endCorrection();
+      return;
+    }
     const F = this.#port.frameMs;
     const c = this.#correction;
     if (!c) {

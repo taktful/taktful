@@ -13,7 +13,8 @@ import { FakeMedia, Frames, settle } from './support/fake-media.ts';
 // A clip that runs ahead of the timeline is held back at 0.75× instead of
 // being jumped (item 261): when it starts, what it reads, when it ends and
 // when it gives up. After a give-up, of either correction, the next is tried
-// after a wait that doubles (item 328).
+// after a wait that doubles (item 328). A clip at its end isn't corrected
+// (item 337).
 
 interface At {
   /** How late the position is read (ms); absent: no clock reader. */
@@ -34,7 +35,7 @@ function playing(o: { allowed?: boolean; loop?: boolean } = {}) {
     /** Reads of the position and of the clock, in order. */
     reads: [] as string[],
   };
-  const state = { pos: 0, allowed: o.allowed ?? true };
+  const state = { pos: 0, allowed: o.allowed ?? true, ended: false };
   let pending: number | undefined;
   const port: FollowPort = {
     frameMs: 20,
@@ -44,6 +45,7 @@ function playing(o: { allowed?: boolean; loop?: boolean } = {}) {
       log.reads.push('position');
       return state.pos;
     },
+    atEnd: () => state.ended,
     pendingSeek: () => pending,
     correctionAllowed: () => state.allowed,
     pause: () => void log.pauses++,
@@ -737,6 +739,81 @@ describe('after a give-up', () => {
   });
 });
 
+describe('a clip at its end', () => {
+  test.each([
+    ['behind', -100],
+    ['ahead', 100],
+  ])('%s the line: no correction starts, and no lead is counted', (_, lead) => {
+    const { log, state, at } = playing({ loop: false });
+    at(40, 60);
+    state.ended = true;
+    for (let t = 60; t <= 3000; t += 20) at(t, lead);
+    state.ended = false;
+    at(3020, 60);
+    expect(log.rates).toEqual([]);
+    expect(log.warns).toEqual([]);
+    expect(log.seeks).toEqual([]);
+  });
+
+  test.each([
+    ['catch-up', -100, 1.25, 1040],
+    ['hold-back', 100, 0.75, 1060],
+  ])(
+    'a %s ends at 1×, also at the check it would give up at, and the next may start at once',
+    (_, lead, rate, check) => {
+      for (const end of [500, check]) {
+        const { log, state, at } = playing({ loop: false });
+        at(40, lead);
+        at(60, lead);
+        for (let t = 80; t < end; t += 20) at(t, lead * (1 + t / 1000));
+        expect(log.rates).toEqual([rate]);
+        state.ended = true;
+        at(end, lead * 3);
+        expect(log.rates).toEqual([rate, 1]);
+        for (let t = end + 20; t < 3000; t += 20) at(t, lead * 3);
+        state.ended = false;
+        at(3000, lead);
+        at(3020, lead);
+        expect(log.rates).toEqual([rate, 1, rate]);
+        expect(log.warns).toEqual([]);
+      }
+    }
+  );
+
+  test('a retry that the end cuts short leaves the doubled wait and the one warning', () => {
+    const { log, state, at } = playing({ loop: false });
+    let t = 20;
+    const until = (end: number, lead: () => number) => {
+      while (t < end) at((t += 20), lead());
+    };
+    const growing = () => -100 - t / 1000;
+    until(1040, growing);
+    expect(log.rates).toEqual([1.25, 1]);
+    until(11_100, growing);
+    expect(log.rates).toEqual([1.25, 1, 1.25]);
+    state.ended = true;
+    until(11_200, growing);
+    state.ended = false;
+    // It starts at 11 220, gives up at 12 220 and waits 20 s.
+    until(32_200, growing);
+    expect(log.rates).toEqual([1.25, 1, 1.25, 1, 1.25, 1]);
+    until(32_220, growing);
+    expect(log.rates.at(-1)).toBe(1.25);
+    expect(log.warns).toHaveLength(1);
+  });
+
+  test('predict() at the end writes no rate and leaves the correction', () => {
+    const { f, log, state, at } = playing({ loop: false });
+    at(40, -100);
+    state.ended = true;
+    state.pos = -40;
+    expect(f.predict(60, 60, (x) => x)).toEqual([]);
+    expect(log.rates).toEqual([1.25]);
+    at(60, -100);
+    expect(log.rates).toEqual([1.25, 1]);
+  });
+});
+
 describe('the behind side is as it was', () => {
   test('30 ms behind read 20 ms late starts nothing; 41 ms behind as read starts the catch-up at its first record', () => {
     const { log, at } = playing();
@@ -781,7 +858,11 @@ describe('through a player', () => {
     vi.restoreAllMocks();
   });
 
-  /** A clip at 50 fps without loop, 10 s unless `seconds` says, played by a player whose clock is `base` ms off the page's. */
+  /**
+   * A clip at 50 fps without loop, 10 s unless `seconds` says, played by a
+   * player whose clock is `base` ms off the page's: for as long as its
+   * `frames`, or to `to` (ms).
+   */
   async function live(
     o: {
       sync?: MediaSync;
@@ -790,6 +871,8 @@ describe('through a player', () => {
       /** Draws carry no clock reader, as an older writer's. */
       noReader?: boolean;
       seconds?: number;
+      frames?: number;
+      to?: number;
     } = {}
   ) {
     const seconds = o.seconds ?? 10;
@@ -799,7 +882,7 @@ describe('through a player', () => {
     await vi.advanceTimersByTimeAsync(0);
     const media = createMedia(el as unknown as HTMLMediaElement, {
       frameRate: 50,
-      frames: seconds * 50,
+      frames: o.frames ?? seconds * 50,
       ...(o.sync ? { sync: o.sync } : {}),
     });
     const rates: number[] = [];
@@ -846,11 +929,11 @@ describe('through a player', () => {
     player.play(
       fromTo(work, { x: 0 }, { x: 1, duration: 10_000, ease: 'linear' })
     );
-    player.play(mediaTime(media));
+    player.play(mediaTime(media, o.to === undefined ? {} : { to: o.to }));
     await run(500);
     expect(el.plays).toBe(1);
     rates.length = el.seeks.length = 0;
-    return { el, media, draw, clock, run, rates, work };
+    return { el, media, draw, clock, run, rates, work, player };
   }
 
   test('a clip whose own clock runs ahead is held back, with no seek, pause or second play()', async () => {
@@ -884,6 +967,77 @@ describe('through a player', () => {
     expect(l.el.pauses).toBe(0);
     expect(l.el.plays).toBe(1);
     expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    [2, 100],
+    [2.06, 100],
+    [1.94, 100],
+    [2, 90],
+  ])(
+    'a clip of %f s with frames: %i on a 5 s track: no rate, seek or second play() past its end, and no warning',
+    async (seconds, count) => {
+      const l = await live({ seconds, frames: count, to: 5000 });
+      await l.run(4000);
+      expect(l.media.time).toBeGreaterThan(4400);
+      expect(l.el.currentTime).toBe(seconds);
+      expect(l.rates).toEqual([]);
+      expect(l.el.seeks).toEqual([]);
+      expect(l.el.plays).toBe(1);
+      expect(console.warn).not.toHaveBeenCalled();
+    }
+  );
+
+  /** The clip stands at `at` (s) from there on, the element saying `says`. */
+  test.each<
+    [string, number, Partial<Record<keyof FakeMedia, unknown>>, number[]]
+  >([
+    ['ended short of its duration', 1.94, { ended: true }, []],
+    ['at its duration, with ended to come', 2, { ended: false }, []],
+    ['short of its duration and not ended', 1.94, { ended: false }, [1.25]],
+    ['a loop at its duration', 2, { loop: true }, [1.25]],
+    ['at its duration with a seek running', 2, { seeking: true }, [1.25]],
+    ['no finite duration, not ended', 2, { duration: Infinity }, [1.25]],
+  ])('%s: rates written %#', async (_, at, says, rates) => {
+    const l = await live({ seconds: 2, to: 5000 });
+    await l.run(900);
+    Object.defineProperty(l.el, 'currentTime', {
+      get: () => Math.min(at, l.media.time / 1000),
+    });
+    for (const [name, value] of Object.entries(says)) {
+      Object.defineProperty(l.el, name, { value });
+    }
+    await l.run(900);
+    expect(l.media.time).toBeGreaterThan(2200);
+    expect(l.rates).toEqual(rates);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  test('a clip still behind when the track passes its end catches up to its end, then plays at 1×', async () => {
+    const l = await live({ seconds: 2, to: 5000 });
+    await l.run(1000);
+    l.el.stall(300);
+    await l.run(560);
+    expect(l.media.time).toBeGreaterThan(2000);
+    expect(l.el.currentTime).toBeLessThan(2);
+    expect(l.rates).toEqual([1.25]);
+    await l.run(2000);
+    expect(l.rates).toEqual([1.25, 1]);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  test('a cut back from past the end plays the clip on, corrected again', async () => {
+    const l = await live({ seconds: 2, to: 5000 });
+    await l.run(3000);
+    expect(l.rates).toEqual([]);
+    l.player.play(mediaTime(l.media, { from: 200, to: 1900 }));
+    // The seek's own time is made up at 1.25×.
+    await l.run(1200);
+    expect(l.el.seeks).toHaveLength(1);
+    expect(l.el.plays).toBe(2);
+    expect(l.rates).toEqual([1.25, 1]);
+    expect(Math.abs(l.media.time - l.el.currentTime * 1000)).toBeLessThan(40);
+    expect(console.warn).not.toHaveBeenCalled();
   });
 
   test.each<[MediaSync, boolean, number[]]>([

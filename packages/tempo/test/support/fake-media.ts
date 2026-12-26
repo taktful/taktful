@@ -86,6 +86,11 @@ export class FakeMedia extends EventTarget {
     return Number.isFinite(this.duration) ? Math.min(t, this.duration) : t;
   }
 
+  /** Played to its end: a clip with `loop` never is. */
+  get ended(): boolean {
+    return !this.loop && this.currentTime >= this.duration;
+  }
+
   set currentTime(t: number) {
     this.seeks.push(t);
     if (!Number.isFinite(t)) throw new TypeError('The value is non-finite');

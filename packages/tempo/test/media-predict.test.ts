@@ -200,6 +200,7 @@ function follower(catchUp = true) {
     loopMs: () => 2000,
     frameOf: (v) => Math.floor((((v % 2000) + 2000) % 2000) / 20 + 1e-6),
     position: () => state.pos,
+    atEnd: () => false,
     pendingSeek: () => undefined,
     correctionAllowed: () => catchUp,
     pause: () => void log.pauses++,

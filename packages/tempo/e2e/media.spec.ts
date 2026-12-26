@@ -21,8 +21,8 @@ import {
 // write as each kind of showing, in Chromium and in Chrome 115, and the
 // showings again under page load (30 ms of work in every animation frame,
 // the browser on one CPU). Follow mode has the loop checks: a native loop's
-// wraps, page seeks on a looping play far off and a little ahead, and a
-// player's reset.
+// wraps, page seeks on a looping play far off and a little ahead, a player's
+// reset, and a track that runs past its clip's end.
 
 /** Chrome for Testing 115, where it is installed. */
 const CHROME_115 =
@@ -63,6 +63,11 @@ interface Lab {
     f: number
   ): Promise<{ same: boolean; settled: boolean; failure?: string }>;
   resetPlay(opts: { audible?: boolean }): Promise<ResetResult>;
+  clipPlay(opts: {
+    clip: 'plain' | 'small50';
+    to: number;
+    until: number;
+  }): Promise<ClipResult>;
   loopPlay(opts: {
     clip?: 'plain' | 'audible' | 'small50';
     laps: number;
@@ -90,6 +95,23 @@ interface Lab {
       checked: { at: number; ahead: number; rate: number }[];
     };
   }>;
+}
+
+interface ClipResult {
+  /** The file's (ms). */
+  duration: number;
+  /** The element at each record (ms). */
+  samples: {
+    at: number;
+    value: number;
+    position: number;
+    rate: number;
+    ended: boolean;
+    paused: boolean;
+  }[];
+  writes: { at: number; kind: string; rate?: number }[];
+  warnings: string[];
+  failure?: string;
 }
 
 interface LoadResult {
@@ -597,6 +619,44 @@ async function heldBack(page: Page): Promise<void> {
 }
 
 /**
+ * A 2 s clip on a 5 s track (issue 1 item 337): once the clip has played to
+ * its end the element says so at every record, by `ended` or by its duration,
+ * and the target writes nothing to it and warns of nothing.
+ */
+async function pastTheEnd(page: Page): Promise<void> {
+  await open(page);
+  const { duration, samples, writes, warnings, failure } = await lab<
+    [{ clip: 'plain'; to: number; until: number }],
+    ClipResult
+  >(page, 'clipPlay', { clip: 'plain', to: 5000, until: 4500 });
+  const first = samples.findIndex(
+    (s) => s.ended || s.position >= duration - 1e-3
+  );
+  expect(first).toBeGreaterThan(0);
+  const past = samples.slice(first);
+  const log = [
+    `duration ${duration}; the records around the clip's end:`,
+    ...samples.slice(first - 2, first + 6).map((s) => JSON.stringify(s)),
+    `the last: ${JSON.stringify(samples.at(-1))}`,
+    `writes: ${JSON.stringify(writes)}`,
+  ].join('\n');
+  test.info().annotations.push({ type: 'the end', description: log });
+  // More than the second a catch-up is given.
+  expect(past.at(-1)!.at - past[0]!.at, log).toBeGreaterThan(2000);
+  expect(
+    past.filter((s) => !s.ended && s.position < duration - 1e-3),
+    log
+  ).toEqual([]);
+  // A correction that ran when the clip ended may be put back to 1×.
+  expect(
+    writes.filter((w) => w.at >= past[0]!.at && w.rate !== 1),
+    log
+  ).toEqual([]);
+  expect(warnings, log).toEqual([]);
+  expect(failure).toBe(undefined);
+}
+
+/**
  * A target made while the video is seeking, its readyState dropped to 1 by
  * the seek: a seek by page code, and the old target's own seek, disposed
  * and made again in one task (an export's rewind). The new target's first
@@ -766,6 +826,12 @@ test.describe('in Chromium', () => {
     await heldBack(page);
   });
 
+  test("a track past its clip's end: no rate written and no warning", async ({
+    page,
+  }) => {
+    await pastTheEnd(page);
+  });
+
   test("a player's reset two frames into a play: paused at once, on frame 0", async ({
     page,
   }) => {
@@ -871,6 +937,15 @@ test.describe('in Chrome 115', () => {
     test.setTimeout(60_000);
     const page = await browser!.newPage({ baseURL });
     await heldBack(page);
+    await page.close();
+  });
+
+  test("a track past its clip's end: no rate written and no warning", async ({
+    baseURL,
+  }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    const page = await browser!.newPage({ baseURL });
+    await pastTheEnd(page);
     await page.close();
   });
 
