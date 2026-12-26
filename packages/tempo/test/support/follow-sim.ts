@@ -135,6 +135,7 @@ export class Sim {
         return Math.min(this.#frames - 1, Math.max(0, f));
       },
       position: () => this.pos,
+      atEnd: () => false,
       pendingSeek: () => this.#queued ?? this.#running?.frame,
       correctionAllowed: () => this.catchUp,
       pause: () => {

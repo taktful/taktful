@@ -659,6 +659,16 @@ class MediaTarget implements Media {
         el.loop ? (this.#count() / this.#frameRate) * 1000 : undefined,
       frameOf: (v) => this.#frameOf(v),
       position: () => el.currentTime * 1000,
+      // The file's own duration, not `frames`: it is where the element stops.
+      // `ended` can come after the position gets there, and a file can end a
+      // little short of its duration.
+      atEnd: (positionMs) =>
+        !el.loop &&
+        !el.seeking &&
+        (el.ended ||
+          (Number.isFinite(el.duration) &&
+            el.duration > 0 &&
+            positionMs >= el.duration * 1000 - 1e-3)),
       pendingSeek: () => {
         const w = this.#queued ?? this.#running;
         if (!w) return undefined;

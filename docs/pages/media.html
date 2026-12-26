@@ -356,6 +356,11 @@
     </li>
   </ul>
   <p>
+    If a 1× track runs past the end of a clip without <code>loop</code>, the
+    last picture stays on screen. Once the clip has ended, the target no longer
+    corrects its rate and gives no warning about the overrun.
+  </p>
+  <p>
     A correction that makes no headway within a second (a clip that falls
     further behind at 1.25×, or comes no closer at 0.75×) goes back to 1×. While
     the clip plays on it is not corrected either way for 10 seconds, then the
