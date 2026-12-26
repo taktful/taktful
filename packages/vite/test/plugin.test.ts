@@ -32,6 +32,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import { chunkName } from '../src/chunk-name.ts';
 import {
@@ -51,6 +52,22 @@ import {
   taktful,
   tempoAdapterExportModules,
 } from '../src/index.ts';
+
+/**
+ * Each manifest the plugin starts to import, in order: an import past its
+ * time limit goes on, and may run the manifest only later.
+ */
+const importsStarted = vi.hoisted((): string[] => []);
+vi.mock('vite', async (importOriginal) => {
+  const vite = await importOriginal<typeof import('vite')>();
+  return {
+    ...vite,
+    runnerImport: ((id, config) => {
+      importsStarted.push(id);
+      return vite.runnerImport(id, config);
+    }) as typeof vite.runnerImport,
+  };
+});
 
 // Projects made in the package, so `@taktful/schema` resolves from its
 // node_modules.
@@ -1818,10 +1835,17 @@ export default defineGraphic({ id: 'half', name: 'Half', schema: gdd.object({}) 
         await get('/');
         expect(performance.now() - loading).toBeLessThan(5_000);
         await watching();
-        // b hangs still, and is not imported again with a: that would take
-        // the 10 s of its import.
+        // b hangs still, and is not imported again with a.
         graphic('a', 'a');
-        await expect.poll(ids, { timeout: 8_000 }).toEqual(['a', 'card']);
+        await expect.poll(ids).toEqual(['a', 'card']);
+        // Nor by the next page load. The list waits for any look for
+        // graphics still running or queued.
+        await get('/');
+        expect(await notListed()).toEqual([
+          { folder: 'src/b', kind: 'import', why: why('b') },
+        ]);
+        const b = normalizePath(join(root, 'src/b/manifest.ts'));
+        expect(importsStarted.filter((id) => id === b)).toEqual([b]);
         graphic('b', 'b');
         await expect.poll(ids).toEqual(['a', 'b', 'card']);
       });
