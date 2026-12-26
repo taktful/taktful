@@ -27,7 +27,7 @@ import {
   type ObjectSchema,
 } from './form.ts';
 import { jsonEqual } from './form/model.ts';
-import { asJson, callLog, outcomeText, thrownText } from './log.ts';
+import { callLog, outcomeText, thrownText, valueText } from './log.ts';
 import { notListedBox } from './not-listed.ts';
 import { panelHandle } from './panel-width.ts';
 import { graphicPicker } from './picker.ts';
@@ -330,7 +330,7 @@ async function invoke(
 ): Promise<CallOutcome> {
   const { id: graphic, element } = target;
   // Before the call: the graphic may change them.
-  const given = asJson(params);
+  const given = valueText(params);
   const start = performance.now();
   const outcome = await callElement(element, method, params);
   const ms = performance.now() - start;
@@ -345,7 +345,7 @@ async function call(method: string, params?: unknown): Promise<CallOutcome> {
   if (target) return invoke(target, method, params);
   const outcome = notMounted();
   const graphic = settings.graphic;
-  log.call({ graphic, method, params: asJson(params), outcome, ms: 0 });
+  log.call({ graphic, method, params: valueText(params), outcome, ms: 0 });
   return outcome;
 }
 
@@ -490,11 +490,7 @@ function resetForm() {
  * left out is not set. As any edit, it is sent at once with Update on change.
  */
 function loadIntoForm(value: Record<string, unknown>) {
-  if (!form) return;
-  const { data } = form;
-  // What is folded stays so.
-  const beside = { pending: {}, pasted: [], views: {} };
-  data.write({ ...data.record(), ...beside, value }, 'The data of the call');
+  form?.data.load(value, 'The data of the call');
 }
 
 /** Shows how a call for a form went, under it. */
@@ -623,7 +619,7 @@ async function mount(
   // None stored, none sent: the graphic's defaults.
   const data = send ? { ...base, ...send } : stored(id).data;
   const logLoad = (outcome: CallOutcome, ms: number) => {
-    const params = asJson({ renderType, data });
+    const params = valueText({ renderType, data });
     log.call({ graphic: id, method: 'load', params, outcome, ms });
   };
   let start = performance.now();
@@ -797,7 +793,7 @@ function seek(ms: number, target = readyGraphic()): Promise<void> {
     log.call({
       graphic: target.id,
       method: 'goToTime',
-      params: asJson({ timestamp: ms }),
+      params: valueText({ timestamp: ms }),
       outcome,
       ms: performance.now() - start,
     });
@@ -921,6 +917,7 @@ async function render({ restore = false } = {}): Promise<void> {
   )) {
     el.disabled = true;
   }
+  log.refresh();
   const entry = entryOf(settings.graphic);
   if (!entry) {
     controls.replaceChildren(

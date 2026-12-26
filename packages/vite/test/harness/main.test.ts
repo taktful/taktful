@@ -835,6 +835,57 @@ describe('an entry of the log', () => {
     expect(part('name').value).toBe('Kim');
   });
 
+  it('of a load in non-real time puts its data in the form, for the next one', async () => {
+    const a = graphic('a', {}, { supportsNonRealTime: true });
+    await open([a], '?render=non-realtime');
+    const loaded = () =>
+      a
+        .of('load')
+        .map((params) => (params as { data?: { name?: string } }).data?.name);
+    for (const name of ['Kim', 'Alex']) {
+      type('name', name);
+      button('Reload with data').click();
+      await settle();
+    }
+    const before = loaded();
+    expect(before.slice(-2)).toEqual(['Kim', 'Alex']);
+    // Each load has the calls after it above it: a schedule, a time.
+    const at = [...document.querySelectorAll('.log > li')].findIndex((el) =>
+      /^load\(.*"Kim"/.test(el.querySelector('code')!.textContent)
+    );
+    inEntry(await opened(at), 'load').click();
+    await settle();
+    expect(part('name').value).toBe('Kim');
+    expect(status()).toContain('The data of the call put in the form.');
+    expect(loaded()).toEqual(before);
+    button('Reload with data').click();
+    await settle();
+    expect(loaded()).toEqual([...before, 'Kim']);
+  });
+
+  it('says why it cannot be loaded while a manifest is imported', async () => {
+    const [a, b] = [graphic('a'), graphic('b')];
+    const manifest = deferred();
+    const descriptor = b.descriptor.getMockImplementation()!;
+    b.descriptor.mockImplementation(() => manifest.promise.then(descriptor));
+    await open([a, b]);
+    await update('Kim');
+    const el = await opened();
+    const why = () =>
+      [...el.querySelectorAll<HTMLElement>('.row .hint:not([hidden])')]
+        .map((hint) => hint.textContent)
+        .filter(Boolean);
+    expect(why()).toEqual([]);
+    pick('b');
+    expect(inEntry(el, 'load').disabled).toBe(true);
+    expect(inEntry(el, 'copy').disabled).toBe(false);
+    expect(why()).toEqual(['A graphic is loading']);
+    manifest.resolve();
+    await settle();
+    expect(title()).toBe('B');
+    expect(why()).toEqual(['Data of a']);
+  });
+
   it('goes when 50 newer have come', async () => {
     await open([graphic('a')]);
     for (let i = 0; i < 55; i++) {

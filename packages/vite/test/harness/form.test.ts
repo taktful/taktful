@@ -913,11 +913,11 @@ describe('the record', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it('write() of something with a name is an edit: undone, and not over what is unfinished', () => {
+  it('load() is an edit: undone, and not over what is unfinished', () => {
     const onChange = vi.fn();
     const built = form(schema, values, onChange);
     const before = built.record();
-    built.write(freshRecord({ name: 'Kim' }), 'A call');
+    built.load({ name: 'Kim' }, 'A call');
     expect(control<HTMLInputElement>('name').value).toBe('Kim');
     expect(status()).toBe('A call put in the form. Undo');
     expect(onChange).toHaveBeenCalledExactlyOnceWith('structure');
@@ -926,12 +926,41 @@ describe('the record', () => {
 
     type(control('size'), '1e');
     onChange.mockClear();
-    built.write(freshRecord({ name: 'Kim' }), 'A call');
+    built.load({ name: 'Kim' }, 'A call');
     expect(status()).toMatch(
       /^A call was not put in the form: \w+: not a number$/i
     );
     expect(control<HTMLInputElement>('size').value).toBe('1e');
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('load() is an edit of what it changes: no default is the cause there', () => {
+    const name = gdd.singleLine({ default: '', minLength: 1 });
+    const built = form(gdd.object({ name }), { name: '' });
+    const problem = () => row('name').querySelector('.problem')!.textContent;
+    expect(problem()).toContain('(the default is the cause)');
+    built.load({ name: 'Kim' }, 'A call');
+    built.load({ name: '' }, 'A call');
+    expect(problem()).toBe('must be at least 1 characters');
+  });
+
+  it('load() keeps the JSON of the whole data open, with what it put in', () => {
+    const built = form(schema, values);
+    const json = () =>
+      document.querySelector<HTMLTextAreaElement>('[data-part="view"]');
+    document.querySelector<HTMLButtonElement>('[data-part="json"]')!.click();
+    const before = json()!.value;
+    built.load({ name: 'Kim' }, 'A call');
+    expect(JSON.parse(json()!.value)).toEqual({ name: 'Kim' });
+    expect(built.record().value).toEqual({ name: 'Kim' });
+    document.querySelector<HTMLButtonElement>('[data-part="undo"]')!.click();
+    expect(json()!.value).toBe(before);
+
+    // Not over an edit of it.
+    type(json()!, '{ "name": "Al" }');
+    built.load({ name: 'Kim' }, 'A call');
+    expect(status()).toContain('A call was not put in the form');
+    expect(json()!.value).toBe('{ "name": "Al" }');
   });
 });
 
