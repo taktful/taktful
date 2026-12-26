@@ -136,6 +136,9 @@ export class Sim {
       },
       position: () => this.pos,
       atEnd: () => false,
+      endMs: () => undefined,
+      silent: () => true,
+      toJudge: () => false,
       pendingSeek: () => this.#queued ?? this.#running?.frame,
       correctionAllowed: () => this.catchUp,
       pause: () => {

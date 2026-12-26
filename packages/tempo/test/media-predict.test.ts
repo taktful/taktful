@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   createPlayer,
   drawTarget,
@@ -201,6 +201,9 @@ function follower(catchUp = true) {
     frameOf: (v) => Math.floor((((v % 2000) + 2000) % 2000) / 20 + 1e-6),
     position: () => state.pos,
     atEnd: () => false,
+    endMs: () => undefined,
+    silent: () => true,
+    toJudge: () => false,
     pendingSeek: () => undefined,
     correctionAllowed: () => catchUp,
     pause: () => void log.pauses++,
@@ -402,4 +405,108 @@ test('a judged wrap within two frames starts or ends no catch-up on its record; 
   state.pos = 80 - 10;
   f.record(80, 80);
   expect(l.rates).toEqual([1.25, 1]);
+});
+
+describe('the page changes the element between a capture and its record: the verdict captured is the record’s', () => {
+  /** A target at 50 fps on a clip of 3 s, with no `frames`, drawn by hand. */
+  async function byHand(o: { loop?: boolean } = {}) {
+    const el = new FakeMedia();
+    el.loop = o.loop ?? false;
+    el.muted = true;
+    el.load({ duration: 3 });
+    await vi.advanceTimersByTimeAsync(0);
+    const media = createMedia(el as unknown as HTMLMediaElement, {
+      frameRate: 50,
+      sync: 'none',
+    });
+    const wait = async (ms: number) => {
+      for (let done = 0; done < ms; done += 16) {
+        await vi.advanceTimersByTimeAsync(16);
+        frames.frame();
+        await settle();
+      }
+    };
+    const put = (v: number, time: number, info: object = {}) => {
+      media.time = v;
+      (media as any)[drawTarget]({ time, realTime: true, ...info });
+    };
+    /** A draw, a capture, `change`, and the record: the capture's verdict. */
+    const draw = async (
+      v: number,
+      time: number,
+      change: () => void = () => {},
+      info: object = {}
+    ) => {
+      put(v, time, info);
+      const captured = verdict(el);
+      change();
+      await settle();
+      expect(verdict(el)).toBe(captured);
+      return { captured };
+    };
+    await wait(300);
+    el.seeks.length = 0;
+    return { el, media, wait, put, draw };
+  }
+
+  const changes: [string, (el: FakeMedia) => void][] = [
+    ['`loop` taken off', (el) => (el.loop = false)],
+    ['another duration', (el) => (el.duration = 2.2)],
+  ];
+
+  // 3500 is frame 25 on the loop of 3 s.
+  test.each(changes)('%s: a draw off real time', async (_, change) => {
+    const r = await byHand({ loop: true });
+    const off = { realTime: false };
+    await r.draw(500, 0, undefined, off);
+    await r.wait(300);
+    expect(r.el.seeks).toEqual([0.51]);
+    await r.draw(3500, 0, () => change(r.el), off);
+    await r.wait(300);
+    expect(r.el.seeks).toEqual([0.51]);
+    // The next draw goes by the element as it is.
+    await r.draw(3500, 0, undefined, off);
+    await r.wait(300);
+    expect(r.el.seeks).toHaveLength(2);
+  });
+
+  test.each(
+    changes.flatMap(([name, change]) => [
+      { name, change, stop: 'a stop', info: {} },
+      { name, change, stop: 'an unbound turn’s stop', info: { unbound: true } },
+    ])
+  )('$name: $stop', async ({ change, info }) => {
+    const r = await byHand({ loop: true });
+    await r.draw(3500, 0);
+    await r.wait(300);
+    expect(r.el.seeks).toEqual([0.51]);
+    await r.draw(3500, 300, () => change(r.el), info);
+    await r.wait(300);
+    expect(r.el.seeks).toEqual([0.51]);
+  });
+
+  test('a clip at rest sought by the page: the play captured starts', async () => {
+    const r = await byHand();
+    await r.draw(0, 0);
+    await r.draw(16, 16, () => (r.el.currentTime = 2));
+    expect(r.el.plays).toBe(1);
+  });
+
+  test('a clip the page plays, as the fallback ends on the frame shown: the play is captured', async () => {
+    const r = await byHand();
+    let v = 2980;
+    let t = 0;
+    const by = async (dv: number) => r.draw((v += dv), (t += 16));
+    await by(0);
+    // Past the end each value shows the last frame.
+    for (let i = 0; i < 3; i++) await by(32);
+    await r.wait(300);
+    expect(r.el.paused).toBe(true);
+    void r.el.play();
+    await by(16);
+    await by(16);
+    const shown = verdict(r.el);
+    const { captured } = await by(16);
+    expect(captured).not.toBe(shown);
+  });
 });

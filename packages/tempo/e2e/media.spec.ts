@@ -22,8 +22,8 @@ import {
 // showings again under page load (30 ms of work in every animation frame,
 // the browser on one CPU). Follow mode has the loop checks: a native loop's
 // wraps, page seeks on a looping play far off and a little ahead, a player's
-// reset, a track that runs past its clip's end, and a clip that stands still
-// for a while.
+// reset, a track that runs past its clip's end, a clip that stands still for a
+// while, and one that falls behind with no correction allowed.
 
 /** Chrome for Testing 115, where it is installed. */
 const CHROME_115 =
@@ -65,10 +65,12 @@ interface Lab {
   ): Promise<{ same: boolean; settled: boolean; failure?: string }>;
   resetPlay(opts: { audible?: boolean }): Promise<ResetResult>;
   clipPlay(opts: {
-    clip: 'plain' | 'small50';
+    clip: 'plain' | 'small50' | 'long50';
     to: number;
     until: number;
+    sync?: 'none';
     stand?: { at: number; ms: number };
+    slow?: { at: number; rate: number };
   }): Promise<ClipResult>;
   loopPlay(opts: {
     clip?: 'plain' | 'audible' | 'small50';
@@ -104,6 +106,8 @@ interface ClipResult {
   duration: number;
   /** When the page paused the clip, and when it played it on. */
   stood?: { from: number; to: number };
+  /** When the page set the clip's rate. */
+  slowed?: number;
   /** The element at each record (ms). */
   samples: {
     at: number;
@@ -716,6 +720,58 @@ async function heldStill(page: Page): Promise<void> {
 }
 
 /**
+ * A silent clip under `sync: 'none'` whose rate the page halves 300 ms in
+ * (item 332): once it is 500 ms further off than its start left it, it is
+ * paused, sought and played on at 1×, with one warning, and stays within that
+ * for more than 10 s.
+ */
+async function drifted(page: Page): Promise<void> {
+  await open(page);
+  const { slowed, samples, writes, warnings, failure } = await lab<
+    Parameters<Lab['clipPlay']>,
+    ClipResult
+  >(page, 'clipPlay', {
+    clip: 'long50',
+    to: 20_000,
+    until: 14_000,
+    sync: 'none',
+    slow: { at: 300, rate: 0.5 },
+  });
+  const after = writes.filter((w) => w.at > slowed!);
+  const played = after.find((w) => w.kind === 'play')?.at ?? Infinity;
+  const since = samples.filter((s) => s.at > played + 100);
+  const off = since.map((s) => s.value - s.position);
+  const log = [
+    `slowed at ${slowed}; ${since.length} records after the play, off by ${Math.min(...off)} to ${Math.max(...off)} ms`,
+    ...samples
+      .filter((s) => Math.abs(s.at - after[0]!.at) < 60)
+      .map((s) => JSON.stringify(s)),
+    `the last: ${JSON.stringify(samples.at(-1))}`,
+    `writes: ${JSON.stringify(writes)}`,
+    ...warnings,
+  ].join('\n');
+  test.info().annotations.push({ type: 'the seek', description: log });
+  expect(
+    after.map((w) => w.kind).filter((k) => k !== 'rate'),
+    log
+  ).toEqual(['pause', 'seek', 'play']);
+  // No rate but 1× is written.
+  expect(
+    writes.filter((w) => w.kind === 'rate' && w.rate !== 1),
+    log
+  ).toEqual([]);
+  expect(samples.at(-1)!.at - played, log).toBeGreaterThan(10_000);
+  expect(
+    since.filter((s) => s.rate !== 1 || s.paused),
+    log
+  ).toEqual([]);
+  expect(Math.max(...off.map(Math.abs)), log).toBeLessThan(500);
+  expect(warnings, log).toHaveLength(1);
+  expect(warnings[0]).toMatch(/behind the timeline.*paused and sought/);
+  expect(failure).toBe(undefined);
+}
+
+/**
  * A target made while the video is seeking, its readyState dropped to 1 by
  * the seek: a seek by page code, and the old target's own seek, disposed
  * and made again in one task (an export's rewind). The new target's first
@@ -897,6 +953,13 @@ test.describe('in Chromium', () => {
     await heldStill(page);
   });
 
+  test("a clip slowed to half its rate under sync: 'none': one seek, then none for 10 s", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await drifted(page);
+  });
+
   test("a player's reset two frames into a play: paused at once, on frame 0", async ({
     page,
   }) => {
@@ -1020,6 +1083,16 @@ test.describe('in Chrome 115', () => {
     test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
     const page = await browser!.newPage({ baseURL });
     await heldStill(page);
+    await page.close();
+  });
+
+  test("a clip slowed to half its rate under sync: 'none': one seek, then none for 10 s", async ({
+    baseURL,
+  }) => {
+    test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+    test.setTimeout(60_000);
+    const page = await browser!.newPage({ baseURL });
+    await drifted(page);
     await page.close();
   });
 

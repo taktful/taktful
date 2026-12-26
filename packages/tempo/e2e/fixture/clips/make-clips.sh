@@ -28,3 +28,7 @@ for k in 0 1 2 3 4 5 6 7; do
 done
 ffmpeg -y -loglevel error -f lavfi -i "color=c=black@0.0:s=40x40:r=50:d=4,format=rgba${boxes}" \
   -c:v libvpx-vp9 -pix_fmt yuva420p -g 128 -crf 10 -b:v 0 -auto-alt-ref 0 -metadata:s:v:0 alpha_mode=1 small50.webm
+# long50.webm: 20 s at 50 fps, 40×40, without alpha or sound, a keyframe every
+# 128: small50.webm's blocks, with the frame's index modulo 256.
+ffmpeg -y -loglevel error -f lavfi -i "color=c=black:s=40x40:r=50:d=20,format=rgb24${boxes}" \
+  -c:v libvpx-vp9 -pix_fmt yuv420p -g 128 -crf 30 -b:v 0 long50.webm
