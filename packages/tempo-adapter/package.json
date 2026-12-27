@@ -1,6 +1,14 @@
 {
   "name": "@taktful/tempo-adapter",
   "version": "0.0.2",
+  "description": "OGraf graphics animated with @taktful/tempo",
+  "keywords": [
+    "ograf",
+    "broadcast",
+    "graphics",
+    "animation"
+  ],
+  "homepage": "https://taktful.github.io/taktful/",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",

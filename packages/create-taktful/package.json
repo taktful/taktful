@@ -2,6 +2,14 @@
   "name": "create-taktful",
   "version": "0.0.2",
   "description": "Makes a new taktful project: npm create taktful",
+  "keywords": [
+    "ograf",
+    "broadcast",
+    "graphics",
+    "create",
+    "starter"
+  ],
+  "homepage": "https://taktful.github.io/taktful/",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",

@@ -1,6 +1,16 @@
 {
   "name": "@taktful/waapi-adapter",
   "version": "0.0.2",
+  "description": "OGraf graphics animated with the Web Animations API, on @taktful/core",
+  "keywords": [
+    "ograf",
+    "broadcast",
+    "graphics",
+    "animation",
+    "web-animations",
+    "waapi"
+  ],
+  "homepage": "https://taktful.github.io/taktful/",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
