@@ -163,28 +163,48 @@ export function replay<D extends GraphicDescriptor, R, P>(
     return updates.get(update);
   };
 
-  // A recovery without preparation belongs to this occurrence only.
-  // Later off-air updates can leave and return to the same JSON value
-  // between seeks, this time prepared.
-  let shown: { key: string; unprepared?: DataOf<D> } | undefined;
-  /** `data` rendered, unless it is shown; `again`, even then. */
+  // `only`: rendered without its preparation, or refused when rendered
+  // again, which counts for this occurrence of the data only. Later off-air
+  // updates can leave and return to the same JSON value between seeks, and
+  // it is then rendered again, prepared.
+  let shown: { key: string; only?: DataOf<D> } | undefined;
+  /**
+   * `data` rendered, unless it is shown; `again`, even then. Refused then,
+   * it still counts as shown: real time goes on with what is on the page,
+   * and doesn't render it again before the next hook (item 345).
+   */
   const show = (
     data: DataOf<D>,
     again?: DataChange<DataOf<D>>['again'],
     resetFollows = false
   ) => {
     const key = JSON.stringify(data);
-    if (
-      !again &&
-      key === shown?.key &&
-      (!shown.unprepared || shown.unprepared === data)
-    )
+    if (!again && key === shown?.key && (!shown.only || shown.only === data))
       return;
     // Forgotten first: a render() that refuses may have written half of
     // its data, so the data before is rendered again, not skipped.
     shown = undefined;
-    graphic.showFrame(data, resetFollows, again === 'refused');
-    shown = { key, unprepared: again === 'refused' ? data : undefined };
+    try {
+      graphic.showFrame(data, resetFollows, again === 'refused');
+    } catch (error) {
+      if (again && isErrorOf(error, UnsupportedError))
+        shown = { key, only: data };
+      throw error;
+    }
+    shown = { key, only: again === 'refused' ? data : undefined };
+  };
+
+  /**
+   * The start of a replay or a planning pass, as load(): off air, the load
+   * data rendered over the rest state, whatever a hook wrote by itself
+   * before, then at rest again. The rest state is the load data's from the
+   * first reset on: reset() and rest() may read it.
+   */
+  const load = (data: DataOf<D>) => {
+    graphic.setFrameState(false, undefined);
+    graphic.withData(data, () => graphic.reset());
+    show(data);
+    graphic.reset();
   };
 
   /**
@@ -208,6 +228,15 @@ export function replay<D extends GraphicDescriptor, R, P>(
       const change = changes[next]!;
       if (!change.again) continue;
       graphic.setFrameState(change.onAir, change.step);
+      if (change.again === 'refused') {
+        // Real time rendered this data at its own update. A seek may not
+        // have drawn it yet, and it stays on the page if it refuses below.
+        try {
+          show(change.next);
+        } catch (error) {
+          if (!isErrorOf(error, UnsupportedError)) throw error;
+        }
+      }
       try {
         show(change.next, change.again);
       } catch (error) {
@@ -218,6 +247,12 @@ export function replay<D extends GraphicDescriptor, R, P>(
       }
     }
   };
+
+  /**
+   * The updates whose second half rendered the new data before its hook
+   * refused, as a planning pass found. The plan leaves that half out.
+   */
+  const renderedNext = new WeakSet<object>();
 
   /** The update whose retake enter() reset for, in the segment just entered. */
   let retakeReset: { prev: DataOf<D>; next: DataOf<D> } | undefined;
@@ -234,18 +269,28 @@ export function replay<D extends GraphicDescriptor, R, P>(
    * takeout the planner drops (nothing played, the data refused) so leaves
    * no rest state behind.
    *
+   * In a retake it is the new data's rest state, over which real time
+   * renders the new data: reset() and rest() may read the data.
+   *
    * A cut after a retake's take, or its render, refused (`afterReset`):
    * real time reset before that render, so the cut resets first, as
    * tempo's export does (§7). A planning pass, which entered the refused
    * take and made its reset there, does not reset again; a replay, whose
    * plan leaves the take out, does.
+   *
+   * In real time, and in a planning pass, a refused second half (or
+   * retake's take) has just rendered the new data when the cut comes. The
+   * replay's plan leaves that half out, so the replay renders the new data
+   * here, on air, after the retake's reset. What it writes can outlast the
+   * cut: all of it when the cut's own render refuses, else what that render
+   * doesn't write over.
    */
   const enter = (segment: Segment<DataOf<D>>) => {
     const resetBefore = retakeReset;
     retakeReset = undefined;
     graphic.setFrameState(segment.onAirBefore, segment.stepBefore);
     if (segment.kind === 'take' && segment.update) {
-      graphic.reset();
+      graphic.withData(segment.update.next, () => graphic.reset());
       retakeReset = segment.update;
     }
     if (
@@ -253,19 +298,19 @@ export function replay<D extends GraphicDescriptor, R, P>(
       segment.afterReset &&
       resetBefore !== segment.update
     ) {
-      graphic.reset();
+      graphic.withData(segment.update!.next, () => graphic.reset());
     }
     if (segment.kind === 'cut') {
+      const { update } = segment;
+      if (update && renderedNext.has(update)) show(update.next);
       graphic.setFrameState(false, undefined);
       try {
         show(segment.data, segment.unprepared ? 'refused' : 'prepared', true);
       } catch (error) {
-        // The old data can itself refuse without preparation. Live
-        // answers that refusal and still resets the graphic.
-        if (!segment.unprepared || !isErrorOf(error, UnsupportedError))
-          throw error;
+        // The old data can itself refuse. Live answers that refusal and
+        // still resets the graphic.
+        if (!isErrorOf(error, UnsupportedError)) throw error;
         segment.refusal = error;
-        shown = { key: JSON.stringify(segment.data), unprepared: segment.data };
       }
     } else show(segment.data);
   };
@@ -293,10 +338,8 @@ export function replay<D extends GraphicDescriptor, R, P>(
     updates = new Map();
     try {
       return around(() => {
-        // From the start, as replay: the load data at rest.
-        graphic.setFrameState(false, undefined);
-        show(initial);
-        graphic.reset();
+        // From the start, as replay.
+        load(initial);
         return plan(
           (segment, planned) => {
             try {
@@ -311,7 +354,12 @@ export function replay<D extends GraphicDescriptor, R, P>(
               return null;
             }
             const part = build(segment);
-            if (part === null) return null;
+            if (part === null) {
+              const { kind, update } = segment;
+              if (update && (kind === 'updateIn' || kind === 'take'))
+                renderedNext.add(update);
+              return null;
+            }
             if (part !== undefined) {
               built.push(part);
               parts.toEnd(part);
@@ -401,12 +449,9 @@ export function replay<D extends GraphicDescriptor, R, P>(
         around(() => {
           // Before the first segment a forward seek can still have passed
           // a refusal. Keep its render: renderAgain already passed it too.
-          if (live.length === 0 && !shown?.unprepared) {
-            // From the start: the load data at rest.
-            // Off air, as at load, whatever the last frame was.
-            graphic.setFrameState(false, undefined);
-            show(planned.dataAt(-Infinity));
-            graphic.reset();
+          if (live.length === 0 && !shown?.only) {
+            // From the start, as in planPass().
+            load(planned.dataAt(-Infinity));
           }
           const { segments } = planned;
           // Only the last part built can still be running.

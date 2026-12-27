@@ -2,7 +2,11 @@ import { defineGraphic, gdd } from '@taktful/schema';
 import { expect, test } from 'vitest';
 import { UnsupportedError, type ScheduledAction } from '../src/protocol.ts';
 import { replay } from '../src/replay.ts';
-import { Schedule, type ScheduleHost } from '../src/schedule.ts';
+import {
+  Schedule,
+  type PlanningPass,
+  type ScheduleHost,
+} from '../src/schedule.ts';
 
 // A bare instanceof would throw the trap's error instead of passing this on.
 const reason = new Proxy(
@@ -145,6 +149,34 @@ test('measuring preserves a failure reaching a hold and in the hold itself', asy
     s.measuredPlan((_, plan) => plan(() => 0, undefined, fail))
   ).rejects.toBe(reason);
   await expect(s.measuredPlan((_, plan) => plan(() => 0))).rejects.toBe(reason);
+});
+
+// Item 345. Planning again can't leave the load data out, so a refusal of it
+// known already must end the measuring. The pass counts itself, as a loop
+// here never gives the test's timeout a turn.
+test('measuring ends when the load data refuses again where a hold is asked', async () => {
+  const s = schedule({ stepCount: 0 });
+  await s.set([play]);
+  const refusal = new UnsupportedError('no', 409, { retry: true });
+  let passes = 0;
+  const pass: PlanningPass<Data> = (_, plan) => {
+    if (++passes > 10) throw new Error('measured for ever');
+    return plan(
+      () => 0,
+      undefined,
+      () => {
+        throw refusal;
+      }
+    );
+  };
+  expect((await s.measuredPlan(pass, 9)).dataAt(9)).toEqual(initial);
+  await expect(s.measuredPlan(pass, 10)).rejects.toMatchObject({
+    message: expect.stringMatching(/^no \(planning stopped at 10 ms: /),
+    statusCode: 409,
+    result: { retry: true },
+    cause: refusal,
+  });
+  expect(passes).toBe(2);
 });
 
 test('measuring preserves a prepare failure after the first unprepared value', async () => {
