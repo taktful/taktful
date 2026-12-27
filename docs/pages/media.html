@@ -367,17 +367,66 @@
   </p>
   <p>
     A correction that makes no headway within a second (a clip that falls
-    further behind at 1.25×, or comes no closer at 0.75×) goes back to 1×. If a
-    catch-up starts while the clip stands still, and the clip moves again within
-    that second with more ground to make up, it gets one second from then to
-    close more than one frame of the gap. A clip that still stands at the end of
-    the first second goes back to 1×. While the clip plays on it is not
-    corrected either way for 10 seconds, then the correction is tried again;
-    each further try that fails doubles the wait. A correction that ends
-    normally puts the wait back to 10 seconds, and so does the end of the play
-    (a stop, a reset, an interruption). A jump or a cut allows a correction at
-    once, but the next one that fails still waits the doubled time. A console
-    warning comes at the first failure, and no more until the clip stops.
+    further behind at 1.25×, or comes no closer at 0.75×) goes back to 1×. While
+    the clip plays on it is not corrected either way for 10 seconds, then the
+    correction is tried again; each further try that fails doubles the wait. A
+    correction that ends normally puts the wait back to 10 seconds, and so does
+    the end of the play (a stop, a reset, an interruption). A jump or a cut
+    allows a correction at once, but the next one that fails still waits the
+    doubled time.
+  </p>
+  <p>
+    A clip can stand still during a catch-up, as when the page or the decoder is
+    held up. That alone doesn't end the catch-up:
+  </p>
+  <ul>
+    <li>
+      <strong>What a stand is.</strong> The target compares the clip's position
+      from check to check, and doesn't use a check that reads the clip less than
+      10 ms after the last one used. A step is slow if the clip moved less than
+      0.58 of the time. After a slow step the clip counts as standing, and is
+      not judged until it moves again. The slow steps were then a stand if they
+      cost at least 15 ms and the clip moved less than 0.58 of the time since it
+      last moved. Before the clip's first move in the catch-up, any loss counts.
+    </li>
+    <li>
+      <strong>After a stand</strong> a new second starts when the clip moves
+      again, and from then on each second must bring the clip more than 20 ms
+      closer. A new second discards the time from the start of the running
+      second to the start of the stand, and one catch-up may discard 1000 ms in
+      all. When a stand would take it past that, the running second goes on, and
+      a later stand gets a new second only if that discards no more time. The
+      stand's time and what it lost are then taken out of the second in two
+      cases: the stand was two or more slow steps in a row, or the clip is more
+      than 15 ms closer to the timeline than the stand before left it (for the
+      first stand, than it was when the catch-up started). Otherwise the stand
+      stays in the second and counts against it, as a single slow step can be a
+      clock that repeats a value and makes up for it later.
+    </li>
+    <li>
+      <strong>In a loop</strong> the clip's distance is known only up to whole
+      loops. While the clip stands, its distance is counted on from check to
+      check, so a clip that stands for more than half a loop isn't taken to be
+      ahead. When it moves, the nearest way round is taken again. While the two
+      differ, a check counts as a move only if the clip is also at least 15 ms
+      from where it stood, in either direction.
+    </li>
+    <li>
+      <strong>A catch-up that gets 1000 ms further behind</strong> than it was
+      at its start gives up at once, also while the clip stands.
+    </li>
+  </ul>
+  <p>
+    A console warning comes at the first correction that fails, and no more
+    until the clip stops. It gives the reason. A clip that
+    <em>fell further behind</em>, <em>came no more than 20 ms closer</em> (after
+    a stand) or <em>came no closer</em> (when it is ahead) through a second may
+    be on a host that ignores the rate. A clip that
+    <em
+      >stalled or ran slow while it was caught up, and fell further behind the
+      timeline</em
+    >
+    lost 1000 ms or more, which can happen on a host that follows the rate.
   </p>
   <p>
     If rate correction cannot act, a moving clip can be paused and sought after
@@ -491,6 +540,65 @@
       cut, or until it is far enough ahead to be sought (<a href="#/media/sync"
         >sync and sound</a
       >), and a <code>loop</code> clip is also sought at a wrap.
+    </li>
+  </ul>
+  <h3>Catching up</h3>
+  <p>
+    These limits of the <a href="#/media/sync">catch-up</a> come from a model of
+    the element, not from measured hosts. A host that follows the rate only in
+    part is one that plays at, say, 1.05× when 1.25× is set.
+  </p>
+  <ul>
+    <li>
+      <strong>Losses about as large as the gain.</strong> Once a catch-up can
+      discard no more (see above), a second fails if the clip loses, in one
+      check, all but 20 ms of what the rate gained. At 1.05× the rate gains 50
+      ms a second, so a loss of 30 ms is enough, at a loop's wrap or in a stall,
+      and some hosts that would have caught up in the end are given up. Few
+      hosts at 1.1× are, and none at 1.25×.
+    </li>
+    <li>
+      <strong>Losing a second or more in all.</strong> A catch-up with that many
+      stands is usually given up at 1.05×, and often at 1.25×.
+    </li>
+    <li>
+      <strong>A clip that runs at about 0.55× for a while</strong> is close to
+      the limit for standing, and is often given up on a host that follows the
+      rate. In a loop, a slow clip that passes half of it may be taken to be
+      ahead, and held back.
+    </li>
+    <li>
+      <strong>400 ms or more between draws.</strong> In loops of about a second
+      or less, a clip that stood is mostly given up on a host that follows the
+      rate.
+    </li>
+    <li>
+      <strong>An ignored rate that goes unnoticed.</strong> A host that ignores
+      the rate doesn't always get the warning:
+      <ul>
+        <li>
+          In a loop of about 500 ms that loses 60 ms or more at each wrap (about
+          750 ms at 100 ms a wrap) it usually gets none. The clip is more than
+          half a loop behind before a second has been judged, so it is taken to
+          be ahead and the catch-up ends. In a 500 ms loop, one stand of 600 ms
+          can hide it too.
+        </li>
+        <li>
+          A clip that hasn't stood passes a second in which its distance didn't
+          change. With reads that are a few milliseconds off, or a
+          <code>currentTime</code> that moves in steps of 40 ms or more and a
+          clip that is slow to start, that can hide an ignored rate.
+        </li>
+        <li>
+          Some pairs of clock and draw rate can still hide it at times, such as
+          a <code>currentTime</code> that moves 29.97 times a second drawn 30
+          times a second, or 25 times drawn 50 times.
+        </li>
+        <li>
+          A stall that comes back in step with the values the clock repeats
+          hides it until the clip is 1000 ms further behind.
+        </li>
+      </ul>
     </li>
   </ul>
   <h3>Native loops</h3>
