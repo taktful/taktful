@@ -418,15 +418,28 @@
   </ul>
   <p>
     A console warning comes at the first correction that fails, and no more
-    until the clip stops. It gives the reason. A clip that
-    <em>fell further behind</em>, <em>came no more than 20 ms closer</em> (after
-    a stand) or <em>came no closer</em> (when it is ahead) through a second may
-    be on a host that ignores the rate. A clip that
+    until the clip stops. It gives the reason, and says that
+    <em>it plays at 1×</em>. A clip that <em>fell further behind</em>,
+    <em>came no more than 20 ms closer</em> (after a stand) or
+    <em>came no closer</em> (when it is ahead) through a second may be on a host
+    that ignores the rate. A clip that
     <em
       >stalled or ran slow while it was caught up, and fell further behind the
       timeline</em
     >
     lost 1000 ms or more, which can happen on a host that follows the rate.
+  </p>
+  <p>
+    A catch-up in which the clip hasn't stood also warns when a second brings
+    the clip no more than 20 ms closer, but not further behind. The catch-up has
+    not failed: the clip stays at 1.25×, as that may be all that keeps it from
+    falling further behind. The host may ignore the rate, or follow it so little
+    that the clip only just keeps up. This warning also begins with
+    <em>came no more than 20 ms closer</em>. The end tells the two apart:
+    <em>it stays at 1.25×</em> means that the catch-up goes on, and
+    <em>it plays at 1×</em> that it was given up. The warning comes at most once
+    until the clip stops, and not after the warning of a correction that failed.
+    If the catch-up fails later, that warning comes too.
   </p>
   <p>
     If rate correction cannot act, a moving clip can be paused and sought after
@@ -573,8 +586,15 @@
       rate.
     </li>
     <li>
+      <strong>A decoder that stalls only at 1.25×.</strong> If it stalls for
+      about 50 ms or more at a time and loses what the rate gains, the catch-up
+      goes on with the clip as far behind as before, with no warning, as each
+      stall is taken for a stand. If it loses more than that, the catch-up gives
+      up once the clip is 1000 ms further behind.
+    </li>
+    <li>
       <strong>An ignored rate that goes unnoticed.</strong> A host that ignores
-      the rate doesn't always get the warning:
+      the rate doesn't always get a warning:
       <ul>
         <li>
           In a loop of about 500 ms that loses 60 ms or more at each wrap (about
@@ -584,10 +604,11 @@
           can hide it too.
         </li>
         <li>
-          A clip that hasn't stood passes a second in which its distance didn't
-          change. With reads that are a few milliseconds off, or a
-          <code>currentTime</code> that moves in steps of 40 ms or more and a
-          clip that is slow to start, that can hide an ignored rate.
+          A <code>currentTime</code> that moves in steps of 70 to 100 ms (as
+          modelled for a 25 fps clip) can read less than a frame behind at one
+          check and more than two frames behind at the next. The catch-up then
+          ends and starts again, over and over, and no second of it is ever
+          judged.
         </li>
         <li>
           Some pairs of clock and draw rate can still hide it at times, such as
