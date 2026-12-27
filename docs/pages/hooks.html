@@ -830,7 +830,8 @@
   <h2>Refusing</h2>
   <p>
     A hook refuses by throwing an <code>UnsupportedError</code>: the caller gets
-    400, or the code given, and nothing changes. A refusal can carry a result:
+    400, or the code given, and the graphic keeps its data, its step and its
+    on-air state (two exceptions are below). A refusal can carry a result:
     <code>new UnsupportedError(message, 400, result)</code>. If reading the
     refusal's <code>statusCode</code> throws, the answer uses the default 400.
     If reading its <code>result</code> throws, the answer leaves it out. A take,
@@ -847,6 +848,20 @@
     checks for refusal once per data value, even though it can call
     <code>render()</code> many times. A render whose preparation a skip
     cancelled is checked separately.
+  </p>
+  <p>
+    In <code>render()</code> and every other hook, refuse before the first write
+    to the page. What a hook wrote before it refused can stay on the page live.
+    In export it can be missing, or show before the action's time, because
+    planning runs the hook and then leaves out what was refused.
+  </p>
+  <p>
+    With GSAP and Web Animations, a refusal that depends on what is on the page
+    doesn't hang export. But the page a hook reads there can differ from live's,
+    so export can accept what live refuses, or refuse what live accepts. The
+    frame and the message can differ too (<a href="#/non-real-time/how"
+      >How each engine draws a frame</a
+    >).
   </p>
   <p>
     Off air, if <code>render()</code> refuses an update, it runs again with the
