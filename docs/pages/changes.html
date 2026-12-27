@@ -210,6 +210,13 @@
       live does. Before, it applied the old data's, which showed when
       <code>rest()</code> or <code>reset()</code> reads the data.
     </li>
+    <li>
+      With the tempo adapter, a <code>render()</code> that reads what a
+      <code>reset()</code> hook wrote finds the load data's rest state when
+      export draws the load data again, as live does. Before, it could find what
+      the hook wrote for later data, while planning or at an earlier seek, so
+      the same frame could depend on the order of the seeks.
+    </li>
   </ul>
 
   <h3>Video and audio targets</h3>
