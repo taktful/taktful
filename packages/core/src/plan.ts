@@ -347,6 +347,14 @@ export interface PlanOptions<T> {
     state: { onAir: boolean; step: number | undefined },
     plan: Plan<T>
   ): void;
+  /**
+   * Called as `reach`, right after an update changed the data off air
+   * (`dataChanges` ends with it): real time renders the data then, also when
+   * a later update replaces it before the graphic is asked anything. Not for
+   * an update that is refused, that changes nothing, or that is merged into
+   * the next one. It may render the data, which can still refuse then.
+   */
+  changed?: PlanOptions<T>['reach'];
 }
 
 /**
@@ -760,7 +768,10 @@ export function createPlanner<T>(
         : undefined;
     if (mode === undefined) {
       if (refused) refuse(at, refusalError);
-      else switchData(at, requested, next);
+      else {
+        switchData(at, requested, next);
+        if (!onAir) options.changed?.(at, next, { onAir, step }, planner);
+      }
       return;
     }
     // Refused by update(): nothing changes.

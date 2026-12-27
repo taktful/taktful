@@ -32,9 +32,11 @@ export type Superseded<T> = NonNullable<PlanOptions<T>['superseded']>;
 
 /**
  * The planner about to ask the graphic at a time: as PlanOptions' `reach`.
- * An animator that renders there throws the UnsupportedError of a render()
- * that refuses: the schedule records the refusal and plans again, before
- * any other hook runs on the half-changed page.
+ * With `reachChanges` (PlanningPass), also right after an update changed the
+ * data off air, when nothing is asked: as PlanOptions' `changed`. An
+ * animator that renders there throws the UnsupportedError of a render() that
+ * refuses: the schedule records the refusal and plans again, before any
+ * other hook runs on the half-changed page.
  */
 export type Reach<T> = NonNullable<PlanOptions<T>['reach']>;
 
@@ -63,14 +65,18 @@ const planningStopped = (at: number, error: UnsupportedError) => {
  * (the load data) at rest and calls `plan(measure)`, with `superseded` when
  * the animator plans as the live queue plays (Animator `supersedes`), and
  * `reach` when it brings the page to the time the planner asks the graphic
- * at.
+ * at. With `reachChanges` (false by default), `reach` is also called right
+ * after each update that changed the data off air, for an animator that
+ * renders there as live does: a later update can replace the data before the
+ * planner asks anything.
  */
 export type PlanningPass<T> = (
   initial: T,
   plan: (
     measure: Measure<T>,
     superseded?: Superseded<T>,
-    reach?: Reach<T>
+    reach?: Reach<T>,
+    reachChanges?: boolean
   ) => Plan<T>
 ) => Plan<T>;
 
@@ -516,13 +522,22 @@ export class Schedule<T> {
     return this.#known.get(JSON.stringify(data))?.prepared;
   }
 
-  /** How the schedule plays out; see planSchedule(). */
+  /**
+   * How the schedule plays out; see planSchedule(). With `reachChanges`,
+   * `reach` is `changed` too. That is not in #options(), which a planner of
+   * the animator's own (`StretchPlanning.planner`) also gets: tempo renders
+   * the data changes off air in its own walk.
+   */
   #plan(
     duration: Measure<T>,
     superseded?: Superseded<T>,
-    reach?: Reach<T>
+    reach?: Reach<T>,
+    reachChanges = false
   ): Plan<T> {
-    return planSchedule(this.#options(duration, superseded, reach));
+    return planSchedule({
+      ...this.#options(duration, superseded, reach),
+      changed: reachChanges ? reach : undefined,
+    });
   }
 
   #options(
@@ -659,6 +674,11 @@ export class Schedule<T> {
     // plan. It ends: every round makes at least one more data value known
     // (prepared), refused or failing, of finitely many (a pass that finds
     // only a refusal it knew, at `reach`, fails there instead).
+    // Each data value found refused at `reach` costs a pass of its own, which
+    // renders the updates off air before it again, so the renders grow with
+    // refused values times updates (400 updates, half of them refused: about
+    // 41,000). Accepted: only the first seek after a change pays it, and
+    // going on past a refusal would measure on a half-changed page.
     for (;;) {
       // Data not prepared yet is noted, and from the first of it on nothing
       // is measured (so nothing renders unprepared); the pass plans on, so
@@ -681,6 +701,10 @@ export class Schedule<T> {
       /**
        * After `reach` brought the page to `at`: the planner asks `hold()`,
        * `stepCountFor()` or `update()` there next, whose throw fails there.
+       * (At an update off air, `reachChanges`, it asks nothing.) Only for
+       * what the planner throws: the pass still undoes what it built once
+       * the plan ends, and a failure there leaves a page no seek may draw,
+       * so it fails the measuring.
        */
       let asking: { at: number; plan: Plan<T> } | undefined;
       /**
@@ -710,63 +734,70 @@ export class Schedule<T> {
       };
       let plan: Plan<T>;
       try {
-        plan = pass(initial, (measure, superseded, reach) =>
-          this.#plan(
-            (segment, plan) => {
-              asking = undefined;
-              const state = {
-                data: segment.data,
-                onAir: segment.onAirBefore,
-                step: segment.stepBefore,
-              };
-              if (unknown(segment.start, state, plan, segment.update?.next)) {
-                return 0;
-              }
-              try {
-                return measure(segment, plan);
-              } catch (error) {
-                if (!fails(error)) throw error;
-                failed = { at: segment.start, error, plan };
-                throw stopped;
-              }
-            },
-            superseded,
-            // As measure: data not prepared yet is noted, and the page is not
-            // brought there (nothing renders unprepared). A render() that
-            // refuses there is recorded, and the pass ends at once: the
-            // planner would ask hold() or update() next, on a page the
-            // refusal left half changed.
-            reach &&
-              ((at, data, state, plan) => {
+        plan = pass(initial, (measure, superseded, reach, reachChanges) => {
+          try {
+            return this.#plan(
+              (segment, plan) => {
                 asking = undefined;
-                const key = JSON.stringify(data);
-                if (unknown(at, { data, ...state }, plan)) return;
+                const state = {
+                  data: segment.data,
+                  onAir: segment.onAirBefore,
+                  step: segment.stepBefore,
+                };
+                if (unknown(segment.start, state, plan, segment.update?.next)) {
+                  return 0;
+                }
                 try {
-                  reach(at, data, state, plan);
+                  return measure(segment, plan);
                 } catch (error) {
-                  if (isErrorOf(error, UnsupportedError)) {
-                    if (this.#known.get(key)?.refusal?.by !== 'render') {
-                      this.#refuse(key, 'render', error);
-                      throw restart;
-                    }
-                    // Refused before, and the plan still shows it (the load
-                    // data, say): planning again would find the same.
-                    failed = { at, error: planningStopped(at, error), plan };
-                    throw stopped;
-                  }
                   if (!fails(error)) throw error;
-                  failed = { at, error, plan };
+                  failed = { at: segment.start, error, plan };
                   throw stopped;
                 }
-                asking = { at, plan };
-              })
-          )
-        );
+              },
+              superseded,
+              // As measure: data not prepared yet is noted, and the page is not
+              // brought there (nothing renders unprepared). A render() that
+              // refuses there is recorded, and the pass ends at once: the
+              // planner would ask hold() or update() next, on a page the
+              // refusal left half changed. An update off air is reached at its
+              // own time, so the refusal is recorded for its data, not for a
+              // later update's.
+              reach &&
+                ((at, data, state, plan) => {
+                  asking = undefined;
+                  const key = JSON.stringify(data);
+                  if (unknown(at, { data, ...state }, plan)) return;
+                  try {
+                    reach(at, data, state, plan);
+                  } catch (error) {
+                    if (isErrorOf(error, UnsupportedError)) {
+                      if (this.#known.get(key)?.refusal?.by !== 'render') {
+                        this.#refuse(key, 'render', error);
+                        throw restart;
+                      }
+                      // Refused before, and the plan still shows it (the load
+                      // data, say): planning again would find the same.
+                      failed = { at, error: planningStopped(at, error), plan };
+                      throw stopped;
+                    }
+                    if (!fails(error)) throw error;
+                    failed = { at, error, plan };
+                    throw stopped;
+                  }
+                  asking = { at, plan };
+                }),
+              reachChanges
+            );
+          } catch (error) {
+            if (!asking || !fails(error)) throw error;
+            failed = { ...asking, error };
+            throw stopped;
+          }
+        });
       } catch (error) {
         if (error === restart) continue;
-        if (error !== stopped && asking && fails(error)) {
-          failed = { ...asking, error };
-        } else if (error !== stopped) throw error;
+        if (error !== stopped) throw error;
         plan = failed!.plan;
       }
       if (unprepared.length > 0) {

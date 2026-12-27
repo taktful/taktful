@@ -151,6 +151,82 @@ test('measuring preserves a failure reaching a hold and in the hold itself', asy
   await expect(s.measuredPlan((_, plan) => plan(() => 0))).rejects.toBe(reason);
 });
 
+// Item 348. An animator that doesn't ask for them gets no calls it didn't
+// get before.
+test.each([
+  [undefined, ['C@10', 'C@20']],
+  [true, ['B@1', 'C@2', 'C@10', 'C@20']],
+])('measuring reaches the updates off air on request (%s)', async (on, at) => {
+  const s = schedule({ stepCount: 0 });
+  await s.set([update(1, 'B'), update(2, 'C'), play, update(20, 'D')]);
+  const reached: string[] = [];
+  await s.measuredPlan((_, plan) =>
+    plan(
+      () => 0,
+      undefined,
+      (time, { text }) => reached.push(`${text}@${time}`),
+      on
+    )
+  );
+  expect(reached).toEqual(at);
+});
+
+// Item 348. Tempo steps the planner itself and renders those updates in its
+// own walk.
+test('a planner the animator steps gets no reach at an update off air', async () => {
+  const s = schedule({ stepCount: 0 });
+  await s.set([update(1, 'B'), update(2, 'C'), play, update(20, 'D')]);
+  const reached: string[] = [];
+  const planner = s.planning.planner(
+    () => 0,
+    undefined,
+    (time, { text }) => reached.push(`${text}@${time}`)
+  );
+  while (planner.step());
+  expect(reached).toEqual(['C@10', 'C@20']);
+});
+
+// Item 348. The pass undoes what it built after the planner's last question,
+// or after a hook failed. When that throws, the page isn't the start's again,
+// so no seek may draw it: not the failure of an action at the last time asked.
+test.each([
+  ['after the last update off air', []],
+  ['after a hold() that fails', [{ ...play, timestamp: 600 }]],
+])('a replay that fails to revert %s fails the seek', async (_, last) => {
+  const s = schedule({
+    stepCount: 0,
+    hold: ({ text }) => {
+      if (text === 'B') throw new Error('hold');
+      return 100;
+    },
+  });
+  await s.set([play, update(500, 'B'), ...last]);
+  const frames = replay(
+    {
+      descriptor,
+      stage: document.createElement('div'),
+      renderType: 'non-realtime',
+      renderCharacteristics: {},
+      scheduleVersion: s.version,
+      planning: s.planning,
+      hooks: { take: () => ({}) },
+      reset() {},
+      setFrameState() {},
+      withData: (_, run) => run(),
+      showFrame() {},
+      measuredPlan: (pass, ms) => s.measuredPlan(pass, ms),
+    },
+    {
+      build: (part) => part,
+      length: () => 0,
+      place() {},
+      toEnd() {},
+      revert: fail,
+    }
+  );
+  await expect(frames.seek(0)).rejects.toBe(reason);
+});
+
 // Item 345. Planning again can't leave the load data out, so a refusal of it
 // known already must end the measuring. The pass counts itself, as a loop
 // here never gives the test's timeout a turn.

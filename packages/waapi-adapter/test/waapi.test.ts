@@ -2635,7 +2635,7 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
    * has played ('any'), with what prepare() made when it last read that
    * opacity ('prepared'), or with it once X was rendered, until the load
    * data is or a take is built ('flag'). With `hold`, the graphic has no
-   * steps.
+   * steps. With `restFromText`, the box rests at opacity 0.3 for the text B.
    */
   async function graphic({
     refuseRecovery = true,
@@ -2644,17 +2644,19 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
     prepare = true,
     refuseShown = undefined as 'any' | 'prepared' | 'flag' | undefined,
     hold = false,
+    restFromText = false,
   } = {}) {
     let seen = '';
     let renders = 0;
     const log: string[] = [];
     const { element, made } = makeGraphic(
-      (made, box) => ({
+      (made, box, g) => ({
         ...(prepare && { prepare: (data: { text: string }) => data.text }),
         ...(hold && { hold: () => 5000 }),
         rest: () => {
           log.push('rest');
-          return [[box, { opacity: 0 }]];
+          const opacity = restFromText && g.data.text === 'B' ? 0.3 : 0;
+          return [[box, { opacity }]];
         },
         render(data: { text: string }, prepared: unknown) {
           // A planning pass that starts over for ever never gives the
@@ -2888,6 +2890,61 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
       schedule: [pulse, update('R'), play, stop],
       statusMessage: 'No R',
     },
+    // Item 348. Live renders B, with the rest state after it, before C
+    // replaces it: C reads the rest state.
+    ...[{}, { prepare: false }, { hold: true }].map((options): Case => ({
+      name: `an update off air a later one replaces, ${JSON.stringify(options)}`,
+      options: { refuseRecovery: false, ...options },
+      schedule: [
+        pulse,
+        update('B'),
+        entry(2500, 'updateAction', { data: { text: 'C' } }),
+        play,
+        stop,
+      ],
+      from: Infinity,
+    })),
+    {
+      name: 'an update off air a later one replaces, and a step count',
+      options: { refuseRecovery: false, countFromSeen: true },
+      schedule: [
+        pulse,
+        update('B'),
+        entry(2500, 'updateAction', { data: { text: 'C' } }),
+        entry(3000, 'playAction', { goto: 1 }),
+        stop,
+      ],
+      from: Infinity,
+    },
+    {
+      name: 'an update off air a later one replaces, after a refused one',
+      options: { hold: true },
+      schedule: [
+        entry(500, 'updateAction', { data: { text: 'R' } }),
+        pulse,
+        update('B'),
+        entry(2500, 'updateAction', { data: { text: 'C' } }),
+        play,
+        stop,
+      ],
+      from: 500,
+    },
+    {
+      // No custom action after the stop: B and C are off air all the same. C
+      // reads the rest state B left, so the stop waits for the long take.
+      name: 'an update off air a later one replaces, after a take and a stop',
+      options: { refuseRecovery: false, restFromText: true },
+      schedule: [
+        entry(500, 'playAction'),
+        entry(1200, 'stopAction'),
+        update('B'),
+        entry(2500, 'updateAction', { data: { text: 'C' } }),
+        play,
+        stop,
+      ],
+      frames: long.slice(2).map(([t, shown]) => [t, shown, '0.3']),
+      from: Infinity,
+    },
     {
       name: 'control: a cut whose render refuses',
       schedule: [entry(0, 'playAction'), update('X'), play, stop],
@@ -2932,7 +2989,8 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
           );
         return { shown, seen };
       };
-      for (const t of [from - 1, from, 3000]) await seek(t);
+      for (const t of [from - 1, from, 3000].filter(Number.isFinite))
+        await seek(t);
       for (const [t, expected, read = t < from ? '0' : lastSeen] of frames) {
         const { shown, seen } = await seek(t);
         expect(shown(names), `frame at ${t}`).toEqual(expected);
