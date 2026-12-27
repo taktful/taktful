@@ -1,6 +1,17 @@
 {
   "name": "@taktful/tempo",
   "version": "0.0.2",
+  "description": "An animation library that draws any time of a timeline on request: tweens, timelines, players and video targets, with no dependencies",
+  "keywords": [
+    "animation",
+    "timeline",
+    "tween",
+    "easing",
+    "stagger",
+    "svg",
+    "morph"
+  ],
+  "homepage": "https://taktful.github.io/taktful/",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",

@@ -1,6 +1,16 @@
 {
   "name": "@taktful/schema",
   "version": "0.0.2",
+  "description": "An OGraf graphic's manifest and data schema in TypeScript, with the data's type from the schema",
+  "keywords": [
+    "ograf",
+    "broadcast",
+    "graphics",
+    "gdd",
+    "json-schema",
+    "manifest"
+  ],
+  "homepage": "https://taktful.github.io/taktful/",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",

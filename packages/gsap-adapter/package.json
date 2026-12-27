@@ -1,6 +1,15 @@
 {
   "name": "@taktful/gsap-adapter",
   "version": "0.0.2",
+  "description": "OGraf graphics animated with GSAP, on @taktful/core",
+  "keywords": [
+    "ograf",
+    "broadcast",
+    "graphics",
+    "animation",
+    "gsap"
+  ],
+  "homepage": "https://taktful.github.io/taktful/",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",

@@ -1,6 +1,13 @@
 {
   "name": "@taktful/html",
   "version": "0.0.2",
+  "description": "html template literals that make DOM elements, and typed references to them",
+  "keywords": [
+    "html",
+    "dom",
+    "template-literal"
+  ],
+  "homepage": "https://taktful.github.io/taktful/",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",

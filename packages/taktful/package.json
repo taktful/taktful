@@ -1,6 +1,16 @@
 {
   "name": "taktful",
   "version": "0.0.2",
+  "description": "Write OGraf broadcast graphics in TypeScript: the element, data, the tempo animation library and the Vite plugin, in one package",
+  "keywords": [
+    "ograf",
+    "broadcast",
+    "graphics",
+    "animation",
+    "overlay",
+    "web-components"
+  ],
+  "homepage": "https://taktful.github.io/taktful/",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",

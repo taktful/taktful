@@ -1,6 +1,14 @@
 {
   "name": "@taktful/core",
   "version": "0.0.2",
+  "description": "The OGraf graphic as a custom element: its action queue, data, steps and non-real-time rendering",
+  "keywords": [
+    "ograf",
+    "broadcast",
+    "graphics",
+    "web-components"
+  ],
+  "homepage": "https://taktful.github.io/taktful/",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
