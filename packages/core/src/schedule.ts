@@ -11,6 +11,7 @@ import {
 } from './plan.ts';
 import {
   isErrorOf,
+  refusedAction,
   thrownMessage,
   UnsupportedError,
   type ScheduledAction,
@@ -41,6 +42,21 @@ export type Reach<T> = NonNullable<PlanOptions<T>['reach']>;
 const restart = Symbol('restart the planning pass');
 /** Thrown out of a planning pass at a step that failed (issue 1, item 161). */
 const stopped = Symbol('stop the planning pass');
+
+/**
+ * `error`, a refusal at `at` that planning again can't leave out, with why
+ * the export goes no further in its message.
+ */
+const planningStopped = (at: number, error: UnsupportedError) => {
+  const { statusCode, statusMessage, result } = refusedAction(error);
+  const told = new UnsupportedError(
+    `${statusMessage} (planning stopped at ${at} ms: render() refused data the plan can't leave out; base its refusals only on the data and what prepare() made)`,
+    statusCode,
+    result
+  );
+  told.cause = error;
+  return told;
+};
 
 /**
  * One planning pass for `Schedule.measuredPlan()`: it starts from `initial`
@@ -641,7 +657,8 @@ export class Schedule<T> {
     const failing = new Map<string, unknown>();
     // Until a pass marks no new refusal, the only thing that changes a
     // plan. It ends: every round makes at least one more data value known
-    // (prepared), refused or failing, of finitely many.
+    // (prepared), refused or failing, of finitely many (a pass that finds
+    // only a refusal it knew, at `reach`, fails there instead).
     for (;;) {
       // Data not prepared yet is noted, and from the first of it on nothing
       // is measured (so nothing renders unprepared); the pass plans on, so
@@ -728,8 +745,14 @@ export class Schedule<T> {
                   reach(at, data, state, plan);
                 } catch (error) {
                   if (isErrorOf(error, UnsupportedError)) {
-                    this.#refuse(key, 'render', error);
-                    throw restart;
+                    if (this.#known.get(key)?.refusal?.by !== 'render') {
+                      this.#refuse(key, 'render', error);
+                      throw restart;
+                    }
+                    // Refused before, and the plan still shows it (the load
+                    // data, say): planning again would find the same.
+                    failed = { at, error: planningStopped(at, error), plan };
+                    throw stopped;
                   }
                   if (!fails(error)) throw error;
                   failed = { at, error, plan };

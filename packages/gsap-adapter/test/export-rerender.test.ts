@@ -41,7 +41,12 @@ type D = ReturnType<typeof describeWith>;
  * rest. With `countFromSeen`, the graphic has two steps when the render last
  * read the rest state off air, one otherwise. With `refuseRetry`, it refuses
  * prepared data off air at rest once a take has moved `x`, with `v` already
- * written.
+ * written. With `refuseTaken`, it refuses the text `takenText` off air while
+ * `x` is where a take over the rest state left it: any, or only with what
+ * prepare() made; nothing is written. With `hold`, the graphic has no steps
+ * and hold() gives 5 s. With `retake`, it has no update(), take() refuses a
+ * text with X, and the takeout leaves `v` at 0.2. With `restFromText`, `x`
+ * rests at 8 for the text B, at 0 otherwise, and `seen` has `x`, not `v`.
  */
 function gsapGraphic({
   prepare = false,
@@ -50,6 +55,11 @@ function gsapGraphic({
   refuseLeftover = false,
   countFromSeen = false,
   refuseRetry = false,
+  refuseTaken = undefined as 'any' | 'prepared' | undefined,
+  takenText = 'A',
+  hold = false,
+  retake = false,
+  restFromText = false,
 } = {}) {
   const model = {
     v: 0,
@@ -60,11 +70,16 @@ function gsapGraphic({
   };
   /** The renders refused by an option, renders, rest states and takes, in order. */
   const log: string[] = [];
-  const Element = gsapElement(describeWith(countFromSeen ? -1 : 1), {
+  let renders = 0;
+  const steps = countFromSeen ? -1 : hold ? 0 : 1;
+  const Element = gsapElement(describeWith(steps), {
     url: 'https://renderer.example/export-rerender.mjs',
     setup: (g: Graphic<D>) => {
       const hooks: GsapHooks<D> = {
         render(data, made) {
+          // A planning pass that starts over for ever never gives the
+          // test's timeout a turn.
+          if (++renders > 1000) throw new Error('rendered for ever');
           if (refuseRecovery && made === undefined) {
             log.push('refused');
             throw new UnsupportedError('need preparation');
@@ -84,18 +99,31 @@ function gsapGraphic({
             log.push('refused');
             throw new UnsupportedError('half written');
           }
+          if (
+            data.text === takenText &&
+            !g.onAir &&
+            model.x === 20 &&
+            (refuseTaken === 'any' ||
+              (refuseTaken === 'prepared' && made !== undefined))
+          ) {
+            log.push('refused');
+            throw new UnsupportedError('taken already');
+          }
           model.prepared = made;
           log.push('render');
           if (data.text.includes('R')) throw new UnsupportedError('No R');
           model.text = data.text;
-          model.seen = `${g.onAir ? 'on' : 'off'}/${model.v}`;
+          model.seen = `${g.onAir ? 'on' : 'off'}/${restFromText ? model.x : model.v}`;
         },
         rest: () => {
           log.push('rest');
-          return [[model, { v: 0 }]];
+          if (!restFromText) return [[model, { v: 0 }]];
+          return [[model, { v: 0, x: g.data.text === 'B' ? 8 : 0 }]];
         },
         stepCount: () => (model.seen === 'off/0' ? 2 : 1),
         take: () => {
+          if (retake && g.data.text.includes('X'))
+            throw new UnsupportedError('No X');
           log.push('take');
           const atRest = model.seen === 'off/0';
           const duration = takeFromSeen && !atRest ? 1 : 0.5;
@@ -105,7 +133,9 @@ function gsapGraphic({
             .to(model, { x: atRest ? 20 : 120, duration, ease: 'none' }, 0);
         },
         takeout: () =>
-          gsap.timeline().to(model, { v: 0, duration: 0.4, ease: 'none' }),
+          gsap
+            .timeline()
+            .to(model, { v: retake ? 0.2 : 0, duration: 0.4, ease: 'none' }),
         update: (_prev, next) => ({
           out: () =>
             gsap.timeline().to(model, { v: 0.5, duration: 0.2, ease: 'none' }),
@@ -126,6 +156,8 @@ function gsapGraphic({
           },
         },
       };
+      if (hold) hooks.hold = () => 5000;
+      if (retake) delete hooks.update;
       if (prepare) {
         hooks.prepare = (data) => {
           if (data.text.includes('P')) throw new UnsupportedError('No P');
@@ -338,33 +370,64 @@ describe('replay: an update off air whose render refuses', () => {
   });
 });
 
+const at = (timestamp: number, type: string, params = {}) =>
+  ({ timestamp, action: { type, params } }) as ScheduledAction;
+const fill = (timestamp: number) =>
+  at(timestamp, 'customAction', { id: 'fill', payload: null });
+const update = (timestamp: number, text: string) =>
+  at(timestamp, 'updateAction', { data: { text } });
+const play = (timestamp: number, params = {}) =>
+  at(timestamp, 'playAction', params);
+const stop = (timestamp: number) => at(timestamp, 'stopAction');
+
+/** The seeks up to a frame at `t`, each route on a graphic of its own. */
+const routes: [string, (t: number) => number[]][] = [
+  ['straight past', () => []],
+  ['stepped', (t) => [...Array(Math.ceil(t / 100)).keys()].map((i) => i * 100)],
+  ['by way of the refusal', () => [2000, 2500, 2600]],
+  ['backward', () => [9000]],
+  ['backward to the refusal, then on', () => [9000, 2500]],
+  ['repeated', (t) => [t, t]],
+];
+async function exported(
+  options: Parameters<typeof gsapGraphic>[0],
+  schedule: ScheduledAction[]
+) {
+  const graphic = gsapGraphic(options);
+  await graphic.element.load({
+    renderType: 'non-realtime',
+    renderCharacteristics: {},
+  });
+  await graphic.element.setActionsSchedule({ schedule });
+  return graphic;
+}
+
+/** Load the element live and call `schedule`'s actions, each skipped. */
+async function playLive(
+  element: Pick<ReturnType<typeof gsapGraphic>['element'], 'load'>,
+  schedule: ScheduledAction[]
+) {
+  await element.load({ renderType: 'realtime', renderCharacteristics: {} });
+  const results: { statusCode: number }[] = [];
+  for (const { action } of schedule) {
+    const { type, params } = action;
+    results.push(
+      await (
+        element as unknown as Record<
+          string,
+          (p: object) => Promise<{ statusCode: number }>
+        >
+      )[type]!({ ...params, skipAnimation: true })
+    );
+  }
+  return results;
+}
+
 // Item 288. The recovery that refuses still puts back the rest state, in the
 // planning pass and in the replay, also on a seek straight past it. So what
 // the next action reads and how long it is planned don't depend on the
 // frames drawn before.
 describe('replay: the frames after a refusal off air, whatever the seek order', () => {
-  const at = (timestamp: number, type: string, params = {}) =>
-    ({ timestamp, action: { type, params } }) as ScheduledAction;
-  const fill = (timestamp: number) =>
-    at(timestamp, 'customAction', { id: 'fill', payload: null });
-  const update = (timestamp: number, text: string) =>
-    at(timestamp, 'updateAction', { data: { text } });
-  const play = (timestamp: number, params = {}) =>
-    at(timestamp, 'playAction', params);
-  const stop = (timestamp: number) => at(timestamp, 'stopAction');
-
-  /** The seeks up to a frame at `t`, each route on a graphic of its own. */
-  const routes: [string, (t: number) => number[]][] = [
-    ['straight past', () => []],
-    [
-      'stepped',
-      (t) => [...Array(Math.ceil(t / 100)).keys()].map((i) => i * 100),
-    ],
-    ['by way of the refusal', () => [2000, 2500, 2600]],
-    ['backward', () => [5000]],
-    ['backward to the refusal, then on', () => [5000, 2500]],
-    ['repeated', (t) => [t, t]],
-  ];
   // The take reads the rest state: 500 ms, x to 20. The stop comes between
   // its end and that of the take over anything else (1000 ms, x to 120).
   const take = [
@@ -478,40 +541,6 @@ describe('replay: the frames after a refusal off air, whatever the seek order', 
     },
   ];
 
-  async function exported(
-    options: Parameters<typeof gsapGraphic>[0],
-    schedule: ScheduledAction[]
-  ) {
-    const graphic = gsapGraphic(options);
-    await graphic.element.load({
-      renderType: 'non-realtime',
-      renderCharacteristics: {},
-    });
-    await graphic.element.setActionsSchedule({ schedule });
-    return graphic;
-  }
-
-  /** Load the element live and call `schedule`'s actions, each skipped. */
-  async function playLive(
-    element: ReturnType<typeof gsapGraphic>['element'],
-    schedule: ScheduledAction[]
-  ) {
-    await element.load({ renderType: 'realtime', renderCharacteristics: {} });
-    const results: { statusCode: number }[] = [];
-    for (const { action } of schedule) {
-      const { type, params } = action;
-      results.push(
-        await (
-          element as unknown as Record<
-            string,
-            (p: object) => Promise<{ statusCode: number }>
-          >
-        )[type]!({ ...params, skipAnimation: true })
-      );
-    }
-    return results;
-  }
-
   for (const { name, options, schedule, refusal, frames, text } of cases) {
     test.each(routes)(`${name}: %s`, async (_route, before) => {
       const answer = { statusCode: 400, statusMessage: refusal };
@@ -592,9 +621,7 @@ describe('replay: the frames after a refusal off air, whatever the seek order', 
 
   // The play after a cut prepares the old data and renders it again. When
   // that render refuses, live plays the take over what it left, with no rest
-  // state between. Export renders the data once more before the take. This
-  // render refuses only at rest, so after a rest state it would refuse again:
-  // export would leave the take out, and the seek would fail.
+  // state between, and so does export.
   test('no rest state when the prepared data refuses, as live', async () => {
     const options = { prepare: true, refuseRetry: true };
     const schedule = [play(1000), update(2000, 'X'), play(3000)];
@@ -615,6 +642,426 @@ describe('replay: the frames after a refusal off air, whatever the seek order', 
       expect(since.at(-1)).toBe('take');
       expect(model).toMatchObject({ v: 1, x: 120, text: 'A' });
     }
+  });
+});
+
+// Item 345. Where live renders data that is shown already (the old data at a
+// cut, after a refused update off air, or prepared again before the next
+// hook) and that render refuses, live goes on with what is on the page.
+// Export renders it no more often, plans the same take and draws it.
+describe('replay: data shown already keeps refusing, whatever the seek order', () => {
+  type Frame = { t: number; v: number; x: number; text?: string; seen: string };
+  const cut = [play(1000), update(2000, 'X'), play(3000), stop(3700)];
+  const offAir = [
+    play(1000),
+    stop(1600),
+    update(2300, 'R'),
+    play(3000),
+    stop(3700),
+  ];
+  const first = { t: 1250, v: 0.5, x: 10, seen: 'off/0' };
+  /** The take over anything but the rest state, which the stop waits for. */
+  const long = (seen: string, text?: string): Frame[] => [
+    first,
+    { t: 2500, v: 0, x: 20, text, seen },
+    { t: 3250, v: 0.25, x: 45, text, seen },
+    { t: 3900, v: 0.9, x: 110, text, seen },
+    { t: 4200, v: 0.5, x: 120, text, seen },
+    { t: 4500, v: 0, x: 120, text, seen },
+  ];
+  /** The take over the rest state, which ends before the stop. */
+  const short: Frame[] = [
+    first,
+    { t: 2500, v: 0, x: 20, seen: 'off/0' },
+    { t: 3250, v: 0.5, x: 20, seen: 'off/0' },
+    { t: 3600, v: 1, x: 20, seen: 'off/0' },
+    { t: 3900, v: 0.5, x: 20, seen: 'off/0' },
+    { t: 4200, v: 0, x: 20, seen: 'off/0' },
+  ];
+  const cases: {
+    name: string;
+    options: Parameters<typeof gsapGraphic>[0];
+    schedule: ScheduledAction[];
+    /** The refused update's, and the seeks' from `from` on. */
+    refusal: string;
+    /** When live refuses: an update's second half, a retake's take. */
+    from?: number;
+    frames: Frame[];
+    /** Why export renders more often than live, where it does. */
+    tries?: string;
+  }[] = [
+    {
+      name: 'prepared again before a take',
+      options: { prepare: true, refuseTaken: 'prepared' },
+      schedule: cut,
+      refusal: 'No X',
+      frames: long('off/0.5'),
+    },
+    {
+      name: 'prepared again before a take, with hold()',
+      options: { prepare: true, refuseTaken: 'prepared', hold: true },
+      schedule: cut,
+      refusal: 'No X',
+      frames: long('off/0.5'),
+    },
+    {
+      // 400 ms from 3000: the play waits for it.
+      name: 'prepared again before a custom action',
+      options: { prepare: true, refuseTaken: 'prepared' },
+      schedule: [play(1000), update(2000, 'X'), fill(3000), play(3300)],
+      refusal: 'No X',
+      frames: [
+        { t: 3200, v: 0.35, x: 20, seen: 'off/0.5' },
+        { t: 3900, v: 0.5, x: 70, seen: 'off/0.5' },
+        { t: 4500, v: 1, x: 120, seen: 'off/0.5' },
+      ],
+    },
+    {
+      // B and A off air leave and return to the same JSON value. A is then
+      // new: rendered at rest, and the last take is the short one.
+      name: 'prepared again, then the same data from later updates',
+      options: { prepare: true, refuseTaken: 'prepared' },
+      schedule: [
+        play(1000),
+        update(2000, 'X'),
+        play(3000),
+        stop(4300),
+        update(5050, 'B'),
+        update(5500, 'A'),
+        play(6000),
+      ],
+      refusal: 'No X',
+      frames: [{ t: 6250, v: 0.5, x: 70, seen: 'off/0' }],
+    },
+    {
+      // Live leaves the refused update's own render on the page: text X.
+      name: 'at a cut, without prepare()',
+      options: { refuseTaken: 'any' },
+      schedule: cut,
+      refusal: 'taken already',
+      frames: long('on/0.5', 'X'),
+    },
+    {
+      name: 'at a cut, without prepare(), with hold()',
+      options: { refuseTaken: 'any', hold: true },
+      schedule: cut,
+      refusal: 'taken already',
+      frames: long('on/0.5', 'X'),
+    },
+    {
+      name: 'at a cut and prepared again',
+      options: { prepare: true, refuseTaken: 'any' },
+      schedule: cut,
+      refusal: 'taken already',
+      frames: long('on/0.5', 'X'),
+    },
+    {
+      name: 'at the cut after a refused retake',
+      // The rest state comes before X is rendered, over the takeout's 0.2.
+      options: { refuseTaken: 'any', retake: true },
+      schedule: cut,
+      refusal: 'taken already',
+      from: 2400,
+      frames: long('on/0', 'X').map((f) =>
+        f.t === 4200 ? { ...f, v: 0.6 } : f
+      ),
+    },
+    {
+      // Refuses without what prepare() made, whatever the page.
+      name: 'at a cut, until prepared again',
+      options: { prepare: true, refuseRecovery: true },
+      schedule: cut,
+      refusal: 'need preparation',
+      frames: [
+        { t: 2500, v: 0, x: 20, text: 'X', seen: 'on/0.5' },
+        ...short.filter(({ t }) => t > 3000),
+      ],
+    },
+    {
+      name: 'after a refused update off air, without prepare()',
+      options: { refuseTaken: 'any' },
+      schedule: offAir,
+      refusal: 'taken already',
+      from: 2300,
+      frames: short,
+    },
+    {
+      name: 'after a refused update off air, and prepared again',
+      options: { prepare: true, refuseTaken: 'any' },
+      schedule: offAir,
+      refusal: 'taken already',
+      from: 2300,
+      frames: short,
+    },
+    {
+      // The frame was right before item 345 too: B is drawn when it refuses.
+      name: 'control: an accepted update off air before the refused one',
+      options: { prepare: true, refuseRecovery: true },
+      schedule: [play(1000), stop(1600), update(2100, 'B'), update(2300, 'R')],
+      refusal: 'need preparation',
+      from: 2300,
+      frames: [{ t: 2700, v: 0, x: 20, text: 'B', seen: 'off/0' }],
+    },
+    {
+      // Only the page refuses B, so the plan has it as accepted. The seek
+      // tries B before R's recovery, and that refusal ends nothing.
+      name: 'an update off air only the page refuses, then a refused one',
+      options: { refuseTaken: 'any', takenText: 'B' },
+      schedule: [
+        play(1000),
+        stop(1600),
+        update(2100, 'B'),
+        update(2300, 'R'),
+        play(3000),
+        stop(3700),
+      ],
+      refusal: 'taken already',
+      from: 2100,
+      frames: short,
+      tries: 'B is tried again at R',
+    },
+  ];
+  const seeks = [
+    ...routes,
+    ['by way of a later update', () => [5100]],
+  ] as typeof routes;
+
+  for (const {
+    name,
+    options,
+    schedule,
+    refusal,
+    from = 2200,
+    frames,
+    tries,
+  } of cases) {
+    const all = { takeFromSeen: true, ...options };
+    const answer = { statusCode: 400, statusMessage: refusal };
+    test.each(seeks)(`${name}: %s`, async (_route, before) => {
+      const seek = async (
+        element: ReturnType<typeof gsapGraphic>['element'],
+        timestamp: number
+      ) =>
+        expect(
+          await element.goToTime({ timestamp }),
+          `answer at ${timestamp}`
+        ).toEqual(timestamp < from ? { statusCode: 200 } : answer);
+      for (const t of [from - 1, from, 3000]) {
+        const { element } = await exported(all, schedule);
+        for (const timestamp of [...before(t), t])
+          await seek(element, timestamp);
+      }
+      for (const { t, v, x, text = 'A', seen } of frames) {
+        const { element, model } = await exported(all, schedule);
+        for (const timestamp of [...before(t), t])
+          await seek(element, timestamp);
+        expect(model, `frame at ${t}`).toMatchObject({
+          v: expect.closeTo(v, 5),
+          x: expect.closeTo(x, 5),
+          text,
+          seen,
+        });
+      }
+    });
+
+    test(`${name}: as live, ${tries ?? 'and rendered no more often'}`, async () => {
+      const live = gsapGraphic(all);
+      const results = await playLive(live.element, schedule);
+      const refused = results.filter(({ statusCode }) => statusCode !== 200);
+      expect(refused[0]).toMatchObject(answer);
+      expect(refused).toHaveLength(tries ? 2 : 1);
+      const nrt = await exported(all, schedule);
+      nrt.log.length = 0;
+      expect(await nrt.element.goToTime({ timestamp: 9000 })).toEqual(answer);
+      const { v, x, text, seen } = live.model;
+      expect(nrt.model).toMatchObject({ v, x, text, seen });
+      if (tries) return;
+      // Up to the next hook: a seek renders less of what comes later.
+      const since = (log: string[]) =>
+        log
+          .slice(log.lastIndexOf('refused'))
+          .join()
+          .replace(/(take|fill).*/, '$1');
+      expect(since(nrt.log)).toEqual(since(live.log));
+      // The replay alone, planned already: as many refusals in all.
+      await nrt.element.goToTime({ timestamp: 0 });
+      nrt.log.length = 0;
+      await nrt.element.goToTime({ timestamp: 9000 });
+      const refusals = (log: string[]) =>
+        log.filter((entry) => entry === 'refused').length;
+      expect(refusals(nrt.log)).toBe(refusals(live.log));
+    });
+  }
+});
+
+// Item 345. Planning and every replay start as load() does: the rest state
+// is the load data's, not that of the data the last pass or frame left.
+test('replay: the rest state at the start is of the load data', async () => {
+  const options = { takeFromSeen: true, restFromText: true };
+  const live = gsapGraphic(options);
+  await playLive(live.element, [play(1000)]);
+  expect(live.model).toMatchObject({ seen: 'off/0', x: 20 });
+
+  const { element, model } = await exported(options, [
+    play(1000),
+    update(2000, 'B'),
+  ]);
+  const start = { seen: 'off/0', v: 0.5, x: 10 };
+  for (const timestamp of [1250, 2600, 1250, 2600]) {
+    expect(await element.goToTime({ timestamp })).toEqual({ statusCode: 200 });
+    if (timestamp === 1250) expect(model).toMatchObject(start);
+  }
+  // Planned anew while B is shown. The stop comes after the short take.
+  await element.setActionsSchedule({ schedule: [play(1000), stop(1700)] });
+  await element.goToTime({ timestamp: 1250 });
+  expect(model).toMatchObject(start);
+  await element.goToTime({ timestamp: 1900 });
+  expect(model.v).toBeCloseTo(0.5, 5);
+});
+
+// Item 345. Between a retake's takeout and its new data, live applies the new
+// data's rest state, and so does export, in planning and in every replay: the
+// renders after it read it, and what the take doesn't animate stays there.
+describe("replay: a retake's rest state is of the new data", () => {
+  const descriptor = defineGraphic({
+    id: 'export-retake',
+    name: 'export retake',
+    stepCount: 1,
+    supportsNonRealTime: true,
+    schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+  });
+
+  /**
+   * `y` rests at 8 for the text B, at 0 otherwise. render() reads it: the
+   * text B places `offset` by it, the text A keeps `offset` in `x`, so both
+   * are 0 when B was rendered at its own rest state. A take lasts 500 ms
+   * then, 1000 ms otherwise. No update(): an update on air is a retake,
+   * whose take() or render() can refuse B.
+   */
+  function retakeGraphic(refuse?: 'take' | 'render') {
+    const model = { v: 0, y: 0, offset: 0, x: 0, text: '', seen: 0 };
+    const log: string[] = [];
+    const refuseB = (by: typeof refuse, text: string) => {
+      if (by === refuse && text === 'B') throw new UnsupportedError('No B');
+    };
+    const Element = gsapElement(descriptor, {
+      url: 'https://renderer.example/export-retake.mjs',
+      setup: (g) => ({
+        render({ text }) {
+          log.push(`render ${text}`);
+          refuseB('render', text);
+          model.text = text;
+          model.seen = model.y;
+          if (text === 'B') model.offset = model.y - 8;
+          else model.x = model.offset;
+        },
+        rest() {
+          log.push(`rest ${g.data.text}`);
+          return [[model, { v: 0, offset: 0, y: g.data.text === 'B' ? 8 : 0 }]];
+        },
+        take() {
+          refuseB('take', g.data.text);
+          const duration = model.offset === 0 && model.x === 0 ? 0.5 : 1;
+          return gsap.timeline().to(model, { v: 1, duration, ease: 'none' });
+        },
+        takeout: () =>
+          gsap.timeline().to(model, { v: 0, duration: 0.4, ease: 'none' }),
+      }),
+    });
+    const tag = `export-retake-${Math.random().toString(36).slice(2)}`;
+    customElements.define(
+      tag,
+      class extends (Element as unknown as CustomElementConstructor) {}
+    );
+    const element = document.createElement(tag) as InstanceType<typeof Element>;
+    document.body.append(element);
+    return { element, model, log };
+  }
+
+  const refused = [play(1000), update(2000, 'B'), play(3000), stop(3700)];
+  // What the old data's render reads at the cut is the new data's rest state.
+  const kept = { y: 0, offset: 0, x: 0, text: 'A', seen: 8 };
+  const cases: {
+    name: string;
+    refuse?: 'take' | 'render';
+    schedule: ScheduledAction[];
+    /** Halfway through the take, and through the stop's takeout. */
+    frames: [number, number];
+    shown: Partial<ReturnType<typeof retakeGraphic>['model']>;
+  }[] = [
+    {
+      name: 'accepted',
+      schedule: [play(1000), update(2000, 'B'), stop(3100)],
+      frames: [2650, 3300],
+      shown: { y: 8, offset: 0, x: 0, text: 'B', seen: 8 },
+    },
+    {
+      name: 'its take refused',
+      refuse: 'take',
+      schedule: refused,
+      frames: [3250, 3900],
+      shown: kept,
+    },
+    {
+      name: 'its render refused',
+      refuse: 'render',
+      schedule: refused,
+      frames: [3250, 3900],
+      shown: kept,
+    },
+  ];
+  const seeks = [
+    ...routes,
+    ["across the takeout's end", () => [2399, 2400, 3000]],
+  ] as typeof routes;
+
+  for (const { name, refuse, schedule, frames, shown } of cases) {
+    const answer = refuse
+      ? { statusCode: 400, statusMessage: 'No B' }
+      : { statusCode: 200 };
+    test.each(seeks)(`${name}: %s`, async (_route, before) => {
+      for (const t of frames) {
+        const { element, model } = retakeGraphic(refuse);
+        await element.load({
+          renderType: 'non-realtime',
+          renderCharacteristics: {},
+        });
+        await element.setActionsSchedule({ schedule });
+        for (const timestamp of [...before(t), t])
+          expect(
+            await element.goToTime({ timestamp }),
+            `answer at ${timestamp}`
+          ).toEqual(timestamp < 2400 ? { statusCode: 200 } : answer);
+        expect(model, `frame at ${t}`).toMatchObject({
+          ...shown,
+          v: expect.closeTo(0.5, 5),
+        });
+      }
+    });
+
+    test(`${name}: as live`, async () => {
+      const { element, model } = retakeGraphic(refuse);
+      const results = await playLive(element, schedule.slice(0, -1));
+      expect(results[1]).toEqual(answer);
+      expect(model).toMatchObject({ ...shown, v: 1 });
+    });
+  }
+
+  // The cut's render of the new data stands for the one the plan leaves out,
+  // so a planning pass, which has just made that one, doesn't repeat it.
+  test('its take refused: the new data is rendered once at each', async () => {
+    const { element, log } = retakeGraphic('take');
+    await element.load({
+      renderType: 'non-realtime',
+      renderCharacteristics: {},
+    });
+    await element.setActionsSchedule({ schedule: refused });
+    await element.goToTime({ timestamp: 9000 });
+    const ofB = log.filter((entry) => entry.endsWith('B'));
+    expect(ofB.length).toBeGreaterThan(2);
+    expect(ofB).toEqual(
+      ofB.map((_, i) => (i % 2 === 0 ? 'rest B' : 'render B'))
+    );
   });
 });
 
