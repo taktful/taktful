@@ -159,6 +159,27 @@
       >), the rest state is applied at once, live and in export. The render that
       prepares the old data again before the next take or custom action comes
       after that, whichever frames were drawn before.
+      <p>
+        Export also goes on as live does when <code>render()</code> refuses data
+        that was already shown. At the cut after an update refused on air, the
+        page keeps what the renders before left on it, the refused update's too,
+        and the rest state is applied. When the data is prepared again before a
+        take or custom action, the page stays as it is, with no rest state, and
+        the hook runs over it.
+      </p>
+      <p>
+        In a retake, the rest state between the takeout and the new data is the
+        new data's, live and in export: <code>rest()</code> and
+        <code>reset()</code> read it in <code>graphic.data</code>.
+      </p>
+      <p>
+        A <code>render()</code> that refuses because of what is on the page can
+        refuse data the plan has no way to leave out. Planning goes on over such
+        a refusal as live does. As a last resort, if it still can't go on, it
+        ends there: seeks before that time draw their frames, and seeks at or
+        after it answer the refusal, with <code>planning stopped at</code>
+        and the time in its message.
+      </p>
     </li>
     <li>
       A graphic without an animation library draws its frames itself, with

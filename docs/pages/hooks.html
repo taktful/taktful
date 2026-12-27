@@ -855,7 +855,9 @@
     action, <a href="#/non-real-time/what"><code>goToTime</code></a> answers
     that refusal from the time the update runs. Even if both renders refuse, the
     next play that goes on air or the next custom action
-    <a href="#/loading/superseded">prepares the old data again</a>.
+    <a href="#/loading/superseded">prepares the old data again</a>. If
+    <code>render()</code> refuses it then, that action still runs, over the page
+    as it is.
   </p>
   <p>
     With <code>whileAnimating: 'wait'</code>, the controller asks
@@ -931,7 +933,9 @@
     <li>
       An update on air refused after it started (from <code>prepare</code>,
       <code>render</code>, <code>in</code> or the take) leaves the graphic off
-      air, with the old data rendered.
+      air, with the old data rendered. If that render refuses too, the graphic
+      still goes off air at its rest state, and the update answers with the
+      second refusal.
     </li>
     <li>
       A <code>stepCount: 0</code> graphic played again, whose take refuses after

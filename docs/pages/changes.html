@@ -189,6 +189,27 @@
       <code>render()</code> refuses because of a custom action's leftover value
       (<a href="#/non-real-time/how">How each engine draws a frame</a>).
     </li>
+    <li>
+      With the same adapters, export draws what live shows when
+      <code>render()</code> refuses data that was already shown: at the cut
+      after a refused update, after an update refused off air, and when the data
+      is prepared again before the next take or custom action. Before, export
+      could draw the old data over another page than live's, and plan the next
+      take with another length.
+    </li>
+    <li>
+      With the same adapters, a retake in export applies the new data's rest
+      state between the takeout and the new data, as live does. Before, it
+      applied the old data's, which showed when <code>rest()</code> or
+      <code>reset()</code> reads the data.
+    </li>
+    <li>
+      With the same adapters, planning no longer starts over for ever when
+      <code>render()</code> refuses, because of what is on the page, data the
+      plan can't leave out: such schedules now plan to the end. As a last
+      resort, if planning still can't go on, seeks from that time on answer the
+      refusal and say where planning stopped.
+    </li>
   </ul>
 
   <h3>Video and audio targets</h3>
