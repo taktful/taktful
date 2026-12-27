@@ -239,10 +239,10 @@ test("a judged wrap on the catch-up's one-second check: left to the catch-up fir
     state.pos = t - 50;
     f.record(t, t);
   }
-  // A wrap lost 100 ms: 150 behind at the record that judges it, the check's record.
-  state.pos = 2040 - 2000 - 150 + 2000;
+  // A wrap lost 8 ms: 58 behind at the record that judges it, the check's record.
+  state.pos = 2040 - 2000 - 58 + 2000;
   f.record(2040, 2040, true);
-  // Judged first: 150 ms behind, a catch-up running and not given up, so
+  // Judged first: 58 ms behind, a catch-up running and not given up, so
   // left to it (no seek). Then the catch-up's own check: further behind
   // after a second, so back to 1×, and the play goes on.
   expect(l.seeks).toEqual([]);

@@ -17,7 +17,8 @@ import { FakeMedia, Frames, settle } from './support/fake-media.ts';
 // when it gives up. After a give-up, of either correction, the next is tried
 // after a wait that doubles (item 328). A clip at its end isn't corrected
 // (item 337). A catch-up that starts on a clip standing still gets a second
-// from the clip's first move (item 336).
+// from the clip's first move (item 336), and so does one whose clip stands
+// later (item 339).
 
 interface At {
   /** How late the position is read (ms); absent: no clock reader. */
@@ -832,7 +833,7 @@ describe('a clip at its end', () => {
 describe('a catch-up that starts on a clip standing still', () => {
   /**
    * The catch-up starts at 40, the clip 100 ms behind at -60, and it stands
-   * there up to `moves`: the record that finds it 10 ms on, `lag` behind.
+   * there up to `moves`: the record that finds it 20 ms on, `lag` behind.
    */
   function resumed(moves: number, o: At = {}) {
     const p = playing({ loop: false });
@@ -840,7 +841,7 @@ describe('a catch-up that starts on a clip standing still', () => {
       for (let t = 40; t < to; t += 20) p.at(t, -60 - t);
     };
     stand(moves);
-    const lag = moves + 50;
+    const lag = moves + 40;
     p.at(moves, -lag, o);
     /** The same lag at each record from `from` up to `to`. */
     const keep = (from: number, to: number, by = lag) => {
@@ -849,9 +850,9 @@ describe('a catch-up that starts on a clip standing still', () => {
     return { ...p, lag, keep };
   }
 
-  const less = /came no more than a frame closer to the timeline .* 1\.25×/;
+  const less = /came no more than 20 ms closer to the timeline .* 1\.25×/;
 
-  test('one second from the first move; exactly one frame closer gives up, more goes on', () => {
+  test('one second from the first move; exactly 20 ms closer gives up, more goes on', () => {
     const exact = resumed(520);
     exact.keep(540, 1520);
     expect(exact.log.rates).toEqual([1.25]);
@@ -859,7 +860,7 @@ describe('a catch-up that starts on a clip standing still', () => {
     expect(exact.log.rates).toEqual([1.25, 1]);
     expect(exact.log.warns).toHaveLength(1);
     expect(exact.log.warns[0]).toBe(
-      'media: the clip came no more than a frame closer to the timeline (550 ms) through a second at 1.25×; it plays at 1×, and may be corrected again after 10 s, then after twice as long each time that fails'
+      'media: the clip came no more than 20 ms closer to the timeline (540 ms) through a second at 1.25×; it plays at 1×, and may be corrected again after 10 s, then after twice as long each time that fails'
     );
     const more = resumed(520);
     more.keep(540, 1520);
@@ -869,10 +870,10 @@ describe('a catch-up that starts on a clip standing still', () => {
   });
 
   test('the time from the record to the read counts at both ends', () => {
-    // 570 behind at 520, read 10 ms late: 580 at the read.
+    // 560 behind at 520, read 10 ms late: 570 at the read.
     for (const [off, rates] of [
-      [555, [1.25, 1]],
-      [554, [1.25]],
+      [545, [1.25, 1]],
+      [544, [1.25]],
     ] as const) {
       const p = resumed(520, { late: 10 });
       p.keep(540, 1520);
@@ -881,15 +882,15 @@ describe('a catch-up that starts on a clip standing still', () => {
     }
   });
 
-  test('after that second a lag that stays goes on again, and one that grows gives up', () => {
+  test('after a stand every second must bring it more than 20 ms closer', () => {
     const p = resumed(520);
     p.keep(540, 1520);
-    p.keep(1520, 4520, 500);
+    p.keep(1520, 2520, 500);
     expect(p.log.rates).toEqual([1.25]);
-    p.at(4520, -501);
+    p.at(2520, -500);
     expect(p.log.rates).toEqual([1.25, 1]);
     expect(p.log.warns).toHaveLength(1);
-    expect(p.log.warns[0]).toContain('fell further behind (501 ms)');
+    expect(p.log.warns[0]).toMatch(less);
   });
 
   test('the first move one record before the first check, or at it, gets the second; one record after is too late', () => {
@@ -906,31 +907,31 @@ describe('a catch-up that starts on a clip standing still', () => {
     expect(p.log.rates).toEqual([1.25]);
     p.at(1040, -1100);
     expect(p.log.rates).toEqual([1.25, 1]);
-    p.at(1060, -1090);
+    p.at(1060, -1080);
     expect(p.log.rates).toEqual([1.25, 1]);
     expect(p.log.warns).toHaveLength(1);
-    expect(p.log.warns[0]).toContain('fell further behind');
+    expect(p.log.warns[0]).toContain('stalled or ran slow');
   });
 
-  test('a first move back earns no second, nor does the move on after it', () => {
+  test('a first move back is part of the stand: the second starts at the move on after it', () => {
     const { log, at } = playing({ loop: false });
     for (let t = 40; t < 500; t += 20) at(t, -60 - t);
     at(500, -565);
-    for (let t = 520; t < 1040; t += 20) at(t, -565);
+    for (let t = 520; t < 1520; t += 20) at(t, -565);
     expect(log.rates).toEqual([1.25]);
-    at(1040, -565);
+    at(1520, -565);
     expect(log.rates).toEqual([1.25, 1]);
-    expect(log.warns[0]).toContain('fell further behind');
+    expect(log.warns[0]).toMatch(less);
   });
 
-  test('a clip that moved at once and stands later earns none', () => {
+  test('a clip that moved at once and stands later gets one too', () => {
     const { log, at } = playing({ loop: false });
     at(40, -100);
     at(60, -100);
     for (let t = 80; t < 600; t += 20) at(t, -20 - t);
-    for (let t = 600; t < 1040; t += 20) at(t, -600);
+    for (let t = 600; t < 1600; t += 20) at(t, -600);
     expect(log.rates).toEqual([1.25]);
-    at(1040, -600);
+    at(1600, -600);
     expect(log.rates).toEqual([1.25, 1]);
   });
 
@@ -943,12 +944,12 @@ describe('a catch-up that starts on a clip standing still', () => {
     expect(log.warns).toEqual([]);
   });
 
-  test('a clip that stands again within that second gives up at its end: there is one', () => {
+  test('a clip that stands again within that second gets another', () => {
     const p = resumed(520);
     for (let t = 540; t < 1000; t += 20) p.at(t, -(t + 50));
-    p.keep(1000, 1520, 1050);
+    p.keep(1000, 2000, 1030);
     expect(p.log.rates).toEqual([1.25]);
-    p.at(1520, -1050);
+    p.at(2000, -1030);
     expect(p.log.rates).toEqual([1.25, 1]);
     expect(p.log.warns[0]).toMatch(less);
   });
@@ -1029,8 +1030,7 @@ describe('a catch-up that starts on a clip standing still', () => {
     ['reads 0.1 ms to either side', 1620, { reads: noise }],
     ['a read 0.1 ms behind, then 0.1 ms ahead', 1620, { reads: closer }],
     ['a clip 50 ppm fast', 1620, { speed: () => 1.00005 }],
-    // Read 2 ms late, the record at 600 finds it moving.
-    ['reads 0 to 15 ms late', 1600, { late: (i) => (i * 7) % 16 }],
+    ['reads 0 to 15 ms late', 1620, { late: (i) => (i * 7) % 16 }],
   ])(
     'a host that ignores the rate gives up a second after the move: %s',
     (_, end, o) => {
@@ -1089,6 +1089,310 @@ describe('a catch-up that starts on a clip standing still', () => {
     const predicted = run(14_000, { ...o, predicts: true });
     expect(predicted).toEqual({ ...plain, reads: expect.anything() });
   });
+});
+
+describe('stands anywhere in a catch-up', () => {
+  /**
+   * A host that plays 1.25× at `fast`, a record each 20 ms, 80 ms late to
+   * start. In the stands it plays at `slow` of its rate, and its clock steps by
+   * `reads` ms.
+   */
+  function host(
+    stands: [number, number][],
+    fast: number,
+    to: number,
+    { L = 0, slow = 0, reads = 0, delay = 80 } = {}
+  ) {
+    const p = playing({ loop: L > 0 });
+    let pos = 20;
+    const wrote: number[] = [];
+    for (let t = 20; t < to;) {
+      const rate = p.log.rates.at(-1) ?? 1;
+      const held = stands.some(([a, b]) => t >= a && t < b);
+      const part = t < delay ? 0 : held ? slow : 1;
+      pos += 20 * (rate === 1.25 ? fast : rate) * part;
+      t += 20;
+      const at = L ? pos % L : pos;
+      p.state.pos = reads ? Math.floor(at / reads + 1e-6) * reads : at;
+      p.f.record(t, t);
+      while (wrote.length < p.log.rates.length) wrote.push(t);
+    }
+    return { ...p.log, wrote };
+  }
+  const every = (n: number): [number, number][] =>
+    Array.from({ length: n }, (_, k) => [300 + 1000 * k, 600 + 1000 * k]);
+
+  test.each<[string, [number, number][], number]>([
+    ['one of 300 ms at 1.05×', [[300, 600]], 1.05],
+    ['one of 600 ms', [[300, 900]], 1.25],
+    [
+      'three of 300 ms, 350 ms apart, at 1.05×',
+      [
+        [300, 600],
+        [950, 1250],
+        [1600, 1900],
+      ],
+      1.05,
+    ],
+    ['four of 300 ms, a second apart', every(4), 1.25],
+  ])('a host that obeys the rate catches up: %s', (_, stands, fast) => {
+    const { rates, warns, seeks } = host(stands, fast, 25_000);
+    // The first stand may end one catch-up and start another.
+    expect(rates.at(-1)).toBe(1);
+    expect(warns).toEqual([]);
+    expect(seeks).toEqual([]);
+  });
+
+  test.each<[string, [number, number][], number]>([
+    ['one', [[300, 600]], 1620],
+    [
+      'one each second: past a second thrown away, they are taken out',
+      every(9),
+      2940,
+    ],
+  ])('a host that ignores the rate gives up: %s', (_, stands, end) => {
+    const { wrote, warns } = host(stands, 1, 6000);
+    expect(wrote[1]).toBe(end);
+    // Another may follow: once given up, the clip is sought.
+    expect(warns[0]).toContain('came no more than 20 ms closer');
+  });
+
+  test('a host that loses more than it makes up gives up once it is a second further behind', () => {
+    const { warns } = host(every(30), 1.25, 9000);
+    expect(warns[0]).toContain('stalled or ran slow');
+  });
+
+  test.each([80, 100, 120, 140, 160, 180, 200])(
+    'a clock that steps by 100 ms doesn’t make a start %i ms late a stand',
+    (delay) => {
+      const { warns } = host([], 1.05, 15_000, { reads: 100, delay });
+      expect(warns).toEqual([]);
+    }
+  );
+
+  test('in a loop, a clip that runs slow past half of it loses only what it loses', () => {
+    // 900 ms in 2 s, while it moves 1100: under the bound.
+    const { warns, seeks } = host([[300, 2300]], 1.25, 20_000, {
+      L: 2000,
+      slow: 0.55 / 1.25,
+    });
+    expect(warns).toEqual([]);
+    expect(seeks).toEqual([]);
+  });
+
+  test('in a loop, a stand past half of it isn’t a lead while it lasts, and gives nothing up', () => {
+    const { rates, warns, seeks } = host([[200, 1220]], 1.25, 12_000, {
+      L: 2000,
+    });
+    // Once it moves, it is nearest as a lead, and held back.
+    expect(rates).toEqual([1.25, 1, 0.75, 1]);
+    expect(warns).toEqual([]);
+    expect(seeks).toEqual([]);
+  });
+
+  test('in a loop, a clip that stands for good gives up once, a second further behind', () => {
+    const { rates, wrote, warns } = host([[200, 1e9]], 1.25, 5000, {
+      L: 2000,
+    });
+    expect(rates).toEqual([1.25, 1]);
+    expect(wrote[1]).toBe(1240);
+    expect(warns[0]).toContain('stalled or ran slow');
+  });
+
+  test('in a loop, noise in the reads of a clip that stood past half of it is no move', () => {
+    const p = playing();
+    const wrote: number[] = [];
+    // Reads 12 ms apart, 4 ms under and over in turn: every other step is 8 in 12.
+    for (let k = 0, t = 20, pos = 20; t < 3000; k++) {
+      if (t < 200) pos += 12;
+      t += 12;
+      p.state.pos = pos + (t < 200 ? 0 : k % 2 ? 4 : -4);
+      p.f.record(t, t);
+      while (wrote.length < p.log.rates.length) wrote.push(t);
+    }
+    expect(p.log.rates.slice(0, 2)).toEqual([1.25, 1]);
+    expect(wrote[1]).toBe(1256);
+    expect(p.log.warns[0]).toContain('stalled or ran slow');
+  });
+
+  test('in a loop, a 9 ms step in 12 ms past half of it cannot end a stand alone', () => {
+    const p = playing();
+    for (let t = 40; t <= 300; t += 20) p.at(t, -950);
+    for (let t = 320; t <= 400; t += 20) p.at(t, -650 - t);
+    p.at(412, -641 - 412);
+    expect(p.log.rates).toEqual([1.25]);
+    for (let t = 420; t < 1300; t += 20) p.at(t, -650 - t);
+    expect(p.log.rates).toEqual([1.25]);
+    p.at(1300, -1950);
+    expect(p.log.rates).toEqual([1.25, 1]);
+    expect(p.log.warns[0]).toContain('stalled or ran slow');
+  });
+
+  test('in a loop, a clip that stood past half of it has moved at 15 ms, not at 14', () => {
+    const stood = () => {
+      const p = playing();
+      for (let t = 40; t <= 300; t += 20) p.at(t, -950);
+      for (let t = 320; t <= 400; t += 20) p.at(t, -650 - t);
+      return p;
+    };
+    const noise = stood();
+    noise.at(420, -636 - 420);
+    for (let t = 440; t < 1300; t += 20) noise.at(t, -650 - t);
+    expect(noise.log.rates).toEqual([1.25]);
+    noise.at(1300, -1950);
+    expect(noise.log.rates).toEqual([1.25, 1]);
+    // Moving, it is a lead by the nearest way round: the catch-up ends.
+    const move = stood();
+    move.at(420, -635 - 420);
+    expect(move.log.rates).toEqual([1.25, 1]);
+    expect(move.log.warns).toEqual([]);
+  });
+
+  test('in a loop, a clip that ran slow past half of it is a lead at once when it speeds up', () => {
+    // It is behind where it was a stand ago, by the nearest way round.
+    const { rates, wrote } = host([[200, 2200]], 1.25, 7000, {
+      L: 2000,
+      slow: 0.4,
+    });
+    expect(rates).toEqual([1.25, 1, 0.75, 1]);
+    expect(wrote[1]).toBe(2220);
+  });
+
+  /** A 24 fps clock read 25 times a second: once a second it repeats a value. */
+  function beat(fast: number, to: number) {
+    const p = playing({ loop: false });
+    const wrote: number[] = [];
+    for (let t = 40, pos = 20; t < to; t += 40) {
+      const rate = p.log.rates.at(-1) ?? 1;
+      if (t > 120) pos += 40 * (rate === 1.25 ? fast : rate);
+      p.state.pos = Math.floor((pos * 24) / 1000 + 1e-6) * (1000 / 24);
+      p.f.record(t, t);
+      while (wrote.length < p.log.rates.length) wrote.push(t);
+    }
+    return { ...p.log, wrote };
+  }
+
+  test('a clock that repeats a value once a second doesn’t hide a host that ignores the rate', () => {
+    const { wrote, warns } = beat(1, 6000);
+    expect(wrote[1]).toBe(1680);
+    expect(warns[0]).toContain('came no more than 20 ms closer');
+  });
+
+  test('nor make a host that catches up at 1.05× give up', () => {
+    expect(beat(1.05, 12_000).warns).toEqual([]);
+  });
+
+  test('a 25 fps clock read every 34 ms repeats a value, and that is no stand', () => {
+    // 40 ms in two reads of 34 is 0.588 of the time: not slow. Were every
+    // repeat a stand, each would start the second again, and the host that
+    // ignores the rate would be given up 1224 ms later.
+    const p = playing({ loop: false });
+    const wrote: number[] = [];
+    for (let t = 54, pos = 20; t < 3000; t += 34) {
+      if (t > 120) pos += 34;
+      p.state.pos = Math.floor(pos / 40) * 40;
+      p.f.record(t, t);
+      while (wrote.length < p.log.rates.length) wrote.push(t);
+    }
+    expect(p.log.rates).toEqual([1.25, 1]);
+    expect(wrote[1]).toBe(1176);
+    expect(p.log.warns[0]).toContain('came no more than 20 ms closer');
+  });
+
+  test('a clip that moves 23 ms through two reads 20 ms apart stood', () => {
+    // 23 in 40 is 0.575 of the time: slow, as at a seam that costs 17 ms.
+    const p = playing({ loop: false });
+    for (let t = 40; t <= 500; t += 20) p.at(t, -100);
+    p.at(520, -117);
+    for (let t = 540; t < 1540; t += 20) p.at(t, -117);
+    // Not a stand, it would be 'fell further behind' at 1040.
+    expect(p.log.rates).toEqual([1.25]);
+    p.at(1540, -117);
+    expect(p.log.rates).toEqual([1.25, 1]);
+    expect(p.log.warns[0]).toContain('came no more than 20 ms closer');
+  });
+
+  test('a 40 ms clock read 30 times a second moves 0.6 of the time at times, and that is no stand', () => {
+    const p = playing({ loop: false });
+    const step = 1000 / 30;
+    const wrote: number[] = [];
+    // It ignores the rate, starts 80 ms late, and stands once from 300 to 600.
+    for (let k = 2, pos = 20; k * step < 4000; k++) {
+      const t = k * step;
+      const lost = Math.max(0, Math.min(t, 600) - Math.max(t - step, 300));
+      if (t > 100) pos += step - lost;
+      p.state.pos = Math.floor(pos / 40 + 1e-6) * 40;
+      p.f.record(t, t);
+      while (wrote.length < p.log.rates.length) wrote.push(Math.round(t));
+    }
+    expect(p.log.rates.slice(0, 2)).toEqual([1.25, 1]);
+    expect(wrote[1]).toBe(1633);
+    expect(p.log.warns[0]).toContain('came no more than 20 ms closer');
+  });
+
+  test.each([
+    [
+      685,
+      'no more than 15 ms closer than the stand before left it, stays in its second',
+      [1.25, 1],
+    ],
+    [684, 'more than 15 ms closer, is taken out', [1.25]],
+  ] as const)(
+    'after two stands, a stand read once that leaves the clip %i ms behind, %s',
+    (lag, _, rates) => {
+      const p = playing({ loop: false });
+      for (let t = 40; t <= 640; t += 20) p.at(t, -100);
+      for (let t = 660; t <= 940; t += 20) p.at(t, 540 - t);
+      for (let t = 960; t <= 1560; t += 20) p.at(t, -400);
+      for (let t = 1580; t <= 1860; t += 20) p.at(t, 1160 - t);
+      // The second stand, taken out, leaves it 700 behind: the second ends at 2280.
+      p.at(1880, -700);
+      for (let t = 1900; t < 1980; t += 20) p.at(t, 20 - lag);
+      p.at(1980, -lag);
+      for (let t = 2000; t < 2280; t += 20) p.at(t, -lag);
+      expect(p.log.rates).toEqual([1.25]);
+      // Taken out, the second ends 40 ms later, and is compared with 720.
+      for (let t = 2280; t <= 2340; t += 20) p.at(t, -lag);
+      expect(p.log.rates).toEqual(rates);
+    }
+  );
+
+  test('after two stands, a repeated clock tick cannot pay for headway', () => {
+    const p = playing({ loop: false });
+    for (let t = 40; t <= 640; t += 20) p.at(t, -100);
+    for (let t = 660; t <= 940; t += 20) p.at(t, 540 - t);
+    for (let t = 960; t <= 1560; t += 20) p.at(t, -400);
+    for (let t = 1580; t <= 1860; t += 20) p.at(t, 1160 - t);
+    p.at(1880, -700);
+    // The second stand was taken out of its second. Twice the clock repeats a
+    // value, then makes up for it: no more is gained than noise.
+    for (let t = 1900; t < 2280; t += 20) {
+      const first = t === 1900 || t === 1920;
+      const second = t === 1960 || t === 1980;
+      p.at(t, first ? -720 : second ? -712 : -690);
+    }
+    expect(p.log.rates).toEqual([1.25]);
+    p.at(2280, -690);
+    expect(p.log.rates).toEqual([1.25, 1]);
+    expect(p.log.warns[0]).toContain('came no more than 20 ms closer');
+  });
+
+  test.each([30, 40])(
+    'a file %i ms longer than its declared loop stands once a pass, and a host at 1.05× still catches up',
+    (over) => {
+      const p = playing();
+      for (let t = 20, pos = 20; t < 14_000;) {
+        const rate = p.log.rates.at(-1) ?? 1;
+        const held = t < 80 || (t >= 300 && t < 500);
+        if (!held) pos += 20 * (rate === 1.25 ? 1.05 : rate);
+        t += 20;
+        p.state.pos = pos % (2000 + over);
+        p.f.record(t, t);
+      }
+      expect(p.log.warns).toEqual([]);
+      expect(p.log.seeks).toEqual([]);
+    }
+  );
 });
 
 describe('the behind side is as it was', () => {

@@ -738,8 +738,11 @@ interface ClipSample {
  * track to `to` ms, up to `until` on the track: what each record found, the
  * target's writes to the element, and the console's warnings. With `stand` the
  * page pauses the clip, once the track is at `at` ms and the catch-up a play
- * starts with is over, and plays it on `ms` later. With `slow` the page sets
- * the clip's rate, once, when the track is at `at` ms.
+ * starts with is over, and plays it on `ms` later. With `holds` the page pauses
+ * the clip in the catch-up the play starts with: for each, once the clip has
+ * moved `after` ms at 1.25× since the catch-up began, or since the hold before
+ * ended, for `ms`. With `slow` the page sets the clip's rate, once, when the
+ * track is at `at` ms.
  */
 async function clipPlay(opts: {
   clip: keyof typeof LONG;
@@ -747,11 +750,14 @@ async function clipPlay(opts: {
   until: number;
   sync?: MediaSync;
   stand?: { at: number; ms: number };
+  holds?: { after: number; ms: number }[];
   slow?: { at: number; rate: number };
 }): Promise<{
   duration: number;
   /** When the page paused the clip, and when it played it on. */
   stood?: { from: number; to: number };
+  /** The same for each of `holds`; fewer if the catch-up was over by then. */
+  held: { from: number; to: number }[];
   /** When the page set the rate. */
   slowed?: number;
   samples: ClipSample[];
@@ -812,18 +818,32 @@ async function clipPlay(opts: {
   try {
     player.play(mediaTime(target, { to: opts.to }));
     let stood: { from: number; to: number } | undefined;
-    const { stand, slow } = opts;
+    const { stand, holds = [], slow } = opts;
+    // The page's own calls, not among the target's writes.
+    const own = HTMLMediaElement.prototype;
+    const hold = async (ms: number) => {
+      own.pause.call(el);
+      const from = performance.now();
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      const to = performance.now();
+      await own.play.call(el);
+      return { from, to };
+    };
+    const held: { from: number; to: number }[] = [];
+    const catching = () => el.playbackRate === 1.25;
+    for (const { after, ms } of holds) {
+      if (!held.length) await until(catching, 1000);
+      const start = el.currentTime * 1000;
+      const moved = () => el.currentTime * 1000 >= start + after;
+      await until(() => !catching() || moved(), 5000);
+      if (!catching() || !moved()) break;
+      held.push(await hold(ms));
+    }
     if (stand) {
       const steady = () => target.time >= stand.at && el.playbackRate === 1;
       if (!(await until(steady, stand.at + 5000)))
         throw new Error(`no 1× at ${stand.at} ms or after`);
-      // The page's own calls, not among the target's writes.
-      const own = HTMLMediaElement.prototype;
-      own.pause.call(el);
-      const from = performance.now();
-      await new Promise((resolve) => setTimeout(resolve, stand.ms));
-      stood = { from, to: performance.now() };
-      await own.play.call(el);
+      stood = await hold(stand.ms);
     }
     let slowed: number | undefined;
     if (slow) {
@@ -836,6 +856,7 @@ async function clipPlay(opts: {
       throw new Error(`the track did not reach ${opts.until} ms`);
     return {
       stood,
+      held,
       slowed,
       duration: el.duration * 1000,
       samples: [...samples],
