@@ -92,6 +92,7 @@ jobs:
           - examples/own-element
           - examples/audience
           - examples/song-contest
+          - examples/motion
           - examples/sports
     steps:
       - uses: actions/checkout@v7

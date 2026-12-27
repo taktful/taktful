@@ -1,0 +1,90 @@
+.opener {
+  /* Off air: the take shows it. */
+  opacity: 0;
+  position: absolute;
+  inset: 0;
+  --accent: #7c5cff;
+}
+
+.tiles {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(4, 1fr);
+
+  div {
+    /* Each tile a shade of the accent, from --mix (set per tile). */
+    background: color-mix(in oklab, var(--accent) var(--mix), var(--night));
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04);
+    opacity: 0;
+    will-change: transform, opacity;
+  }
+}
+
+.center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: var(--paper);
+  text-align: center;
+}
+
+.emblem {
+  width: 200px;
+  height: 200px;
+  margin-bottom: 36px;
+}
+
+.spin {
+  width: 200px;
+  height: 200px;
+  will-change: transform;
+}
+
+.ring {
+  fill: none;
+  stroke: var(--paper);
+  stroke-width: 10;
+  stroke-linecap: round;
+}
+
+.core {
+  fill: var(--accent);
+  stroke: var(--paper);
+  stroke-width: 4;
+  stroke-linejoin: round;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.title {
+  font-size: 136px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  text-shadow: 0 6px 40px rgb(0 0 0 / 0.45);
+}
+
+.rule {
+  width: 520px;
+  height: 6px;
+  margin: 28px 0 22px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+}
+
+.subtitle {
+  /* Off air until the take unscrambles it. */
+  opacity: 0;
+  min-height: 1.2em;
+  color: var(--muted);
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: 0.32em;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
