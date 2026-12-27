@@ -1,0 +1,181 @@
+.results {
+  /* Off air: the take starts here. */
+  visibility: hidden;
+  position: absolute;
+  right: var(--safe-side);
+  bottom: var(--safe-bottom);
+  left: var(--safe-side);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+  padding: 40px 48px 32px;
+  border-radius: 28px;
+  background: var(--panel);
+  box-shadow: 0 30px 80px rgb(0 0 0 / 35%);
+  color: var(--paper);
+}
+
+/* The chart: 400 px from 0 to the axis, the shares' labels above it. */
+.chart {
+  position: relative;
+  padding-left: 72px;
+}
+
+.grid {
+  position: absolute;
+  top: 80px;
+  right: 0;
+  left: 0;
+  height: 400px;
+
+  .line {
+    position: absolute;
+    right: 0;
+    left: 72px;
+    height: 0;
+    border-top: 2px solid var(--line);
+
+    span {
+      position: absolute;
+      left: -72px;
+      top: -12px;
+      width: 56px;
+      text-align: right;
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+  }
+}
+
+.columns {
+  position: relative;
+  display: flex;
+  gap: 24px;
+}
+
+.column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.well {
+  position: relative;
+  height: 480px;
+}
+
+.bar {
+  position: absolute;
+  bottom: 0;
+  left: 18%;
+  right: 18%;
+  height: var(--height, 0px);
+  border-radius: 10px 10px 0 0;
+  background: linear-gradient(
+    180deg,
+    var(--party),
+    color-mix(in oklab, var(--party), black 30%)
+  );
+  transform-origin: 50% 100%;
+}
+
+/* The share, and the change above it, ride on top of the bar. */
+.label {
+  position: absolute;
+  bottom: 100%;
+  left: -40px;
+  right: -40px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 10px;
+}
+
+.share {
+  font-size: 40px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.change {
+  opacity: 0;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--panel-raised);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+
+  &[data-way='up'] {
+    background: var(--paper);
+    color: var(--ink);
+  }
+
+  &[data-way='down'] {
+    box-shadow: inset 0 0 0 2px var(--muted);
+    color: var(--muted);
+  }
+}
+
+/* Where the party was at the last election: a mark either side of the bar,
+   clear of the share above it. */
+.ghost {
+  opacity: 0;
+  position: absolute;
+  bottom: var(--was, 0px);
+  left: 4%;
+  right: 4%;
+  z-index: 1;
+  height: 0;
+
+  &::before,
+  &::after {
+    content: '';
+    position: absolute;
+    top: -3px;
+    width: 12%;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--paper);
+  }
+
+  &::before {
+    left: 0;
+  }
+
+  &::after {
+    right: 0;
+  }
+}
+
+.party {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border-top: 6px solid var(--party);
+  padding-top: 10px;
+
+  .short {
+    font-size: 30px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+  }
+
+  .name {
+    max-width: 100%;
+    overflow: hidden;
+    font-size: 18px;
+    font-weight: 500;
+    color: var(--muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
