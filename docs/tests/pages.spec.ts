@@ -1027,10 +1027,12 @@ test('non-real time explains how the default handles updates at the same time', 
     pageSource('non-real-time').replace(/<[^>]+>/g, '')
   ).replace(/\s+/g, ' ');
   expect(text).toContain("doesn't say which share a task");
-  expect(text).toMatch(
-    /export treats two updates at the same \w+ as separate calls/
+  expect(text).toContain(
+    'When two consecutive updates have the same timestamp, export by default'
   );
-  expect(text).toContain('prepares the data of both updates');
+  expect(text).toContain('prepares the data of both');
+  expect(text).toContain('tempo then plays them as separate calls too');
+  expect(text).toContain('GSAP and Web Animations merge them into one');
   expect(text).toContain('give both patches in one update');
 });
 
