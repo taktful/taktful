@@ -39,7 +39,9 @@ type D = ReturnType<typeof describeWith>;
  * 400 ms. With `refuseRecovery`, render() refuses data without what prepare()
  * made. With `refuseLeftover`, it refuses any data off air while `v` is not at
  * rest. With `countFromSeen`, the graphic has two steps when the render last
- * read the rest state off air, one otherwise.
+ * read the rest state off air, one otherwise. With `refuseRetry`, it refuses
+ * prepared data off air at rest once a take has moved `x`, with `v` already
+ * written.
  */
 function gsapGraphic({
   prepare = false,
@@ -47,6 +49,7 @@ function gsapGraphic({
   refuseRecovery = false,
   refuseLeftover = false,
   countFromSeen = false,
+  refuseRetry = false,
 } = {}) {
   const model = {
     v: 0,
@@ -55,7 +58,7 @@ function gsapGraphic({
     seen: '',
     prepared: undefined as unknown,
   };
-  /** The recoveries refused, renders, rest states and takes, in order. */
+  /** The renders refused by an option, renders, rest states and takes, in order. */
   const log: string[] = [];
   const Element = gsapElement(describeWith(countFromSeen ? -1 : 1), {
     url: 'https://renderer.example/export-rerender.mjs',
@@ -69,6 +72,17 @@ function gsapGraphic({
           if (refuseLeftover && !g.onAir && model.v !== 0) {
             log.push('refused');
             throw new UnsupportedError('not at rest');
+          }
+          if (
+            refuseRetry &&
+            made !== undefined &&
+            !g.onAir &&
+            model.x !== 0 &&
+            model.v === 0
+          ) {
+            model.v = 0.3;
+            log.push('refused');
+            throw new UnsupportedError('half written');
           }
           model.prepared = made;
           log.push('render');
@@ -477,6 +491,27 @@ describe('replay: the frames after a refusal off air, whatever the seek order', 
     return graphic;
   }
 
+  /** Load the element live and call `schedule`'s actions, each skipped. */
+  async function playLive(
+    element: ReturnType<typeof gsapGraphic>['element'],
+    schedule: ScheduledAction[]
+  ) {
+    await element.load({ renderType: 'realtime', renderCharacteristics: {} });
+    const results: { statusCode: number }[] = [];
+    for (const { action } of schedule) {
+      const { type, params } = action;
+      results.push(
+        await (
+          element as unknown as Record<
+            string,
+            (p: object) => Promise<{ statusCode: number }>
+          >
+        )[type]!({ ...params, skipAnimation: true })
+      );
+    }
+    return results;
+  }
+
   for (const { name, options, schedule, refusal, frames, text } of cases) {
     test.each(routes)(`${name}: %s`, async (_route, before) => {
       const answer = { statusCode: 400, statusMessage: refusal };
@@ -529,35 +564,57 @@ describe('replay: the frames after a refusal off air, whatever the seek order', 
     expect(nrt.model).toMatchObject(shown);
   });
 
-  test('the rest state once at the refused recovery, as live', async () => {
-    const schedule = [fill(1000), update(2000, 'R'), play(3000)];
-    const live = gsapGraphic(both);
-    await live.element.load({
-      renderType: 'realtime',
-      renderCharacteristics: {},
-    });
-    const skipAnimation = true;
-    await live.element.customAction({
-      id: 'fill',
-      payload: null,
-      skipAnimation,
-    });
-    await live.element.updateAction({ data: { text: 'R' }, skipAnimation });
-    await live.element.playAction({ skipAnimation });
-    const since = (log: string[]) => log.slice(log.lastIndexOf('refused'));
-    const expected = ['refused', 'rest', 'render', 'rest', 'take'];
-    expect(since(live.log)).toEqual(expected);
+  // A cut resets after its render, so the refusal adds no rest state there.
+  test.each([
+    ['off air', [fill(1000), update(2000, 'R'), play(3000)]],
+    ['at a cut', [play(1000), update(2000, 'X'), play(3000)]],
+  ])(
+    'the rest state once at the refused recovery, as live: %s',
+    async (_name, schedule) => {
+      const live = gsapGraphic(both);
+      await playLive(live.element, schedule);
+      const since = (log: string[]) => log.slice(log.lastIndexOf('refused'));
+      const expected = ['refused', 'rest', 'render', 'rest', 'take'];
+      expect(since(live.log)).toEqual(expected);
 
-    // Straight past: the planning pass and the replay each do the same.
-    const nrt = await exported(both, schedule);
-    nrt.log.length = 0;
-    await nrt.element.goToTime({ timestamp: 4000 });
-    expect(since(nrt.log)).toEqual(expected);
-    const recoveries = nrt.log.flatMap((entry, i) =>
-      entry === 'refused' ? [nrt.log.slice(i, i + expected.length)] : []
-    );
-    expect(recoveries.length).toBeGreaterThan(1);
-    for (const each of recoveries) expect(each).toEqual(expected);
+      // Straight past: the planning pass and the replay each do the same.
+      const nrt = await exported(both, schedule);
+      nrt.log.length = 0;
+      await nrt.element.goToTime({ timestamp: 4000 });
+      expect(since(nrt.log)).toEqual(expected);
+      const recoveries = nrt.log.flatMap((entry, i) =>
+        entry === 'refused' ? [nrt.log.slice(i, i + expected.length)] : []
+      );
+      expect(recoveries.length).toBeGreaterThan(1);
+      for (const each of recoveries) expect(each).toEqual(expected);
+    }
+  );
+
+  // The play after a cut prepares the old data and renders it again. When
+  // that render refuses, live plays the take over what it left, with no rest
+  // state between. Export renders the data once more before the take. This
+  // render refuses only at rest, so after a rest state it would refuse again:
+  // export would leave the take out, and the seek would fail.
+  test('no rest state when the prepared data refuses, as live', async () => {
+    const options = { prepare: true, refuseRetry: true };
+    const schedule = [play(1000), update(2000, 'X'), play(3000)];
+    const live = gsapGraphic(options);
+    const results = await playLive(live.element, schedule);
+    expect(results.map(({ statusCode }) => statusCode)).toEqual([
+      200, 400, 200,
+    ]);
+    const nrt = await exported(options, schedule);
+    expect(await nrt.element.goToTime({ timestamp: 4500 })).toEqual({
+      statusCode: 400,
+      statusMessage: 'No X',
+    });
+    for (const { log, model } of [live, nrt]) {
+      const since = log.slice(log.lastIndexOf('refused'));
+      expect(since[0]).toBe('refused');
+      expect(since[1]).not.toBe('rest');
+      expect(since.at(-1)).toBe('take');
+      expect(model).toMatchObject({ v: 1, x: 120, text: 'A' });
+    }
   });
 });
 
