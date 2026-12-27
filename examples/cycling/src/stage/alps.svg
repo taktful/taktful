@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" aria-hidden="true">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#ffdd95"/>
+      <stop offset=".54" stop-color="#fff3cd"/>
+    </linearGradient>
+    <linearGradient id="sunset" x2="0" y2="1">
+      <stop stop-color="#ff653d"/>
+      <stop offset="1" stop-color="#ffb64d"/>
+    </linearGradient>
+    <path id="pine" d="M0 0-15 55-8 52-24 95-13 90-32 137-17 132-39 183-7 174-7 204H7V174L39 183 17 132 32 137 13 90 24 95 8 52 15 55Z"/>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)"/>
+  <g data-ref="sky">
+    <circle cx="1430" cy="345" r="275" fill="url(#sunset)"/>
+    <path fill="#fff3cd" d="M830 250h206l84-18h149l-76 12h136l-158 13H830zM1530 188l159-14 65-16h166v23h-155l-71 7zM962 350l356-7-63 9h-126l-44 6z"/>
+    <path fill="#102e39" d="M932 156q25-4 40 9 14-21 40-23-26 9-37 33-18-17-43-19M1010 196q18-2 27 6 9-15 26-16-19 8-24 23-14-11-29-13M1053 115q13-3 24 4 8-12 21-14-14 7-20 20-11-9-25-10"/>
+  </g>
+  <g data-ref="peaks">
+    <!-- Distant ridges in the evening light. -->
+    <path fill="#f9b360" d="M0 479l182 105 115-22 181 92 261-105 76 15 169-132 64 12 75-55 79 36 229-48 257-71 232-87v861H0Z"/>
+    <path fill="#ef8551" d="M0 547l263 104 189 18 328-79 173-104 82-6 82-57 67 15 205-52 303-31 228-88v813H0Z"/>
+    <!-- The snow line and the shaded faces of the massif. -->
+    <path fill="#397f83" d="M495 773l334-157 220-89 106-82 35 3 111-89 35 13 88-98 46 36 30 6 65 92 84 70 51-80 53-21 101-108 66 48v763H495Z"/>
+    <path fill="#fff6dc" d="M965 570l190-125 35 3 111-89 35 13 88-98 46 36 30 6 65 92 84 70-120-72-26-34 11 49-63-62-27-85-29 85-48 46 19-48-59 78 19-37-75 63 27-47-122 88 17-26zM1628 486l72-88 53-21 101-108 66 48v69l-60-85-8 56-21-19-67 92 13-39-49 32-26-1z"/>
+    <path fill="#195360" d="M1424 274l46 36 30 6 65 92 84 70-31 43-98-90 13 53-58-68-29-93 13 65-39-59zM1854 269l66 48v196l-79-106 39 27-28-92zM1301 359l35 13-22 27-16-8-38 37z"/>
+    <path fill="#65b5ac" d="M471 748l419-119 238-94 105-68-52 68 114-57-43 53 128-75-91 105-181 60-160 80zM1433 535l179-36 147-98-33 75 101-73-31 59 124-18v413z"/>
+    <path fill="#297477" d="M0 633l109 23 138 56 200 30 197-52 133-19 258-95-81 71 84-37-15 30 237-71 180-17 309-94 171 23v599H0Z"/>
+    <path fill="#93ceaf" d="M646 787l248-81 281-88 356-86 244-21-192 55 337-36v248L972 926z"/>
+    <path fill="#488e84" d="M0 685l432 77 237-8 381-65 180-7 170-46 164-6 356-99v549H0Z"/>
+    <path fill="#1d6064" d="M0 708l295 46 400 43 331-31 254-42 137-11 233-46 270-79v492H0Z"/>
+  </g>
+  <g data-ref="road">
+    <g fill="#164751">
+      <use href="#pine" transform="translate(40 533) scale(1.3)"/>
+      <use href="#pine" transform="translate(123 633) scale(.8)"/>
+      <use href="#pine" transform="translate(176 671) scale(.6)"/>
+      <use href="#pine" transform="translate(774 712) scale(.5)"/>
+      <use href="#pine" transform="translate(810 679) scale(.7)"/>
+      <use href="#pine" transform="translate(848 734) scale(.5)"/>
+      <use href="#pine" transform="translate(1854 451) scale(1.5)"/>
+    </g>
+    <path fill="#102e39" d="M0 680Q384 861 936 814L1920 676V1080H0Z"/>
+    <g fill="#102e39">
+      <use href="#pine" transform="translate(14 454) scale(1.8)"/>
+      <use href="#pine" transform="translate(96 588) scale(1)"/>
+      <use href="#pine" transform="translate(243 666) scale(.65)"/>
+      <use href="#pine" transform="translate(279 701) scale(.55)"/>
+      <use href="#pine" transform="translate(691 694) scale(.75)"/>
+      <use href="#pine" transform="translate(731 740) scale(.5)"/>
+      <use href="#pine" transform="translate(1784 545) scale(.9)"/>
+      <use href="#pine" transform="translate(1912 365) scale(2)"/>
+    </g>
+    <!-- The road climbs at eight degrees. The tyres touch y=0 in its coordinates. -->
+    <g transform="translate(1380 750) rotate(-8)">
+      <path fill="#ffce47" d="M-594 0H580v31H-402z"/>
+      <path fill="#ff633e" d="M-402 31H580v12z"/>
+      <path fill="#102e39" d="M-343 16h136l-81 5zm203 0H56l-84 5zm236 0h286l-90 5z"/>
+      <g fill="none" stroke="#102e39" stroke-width="9">
+        <circle cx="-110" cy="-76" r="72"/>
+        <circle cx="110" cy="-76" r="72"/>
+        <path stroke="#fff6dc" stroke-width="2" d="M-110-142a66 66 0 0 0-66 66m286-66a66 66 0 0 0-66 66"/>
+        <path d="M-110-76-43-176 0-57zM-43-176l123 1L0-57m110-19L74-196h38q28 5 13 28l-15 5M-42-176l-13-32m-25 0h55"/>
+        <circle cy="-57" r="19"/>
+        <path d="M-24-81 24-33"/>
+      </g>
+      <!-- Far leg, jersey, shorts, arm, helmet and near leg. -->
+      <path fill="#153e47" d="M-62-218l36-4 25 77-17 61 26 10-3 8-48-4 7-71z"/>
+      <path fill="#ff633e" d="M-70-222q7-46 82-68 42-9 61 26l-50 19-56 48z"/>
+      <path fill="#ffce47" d="M-61-245q23-32 85-43l-9 10zM-43-218l78-49-43 48-23 19z"/>
+      <path fill="#102e39" d="M-69-230l45 13 47 38-27 30-51-32q-27-8-14-49M46-269l25-1 5 41 42 25-4 13-15 1-48-25z"/>
+      <path fill="#fff6dc" d="M44-276l24-6 9 28-29 5z"/>
+      <path fill="#102e39" d="M58-283l12-31 40 2 4 23-9 27-27-7-14 10z"/>
+      <path fill="#ff633e" d="M53-296q3-39 44-34 20 2 25 31l-34-6-22 14z"/>
+      <path fill="#fff6dc" d="M56-306q12-21 36-18l-23 14zm34 8 29 4-8 8-15-4z"/>
+      <path fill="#102e39" d="M17-183l24 20-7 62-12 59 33 13q7 10-7 10H4l4-41 4-58-14-39z"/>
+      <path fill="#fff6dc" d="M7-74l21 2-5 31-17-3z"/>
+    </g>
+  </g>
+</svg>
