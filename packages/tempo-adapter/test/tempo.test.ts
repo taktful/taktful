@@ -3763,7 +3763,13 @@ describe('the checkpoints flag: where the read after a failed render falls', () 
           renderCharacteristics: { v_clock: manualClock().clock } as never,
         })
       ).toEqual({ statusCode: 200 });
-      expect(log.slice(0, 2)).toEqual(['get reset', 'reset()']);
+      // Export looks it up once more, after the controller, to keep the hook
+      // for its own returns to the load data (item 350).
+      const order =
+        renderType === 'realtime'
+          ? ['get reset', 'reset()']
+          : ['get reset', 'get reset', 'reset()'];
+      expect(log.slice(0, order.length)).toEqual(order);
     });
   }
 
@@ -4486,9 +4492,11 @@ describe('tempo, non-real time with checkpoints: directed cases that document th
       'class=t'
     );
     // The seek back to 500 crosses the rest state's reset() call, a render
-    // performed, so it builds again from the load, whose one reset() call
-    // toggles the class on (§5.6, §7). Export draws it; live does not.
-    expect((await framesAt(schedule, [1500, 500], options))[1]).toContain(
+    // performed, so it builds again from the load (§5.6, §7), which calls
+    // reset() twice, as load() (item 350): the class stays off. The same
+    // frame has it on as a first seek, above: a toggle counts the calls, which
+    // the contract rules out.
+    expect((await framesAt(schedule, [1500, 500], options))[1]).not.toContain(
       'class=t'
     );
   });
@@ -5074,6 +5082,20 @@ describe('tempo, non-real time: the stage watch keeps hooks as setup() returned 
       this.render({ text: 'Hello', mode: 'a', hold: 1000 });
     }
   }
+  /**
+   * A reset() that reads a private field itself: export's own call of it
+   * must reach the object setup() returned, not the watch's (item 350).
+   */
+  class PrivateReset extends Hooks {
+    #at: HTMLElement;
+    constructor(box: HTMLElement, label: HTMLElement) {
+      super(box, label);
+      this.#at = box;
+    }
+    reset() {
+      this.#at.style.translate = '8px 0px';
+    }
+  }
   /** Frozen hooks, frozen halves and frozen actions (round 2). */
   class Frozen extends Hooks {
     constructor(box: HTMLElement, label: HTMLElement) {
@@ -5228,7 +5250,7 @@ describe('tempo, non-real time: the stage watch keeps hooks as setup() returned 
     return { frames: out, candidates: nrt.candidates() };
   };
 
-  for (const Kind of [Hooks, WithReset, Frozen, Rebuilt]) {
+  for (const Kind of [Hooks, WithReset, PrivateReset, Frozen, Rebuilt]) {
     test(`${Kind.name}: the same statuses and frames live and in export, with and without the watch`, async () => {
       const live = await liveFrames(Kind);
       expect(live.statuses).toEqual(schedule.map(() => 200));
@@ -5244,7 +5266,7 @@ describe('tempo, non-real time: the stage watch keeps hooks as setup() returned 
           expect(watched.candidates, mode).toBe(plain.candidates);
         }
       }
-      expect(plain.candidates).toBe(Kind === WithReset ? 0 : 3);
+      expect(plain.candidates).toBe('reset' in Kind.prototype ? 0 : 3);
     });
   }
 });

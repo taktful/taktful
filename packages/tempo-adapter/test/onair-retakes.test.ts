@@ -309,7 +309,12 @@ describe('the cut after a refused retake resets once, in the walk and in a build
           }) as never,
         characteristics: {
           v_tempoProbe: (p: TempoProbe) => {
-            if (p.planned) planning = false;
+            // The build starts over at the load, where reset() runs before
+            // the program's first reset (item 350).
+            if (p.planned && planning) {
+              planning = false;
+              now = -Infinity;
+            }
             const program = p.program;
             if (!program) return;
             const reset = program.reset.bind(program);
@@ -356,8 +361,7 @@ describe("a retake's rest state is the new data's (item 346)", () => {
    * `reset()`, which replaces it. A take there lasts 300 ms, not 600. A
    * refused B leaves the old data, rendered at the cut over B's rest state:
    * render() then notes where it finds the box, and the next take reads it.
-   * (Not when B is accepted: export's render at load can find what a
-   * reset() hook wrote while planning or at an earlier seek, item 350.)
+   * (Item 350's tests, below, note it with B accepted.)
    */
   const hooks =
     (by: 'rest' | 'reset', refuse?: 'take' | 'render'): O['hooks'] =>
@@ -438,6 +442,174 @@ describe("a retake's rest state is the new data's (item 346)", () => {
         });
       }
     }
+  }
+});
+
+// ------------------------------------------------------------------------
+// taktful#148 item 350. A reset() hook's writes stay on the page: export runs
+// the hook with the load data before it renders the load data again, as live
+// does at load, so that render doesn't find what the hook wrote while
+// planning or at an earlier seek.
+describe("export's load render finds the load data's rest state (item 350)", () => {
+  /**
+   * reset() puts the box at 8px for the text B, at 0 otherwise; render()
+   * notes where it finds it, and the take's length follows from the note.
+   */
+  const hooks: O['hooks'] = (box, g) => {
+    const label = () => box.querySelector('span')!;
+    return {
+      hold: (() => undefined) as never,
+      render(data: Data) {
+        label().textContent = data.text;
+        label().dataset.seen = box.style.translate;
+      },
+      reset() {
+        box.style.translate = `${g.data.text === 'B' ? 8 : 0}px 0px`;
+      },
+      take: () =>
+        fromTo(
+          box,
+          { opacity: 0 },
+          {
+            opacity: 1,
+            duration: label().dataset.seen === '8px 0px' ? 300 : 600,
+            ease: 'linear',
+          }
+        ),
+    };
+  };
+  const retake =
+    (text: string, mode: string): Action[1] =>
+    (g) =>
+      g.updateAction({ data: { text, mode } as never });
+  // The plan ends at B's rest state: the first seek finds it too.
+  const toB: Action[] = [
+    [10, (g) => g.playAction({})],
+    [1000, retake('B', 'b')],
+  ];
+  // The plan ends at the load data's: only an earlier seek leaves B's.
+  const toBAndBack: Action[] = [
+    ...toB,
+    [2400, retake('Hello', 'a')],
+    [3600, (g) => g.stopAction({})],
+  ];
+
+  for (const planning of ['default', 'whole']) {
+    const characteristics =
+      planning === 'whole' ? { v_tempoPlanning: 'whole' } : {};
+
+    for (const [name, actions, end] of [
+      ['a retake to B', toB, 2200],
+      ['a retake to B and one back', toBAndBack, 4200],
+    ] as const) {
+      test(`${name}, ${planning} planning`, async () => {
+        const { frames } = await liveEqualsExport([...actions], end, {
+          characteristics,
+          hooks,
+        });
+        const seen = (from: number) => frames.find(([t]) => t >= from)![1];
+        expect(seen(500)).toContain('data-seen=0px 0px');
+        // B's render comes after B's reset, at 1400.
+        expect(seen(1500)).toContain('data-seen=8px 0px');
+      });
+    }
+
+    test(`the same frame whatever was sought before, ${planning} planning`, async () => {
+      const seek = await exportOf(
+        { characteristics, hooks },
+        [
+          at(10, 'playAction'),
+          at(1000, 'updateAction', { data: { text: 'B', mode: 'b' } }),
+          at(2400, 'updateAction', { data: { text: 'Hello', mode: 'a' } }),
+          at(3600, 'stopAction'),
+        ],
+        undefined
+      );
+      const first = await seek(500);
+      expect(first).toContain('data-seen=0px 0px');
+      for (const before of [1500, 2900, 4100]) {
+        await seek(before);
+        expect(await seek(500), `500 after ${before}`).toBe(first);
+      }
+    });
+
+    // render() may set or remove the key by its data. The hook that runs
+    // before the load data's render is the one setup() returned, as live's.
+    describe(`a key render() sets by its data, ${planning} planning`, () => {
+      const toBWithEpoch: Action[1] = (g) =>
+        g.updateAction({ data: { text: 'B', mode: 'b', epoch: 8 } as never });
+
+      for (const [name, actions, end] of [
+        [
+          'a retake to B',
+          [
+            [10, (g) => g.playAction({})],
+            [1000, toBWithEpoch],
+            [2400, (g) => g.stopAction({})],
+          ],
+          3000,
+        ],
+        [
+          'B off air',
+          [
+            [10, (g) => g.playAction({})],
+            [700, (g) => g.stopAction({})],
+            [1400, toBWithEpoch],
+            [1500, (g) => g.playAction({})],
+            [2500, (g) => g.stopAction({})],
+          ],
+          3100,
+        ],
+      ] as [string, Action[], number][]) {
+        test(`set for B only, its hook reads what only B has: ${name}`, async () => {
+          const { frames } = await liveEqualsExport(actions, end, {
+            characteristics,
+            hooks: (box, g, own) => ({
+              hold: (() => undefined) as never,
+              render(data: Data) {
+                box.querySelector('span')!.textContent = data.text;
+                box.style.translate = '';
+                if (data.text === 'B') {
+                  own!.reset = () => {
+                    box.style.translate = `${g.data.epoch!.toFixed(0)}px 0px`;
+                  };
+                } else delete own!.reset;
+              },
+            }),
+          });
+          expect(frames.at(-1)![1]).toContain('translate: 8px 0px');
+        });
+      }
+
+      for (const [name, actions, end] of [
+        ['a retake to B', toB, 2200],
+        ['a retake to B and one back', toBAndBack, 4200],
+      ] as const) {
+        test(`from setup(), removed for B: ${name}`, async () => {
+          const { frames } = await liveEqualsExport([...actions], end, {
+            characteristics,
+            hooks: (box, g, own) => {
+              const made = hooks(box, g)!;
+              return {
+                ...made,
+                render(data: Data) {
+                  const label = box.querySelector('span')!;
+                  label.textContent = data.text;
+                  label.dataset.seen = box.style.translate;
+                  if (data.text === 'B') {
+                    delete own!.reset;
+                    box.style.translate = '';
+                  } else own!.reset = made.reset;
+                },
+              };
+            },
+          });
+          const seen = (from: number) => frames.find(([t]) => t >= from)![1];
+          expect(seen(500)).toContain('data-seen=0px 0px');
+          expect(seen(1500)).toContain('data-seen=8px 0px');
+        });
+      }
+    });
   }
 });
 
