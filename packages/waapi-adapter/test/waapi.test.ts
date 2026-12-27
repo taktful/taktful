@@ -305,12 +305,12 @@ const graphics: { dispose(params: object): Promise<unknown> }[] = [];
 
 function makeGraphic(
   hooks: (made: FakeAnimation[], box: HTMLElement) => Partial<WaapiHooks<any>>,
-  { connected = true, nonRealTime = false } = {}
+  { connected = true, nonRealTime = false, stepCount = 1 } = {}
 ) {
   const descriptor = defineGraphic({
     id: 'waapi-test',
     name: 'WAAPI test',
-    stepCount: 1,
+    stepCount,
     supportsNonRealTime: nonRealTime,
     schema: gdd.object({ text: gdd.singleLine({ default: 'Hello' }) }),
     customActions: [{ id: 'pulse', name: 'Pulse', schema: null }],
@@ -2603,6 +2603,229 @@ test.each([true, false])(
     }
   }
 );
+
+// Item 288. The recovery that refuses still puts back the rest state, also on
+// a seek straight past it, so the take reads it and is planned as long as it
+// is drawn. A frame doesn't depend on the ones drawn before.
+describe('waapiElement, the take after a refusal off air, whatever the seek order', () => {
+  const entry = (timestamp: number, type: string, params: object = {}) => ({
+    timestamp,
+    action: { type, params },
+  });
+  const play = entry(3000, 'playAction');
+  // Between the end of the take over the rest state (500 ms) and that of the
+  // take over anything else (1000 ms).
+  const stop = entry(3700, 'stopAction');
+  const update = (text: string) =>
+    entry(2000, 'updateAction', { data: { text } });
+
+  /**
+   * Off air, the box rests at opacity 0. The custom action writes 0.7 there,
+   * which its animation doesn't hold. render() reads the opacity: when it
+   * read 0, the take lasts 500 ms, not 1000, and the custom action 200 ms,
+   * not 400. With `countFromSeen` the take always lasts 500 ms, and the
+   * graphic has two steps when render() read 0, one otherwise. render()
+   * refuses the text R, and with `refuseRecovery` any data without what
+   * prepare() made. in() refuses X.
+   */
+  async function graphic({
+    refuseRecovery = true,
+    countFromSeen = false,
+    nonRealTime = true,
+  } = {}) {
+    let seen = '';
+    const log: string[] = [];
+    const { element, made } = makeGraphic(
+      (made, box) => ({
+        prepare: (data: { text: string }) => data.text,
+        rest: () => {
+          log.push('rest');
+          return [[box, { opacity: 0 }]];
+        },
+        render(data: { text: string }, prepared: unknown) {
+          if (refuseRecovery && prepared === undefined) {
+            log.push('refused');
+            throw new UnsupportedError('need preparation');
+          }
+          if (data.text === 'R') throw new UnsupportedError('No R');
+          log.push('render');
+          seen = box.style.opacity;
+        },
+        stepCount: () => (seen === '0' ? 2 : 1),
+        take: () => {
+          log.push('take');
+          const duration = countFromSeen || seen === '0' ? 500 : 1000;
+          return animation(made, 'take', { duration })();
+        },
+        takeout: animation(made, 'takeout', { duration: 400 }),
+        update: () => ({
+          out: () => {
+            box.style.opacity = '0.5';
+            return animation(made, 'out', { duration: 200 })();
+          },
+          in: () => {
+            throw new UnsupportedError('No X');
+          },
+        }),
+        actions: {
+          pulse: () => {
+            const duration = seen === '0' ? 200 : 400;
+            box.style.opacity = '0.7';
+            return animation(made, 'pulse', { duration })();
+          },
+        },
+      }),
+      { nonRealTime, stepCount: countFromSeen ? -1 : 1 }
+    );
+    await element.load({
+      renderType: nonRealTime ? 'non-realtime' : 'realtime',
+      renderCharacteristics: {},
+    });
+    /** The last one made of each name, if it is still shown: length, time. */
+    const shown = (names: string[]) =>
+      names.map((name) => {
+        const last = made
+          .filter((a) => a.name === name && a.playState !== 'idle')
+          .at(-1);
+        return last && [last.effect.getTiming().duration, last.currentTime];
+      });
+    return { element, log, shown, seen: () => seen };
+  }
+
+  const pulseAt = (timestamp: number) =>
+    entry(timestamp, 'customAction', { id: 'pulse', payload: null });
+  const pulse = pulseAt(1000);
+  type Shown = [duration: number, time: number] | undefined;
+  /** Each frame's take and takeout. */
+  const take: [number, Shown[]][] = [
+    [3250, [[500, 250], undefined]],
+    [3600, [[500, 500], undefined]],
+    // The takeout starts at the stop, not at a longer take's end.
+    [
+      3900,
+      [
+        [500, 500],
+        [400, 200],
+      ],
+    ],
+  ];
+  const cases: {
+    name: string;
+    options?: Parameters<typeof graphic>[0];
+    schedule: object[];
+    statusMessage?: string;
+    names?: string[];
+    frames?: [number, Shown[]][];
+  }[] = [
+    {
+      name: 'both renders refuse',
+      schedule: [pulse, update('R'), play, stop],
+    },
+    {
+      // 200 ms from 3000, so the play at 3300 starts at once.
+      name: 'the custom action after both renders refuse',
+      schedule: [pulse, update('R'), pulseAt(3000), entry(3300, 'playAction')],
+      names: ['pulse', 'take'],
+      frames: [
+        [3100, [[200, 100], undefined]],
+        [
+          3350,
+          [
+            [200, 200],
+            [500, 50],
+          ],
+        ],
+        [
+          3900,
+          [
+            [200, 200],
+            [500, 500],
+          ],
+        ],
+      ],
+    },
+    {
+      // Two steps over the rest state, so the play goes to the second one.
+      name: 'a step count that depends on what was rendered',
+      options: { countFromSeen: true },
+      schedule: [
+        pulse,
+        update('R'),
+        entry(3000, 'playAction', { goto: 1 }),
+        stop,
+      ],
+    },
+    {
+      name: 'control: one render refuses',
+      options: { refuseRecovery: false },
+      schedule: [pulse, update('R'), play, stop],
+      statusMessage: 'No R',
+    },
+    {
+      name: 'control: a cut whose render refuses',
+      schedule: [entry(0, 'playAction'), update('X'), play, stop],
+    },
+  ];
+  /** The seeks up to a frame at `t`. */
+  const routes: [string, (t: number) => number[]][] = [
+    ['straight past', () => []],
+    [
+      'stepped',
+      (t) => [...Array(Math.ceil(t / 100)).keys()].map((i) => i * 100),
+    ],
+    ['by way of the refusal', () => [2000, 2500, 2600]],
+    ['backward', () => [5000]],
+    ['backward to the refusal, then on', () => [5000, 2500]],
+    ['repeated', (t) => [t, t]],
+  ];
+  for (const {
+    name,
+    options,
+    schedule,
+    statusMessage = 'need preparation',
+    names = ['take', 'takeout'],
+    frames = take,
+  } of cases) {
+    test.each(routes)(`${name}: %s`, async (_route, before) => {
+      for (const [t, expected] of frames) {
+        const { element, shown, seen } = await graphic(options);
+        await element.setActionsSchedule!({ schedule } as never);
+        for (const timestamp of before(t))
+          await element.goToTime!({ timestamp });
+        expect(await element.goToTime!({ timestamp: t })).toEqual({
+          statusCode: 400,
+          statusMessage,
+        });
+        expect(shown(names), `frame at ${t}`).toEqual(expected);
+        expect(seen()).toBe('0');
+      }
+    });
+  }
+
+  test('the rest state once at the refused recovery, as live', async () => {
+    const live = await graphic({ nonRealTime: false });
+    await live.element.customAction({ id: 'pulse', payload: null, ...skip });
+    expect(
+      await live.element.updateAction({ data: { text: 'R' }, ...skip })
+    ).toEqual({ statusCode: 400, statusMessage: 'need preparation' });
+    await live.element.playAction(skip);
+    const since = (log: string[]) => log.slice(log.lastIndexOf('refused'));
+    expect(since(live.log)).toEqual([
+      'refused',
+      'rest',
+      'render',
+      'rest',
+      'take',
+    ]);
+    const nrt = await graphic();
+    await nrt.element.setActionsSchedule!({
+      schedule: [pulse, update('R'), play],
+    } as never);
+    await nrt.element.goToTime!({ timestamp: 4000 });
+    expect(since(nrt.log)).toEqual(since(live.log));
+    expect(nrt.seen()).toBe(live.seen());
+  });
+});
 
 describe('waapiElement, the cut after a refused retake', () => {
   /**
