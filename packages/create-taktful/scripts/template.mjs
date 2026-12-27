@@ -83,7 +83,9 @@ before the first run:
 npm run test:e2e -- --update-snapshots=all text-box
 \`\`\`
 
-The docs: https://github.com/taktful/taktful
+The docs: [Your first graphic](https://taktful.github.io/taktful/#/first-graphic)
+goes through the files in this project. Source:
+https://github.com/taktful/taktful
 `
 );
 

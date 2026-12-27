@@ -11,8 +11,9 @@
 //   version;
 // - builds it and compares what its graphic loads in real and in non-real
 //   time with the starter's build in the workspace;
-// - type-checks it and every entry of every package against the
-//   published .d.ts files;
+// - type-checks it, every entry of every package and the examples in the
+//   packages' READMEs against the published .d.ts files. Every package but
+//   create-taktful must have one;
 // - serves the dev harness;
 // - runs the starter's Playwright suite in Chromium. Its screenshots are
 //   compared only in CI: the baselines are Linux's, drawn with the fonts
@@ -39,7 +40,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const workspace = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -58,6 +59,51 @@ const manifests = Object.fromEntries(
   ])
 );
 const version = manifests.taktful.version;
+/** The packages whose README has no TypeScript example: a command only. */
+const withoutExamples = ['create-taktful'];
+
+/**
+ * The blocks fenced as ts or typescript in a Markdown text, and those it does
+ * not read: one that is tsx, mts or cts, starts on a list item's or a quote's
+ * own line, or is never closed.
+ */
+function typescriptBlocks(markdown) {
+  const blocks = [];
+  const unread = [];
+  let open;
+  markdown.split(/\r?\n/).forEach((text, i) => {
+    const [, before, mark, info] =
+      /^((?:[ \t>*+-]|\d+[.)])*)(`{3,}|~{3,})([^`]*)$/.exec(text) ?? [];
+    if (!open) {
+      if (mark) {
+        const language = info.trim().toLowerCase();
+        open = { line: i + 1, before, mark, language, lines: [] };
+      }
+    } else if (
+      mark?.startsWith(open.mark) &&
+      info.trim() === '' &&
+      /^[ \t>]*$/.test(before)
+    ) {
+      if (/^(ts|typescript|tsx|mts|cts)\b/.test(open.language)) {
+        if (!/^(ts|typescript)\b/.test(open.language) || open.before.trim()) {
+          const why = `the check does not read this ${open.language} example`;
+          unread.push({ line: open.line, why });
+        } else {
+          const code = open.lines.map((l) => `${l}\n`).join('');
+          blocks.push({ line: open.line, code });
+        }
+      }
+      open = undefined;
+    } else {
+      // Without the fence's own indentation.
+      open.lines.push(
+        text.startsWith(open.before) ? text.slice(open.before.length) : text
+      );
+    }
+  });
+  if (open) unread.push({ line: open.line, why: 'the fence is not closed' });
+  return { blocks, unread };
+}
 
 function run(command, args, options = {}) {
   console.log(`$ ${command} ${args.join(' ')}`);
@@ -149,6 +195,12 @@ try {
     expect(pkg.version === version, `${label}: version ${pkg.version}`);
     expect(pkg.private === undefined, `${label}: private`);
     expect(pkg.license === 'UNLICENSED', `${label}: license ${pkg.license}`);
+    for (const field of ['description', 'homepage'])
+      expect(
+        typeof pkg[field] === 'string' && pkg[field].trim() !== '',
+        `${label}: no ${field}`
+      );
+    expect(files.includes('README.md'), `${label}: no README.md`);
     expect(
       !JSON.stringify(pkg).includes('workspace:'),
       `${label}: a workspace: range in the packed package.json`
@@ -187,7 +239,7 @@ try {
     }
     const stray = files.filter(
       (f) =>
-        !/^(package\.json|dist\/.+\.(js|d\.ts|css)|ograf-schemas\/.+)$/.test(
+        !/^(package\.json|README\.md|dist\/.+\.(js|d\.ts|css)|ograf-schemas\/.+)$/.test(
           f
         ) && !(name === 'create-taktful' && f.startsWith('template/'))
     );
@@ -493,7 +545,49 @@ try {
       .join('\n') +
       `\nexport type Entries = [${entries.map((_, i) => `typeof Entry${i}`).join(', ')}];\n`
   );
-  writeFileSync(join(typesProject, 'tsconfig.json'), tsconfig(['entries.ts']));
+  // The TypeScript examples in the packed READMEs, a folder per package. A
+  // block whose first line is a comment with a path is that file, so one
+  // block can import another. They are type-checked, not run, and tempo's and
+  // GSAP's tweens take any key, so a misspelt property passes.
+  const examples = [];
+  for (const name of packages) {
+    const readme = `${manifests[name].name}'s README.md`;
+    const { blocks, unread } = typescriptBlocks(
+      readFileSync(join(root, 'unpacked', name, 'package/README.md'), 'utf8')
+    );
+    console.log(`${readme}: ${blocks.length} TypeScript examples`);
+    for (const { line, why } of unread) {
+      problems.push(`${readme}, line ${line}: ${why}`);
+    }
+    expect(
+      blocks.length > 0 || withoutExamples.includes(name),
+      `${readme} has no TypeScript example`
+    );
+    const folder = join(typesProject, 'readmes', name);
+    blocks.forEach(({ line, code }, i) => {
+      const path =
+        code.match(/^\/\/ ([\w./-]+\.ts)[ \t]*\n/)?.[1] ??
+        `example-${i + 1}.ts`;
+      const file = resolve(folder, path);
+      if (!file.startsWith(folder + sep)) {
+        problems.push(`${readme}, line ${line}: ${path} is outside its folder`);
+      } else if (examples.includes(file)) {
+        problems.push(`${readme}, line ${line}: a second ${path}`);
+      } else {
+        examples.push(file);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, code);
+      }
+    });
+  }
+  // Each by its path: a folder would leave out names that start with a dot.
+  writeFileSync(
+    join(typesProject, 'tsconfig.json'),
+    tsconfig([
+      'entries.ts',
+      ...examples.map((file) => relative(typesProject, file)),
+    ])
+  );
   run('pnpm', ['exec', 'tsc', '-p', 'tsconfig.json'], { cwd: typesProject });
 
   // 7. The dev harness, from dist/harness/.
