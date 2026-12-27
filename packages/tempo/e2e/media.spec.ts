@@ -23,7 +23,8 @@ import {
 // the browser on one CPU). Follow mode has the loop checks: a native loop's
 // wraps, page seeks on a looping play far off and a little ahead, a player's
 // reset, a track that runs past its clip's end, a clip that stands still for a
-// while, and one that falls behind with no correction allowed.
+// while, at 1× and in the catch-up its play starts with, and one that falls
+// behind with no correction allowed.
 
 /** Chrome for Testing 115, where it is installed. */
 const CHROME_115 =
@@ -70,6 +71,7 @@ interface Lab {
     until: number;
     sync?: 'none';
     stand?: { at: number; ms: number };
+    holds?: { after: number; ms: number }[];
     slow?: { at: number; rate: number };
   }): Promise<ClipResult>;
   loopPlay(opts: {
@@ -106,6 +108,8 @@ interface ClipResult {
   duration: number;
   /** When the page paused the clip, and when it played it on. */
   stood?: { from: number; to: number };
+  /** The same for each hold inside the first catch-up. */
+  held: { from: number; to: number }[];
   /** When the page set the clip's rate. */
   slowed?: number;
   /** The element at each record (ms). */
@@ -720,6 +724,92 @@ async function heldStill(page: Page): Promise<void> {
 }
 
 /**
+ * The clip's steps from record to record at 1.25×, as parts of the time between
+ * them, without the holds and the 100 ms after each: what the catch-up's 0.58,
+ * below which a clip counts as standing, is compared with.
+ */
+function stepsAtFast({ samples, held }: ClipResult): string {
+  const steps = samples.flatMap((s, i) => {
+    const last = samples[i - 1];
+    if (!last || last.rate !== 1.25 || s.rate !== 1.25) return [];
+    const dt = s.at - last.at;
+    const inHold = held.some((h) => s.at >= h.from && last.at <= h.to + 100);
+    if (dt < 10 || inHold) return [];
+    return [{ dt, part: (s.position - last.position) / dt }];
+  });
+  const parts = steps.map((s) => s.part).sort((a, b) => a - b);
+  const at = (q: number) => parts[Math.floor(q * (parts.length - 1))];
+  const list = (n: readonly (number | undefined)[]) =>
+    n.map((x) => x?.toFixed(3)).join(' ');
+  return [
+    `${parts.length} steps at 1.25×, ${parts.filter((p) => p < 0.58).length} under 0.58`,
+    `the smallest: ${list(parts.slice(0, 8))}`,
+    `1, 5, 50, 95 and 100 %: ${list([0.01, 0.05, 0.5, 0.95, 1].map(at))}`,
+    `all (ms, part): ${steps.map((s) => `${s.dt.toFixed(1)} ${s.part.toFixed(2)}`).join(', ')}`,
+  ].join('\n');
+}
+
+/**
+ * The page holds the clip still for 300 ms, `holds` times, inside the catch-up
+ * its play starts with (item 339), which moved the clip before each. The
+ * catch-up goes on through them and ends normally: 1.25×, then 1×, with no
+ * warning, seek or second play(). A play that lands too close to the timeline
+ * to be caught up for that long shows nothing, and is made again.
+ */
+async function heldInCatchUp(page: Page, holds: number): Promise<void> {
+  await open(page);
+  const seen: string[] = [];
+  for (let k = 0; k < 3; k++) {
+    const result = await lab<Parameters<Lab['clipPlay']>, ClipResult>(
+      page,
+      'clipPlay',
+      {
+        clip: 'long50',
+        to: 10_000,
+        until: 2000 + 2000 * holds,
+        holds: Array.from({ length: holds }, () => ({ after: 60, ms: 300 })),
+      }
+    );
+    const { held, samples, writes, warnings, failure } = result;
+    const log = [
+      `held still ${JSON.stringify(held)}`,
+      stepsAtFast(result),
+      `the last: ${JSON.stringify(samples.at(-1))}`,
+      `writes: ${JSON.stringify(writes)}`,
+    ].join('\n');
+    seen.push(log);
+    if (held.length < holds) continue;
+    test.info().annotations.push({ type: 'the holds', description: log });
+    // One rate all through: the clip moved in it before the first hold, and
+    // it was put back after the last.
+    const played = writes.findIndex((w) => w.kind === 'play');
+    const after = writes.slice(played + 1);
+    expect(
+      after.map((w) => w.rate ?? w.kind),
+      log
+    ).toEqual([1.25, 1]);
+    const [fast, back] = after;
+    expect(fast!.at, log).toBeLessThan(held[0]!.from);
+    expect(back!.at, log).toBeGreaterThan(held.at(-1)!.to);
+    for (const { from, to } of held) {
+      const during = samples.filter((s) => s.at > from + 50 && s.at < to);
+      expect(during.length, log).toBeGreaterThan(1);
+      const still = during.at(-1)!.position - during[0]!.position;
+      expect(Math.abs(still), log).toBeLessThan(1);
+    }
+    // Caught up when 1× came back: within two frames at 50 fps.
+    const last = samples.findLast((s) => s.at <= back!.at)!;
+    expect(last.value - last.position, log).toBeLessThan(40);
+    expect(warnings, log).toEqual([]);
+    expect(failure).toBe(undefined);
+    return;
+  }
+  throw new Error(
+    `no play's first catch-up lasted through ${holds} holds:\n${seen.join('\n')}`
+  );
+}
+
+/**
  * A silent clip under `sync: 'none'` whose rate the page halves 300 ms in
  * (item 332): once it is 500 ms further off than its start left it, it is
  * paused, sought and played on at 1×, with one warning, and stays within that
@@ -894,6 +984,12 @@ function hasTaskset(): boolean {
   }
 }
 
+/** How often the page holds the clip in its first catch-up. */
+const HOLDS = [
+  [1, 'a clip held still for 300 ms in the catch-up its play starts with'],
+  [2, 'the same twice, the second after it moved again'],
+] as const;
+
 test.describe('in Chromium', () => {
   for (const clip of ['alpha', 'plain'] as const) {
     test(`the frame the target says it shows is on screen: ${clip}`, async ({
@@ -952,6 +1048,13 @@ test.describe('in Chromium', () => {
   }) => {
     await heldStill(page);
   });
+
+  for (const [holds, name] of HOLDS) {
+    test(name, async ({ page }) => {
+      test.setTimeout(60_000);
+      await heldInCatchUp(page, holds);
+    });
+  }
 
   test("a clip slowed to half its rate under sync: 'none': one seek, then none for 10 s", async ({
     page,
@@ -1085,6 +1188,16 @@ test.describe('in Chrome 115', () => {
     await heldStill(page);
     await page.close();
   });
+
+  for (const [holds, name] of HOLDS) {
+    test(name, async ({ baseURL }) => {
+      test.skip(!browser, `no Chrome for Testing 115 at ${CHROME_115}`);
+      test.setTimeout(60_000);
+      const page = await browser!.newPage({ baseURL });
+      await heldInCatchUp(page, holds);
+      await page.close();
+    });
+  }
 
   test("a clip slowed to half its rate under sync: 'none': one seek, then none for 10 s", async ({
     baseURL,

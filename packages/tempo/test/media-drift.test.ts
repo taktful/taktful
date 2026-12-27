@@ -407,11 +407,11 @@ describe('a correction comes first', () => {
     const p = playing({ allowed: true });
     p.land();
     for (let t = 160; t < 1160; t += 20) p.at(t, 600 + t / 100);
-    p.at(1160, 700);
+    p.at(1160, 615);
     expect(p.log.rates).toEqual([1.25, 1]);
     expect(p.log.warns).toHaveLength(1);
     expect(p.log.seeks).toEqual([]);
-    p.at(1180, 700);
+    p.at(1180, 615);
     expect(p.log.seeks).toEqual(['jump 59']);
     expect(p.log.warns).toHaveLength(2);
     // The next play is corrected at once, and its give-up waits 20 s.
@@ -419,7 +419,7 @@ describe('a correction comes first', () => {
     p.at(1220, 100);
     expect(p.log.rates).toEqual([1.25, 1, 1.25]);
     for (let t = 1240; t < 2220; t += 20) p.at(t, 100 + t / 1000);
-    p.at(2220, 120);
+    p.at(2220, 103);
     p.keep(2240, 22_200, 120);
     expect(p.log.rates).toEqual([1.25, 1, 1.25, 1]);
     p.at(22_220, 120);
@@ -431,7 +431,7 @@ describe('a correction comes first', () => {
     const p = playing({ allowed: true });
     p.land();
     for (let t = 160; t < 1160; t += 20) p.at(t, 100 + t / 100);
-    p.at(1160, 200);
+    p.at(1160, 115);
     p.keep(1180, 11_120, 200);
     p.at(11_140, 600);
     p.at(11_160, 600);

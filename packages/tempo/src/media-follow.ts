@@ -68,14 +68,33 @@ interface Point {
 /** A 1× line: value `v` at time `t`. */
 type Line = Point;
 
+/**
+ * A catch-up's clip that moves less than this part of the time stands. Under
+ * 0.6, so that a 25 fps clip read 30 times a second, which moves 40 ms in 67
+ * at each repeat, isn't taken for standing: that would start the second again
+ * and put off the warning by about a second. Over 0.575, so that a loop's seam
+ * at which the clip moves 23 ms in 40 is a stand.
+ */
+const SLOW = 0.58;
+/** A stand that cost less than this is noise in the reads (ms). */
+const LEAST_LOST = 15;
+/** Reads closer than this to the last used one aren't used (ms). */
+const LEAST_APART = 10;
+/** After a stand, a second at 1.25× must close more than this (ms). */
+const HEADWAY = 20;
+/** Counted movement that new seconds may discard in one catch-up (ms). */
+const ALLOWANCE = 1000;
+/** A catch-up that fell this much further behind gives up (ms). */
+const MOST_LOST = 1000;
+
 /** Within this of 1 is 1× (0.1 %). */
 const ONE_X = 0.001;
 /** An unchanged value: at most 1 µs apart (ms). */
 const UNCHANGED = 1e-3;
 /**
- * A clip within this of where a catch-up found it stands still (ms). The
- * `currentTime` of a clip that starts creeps by a small step before it
- * repeats exactly.
+ * A clip that moved no more than this between two checks for drift stands
+ * still (ms). The `currentTime` of a clip that starts creeps by a small step
+ * before it repeats exactly.
  */
 const STANDS = 1;
 /** The rate a lagging clip catches up at. */
@@ -109,22 +128,44 @@ const SEEK_TAIL = 1000;
  */
 const LANDS_AFTER = 100;
 
+/** A catch-up's read of the clip. */
+interface Read {
+  readonly t: number;
+  /** When it was read. */
+  readonly at: number;
+  readonly position: number;
+  /** How far behind the line the clip was then (ms). */
+  readonly lag: number;
+}
+
+/** What a catch-up's reads have shown. */
+interface Seen {
+  /** The lag at the catch-up's start (ms). */
+  readonly first: number;
+  /** The last read used. */
+  readonly last: Read;
+  /** The last read that found the clip moving: where a stand began. */
+  readonly mark: Read;
+  /** The clip stood in this catch-up. */
+  readonly stood: boolean;
+  /** The clip moved in this catch-up. */
+  readonly ran: boolean;
+  /** The clip has been read standing twice or more since `mark`. */
+  readonly repeated: boolean;
+  /** The lag the last stand left, at first the catch-up's own (ms). */
+  readonly left: number;
+  /** How much counted movement new seconds may still discard (ms). */
+  readonly allowance: number;
+}
+
 /** A running rate correction: a catch-up or a hold-back. */
 interface Correction {
   readonly rate: typeof CATCH_UP | typeof HOLD_BACK;
   /** The progress check's start: the record's time, and how far off it was. */
   readonly since: number;
   readonly by: number;
-  /**
-   * A catch-up's, until the clip first moves: where the clip was when it
-   * started, and whether a later record found it still there.
-   */
-  readonly start?: { readonly position: number; readonly stood: boolean };
-  /**
-   * In the second that a clip which stood still gets once it moves: how far
-   * behind it was at that second's start, when it was read.
-   */
-  readonly resumed?: number;
+  /** A catch-up's only: what its reads have shown. */
+  readonly seen?: Seen;
 }
 
 /**
@@ -782,11 +823,18 @@ export class Follower {
    * that makes no headway through a second gives up: 1×, and none until its
    * wait is over. No headway is a lag that grew or a lead that didn't shrink.
    *
-   * A catch-up that starts on a clip standing still, as while the page or the
-   * element is held up, gets a second from the clip's first move forward, once
-   * (`#resumed()`). A host that ignores the rate keeps the lag as it was then,
-   * but for noise in the reads and a clock a little off the page's, so that
-   * second must close more than a frame of it.
+   * A catch-up's clip that stood still, as while the page or the element is
+   * held up, gets its second again from where it moves on (`#seen()`), as long
+   * as those seconds throw away no more than a second of movement in all; past
+   * that, a stand is taken out of the second it is in. One read standing only
+   * once may be a clock that repeats a value and makes up for it later, so it is
+   * taken out only if it left the clip more than LEAST_LOST closer than the
+   * stand before. Two repeats in a row are no such stand: once the clock moves
+   * again, the clip has moved more than two thirds of the time, over SLOW.
+   * A host that ignores the rate keeps the lag the stand left, but for noise in
+   * the reads and a clock a little off the page's, so after a stand each second
+   * must close more than HEADWAY of it. A catch-up that ends up MOST_LOST
+   * further behind gives up.
    *
    * A clip at its end can't follow a line that goes on: its rate is put back
    * to 1×, and that is no give-up.
@@ -800,8 +848,23 @@ export class Follower {
     const F = this.#port.frameMs;
     if (!this.#correction) {
       if (off > 2 * F) {
-        const start = { position, stood: false };
-        this.#begin({ rate: CATCH_UP, since: t, by: off, start });
+        const read = { t, at: t + late, position, lag: off + late };
+        const first = read.lag;
+        this.#begin({
+          rate: CATCH_UP,
+          since: t,
+          by: first,
+          seen: {
+            first,
+            last: read,
+            mark: read,
+            stood: false,
+            ran: false,
+            repeated: false,
+            left: first,
+            allowance: ALLOWANCE,
+          },
+        });
       } else if (ahead <= 2 * F) this.#aheads = 0;
       else if (++this.#aheads === 2) {
         this.#begin({ rate: HOLD_BACK, since: t, by: -off });
@@ -809,25 +872,37 @@ export class Follower {
       return;
     }
     const holding = this.#correction.rate === HOLD_BACK;
-    const by = holding ? -off : off;
+    const read = { t, at: t + late, position, lag: off + late };
+    const found =
+      holding || s.toJudge ? undefined : this.#seen(this.#correction, read);
+    const by = holding ? -off : found ? found.lag - late : off;
     if (by < F || (holding && ahead === 0)) {
       this.#clearCorrection();
       this.#retryAfter = RETRY_AFTER;
       return;
     }
-    const c = (this.#correction = this.#resumed(this.#correction, t, s));
-    if (t - c.since < 1000) return;
-    // A host that ignores the rate keeps a lead as it is, so an unchanged
-    // lead is no headway either.
-    const headway =
-      c.resumed !== undefined
-        ? by + late < c.resumed - F
+    const lost =
+      found !== undefined && found.lag - found.c.seen!.first >= MOST_LOST;
+    if (found) {
+      this.#correction = found.c;
+      // A standing clip is judged when it moves again, or by the bound.
+      if (!found.moving && !lost) return;
+    }
+    const c = this.#correction;
+    if (!lost) {
+      if (t - c.since < 1000) return;
+      const now = holding ? by : off + late;
+      // A host that ignores the rate keeps a lead as it is, so an unchanged
+      // lead is no headway either.
+      const headway = c.seen?.stood
+        ? now < c.by - HEADWAY
         : holding
-          ? by < c.by
-          : by <= c.by;
-    if (headway) {
-      this.#correction = { rate: c.rate, since: t, by };
-      return;
+          ? now < c.by
+          : now <= c.by;
+      if (headway) {
+        this.#correction = { ...c, since: t, by: now };
+        return;
+      }
     }
     this.#endCorrection();
     const wait = this.#retryAfter;
@@ -835,34 +910,90 @@ export class Follower {
     this.#retryAfter = 2 * wait;
     if (this.#warnedRate) return;
     this.#warnedRate = true;
-    const what =
-      c.resumed !== undefined
-        ? 'came no more than a frame closer to the timeline'
-        : holding
-          ? 'came no closer to the timeline'
-          : 'fell further behind';
     const where = `${Math.round(by)} ms${holding ? ' ahead' : ''}`;
+    const what = lost
+      ? `stalled or ran slow while it was caught up, and fell further behind the timeline (${where})`
+      : `${
+          c.seen?.stood
+            ? `came no more than ${HEADWAY} ms closer to the timeline`
+            : holding
+              ? 'came no closer to the timeline'
+              : 'fell further behind'
+        } (${where}) through a second at ${c.rate}×`;
     this.#port.warn(
-      `media: the clip ${what} (${where}) through a second at ${c.rate}×; it plays at 1×, and may be corrected again after ${wait / 1000} s, then after twice as long each time that fails`
+      `media: the clip ${what}; it plays at 1×, and may be corrected again after ${wait / 1000} s, then after twice as long each time that fails`
     );
   }
 
   /**
-   * The running correction after a record that found the clip at `position`. A
-   * catch-up's clip that stood still and now moves forward, with more to make
-   * up than at the start, has its second start again; any first move ends the
-   * wait for one. A new object, never a change to `c`: `predict()` keeps `c`.
+   * A catch-up after one more read, whether the clip moved, and how far behind
+   * it is. New objects: `predict()` keeps `c`.
+   *
+   * A loop's lag is known but for whole loops, so a clip that stands for half
+   * of one would seem to be ahead. While it stands, its lag is counted on from
+   * read to read; once it moves, the nearest way round is taken again. That
+   * ends a stand past half a loop, so noise in one read mustn't: the clip has
+   * moved once it is LEAST_LOST from where it stood.
    */
-  #resumed(c: Correction, t: number, { position, late, off }: Sample) {
-    const { rate, since, by, start } = c;
-    if (!start) return c;
-    const moved = this.#wrap(position - start.position);
-    if (Math.abs(moved) <= STANDS) {
-      return start.stood ? c : { ...c, start: { ...start, stood: true } };
+  #seen(
+    c: Correction,
+    read: Read
+  ): { c: Correction; moving: boolean; lag: number } {
+    const seen = c.seen!;
+    const { last, mark } = seen;
+    const time = read.at - mark.at;
+    const moved = this.#wrap(read.position - mark.position);
+    const dt = read.at - last.at;
+    const step = this.#wrap(read.position - last.position);
+    const L = this.#read!.loopMs;
+    const lag = L
+      ? read.lag + L * Math.round((last.lag + dt - step - read.lag) / L)
+      : read.lag;
+    if (dt < LEAST_APART) return { c, moving: false, lag };
+    const held = lag !== read.lag && Math.abs(moved) < LEAST_LOST;
+    if (step < dt * SLOW || held) {
+      const next = {
+        ...seen,
+        last: { ...read, lag },
+        repeated: last !== mark,
+      };
+      return { c: { ...c, seen: next }, moving: false, lag };
     }
-    return start.stood && moved > 0 && off > by
-      ? { rate, since: t, by: off, resumed: off + late }
-      : { rate, since, by };
+    const next = {
+      ...seen,
+      last: read,
+      mark: read,
+      ran: true,
+      repeated: false,
+    };
+    // Before the first move any loss is the start's own delay.
+    const stood = seen.ran
+      ? lag - mark.lag >= LEAST_LOST && moved < time * SLOW
+      : last !== mark && lag > mark.lag;
+    if (!stood) {
+      return { c: { ...c, seen: next }, moving: true, lag: read.lag };
+    }
+    const counted = Math.max(0, mark.t - c.since);
+    const fresh = counted <= seen.allowance;
+    const after = {
+      ...next,
+      stood: true,
+      left: read.lag,
+      allowance: fresh ? seen.allowance - counted : 0,
+    };
+    let { since, by } = c;
+    if (fresh) {
+      since = read.t;
+      by = read.lag;
+    } else if (seen.repeated || read.lag < seen.left - LEAST_LOST) {
+      since += read.t - mark.t;
+      by += read.lag - mark.lag;
+    }
+    return {
+      c: { rate: c.rate, since, by, seen: after },
+      moving: true,
+      lag: read.lag,
+    };
   }
 
   #begin(c: Correction): void {
