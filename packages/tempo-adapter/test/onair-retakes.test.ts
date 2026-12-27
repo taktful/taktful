@@ -8,11 +8,13 @@ import { flush, hosts, makeGraphic } from './support/harness.ts';
 import { seekAnswers } from './support/answers.ts';
 import { resetCounts } from './support/onair.ts';
 import {
+  type Action,
   at,
   compare,
   counts,
   type Data,
   exportOf,
+  liveEqualsExport,
   liveOf,
   log,
   mismatches,
@@ -341,6 +343,101 @@ describe('the cut after a refused retake resets once, in the walk and in a build
       expect(at1005(walk)).toBe(2);
       expect(at1005(build)).toBe(2);
     });
+  }
+});
+
+// ------------------------------------------------------------------------
+// taktful#148 item 346. Between a retake's takeout and its new data, live
+// resets with graphic.data the new data, so export's reset does too: at the
+// take, and at the cut when the take, or its render, refused.
+describe("a retake's rest state is the new data's (item 346)", () => {
+  /**
+   * The box rests at 8px for the text B, at 0 otherwise, by `rest()` or by
+   * `reset()`, which replaces it. A take there lasts 300 ms, not 600. A
+   * refused B leaves the old data, rendered at the cut over B's rest state:
+   * render() then notes where it finds the box, and the next take reads it.
+   * (Not when B is accepted: export's render at load can find what a
+   * reset() hook wrote while planning or at an earlier seek, item 350.)
+   */
+  const hooks =
+    (by: 'rest' | 'reset', refuse?: 'take' | 'render'): O['hooks'] =>
+    (box, g) => {
+      const label = () => box.querySelector('span')!;
+      const refuseB = (hook: 'take' | 'render', data: Data) => {
+        if (hook === refuse && data.text === 'B')
+          throw new UnsupportedError('no B');
+      };
+      const x = () => (g.data.text === 'B' ? 8 : 0);
+      return {
+        hold: (() => undefined) as never,
+        render(data: Data) {
+          refuseB('render', data);
+          label().textContent = data.text;
+          if (refuse) label().dataset.seen = box.style.translate;
+        },
+        ...(by === 'rest'
+          ? { rest: () => set(box, { x: x() }) }
+          : { reset: () => void (box.style.translate = `${x()}px 0px`) }),
+        take(_step: number, data: Data) {
+          refuseB('take', data);
+          const found = refuse ? label().dataset.seen : box.style.translate;
+          return fromTo(
+            box,
+            { opacity: 0 },
+            {
+              opacity: 1,
+              duration: found === '8px 0px' ? 300 : 600,
+              ease: 'linear',
+            }
+          );
+        },
+      };
+    };
+  // The takeout ends, and the reset comes, at 1400.
+  const retake: Action[] = [
+    [10, (g) => g.playAction({})],
+    [1000, (g) => g.updateAction({ data: { text: 'B', mode: 'b' } as never })],
+  ];
+  const at1400 = (frames: [number, string][]) =>
+    frames.find(([t]) => t >= 1400)![1];
+
+  for (const by of ['rest', 'reset'] as const) {
+    for (const planning of ['default', 'whole']) {
+      const characteristics =
+        planning === 'whole' ? { v_tempoPlanning: 'whole' } : {};
+
+      test(`${by}(), accepted, ${planning} planning`, async () => {
+        const { frames } = await liveEqualsExport(
+          // The stop comes after a take of 300 ms, during one of 600.
+          [...retake, [1800, (g) => g.stopAction({})]],
+          2400,
+          { characteristics, hooks: hooks(by) }
+        );
+        expect(at1400(frames)).toContain('translate: 8px 0px');
+      });
+
+      for (const refuse of ['take', 'render'] as const) {
+        test(`${by}(), its ${refuse} refused, ${planning} planning`, async () => {
+          const { frames } = await liveEqualsExport(
+            [
+              ...retake,
+              [2000, (g) => g.playAction({})],
+              [2400, (g) => g.stopAction({})],
+            ],
+            3000,
+            {
+              characteristics,
+              hooks: hooks(by, refuse),
+              statuses: [200, 400, 200, 200],
+              refusedAt: 1400,
+            }
+          );
+          // At rest as the old data, which was rendered over B's rest state.
+          expect(at1400(frames)).toContain('translate: 0px 0px');
+          expect(at1400(frames)).toContain('data-seen=8px 0px');
+        });
+      }
+    }
   }
 });
 
