@@ -5,7 +5,8 @@
   "scripts": {
     "build": "pnpm -r --filter './examples/*' build",
     "build:packages": "pnpm -r --filter './packages/*' build",
-    "release:check": "node scripts/release-check.mjs",
+    "test:scripts": "node --test scripts/*.test.mjs",
+    "release:check": "pnpm test:scripts && node scripts/release-check.mjs",
     "release:publish-dry-run": "pnpm build:packages && pnpm -r --filter './packages/*' publish --access public --dry-run",
     "release:publish": "pnpm build:packages && pnpm -r --filter './packages/*' publish --access public",
     "check": "pnpm -r check",

@@ -13,7 +13,8 @@
 //   time with the starter's build in the workspace;
 // - type-checks it, every entry of every package and the examples in the
 //   packages' READMEs against the published .d.ts files. Every package but
-//   create-taktful must have one;
+//   create-taktful must have one, and a README's fences may only have the
+//   labels in readme-fences.mjs;
 // - serves the dev harness;
 // - runs the starter's Playwright suite in Chromium. Its screenshots are
 //   compared only in CI: the baselines are Linux's, drawn with the fonts
@@ -42,6 +43,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { typescriptBlocks } from './readme-fences.mjs';
 
 const workspace = dirname(dirname(fileURLToPath(import.meta.url)));
 const keep = process.argv.includes('--keep');
@@ -61,49 +63,6 @@ const manifests = Object.fromEntries(
 const version = manifests.taktful.version;
 /** The packages whose README has no TypeScript example: a command only. */
 const withoutExamples = ['create-taktful'];
-
-/**
- * The blocks fenced as ts or typescript in a Markdown text, and those it does
- * not read: one that is tsx, mts or cts, starts on a list item's or a quote's
- * own line, or is never closed.
- */
-function typescriptBlocks(markdown) {
-  const blocks = [];
-  const unread = [];
-  let open;
-  markdown.split(/\r?\n/).forEach((text, i) => {
-    const [, before, mark, info] =
-      /^((?:[ \t>*+-]|\d+[.)])*)(`{3,}|~{3,})([^`]*)$/.exec(text) ?? [];
-    if (!open) {
-      if (mark) {
-        const language = info.trim().toLowerCase();
-        open = { line: i + 1, before, mark, language, lines: [] };
-      }
-    } else if (
-      mark?.startsWith(open.mark) &&
-      info.trim() === '' &&
-      /^[ \t>]*$/.test(before)
-    ) {
-      if (/^(ts|typescript|tsx|mts|cts)\b/.test(open.language)) {
-        if (!/^(ts|typescript)\b/.test(open.language) || open.before.trim()) {
-          const why = `the check does not read this ${open.language} example`;
-          unread.push({ line: open.line, why });
-        } else {
-          const code = open.lines.map((l) => `${l}\n`).join('');
-          blocks.push({ line: open.line, code });
-        }
-      }
-      open = undefined;
-    } else {
-      // Without the fence's own indentation.
-      open.lines.push(
-        text.startsWith(open.before) ? text.slice(open.before.length) : text
-      );
-    }
-  });
-  if (open) unread.push({ line: open.line, why: 'the fence is not closed' });
-  return { blocks, unread };
-}
 
 function run(command, args, options = {}) {
   console.log(`$ ${command} ${args.join(' ')}`);
