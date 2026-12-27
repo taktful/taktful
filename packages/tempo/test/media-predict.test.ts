@@ -227,14 +227,18 @@ test("a judged wrap on the catch-up's one-second check: left to the catch-up fir
   // 60 ms behind at t = 40: the catch-up starts.
   state.pos = 40 - 60;
   f.record(40, 40);
-  // It closes slowly (a stalling decoder): 55 ms behind through the second.
+  // It hardly closes (a stalling decoder): 55 ms behind through the second.
   for (let t = 60; t < 1040; t += 20) {
     state.pos = t - 55;
     f.record(t, t);
   }
-  // The second check passes (55 < 60): the window restarts at 1040.
+  // 10 ms closer at the first check: it warns, and the next second starts.
   state.pos = 1040 - 50;
   f.record(1040, 1040);
+  const slow =
+    'media: the clip came no more than 20 ms closer to the timeline (50 ms) through a second at 1.25×; it stays at 1.25×, but the browser may ignore the rate, or only just keep up';
+  expect(l.warns).toEqual([slow]);
+  expect(l.rates).toEqual([1.25]);
   for (let t = 1060; t < 2040; t += 20) {
     state.pos = t - 50;
     f.record(t, t);
@@ -246,7 +250,10 @@ test("a judged wrap on the catch-up's one-second check: left to the catch-up fir
   // left to it (no seek). Then the catch-up's own check: further behind
   // after a second, so back to 1×, and the play goes on.
   expect(l.seeks).toEqual([]);
-  expect(l.warns).toHaveLength(1);
+  expect(l.warns).toEqual([
+    slow,
+    'media: the clip fell further behind (58 ms) through a second at 1.25×; it plays at 1×, and may be corrected again after 10 s, then after twice as long each time that fails',
+  ]);
   expect(l.rates.at(-1)).toBe(1);
   expect(f.mode).toBe('playing');
 });

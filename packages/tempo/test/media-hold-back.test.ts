@@ -18,7 +18,8 @@ import { FakeMedia, Frames, settle } from './support/fake-media.ts';
 // after a wait that doubles (item 328). A clip at its end isn't corrected
 // (item 337). A catch-up that starts on a clip standing still gets a second
 // from the clip's first move (item 336), and so does one whose clip stands
-// later (item 339).
+// later (item 339). A catch-up that hasn't stood and hardly comes closer goes
+// on, and warns (item 341).
 
 interface At {
   /** How late the position is read (ms); absent: no clock reader. */
@@ -28,8 +29,11 @@ interface At {
   v?: number;
 }
 
-/** A play whose line is value = t, at 50 fps, on a 2000 ms loop. */
-function playing(o: { allowed?: boolean; loop?: boolean } = {}) {
+/** A play whose line is value = t, at 50 fps unless `frameMs` says, on a 2000 ms loop. */
+function playing(
+  o: { allowed?: boolean; loop?: boolean; frameMs?: number } = {}
+) {
+  const { frameMs = 20 } = o;
   const log = {
     plays: 0,
     pauses: 0,
@@ -49,9 +53,9 @@ function playing(o: { allowed?: boolean; loop?: boolean } = {}) {
   };
   let pending: number | undefined;
   const port: FollowPort = {
-    frameMs: 20,
+    frameMs,
     loopMs: () => (o.loop === false ? undefined : 2000),
-    frameOf: (v) => Math.floor((((v % 2000) + 2000) % 2000) / 20 + 1e-6),
+    frameOf: (v) => Math.floor((((v % 2000) + 2000) % 2000) / frameMs + 1e-6),
     position: () => {
       log.reads.push('position');
       return state.pos;
@@ -66,7 +70,7 @@ function playing(o: { allowed?: boolean; loop?: boolean } = {}) {
     play: () => void log.plays++,
     seek: (f, kind) => {
       log.seeks.push(`${kind} ${f}`);
-      state.pos = (f + 0.5) * 20;
+      state.pos = (f + 0.5) * frameMs;
     },
     rate: (r) => void log.rates.push(r),
     warn: (m) => void log.warns.push(m),
@@ -723,7 +727,9 @@ describe('after a give-up', () => {
       const d = drive({ loop });
       d.until(60_000, -100);
       expect(d.log.rates).toEqual([1.25]);
-      expect(d.log.warns).toEqual([]);
+      expect(d.log.warns).toEqual([
+        'media: the clip came no more than 20 ms closer to the timeline (100 ms) through a second at 1.25×; it stays at 1.25×, but the browser may ignore the rate, or only just keep up',
+      ]);
     }
   );
 
@@ -850,7 +856,8 @@ describe('a catch-up that starts on a clip standing still', () => {
     return { ...p, lag, keep };
   }
 
-  const less = /came no more than 20 ms closer to the timeline .* 1\.25×/;
+  const less =
+    /came no more than 20 ms closer to the timeline .* 1\.25×; it plays at 1×/;
 
   test('one second from the first move; exactly 20 ms closer gives up, more goes on', () => {
     const exact = resumed(520);
@@ -941,7 +948,9 @@ describe('a catch-up that starts on a clip standing still', () => {
     at(60, -120);
     for (let t = 80; t < 3000; t += 20) at(t, -90);
     expect(log.rates).toEqual([1.25]);
-    expect(log.warns).toEqual([]);
+    expect(log.warns).toEqual([
+      'media: the clip came no more than 20 ms closer to the timeline (90 ms) through a second at 1.25×; it stays at 1.25×, but the browser may ignore the rate, or only just keep up',
+    ]);
   });
 
   test('a clip that stands again within that second gets another', () => {
@@ -1155,6 +1164,7 @@ describe('stands anywhere in a catch-up', () => {
     expect(wrote[1]).toBe(end);
     // Another may follow: once given up, the clip is sought.
     expect(warns[0]).toContain('came no more than 20 ms closer');
+    expect(warns[0]).toContain('it plays at 1×');
   });
 
   test('a host that loses more than it makes up gives up once it is a second further behind', () => {
@@ -1276,6 +1286,7 @@ describe('stands anywhere in a catch-up', () => {
     const { wrote, warns } = beat(1, 6000);
     expect(wrote[1]).toBe(1680);
     expect(warns[0]).toContain('came no more than 20 ms closer');
+    expect(warns[0]).toContain('it plays at 1×');
   });
 
   test('nor make a host that catches up at 1.05× give up', () => {
@@ -1297,6 +1308,7 @@ describe('stands anywhere in a catch-up', () => {
     expect(p.log.rates).toEqual([1.25, 1]);
     expect(wrote[1]).toBe(1176);
     expect(p.log.warns[0]).toContain('came no more than 20 ms closer');
+    expect(p.log.warns[0]).toContain('it plays at 1×');
   });
 
   test('a clip that moves 23 ms through two reads 20 ms apart stood', () => {
@@ -1310,6 +1322,7 @@ describe('stands anywhere in a catch-up', () => {
     p.at(1540, -117);
     expect(p.log.rates).toEqual([1.25, 1]);
     expect(p.log.warns[0]).toContain('came no more than 20 ms closer');
+    expect(p.log.warns[0]).toContain('it plays at 1×');
   });
 
   test('a 40 ms clock read 30 times a second moves 0.6 of the time at times, and that is no stand', () => {
@@ -1328,6 +1341,7 @@ describe('stands anywhere in a catch-up', () => {
     expect(p.log.rates.slice(0, 2)).toEqual([1.25, 1]);
     expect(wrote[1]).toBe(1633);
     expect(p.log.warns[0]).toContain('came no more than 20 ms closer');
+    expect(p.log.warns[0]).toContain('it plays at 1×');
   });
 
   test.each([
@@ -1375,6 +1389,7 @@ describe('stands anywhere in a catch-up', () => {
     p.at(2280, -690);
     expect(p.log.rates).toEqual([1.25, 1]);
     expect(p.log.warns[0]).toContain('came no more than 20 ms closer');
+    expect(p.log.warns[0]).toContain('it plays at 1×');
   });
 
   test.each([30, 40])(
@@ -1409,7 +1424,167 @@ describe('the behind side is as it was', () => {
     const { log, at } = playing();
     for (let t = 40; t < 2000; t += 20) at(t, -60);
     expect(log.rates).toEqual([1.25]);
-    expect(log.warns).toEqual([]);
+    expect(log.warns).toEqual([
+      'media: the clip came no more than 20 ms closer to the timeline (60 ms) through a second at 1.25×; it stays at 1.25×, but the browser may ignore the rate, or only just keep up',
+    ]);
+  });
+});
+
+describe('a catch-up that hasn’t stood and hardly comes closer', () => {
+  const stays = /it stays at 1\.25×/;
+  const gaveUp = /it plays at 1×/;
+
+  test('exactly 20 ms closer warns and goes on; more warns nothing', () => {
+    for (const [closer, n] of [
+      [20, 1],
+      [20.5, 0],
+    ] as const) {
+      const { log, at } = playing({ loop: false });
+      for (let t = 40; t < 1040; t += 20) at(t, -100);
+      expect(log.warns).toEqual([]);
+      at(1040, -(100 - closer));
+      expect(log.rates).toEqual([1.25]);
+      expect(log.warns).toHaveLength(n);
+    }
+  });
+
+  test('a give-up after that warning says so too, and each comes once', () => {
+    const { log, at } = playing({ loop: false });
+    for (let t = 40; t <= 3040; t += 20) at(t, -60);
+    expect(log.warns).toHaveLength(1);
+    for (let t = 3060; t <= 30_000; t += 20) at(t, -60 - (t - 3040) / 100);
+    expect(log.rates.slice(0, 4)).toEqual([1.25, 1, 1.25, 1]);
+    expect(log.warns).toHaveLength(2);
+    expect(log.warns[0]).toMatch(stays);
+    expect(log.warns[1]).toMatch(/fell further behind .* it plays at 1×/);
+  });
+
+  test('a reset lets the next play give that warning again', () => {
+    const { f, log, state } = playing({ loop: false });
+    for (const start of [0, 5000]) {
+      if (start) {
+        f.reset();
+        f.record(0, start);
+        state.pos = 20;
+        f.record(20, start + 20);
+      }
+      for (let v = 40; v <= 2040; v += 20) {
+        state.pos = v - 60;
+        f.record(v, start + v);
+      }
+    }
+    expect(log.rates).toEqual([1.25, 1, 1.25]);
+    expect(log.warns).toHaveLength(2);
+    expect(log.warns[1]).toMatch(stays);
+  });
+
+  test.each<[string, (f: Follower, t: number) => void]>([
+    ['the end of the play', (f, t) => f.end(t, t)],
+    ['an interruption', (f) => f.interrupted()],
+    ['the watchdog', (f) => f.watchdog()],
+  ])('after %s the next play can give both warnings again', (_, stop) => {
+    const { f, log, at } = playing();
+    /** Records from `from`: 60 ms behind for two seconds, then further. */
+    const both = (from: number) => {
+      const n = log.warns.length;
+      let t = from;
+      for (; t <= from + 2000; t += 20) at(t, -60);
+      expect(log.warns.slice(n)).toEqual([expect.stringMatching(stays)]);
+      const flat = t - 20;
+      for (; t <= flat + 1200; t += 20) at(t, -60 - (t - flat) / 50);
+      expect(log.warns.slice(n + 1)).toEqual([expect.stringMatching(gaveUp)]);
+      expect(log.rates.at(-1)).toBe(1);
+      return t;
+    };
+    let t = both(40);
+    stop(f, t);
+    expect(f.mode).toBe('paused');
+    while (f.mode !== 'playing') at((t += 20), 0);
+    both(t + 20);
+  });
+
+  test('a clip that was caught up after it doesn’t warn so again in that play', () => {
+    const { log, at } = playing({ loop: false });
+    for (let t = 40; t <= 1100; t += 20) at(t, -60);
+    expect(log.warns).toHaveLength(1);
+    at(1120, -10);
+    expect(log.rates).toEqual([1.25, 1]);
+    for (let t = 1140; t <= 4000; t += 20) at(t, -70);
+    expect(log.rates).toEqual([1.25, 1, 1.25]);
+    expect(log.warns).toHaveLength(1);
+    for (let t = 4020; t <= 5200; t += 20) at(t, -70 - (t - 4000) / 50);
+    expect(log.rates).toEqual([1.25, 1, 1.25, 1]);
+    expect(log.warns).toHaveLength(2);
+    expect(log.warns[1]).toMatch(gaveUp);
+  });
+
+  test('it gives the distance at the record’s time, as the give-up does, when the read is late', () => {
+    const { log, at } = playing({ loop: false });
+    for (let t = 40; t <= 1040; t += 20) at(t, -60, { late: 30 });
+    expect(log.rates).toEqual([1.25]);
+    expect(log.warns).toHaveLength(1);
+    expect(log.warns[0]).toContain('closer to the timeline (60 ms)');
+  });
+
+  test.each([false, true])(
+    'a clip that gains 5 ms a second stays at 1.25× and is not sought (loop: %s)',
+    (loop) => {
+      const { log, at } = playing({ loop });
+      for (let t = 40; t <= 8000; t += 20) {
+        const v = loop ? t % 2000 : t;
+        at(t, -60 + (t - 40) / 200, { v, judge: loop && v === 0 });
+      }
+      expect(log.rates).toEqual([1.25]);
+      expect(log.seeks).toEqual([]);
+      expect(log.warns).toEqual([expect.stringMatching(stays)]);
+    }
+  );
+
+  test('at 25 fps with reads 2 ms to either side, an ignored rate always warns and 1.05× never does', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      for (const speed of [1, 1.05]) {
+        const { log, at } = playing({ loop: false, frameMs: 40 });
+        let x = seed;
+        const noise = () => {
+          x = (x * 48271) % 2147483647;
+          return (x / 2147483647) * 4 - 2;
+        };
+        for (let t = 40; t <= 1080; t += 20) {
+          at(t, -100 + (t - 40) * (speed - 1) + noise());
+        }
+        expect(log.rates[0]).toBe(1.25);
+        expect(log.warns).toHaveLength(speed === 1 ? 1 : 0);
+      }
+    }
+  });
+
+  test('predict() before each record changes nothing, across both warnings', () => {
+    const run = (predicts: boolean) => {
+      const { f, log, at, state } = playing({ loop: false });
+      for (let t = 40; t <= 30_000; t += 20) {
+        const lead = -60 - Math.max(0, t - 3040) / 100;
+        // A record uses the read of its first prediction.
+        state.pos = t + lead;
+        for (let i = 0; predicts && i < 3; i++) f.predict(t, t, (x) => x);
+        at(t, lead);
+      }
+      return log;
+    };
+    const plain = run(false);
+    expect(plain.warns).toEqual([
+      expect.stringMatching(stays),
+      expect.stringMatching(gaveUp),
+    ]);
+    expect(run(true)).toEqual({ ...plain, reads: expect.anything() });
+  });
+
+  test('after a give-up the other warning is not given', () => {
+    const { log, at } = playing({ loop: false });
+    for (let t = 40; t <= 1040; t += 20) at(t, -60 - t / 100);
+    expect(log.rates).toEqual([1.25, 1]);
+    for (let t = 1060; t <= 20_000; t += 20) at(t, -80);
+    expect(log.rates).toEqual([1.25, 1, 1.25]);
+    expect(log.warns).toHaveLength(1);
   });
 });
 
