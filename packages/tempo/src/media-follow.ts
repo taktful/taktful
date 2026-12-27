@@ -80,7 +80,10 @@ const SLOW = 0.58;
 const LEAST_LOST = 15;
 /** Reads closer than this to the last used one aren't used (ms). */
 const LEAST_APART = 10;
-/** After a stand, a second at 1.25× must close more than this (ms). */
+/**
+ * A second at 1.25× that closes no more than this (ms) gives up after a stand,
+ * and warns without one.
+ */
 const HEADWAY = 20;
 /** Counted movement that new seconds may discard in one catch-up (ms). */
 const ALLOWANCE = 1000;
@@ -243,6 +246,7 @@ interface Saved {
   retryAt: number | undefined;
   retryAfter: number;
   warnedRate: boolean;
+  warnedSlow: boolean;
   last: Point | undefined;
   drift: Drift | undefined;
   seekAt: number;
@@ -288,6 +292,8 @@ export class Follower {
   #retryAfter = RETRY_AFTER;
   /** The give-up's warning was given since the last stop. */
   #warnedRate = false;
+  /** The warning of a catch-up that hardly closes was given since the last stop. */
+  #warnedSlow = false;
   /** The last record, for the watchdog. */
   #last: Point | undefined;
   /** This play's distance from its line, from its first check. */
@@ -381,6 +387,7 @@ export class Follower {
       retryAt: this.#retryAt,
       retryAfter: this.#retryAfter,
       warnedRate: this.#warnedRate,
+      warnedSlow: this.#warnedSlow,
       last: this.#last,
       drift: this.#drift,
       seekAt: this.#seekAt,
@@ -403,6 +410,7 @@ export class Follower {
     this.#retryAt = s.retryAt;
     this.#retryAfter = s.retryAfter;
     this.#warnedRate = s.warnedRate;
+    this.#warnedSlow = s.warnedSlow;
     this.#last = s.last;
     this.#drift = s.drift;
     this.#seekAt = s.seekAt;
@@ -751,6 +759,7 @@ export class Follower {
     this.#line = undefined;
     this.#warned = false;
     this.#warnedRate = false;
+    this.#warnedSlow = false;
     this.#refused = false;
     // A stop, a reset, an interruption or the watchdog ends the play, which a
     // give-up doesn't cause, so the next play starts at the first wait. A
@@ -822,6 +831,8 @@ export class Follower {
    * that is behind. The record that ends one correction starts no other. One
    * that makes no headway through a second gives up: 1×, and none until its
    * wait is over. No headway is a lag that grew or a lead that didn't shrink.
+   * A catch-up that hasn't stood and closes HEADWAY or less in a second goes
+   * on, and warns once a play, unless a give-up has warned before it.
    *
    * A catch-up's clip that stood still, as while the page or the element is
    * held up, gets its second again from where it moves on (`#seen()`), as long
@@ -892,15 +903,25 @@ export class Follower {
     if (!lost) {
       if (t - c.since < 1000) return;
       const now = holding ? by : off + late;
+      const stood = c.seen?.stood === true;
       // A host that ignores the rate keeps a lead as it is, so an unchanged
-      // lead is no headway either.
-      const headway = c.seen?.stood
+      // lead is no headway. An unchanged lag may mean the same, but 1.25× may
+      // also be all that keeps the clip level: without a stand the catch-up
+      // goes on, and warns.
+      const headway = stood
         ? now < c.by - HEADWAY
         : holding
           ? now < c.by
           : now <= c.by;
       if (headway) {
         this.#correction = { ...c, since: t, by: now };
+        const slow = !holding && !stood && now >= c.by - HEADWAY;
+        if (slow && !this.#warnedSlow && !this.#warnedRate) {
+          this.#warnedSlow = true;
+          this.#port.warn(
+            `media: the clip came no more than ${HEADWAY} ms closer to the timeline (${Math.round(by)} ms) through a second at ${c.rate}×; it stays at ${c.rate}×, but the browser may ignore the rate, or only just keep up`
+          );
+        }
         return;
       }
     }
