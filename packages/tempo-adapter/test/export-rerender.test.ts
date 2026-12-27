@@ -6,9 +6,9 @@
 // and the cut's own render of the old data, in the off-air state, even when
 // that data is the data shown (#offAir). Tempo; replay's (GSAP) are in
 // packages/gsap-adapter/test/export-rerender.test.ts.
-import { set, to } from '@taktful/tempo';
-import { afterEach, describe, test, vi } from 'vitest';
-import { UnsupportedError } from '@taktful/core';
+import { fromTo, set, to } from '@taktful/tempo';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { type GraphicController, UnsupportedError } from '@taktful/core';
 import { type Data, liveEqualsExport } from './support/probes.ts';
 
 // A live-equals-export test draws every live frame four ways in non-real
@@ -182,3 +182,56 @@ describe('tempo: the walk brings the page to a play before stepCount()', () => {
     );
   });
 });
+
+// Item 348, the replay's cases above. render() reads the text it replaces and
+// what the custom action left, and the take's length depends on both.
+test.each([{}, { v_tempoPlanning: 'whole' }])(
+  'tempo: an update off air a later one replaces is rendered (%o)',
+  async (characteristics) => {
+    const update = (text: string) => (g: GraphicController<any, any>) =>
+      g.updateAction({ data: { text } });
+    const { frames } = await liveEqualsExport(
+      [
+        [500, (g) => g.customAction({ id: 'flash', payload: null })],
+        [1000, update('B')],
+        [1300, update('C')],
+        [1600, (g) => g.playAction({})],
+        [2500, (g) => g.stopAction({})],
+      ],
+      3100,
+      {
+        characteristics,
+        hooks: (box) => ({
+          update: undefined,
+          rest: () => set(box, { opacity: 0 }),
+          render(d: Data) {
+            const label = box.querySelector('span')!;
+            // The load may come over an earlier seek's page.
+            box.dataset.read =
+              d.text === 'Hello'
+                ? 'load'
+                : `${label.textContent}/${box.style.opacity}`;
+            label.textContent = d.text;
+          },
+          take: () =>
+            fromTo(
+              box,
+              { opacity: 0 },
+              {
+                opacity: 1,
+                duration: box.dataset.read === 'B/0.7' ? 500 : 900,
+                ease: 'linear',
+              }
+            ),
+          takeout: () => to(box, { opacity: 0, duration: 300 }),
+          actions: {
+            flash: () => to(box, { opacity: 0.7, duration: 200 }),
+            nothing: () => undefined,
+          },
+        }),
+      }
+    );
+    // C read both.
+    expect(frames.at(-1)![1]).toContain('data-read=B/0.7');
+  }
+);

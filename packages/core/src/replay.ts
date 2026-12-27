@@ -208,17 +208,19 @@ export function replay<D extends GraphicDescriptor, R, P>(
   };
 
   /**
-   * The data changes that render the data shown again (`again`: after an
-   * update off air whose render refused, and the play or custom action
-   * after it or a cut that prepares it again), rendered at their own
-   * times, in the state the plan has then, as real time renders them: the
-   * other data changes off air show with the next segment or the frame.
+   * The data changes, each rendered at its own time, in the state the plan
+   * has then, as real time renders them: an update off air, also one a
+   * later update replaces before anything plays, and the data shown rendered
+   * again (`again`: after an update off air whose render refused,
+   * and at the play or custom action after it or a cut that prepares it
+   * again). The rest state follows each. A second half's data (`inSegment`)
+   * is rendered in enter(), after a retake's reset.
    * `next` is the first change not looked at yet. A planning pass passes
    * the plan so far, whose last change (an update's own, never `again`)
    * the planner may take back: `next` then steps back to its end.
    */
   let next = 0;
-  const renderAgain = (
+  const renderChanges = (
     plan: Plan<DataOf<D>>,
     before: (change: DataChange<DataOf<D>>) => boolean
   ) => {
@@ -226,16 +228,11 @@ export function replay<D extends GraphicDescriptor, R, P>(
     next = Math.min(next, changes.length);
     for (; next < changes.length && before(changes[next]!); next++) {
       const change = changes[next]!;
-      if (!change.again) continue;
+      if (change.inSegment) continue;
       graphic.setFrameState(change.onAir, change.step);
-      if (change.again === 'refused') {
-        // Real time rendered this data at its own update. A seek may not
-        // have drawn it yet, and it stays on the page if it refuses below.
-        try {
-          show(change.next);
-        } catch (error) {
-          if (!isErrorOf(error, UnsupportedError)) throw error;
-        }
+      if (!change.again) {
+        show(change.next);
+        continue;
       }
       try {
         show(change.next, change.again);
@@ -343,9 +340,9 @@ export function replay<D extends GraphicDescriptor, R, P>(
         return plan(
           (segment, planned) => {
             try {
-              // The data rendered again before the segment, as the replay
-              // renders it (seek()), so the hook is built from the same page.
-              renderAgain(planned, (c) => c.at <= segment.start);
+              // The data rendered before the segment, as the replay renders
+              // it (seek()), so the hook is built from the same page.
+              renderChanges(planned, (c) => c.at <= segment.start);
               enter(segment);
             } catch (error) {
               // render() refusing the segment's data refuses the segment.
@@ -368,16 +365,18 @@ export function replay<D extends GraphicDescriptor, R, P>(
             return part === undefined ? undefined : parts.length(part);
           },
           undefined,
-          // Before the planner asks hold() or update(): the page at `at`, as
-          // real time has it then, the data rendered again there first (the
-          // data shown prepared again after a cut, before the play's
-          // hold()), and the data in effect in its state. A render() that
-          // refuses there is recorded by the schedule, which plans again.
+          // At an accepted update off air, and before the planner asks
+          // hold() or update(): the page at `at`, as real time has it then,
+          // the data changes rendered there first (the data shown prepared
+          // again after a cut, before the play's hold()), and the data in
+          // effect in its state. A render() that refuses there is recorded
+          // by the schedule, which plans again.
           (at, data, state, planned) => {
-            renderAgain(planned, (c) => c.at <= at);
+            renderChanges(planned, (c) => c.at <= at);
             graphic.setFrameState(state.onAir, state.step);
             show(data);
-          }
+          },
+          true
         );
       });
     } finally {
@@ -447,9 +446,9 @@ export function replay<D extends GraphicDescriptor, R, P>(
       try {
         // Every render, reset and hook of a frame inside around().
         around(() => {
-          // Before the first segment a forward seek can still have passed
-          // a refusal. Keep its render: renderAgain already passed it too.
-          if (live.length === 0 && !shown?.only) {
+          // Nothing shown: the replay starts over. A forward seek goes on
+          // from the page as it is, also before the first segment.
+          if (!shown) {
             // From the start, as in planPass().
             load(planned.dataAt(-Infinity));
           }
@@ -462,7 +461,7 @@ export function replay<D extends GraphicDescriptor, R, P>(
             segments[live.length]!.start <= ms
           ) {
             const segment = segments[live.length]!;
-            renderAgain(
+            renderChanges(
               planned,
               (c) =>
                 c.at < segment.start ||
@@ -481,7 +480,7 @@ export function replay<D extends GraphicDescriptor, R, P>(
           // data that changed with nothing to animate (off air) shows from its
           // time on, in the state at that time, as render() was checked in it.
           // Inside a segment the data is the segment's already.
-          renderAgain(planned, (c) => c.at <= ms);
+          renderChanges(planned, (c) => c.at <= ms);
           const state = planned.stateAt(ms);
           graphic.setFrameState(state.onAir, state.step);
           show(planned.dataAt(ms));

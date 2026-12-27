@@ -490,6 +490,71 @@ describe('planSchedule', () => {
       ]);
     });
 
+    // Issue 1, item 348.
+    test('changed() comes at every accepted update off air, before the next question', () => {
+      const log: string[] = [];
+      planSchedule({
+        entries: [
+          at(100, 'updateAction', { data: { label: 'b' } }),
+          at(200, 'updateAction', { data: { label: 'refused' } }),
+          at(300, 'updateAction', { data: { label: 'c' } }),
+          at(400, 'playAction'),
+          // On air: its own segments show it.
+          at(1000, 'updateAction', { data: { label: 'd' } }),
+          at(2000, 'stopAction'),
+          // Both wait for the takeout, so they are one update at its end.
+          at(2100, 'updateAction', { data: { label: 'e' } }),
+          at(2200, 'updateAction', { data: { label: 'f' } }),
+        ],
+        initial: { label: 'a' },
+        stepCount: 0,
+        merge: (data, patch) => ({ ...data, ...(patch as object) }),
+        hold: () => (log.push('hold'), Infinity),
+        update: () => 'in-place',
+        refused: ({ label }) => (label === 'refused' ? 'render' : undefined),
+        duration: ({ kind }: Segment<{ label: string }>) => (
+          log.push(kind),
+          { take: 400, takeout: 300 }[kind as 'take']
+        ),
+        changed: (time, { label }, { onAir }, { dataChanges }) => {
+          expect(dataChanges.at(-1)).toMatchObject({
+            at: time,
+            next: { label },
+            onAir,
+          });
+          log.push(`${label}@${time} ${onAir ? 'on' : 'off'}`);
+        },
+      });
+      expect(log).toEqual([
+        'b@100 off',
+        'c@300 off',
+        'hold',
+        'take',
+        'updateOut',
+        'updateIn',
+        'takeout',
+        'f@2300 off',
+      ]);
+    });
+
+    test('changed() leaves out an update on air that has no animation', () => {
+      const times: number[] = [];
+      const { dataChanges } = planSchedule({
+        entries: [
+          at(0, 'playAction'),
+          at(500, 'updateAction', { data: { label: 'b' } }),
+        ],
+        initial: { label: 'a' },
+        stepCount: 1,
+        merge: (data, patch) => ({ ...data, ...(patch as object) }),
+        hold: () => Infinity,
+        duration: () => 100,
+        changed: (time) => times.push(time),
+      });
+      expect(dataChanges.map((c) => c.at)).toEqual([500]);
+      expect(times).toEqual([]);
+    });
+
     test('an update refused while the last animation runs is asked first and cuts nothing short', () => {
       const log: string[] = [];
       let thrown = false;

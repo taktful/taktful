@@ -67,6 +67,8 @@ function gsapGraphic({
     text: '',
     seen: '',
     prepared: undefined as unknown,
+    /** A text render() refuses from now on. */
+    refuse: undefined as string | undefined,
   };
   /** The renders refused by an option, renders, rest states and takes, in order. */
   const log: string[] = [];
@@ -80,6 +82,7 @@ function gsapGraphic({
           // A planning pass that starts over for ever never gives the
           // test's timeout a turn.
           if (++renders > 1000) throw new Error('rendered for ever');
+          if (data.text === model.refuse) throw new UnsupportedError('No more');
           if (refuseRecovery && made === undefined) {
             log.push('refused');
             throw new UnsupportedError('need preparation');
@@ -1062,6 +1065,200 @@ describe("replay: a retake's rest state is of the new data", () => {
     expect(ofB).toEqual(
       ofB.map((_, i) => (i % 2 === 0 ? 'rest B' : 'render B'))
     );
+  });
+});
+
+// Item 348. Live renders every accepted update off air when it comes, with the
+// rest state after it, also one a later update replaces before anything plays.
+// So does export, in planning and in every replay.
+describe('replay: every accepted update off air is rendered', () => {
+  const take = [play(3000), stop(3700)];
+  /** What the custom action left, then B, replaced by C. */
+  const replaced = [fill(1000), update(2000, 'B'), update(2300, 'C')];
+  const cases: {
+    name: string;
+    options?: Parameters<typeof gsapGraphic>[0];
+    schedule: ScheduledAction[];
+    /** The refused update's, and the seeks' from `from` on. */
+    refusal?: string;
+    from?: number;
+    text?: string;
+  }[] = [
+    { name: 'one replaced', schedule: [...replaced, ...take] },
+    {
+      name: 'one replaced, with prepare() and hold()',
+      options: { prepare: true, hold: true },
+      schedule: [...replaced, ...take],
+    },
+    {
+      name: 'two replaced',
+      options: { prepare: true },
+      schedule: [...replaced, update(2700, 'D'), ...take],
+      text: 'D',
+    },
+    {
+      // v is 0 before the take: the rest state after B.
+      name: 'one replaced by the data shown before it',
+      schedule: [fill(1000), update(2000, 'B'), update(2300, 'A'), ...take],
+      text: 'A',
+    },
+    {
+      name: 'one replaced, and a step count read from the page',
+      options: { countFromSeen: true },
+      schedule: [...replaced, play(3000, { goto: 1 }), stop(3700)],
+    },
+    {
+      name: 'a refused one between two accepted',
+      options: { prepare: true },
+      schedule: [
+        fill(1000),
+        update(2000, 'B'),
+        update(2300, 'R'),
+        update(2700, 'C'),
+        ...take,
+      ],
+      refusal: 'No R',
+      from: 2300,
+    },
+    {
+      // Without the replaced data in the plan's own order, planning charges
+      // R's refusal to C, which the play then doesn't show.
+      name: 'one that keeps its own data after a refused one, with hold()',
+      options: { prepare: true, hold: true },
+      schedule: [update(1000, 'R'), update(1500, 'C'), ...take],
+      refusal: 'No R',
+      from: 1000,
+    },
+  ];
+  for (const {
+    name,
+    options,
+    schedule,
+    refusal,
+    from = Infinity,
+    text = 'C',
+  } of cases) {
+    const all = { takeFromSeen: true, ...options };
+    const refused = { statusCode: 400, statusMessage: refusal };
+    test.each(routes)(`${name}: %s`, async (_route, before) => {
+      // The take over the rest state, which ends before the stop.
+      for (const [t, v, x] of [
+        [2950, 0, 0],
+        [3250, 0.5, 10],
+        [3600, 1, 20],
+        [3900, 0.5, 20],
+        [4200, 0, 20],
+      ] as const) {
+        const { element, model } = await exported(all, schedule);
+        for (const timestamp of [...before(t), t])
+          expect(
+            await element.goToTime({ timestamp }),
+            `answer at ${timestamp}`
+          ).toEqual(timestamp < from ? { statusCode: 200 } : refused);
+        expect(model, `frame at ${t}`).toMatchObject({
+          v: expect.closeTo(v, 5),
+          x: expect.closeTo(x, 5),
+          text,
+          seen: 'off/0',
+        });
+      }
+    });
+
+    test(`${name}: as live, and rendered no more often`, async () => {
+      const live = gsapGraphic(all);
+      const results = await playLive(live.element, schedule);
+      expect(results.filter(({ statusCode }) => statusCode !== 200)).toEqual(
+        refusal ? [refused] : []
+      );
+      const nrt = await exported(all, schedule);
+      await nrt.element.goToTime({ timestamp: 9000 });
+      const { v, x, seen } = live.model;
+      expect(nrt.model).toMatchObject({ v, x, text, seen });
+      // The replay alone, planned and loaded already. A refused update's own
+      // render is not in the plan.
+      await nrt.element.goToTime({ timestamp: 0 });
+      nrt.log.length = 0;
+      await nrt.element.goToTime({ timestamp: 9000 });
+      const renders = (log: string[]) =>
+        log.filter((entry) => entry === 'render').length;
+      expect(renders(nrt.log)).toBe(renders(live.log) - (refusal ? 2 : 1));
+    });
+  }
+
+  // No custom action after the stop: B and C are off air all the same. C reads
+  // the rest state B left (8), so its take is the long one, and the stop waits
+  // for its end.
+  test.each(routes)('after a take and a stop: %s', async (_route, before) => {
+    const options = { takeFromSeen: true, restFromText: true };
+    const schedule = [
+      play(1000),
+      stop(2000),
+      update(2500, 'B'),
+      update(2700, 'C'),
+      ...take,
+    ];
+    const live = gsapGraphic(options);
+    await playLive(live.element, schedule);
+    expect(live.model.seen).toBe('off/8');
+    for (const [t, v, x] of [
+      [2950, 0, 0],
+      [3250, 0.25, 30],
+      [3900, 0.9, 108],
+      [4200, 0.5, 120],
+    ] as const) {
+      const { element, model } = await exported(options, schedule);
+      for (const timestamp of [...before(t), t])
+        expect(await element.goToTime({ timestamp })).toEqual({
+          statusCode: 200,
+        });
+      expect(model, `frame at ${t}`).toMatchObject({
+        v: expect.closeTo(v, 5),
+        x: expect.closeTo(x, 5),
+        text: 'C',
+        seen: 'off/8',
+      });
+    }
+  });
+
+  // Only a render() that answers differently from one pass to the next gets
+  // here: planning has rendered B already. The seek fails, also when C has
+  // replaced B at its time, and the next one starts over.
+  test('a refusal planning did not meet fails the seek', async () => {
+    const { element, model } = await exported({}, [
+      update(1000, 'B'),
+      update(2000, 'C'),
+    ]);
+    const seek = (timestamp: number) => element.goToTime({ timestamp });
+    expect(await seek(0)).toEqual({ statusCode: 200 });
+    model.refuse = 'B';
+    expect(await seek(2500)).toEqual({
+      statusCode: 400,
+      statusMessage: 'No more',
+    });
+    model.refuse = undefined;
+    expect(await seek(2500)).toEqual({ statusCode: 200 });
+    expect(model.text).toBe('C');
+  });
+
+  // C reads the rest state B left (8). A forward seek before the first
+  // animation goes on from the page as it is.
+  test('before the first animation, whatever the seek order', async () => {
+    const options = { restFromText: true };
+    const schedule = [update(1000, 'B'), update(2000, 'C')];
+    const live = gsapGraphic(options);
+    await playLive(live.element, schedule);
+    expect(live.model.seen).toBe('off/8');
+    const { element, model } = await exported(options, schedule);
+    for (const [timestamp, seen] of [
+      [1500, 'off/0'],
+      [2000, 'off/8'],
+      [2100, 'off/8'],
+      [500, 'off/0'],
+      [2500, 'off/8'],
+    ] as const) {
+      await element.goToTime({ timestamp });
+      expect(model.seen, `read at ${timestamp}`).toBe(seen);
+    }
   });
 });
 

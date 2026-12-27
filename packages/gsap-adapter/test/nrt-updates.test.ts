@@ -3959,3 +3959,90 @@ describe('a seek before a step that fails', () => {
     errors.mockRestore();
   });
 });
+
+// Item 348. Off air, an accepted update's data can be data no entry gives (an
+// update after a refused one) and be replaced before anything plays. A
+// planning pass prepares it before it renders it, and what goes wrong with it
+// is its own update's.
+describe('data no entry gives, replaced off air', () => {
+  test.each(['ok', 'prepare', 'render', 'throw'])('%s', async (mode) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const unprepared: string[] = [];
+    const g = graphic((model) => ({
+      prepare({ text, share }: Data) {
+        const key = `${text}/${share}`;
+        if (mode === 'prepare' && key === 'A/0.9')
+          throw new UnsupportedError('No A/0.9');
+        return key;
+      },
+      render({ text, share }: Data, made: unknown) {
+        const key = `${text}/${share}`;
+        if (key === 'A/0.9') {
+          if (made !== key) unprepared.push(key);
+          if (mode === 'render') throw new UnsupportedError('No A/0.9');
+          if (mode === 'throw') throw new Error('broken');
+        }
+        if (text === 'R') throw new UnsupportedError('No R');
+        model.text = key;
+      },
+    }));
+    await g.schedule([
+      update(1000, { text: 'R' }),
+      update(2000, { share: 0.9 }),
+      update(3000, { text: 'C', share: 0.3 }),
+      play(4000),
+    ]);
+    const refused = { statusCode: 400, statusMessage: 'No R' };
+    const seek = (timestamp: number) => g.element.goToTime!({ timestamp });
+    expect(await seek(1999)).toEqual(refused);
+    expect(g.model.text).toBe('A/0.2');
+    if (mode === 'throw') {
+      for (const timestamp of [2000, 4500, 2000])
+        expect(await seek(timestamp)).toMatchObject({
+          statusCode: 500,
+          statusMessage: 'broken',
+        });
+    } else {
+      expect(await seek(2000)).toEqual(refused);
+      expect(g.model.text).toBe(mode === 'ok' ? 'A/0.9' : 'A/0.2');
+      expect(await seek(4500)).toEqual(refused);
+      expect(g.model.text).toBe('C/0.3');
+      close(g.model.v, 1);
+    }
+    expect(unprepared).toEqual([]);
+    errors.mockRestore();
+  });
+});
+
+// Item 348. Planning reverts its timelines after the last update. A revert
+// that throws leaves the take's end on the page, so the first seek fails and
+// draws nothing; the next one plans again.
+test('a revert that fails after planning fails the seek', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  let score = 1;
+  let broken = true;
+  const target = {
+    get score() {
+      return score;
+    },
+    set score(value: number) {
+      if (broken && score === 10 && value === 1) throw new Error('stuck');
+      score = value;
+    },
+  };
+  const g = graphic(() => ({
+    take: () => gsap.timeline().to(target, { score: 10, duration: 0.1 }),
+  }));
+  await g.schedule([play(1000), stop(2000), update(3000, { text: 'B' })]);
+  expect(await g.element.goToTime!({ timestamp: 0 })).toMatchObject({
+    statusCode: 500,
+    statusMessage: 'stuck',
+  });
+  broken = false;
+  score = 1;
+  expect(await g.element.goToTime!({ timestamp: 3000 })).toEqual({
+    statusCode: 200,
+  });
+  expect(g.model.text).toBe('B');
+  errors.mockRestore();
+});
