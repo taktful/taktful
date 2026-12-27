@@ -186,6 +186,7 @@ export const NAV: NavPart[] = [
         group: 'Reference',
         pages: [
           { slug: 'packages', title: 'Packages and entries', imports: null },
+          { slug: 'changes', title: 'Changes', imports: null },
         ],
       },
     ],

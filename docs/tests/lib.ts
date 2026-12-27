@@ -155,7 +155,13 @@ export function reachedSpecifiers(path: string): Set<string> {
 }
 
 /** The pages that compare or list, with no imports line. */
-export const DISPLAY_ONLY = ['overview', 'examples', 'engines', 'packages'];
+export const DISPLAY_ONLY = [
+  'overview',
+  'examples',
+  'engines',
+  'packages',
+  'changes',
+];
 
 /** Playwright specs and configs: their imports count on testing pages only. */
 export const isTestFile = (path: string) =>

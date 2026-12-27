@@ -1,0 +1,275 @@
+<h1>Changes</h1>
+<p class="lede">
+  What has changed in the packages since version 0.0.2, the latest on npm: none
+  of this is published yet. All of the packages share one version, and changes
+  that can alter how your code or your graphics behave come first.
+</p>
+
+<section id="behaviour">
+  <h2>Behaviour changes</h2>
+
+  <h3>Morphs</h3>
+  <ul>
+    <li>
+      A <a href="#/morph">morph</a> between closed outlines now matches the two
+      outlines by position, corners first, so shapes turn less on the way. The
+      frames between the ends differ from before; the ends don't. Open paths,
+      <code>orient: 'keep'</code> and outlines that morph leaves in opposite
+      directions (touching subpaths, or a <code>reverse</code> pin) morph as
+      they did. So do very detailed paths: over 1,000 segments in all, or more
+      than 64 closed pairs (<a href="#/morph/limits">Very detailed paths</a>).
+    </li>
+    <li>
+      The option <code>match</code> replaces <code>start</code> and
+      <code>pieces</code>. Each of the two is now a build error that names
+      <code>match</code>. <a href="#/morph/morph-plan">morphPlan()</a> returns
+      the rows to use.
+    </li>
+    <li>
+      If the pins don't fit a shape captured from an interrupted morph, they are
+      all dropped, with one warning, and the morph runs automatically.
+    </li>
+    <li>
+      A morph that takes over from an interrupted one no longer throws when it
+      would write too many segments. A shape captured part way, and the path
+      written from it, may have 2,000; past that the path switches at eased
+      progress 0.5, with one warning.
+    </li>
+  </ul>
+
+  <h3>Players and programs</h3>
+  <ul>
+    <li>
+      A command on a player or a program throws a <code>state</code> error when
+      it is called while <code>play()</code> or <code>place()</code> binds an
+      animation: from a function value, a getter, an ease, a value map or a
+      value check (<a href="#/player/play">play()</a>). Before, it ran with the
+      placement half made. Commands on another program, in the placement's first
+      write and in a warning handler still work.
+    </li>
+    <li>
+      When the first write of a placement adds a later entry, an entry between
+      the two times is now refused with the usual time error. A
+      <code>rewind()</code> brings back the last time the mark had.
+    </li>
+  </ul>
+
+  <h3>Video and audio targets</h3>
+  <p>
+    <a href="#/media/sync">sync and sound</a> has the details of each of these.
+  </p>
+  <ul>
+    <li>
+      A playing clip that is silent, or has <code>sync: 'catch-up'</code>, is
+      slowed to 0.75× when it is more than two frames ahead. Before, it was
+      paused and sought, which froze the picture for a moment.
+    </li>
+    <li>
+      A clip whose rate can't be corrected is paused, sought and played on when
+      it drifts more than 500 ms (silent) or one second (audible) from where its
+      start left it, at most once in ten seconds. This holds with every
+      <code>sync</code> setting, <code>'none'</code> included, and the seek can
+      be heard.
+    </li>
+    <li>
+      A rate correction that gave up is tried again after ten seconds, and the
+      wait doubles for each further failure. Before, the clip stayed uncorrected
+      for the rest of its play.
+    </li>
+    <li>
+      A clip that stalls while it catches up goes on catching up. The catch-up
+      is given up once the clip is one second further behind than when it
+      started.
+    </li>
+    <li>
+      A catch-up warns once when the clip comes no more than 20 ms closer in a
+      second, and goes on at 1.25×. This holds for a clip that hasn't stood
+      still and hasn't fallen further behind. After a stand, a second like that
+      ends the catch-up, and the clip plays at 1×. Before, a clip that kept its
+      distance gave no warning.
+    </li>
+    <li>
+      A clip that has reached its end is no longer corrected or warned about.
+    </li>
+    <li>
+      <code>createMedia()</code> refuses a <code>timeoutMs</code> above
+      2,147,483,647, the longest a timer can wait. Before, such a wait failed
+      almost at once (<a href="#/media/timeouts">The two timeouts</a>).
+    </li>
+  </ul>
+
+  <h3>Dev server and build</h3>
+  <ul>
+    <li>
+      The dev server's form sends only the fields that are set. Before, an
+      optional field without a value was sent as an empty text,
+      <code>false</code> or its first choice. A field can now be unset, emptied
+      or sent as <code>null</code>.
+    </li>
+    <li>
+      The dev server starts when some graphics can't be listed, and shows which
+      and why. It takes a graphic in once it is mended, without a restart.
+      <code>vite build</code> lists the problems of every graphic before it
+      fails, not only the first one's.
+    </li>
+    <li>
+      <code>mountGraphic()</code> from <code>@taktful/vite/renderer</code>
+      removes its layer and disposes of the element when the load fails.
+    </li>
+  </ul>
+</section>
+
+<section id="new">
+  <h2>New</h2>
+  <ul>
+    <li>
+      <strong>The dev server's form</strong> edits objects at any depth, lists
+      as rows, and lists of objects as tables that take cells pasted from a
+      spreadsheet. It shows problems at their fields, marks what hasn't been
+      sent, offers the schema's <code>examples</code>, also of the whole data,
+      and can undo changes to lists. The non-real-time schedule is a form too.
+      JSON is still there for all of it (<a href="#/build/harness"
+        >The dev server</a
+      >).
+    </li>
+    <li>
+      <strong>The rest of the dev server's page</strong> has a list of graphics
+      you can filter (press <kbd>/</kbd>), the graphics' warnings and the page's
+      errors. A call in the log opens, and can be copied or loaded into the
+      form. The panel can be resized.
+    </li>
+    <li>
+      <code>GraphicData</code>'s <code>merge()</code> also returns
+      <code>taken</code> and <code>refused</code>, the top-level fields it
+      applied and refused, and <code>kept</code>, whether it refused the whole
+      patch.
+    </li>
+    <li>
+      <code>PayloadChecker</code> is exported from
+      <code>@taktful/core</code> and <code>taktful</code>, and
+      <code>allowsNull()</code> from <code>@taktful/core/check</code>.
+    </li>
+    <li>
+      <code>DrawInfo</code> has <code>now()</code> when a player on a real clock
+      draws: that clock's time at the call, for a target that draws itself.
+    </li>
+  </ul>
+</section>
+
+<section id="fixes">
+  <h2>Fixes</h2>
+
+  <h3>tempo</h3>
+  <ul>
+    <li>
+      A program with very many placements writes far faster when they are all
+      made before the first write: 16,000 writes after 16,000 placements went
+      from 1.5 s of CPU time to 0.08 s.
+    </li>
+    <li>
+      <code>rewind()</code>, and a placement that fails, leave nothing behind of
+      a placement whose first write placed the same property later. Before,
+      <code>sample()</code> could show the target ahead of its first animation.
+    </li>
+    <li>
+      The error for a morph's path of more than 1,000 segments names the path
+      and its number of segments.
+    </li>
+  </ul>
+
+  <h3>Non-real-time export</h3>
+  <ul>
+    <li>
+      With the GSAP and Web Animations adapters, after both renders of a data
+      change refuse off air, export draws the next take as live does whatever
+      the order of the seeks: it applies the rest state at the refused recovery.
+      Before, a seek straight past the refusal kept a custom action's values,
+      and a stop could wait for a planned take longer than the one drawn.
+      Without <code>prepare()</code>, export also draws the take live plays when
+      <code>render()</code> refuses because of a custom action's leftover value
+      (<a href="#/non-real-time/how">How each engine draws a frame</a>).
+    </li>
+  </ul>
+
+  <h3>Video and audio targets</h3>
+  <ul>
+    <li>
+      <code>media.failure</code> clears, and a failed verdict ends, when a later
+      seek shows its frame. A seek that fails without a verdict of its own no
+      longer replaces the one that stood.
+    </li>
+    <li>
+      Data that arrives after the wait for it failed starts a seek to the last
+      time drawn. Before, the clip stayed on its first frame until the next
+      draw.
+    </li>
+    <li>
+      A new source starts the wait for data over and ends the error of the one
+      before it. This holds also for a draw right after the source was set.
+    </li>
+    <li>
+      While the element's own error stands, the target makes no seek, so a
+      timeout no longer hides that error.
+    </li>
+    <li>A seek that fails while the clip plays puts its rate back to 1×.</li>
+  </ul>
+
+  <h3>Dev server</h3>
+  <ul>
+    <li>
+      Picking another graphic, or reloading, while one loads no longer mixes the
+      two up, and data is kept for the graphic it was entered for.
+    </li>
+    <li>A seek that fails stops playback. Before, no later seek ran.</li>
+    <li>A form whose menus have many choices builds with far less work.</li>
+    <li>
+      When a manifest can't be read, the canvas is cleared. Before, it kept the
+      graphic shown last.
+    </li>
+    <li>
+      The page's own stored settings can't clash with a graphic's, and its
+      layout works in Chrome before version 120.
+    </li>
+  </ul>
+
+  <h3>Packages</h3>
+  <ul>
+    <li>
+      Every package has a README, a description and a link to these docs.
+      <code>@taktful/vite</code> no longer depends on <code>ajv</code>, which it
+      didn't use.
+    </li>
+  </ul>
+</section>
+
+<section id="documentation">
+  <h2>Documentation</h2>
+  <ul>
+    <li>
+      taktful and tempo have a tab each, with their own navigation, and the site
+      has a new design. The <a href="#/introduction">Introduction</a> says how
+      tempo works on its own and with taktful.
+    </li>
+    <li>
+      <a href="#/first-graphic">Your first graphic</a> starts from
+      <code>npm create taktful</code>.
+    </li>
+    <li>
+      <a href="#/media">Video and audio targets</a> is a new page. It covers the
+      two timeouts, when a clip is corrected or sought, and what has been
+      measured (<a href="#/media/measured">Measured hosts</a>).
+    </li>
+    <li>
+      <a href="#/morph">Morph</a> says how outlines are matched, how to pin the
+      points that meet, and what happens with very detailed paths.
+    </li>
+    <li>
+      Known limits written down: a <code>rest</code> or <code>reset</code> key
+      in the hooks that still counts when it is set to
+      <code>undefined</code> (<a href="#/tempo-graphics/contract"
+        >tempo graphics</a
+      >), and a finished seek whose frame doesn't reach the screen on a starved
+      machine (<a href="#/media/measured">video and audio targets</a>).
+    </li>
+  </ul>
+</section>
