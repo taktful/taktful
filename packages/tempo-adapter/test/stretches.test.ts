@@ -689,7 +689,16 @@ describe('planning in stretches: where the walk stops', () => {
     });
     calls.length = 0;
     expect((await x.seek(250)).frame).toContain('opacity: 0.5');
-    expect(calls).toEqual(['reset', 'takeout', 'reset', 'reset']);
+    // Planning, then the build: each starts from the load, with a reset()
+    // before its render and one after, as load() (item 350).
+    expect(calls).toEqual([
+      'reset',
+      'reset',
+      'takeout',
+      'reset',
+      'reset',
+      'reset',
+    ]);
     calls.length = 0;
     expect((await x.seek(500)).frame).toContain('opacity: 1');
     expect(calls).toEqual([]);

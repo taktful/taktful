@@ -611,6 +611,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
   hooks: () => TempoHooks<D>
 ) {
   type T = DataOf<D>;
+  /**
+   * The hooks as setup() returned them, and their reset() (see `rebuild`):
+   * this runs at the load's first rest state, before any render, which may
+   * set or remove the key by its data, and before wrapHooks(), whose object
+   * can't be `this` for a method that reads a private field.
+   */
+  const setupHooks = hooks();
+  const resetAtSetup = setupHooks.reset;
   /** `seq`: the order among steps at one time (see finalize). */
   type Step =
     | {
@@ -1968,11 +1976,23 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
   }
 
-  /** Back to the load data at rest, from an empty program. */
+  /**
+   * Back to the load data at rest, from an empty program, as load(): a
+   * reset() hook runs before the render too, as live's does right after
+   * setup(), so the render finds the load data's rest state and not what the
+   * hook wrote while planning or at an earlier seek (item 350). The hook
+   * setup() returned, as live's, not the one a later render left. Not rest():
+   * the program took its writes back, and live takes them back before the
+   * load's render (leaveRestAtLoad in tempo.ts), which reads the stylesheet.
+   */
   const rebuild = (initial: T) => {
     startOver();
     time = LOAD_TIME;
     graphic.setFrameState(false, undefined);
+    if (resetAtSetup)
+      graphic.withData(initial, () =>
+        user(() => resetAtSetup.call(setupHooks))
+      );
     show(initial);
     graphic.reset();
   };
