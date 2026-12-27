@@ -1382,7 +1382,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       // take's segment, just before; a build, whose plan leaves the take
       // out, performs it here.
       if (segment.afterReset && resetBefore !== segment.update) {
-        graphic.reset();
+        graphic.withData(segment.update!.next, () => graphic.reset());
       }
       graphic.setFrameState(false, undefined);
       shown = undefined;
@@ -1399,11 +1399,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
       graphic.reset();
       return undefined;
     }
-    // A retake: the rest state between its takeout and the new data.
+    // A retake: the rest state between its takeout and the new data, the
+    // new data's, as live: rest() and reset() may read it (item 346).
     let emptyAt: ResetHandle | undefined;
     if (segment.kind === 'take' && segment.update && !entered) {
       stopLoop();
-      graphic.reset();
+      graphic.withData(segment.update.next, () => graphic.reset());
       retakeReset = segment.update;
       // With new data a candidate of the first kind (§7), once its take is
       // accepted: the walk empties then, back to this reset, as a start-over

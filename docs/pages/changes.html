@@ -198,17 +198,17 @@
       take with another length.
     </li>
     <li>
-      With the same adapters, a retake in export applies the new data's rest
-      state between the takeout and the new data, as live does. Before, it
-      applied the old data's, which showed when <code>rest()</code> or
-      <code>reset()</code> reads the data.
-    </li>
-    <li>
       With the same adapters, planning no longer starts over for ever when
       <code>render()</code> refuses, because of what is on the page, data the
       plan can't leave out: such schedules now plan to the end. As a last
       resort, if planning still can't go on, seeks from that time on answer the
       refusal and say where planning stopped.
+    </li>
+    <li>
+      With the tempo, GSAP and Web Animations adapters, a retake in export
+      applies the new data's rest state between the takeout and the new data, as
+      live does. Before, it applied the old data's, which showed when
+      <code>rest()</code> or <code>reset()</code> reads the data.
     </li>
   </ul>
 
