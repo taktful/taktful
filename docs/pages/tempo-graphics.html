@@ -166,7 +166,16 @@
     <li>
       A <code>reset()</code> hook is the exception: what it writes depends only
       on the data shown, the state, and the page the renders and animations
-      left, and it is safe in any order.
+      left. taktful doesn't take its writes back, so every call writes
+      everything the hook controls, or removes it. A value it sets for some data
+      and doesn't remove for the rest stays on the page. If only some data has
+      the <code>reset</code> key, a <code>render</code> of the rest removes what
+      the hook wrote. Export calls the hook <code>setup()</code> returned with
+      the load data before it renders that data again, as
+      <code>load()</code> does. So <code>render</code> may read what the hook
+      wrote, an exception to the first rule, if the hook writes from the data
+      and the state alone: the page can still be a later render's when export
+      calls it.
     </li>
   </ul>
   <h3>Checkpoints need</h3>
