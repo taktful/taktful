@@ -376,8 +376,11 @@ export interface AnimatorHost<D extends GraphicDescriptor, R> {
    * Non-real time: `data` rendered, with what `prepare` made for it, and
    * off air the rest state after it (Animator.restAfterOffAirRender),
    * unless `resetFollows` (a cut, which resets right after its render).
-   * Render without it when a skip drained a waiting update or when
-   * showing the old data again after a refusal partway or a failure.
+   * `unprepared` renders without it, when a skip drained a waiting update
+   * or when showing the old data again after a refusal or a failure. The
+   * rest state, where it applies (off air, for an animator that asks for
+   * it, no reset following), then follows even a render that throws, as in
+   * real time.
    */
   showFrame(
     data: DataOf<D>,
@@ -2622,10 +2625,18 @@ export class GraphicController<
   #showFrame(data: DataOf<D>, resetFollows = false, unprepared = false): void {
     if (this.#type !== 'non-realtime') return;
     this.#data = data;
-    this.#render(
-      data,
-      unprepared ? undefined : this.#scheduleSet.prepared(data)?.value
-    );
+    try {
+      this.#render(
+        data,
+        unprepared ? undefined : this.#scheduleSet.prepared(data)?.value
+      );
+    } catch (error) {
+      // The old data shown again off air refuses too: rest all the same, as
+      // real time's #renderOffAir, so what comes next reads the rest state
+      // whether or not a frame was drawn in between.
+      if (unprepared && !resetFollows) this.#restAfterOffAirRender();
+      throw error;
+    }
     // Off air in the frame state, as real time rests after an update off
     // air. (Where a reset follows, as after the load data, it draws the
     // same; a cut's, as #offAir, has none.)
