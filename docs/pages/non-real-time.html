@@ -94,10 +94,12 @@
   </ul>
   <p>
     A schedule gives the time and order of calls but doesn't say which share a
-    task. By default (<code>whileAnimating: 'supersede'</code>), export treats
-    two updates at the same timestamp as separate calls. It prepares the data of
-    both updates, as a live graphic does when the calls arrive in separate
-    tasks. A second update in the same task can supersede the first before its
+    task. When two consecutive updates have the same timestamp, export by
+    default (<code>whileAnimating: 'supersede'</code>) prepares the data of
+    both, as a live graphic does when the calls arrive in separate tasks. tempo
+    then plays them as separate calls too; GSAP and Web Animations merge them
+    into one (<a href="#/non-real-time/how">How each engine draws a frame</a>).
+    A second update in the same task can supersede the first before its
     <code>prepare()</code> runs. If that hook would throw for the first update
     alone, both live calls can answer 200 even though
     <code>setActionsSchedule()</code> rejects. To export what one live task
@@ -159,6 +161,14 @@
       >), the rest state is applied at once, live and in export. The render that
       prepares the old data again before the next take or custom action comes
       after that, whichever frames were drawn before.
+      <p>
+        Off air, export renders each data change when it takes effect and
+        applies the rest state after it, as live does, also when a later update
+        replaces the data before anything plays. An update that changes nothing
+        succeeds, but renders nothing and doesn't apply the rest state. Updates
+        one after the other at the same timestamp are merged into one first,
+        which live doesn't do.
+      </p>
       <p>
         Export also goes on as live does when <code>render()</code> refuses data
         that was already shown. At the cut after an update refused on air, the

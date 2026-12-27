@@ -198,6 +198,16 @@
       take with another length.
     </li>
     <li>
+      With the same adapters, export renders each data change off air when it
+      takes effect, with the rest state after it, also when a later update
+      replaces the data before anything plays. Before, a replaced change was
+      left out: a custom action's values could stay on the page, and a
+      <code>render()</code> that reads the page could give another picture or
+      another take length than live. A forward seek before the first animation
+      now goes on from the previous frame, without rendering the initial data
+      again.
+    </li>
+    <li>
       With the same adapters, planning no longer starts over for ever when
       <code>render()</code> refuses, because of what is on the page, data the
       plan can't leave out: such schedules now plan to the end. As a last
