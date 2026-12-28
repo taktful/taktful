@@ -1409,36 +1409,47 @@ describe('what else a throw could leave in GSAP', () => {
       }
     );
 
-    test('the one that was current is current again, as it was', () => {
+    test('the one that was current is current again, as it was, inside another call', () => {
       const inner = gsap.context(() => {});
       const outer = gsap.context(() => {});
       const { data } = inner as unknown as { data: unknown[] };
-      outer.add(() => {
-        const { last } = outer as unknown as { last: unknown };
-        const thrown = thrownBy(() =>
+      const throwIn = () =>
+        thrownBy(() =>
           timelineParts.around!(() =>
             inner.add(() => {
               throw new Error('in it');
             })
           )
         );
-        expect(thrown).toEqual(new Error('in it'));
-        expect(gsap.context()).toBe(outer);
-        expect((outer as unknown as { last: unknown }).last).toBe(last);
-        expect(data).toEqual([]);
-        // And none, when none was.
-        outer.ignore(() => {
-          thrownBy(() =>
-            timelineParts.around!(() =>
-              inner.add(() => {
-                throw new Error('in it');
-              })
-            )
-          );
-          expect(gsap.context()).toBeFalsy();
+      timelineParts.around!(() => {
+        outer.add(() => {
+          const { last } = outer as unknown as { last: unknown };
+          expect(throwIn()).toEqual(new Error('in it'));
+          expect(gsap.context()).toBe(outer);
+          expect((outer as unknown as { last: unknown }).last).toBe(last);
+          expect(data).toEqual([]);
+          // And none, when none was.
+          outer.ignore(() => {
+            throwIn();
+            expect(gsap.context()).toBeFalsy();
+          });
         });
       });
       expect(gsap.context()).toBeFalsy();
+    });
+
+    // The replay starts in a job of its own: what is set then, an error left.
+    test('one that an error left is gone before the call, and after it', () => {
+      const left = gsap.context(() => {});
+      thrownBy(() =>
+        left.add(() => {
+          throw new Error('left');
+        })
+      );
+      expect(gsap.context()).toBe(left);
+      timelineParts.around!(() => expect(gsap.context()).toBeFalsy());
+      expect(gsap.context()).toBeFalsy();
+      separate(left);
     });
   });
 });
