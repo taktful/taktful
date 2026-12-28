@@ -426,6 +426,61 @@ describe("waking GSAP runs a frame of the host's that throws", () => {
     autoSleep();
   });
 
+  // Adding each of the two listeners that wake GSAP runs a frame, and both are
+  // off again when guarded() adds the one it keeps while it draws. The frame
+  // that runs then throws, and that listener is taken off too.
+  test.each([
+    [
+      'a clock of its own',
+      () => gsap.ticker.remove(gsap.updateRoot),
+      () => gsap.ticker.add(gsap.updateRoot),
+    ],
+    ['its root paused', () => root.pause(), () => root.resume()],
+  ])(
+    "as export adds the listener it keeps while it draws, on a host with %s: it isn't left on the ticker",
+    async (_host, off, on) => {
+      const { ticker } = gsap;
+      const list = () => [
+        ...(ticker as unknown as { _listeners: unknown[] })._listeners,
+      ];
+      const model = { v: 0 };
+      let armed = false;
+      let calls = 0;
+      let listening = 0;
+      const host = () => {
+        if (!armed) return;
+        listening = listeners();
+        if (++calls === 3) throw new Error('host');
+        ticker.sleep();
+        idle();
+      };
+      off();
+      try {
+        const before = list();
+        // Added while awake, so that adding it runs no frame.
+        ticker.wake();
+        ticker.add(host);
+        ticker.sleep();
+        idle();
+        armed = true;
+        const answer = await load(() => [[model, { v: 1 }]]);
+        armed = false;
+        ticker.remove(host);
+        expect(answer).toEqual({ statusCode: 500, statusMessage: 'host' });
+        expect(calls).toBe(3);
+        // The host's and that one.
+        expect(listening).toBe(before.length + 2);
+        expect(list()).toEqual(before);
+        expect(reverting()).toBe(false);
+        expect(model.v).toBe(0);
+      } finally {
+        ticker.remove(host);
+        on();
+      }
+      await works([], frames);
+    }
+  );
+
   test('in a revert: every step of it is still taken', () => {
     const model = { v: 0 };
     const inner = gsap.timeline({ paused: true }).to(model, { v: 1 });
