@@ -266,8 +266,14 @@ export interface StretchPlanning<T> {
   known(data: T): boolean;
   /** Prepared (or found refused by `prepare`), once per schedule. */
   prepare(data: T): Promise<void>;
-  /** A render refusal of `data` (an UnsupportedError), kept by its value. */
-  refuseRender(data: T, error: unknown, cancelled?: boolean): void;
+  /**
+   * A render refusal of `data` (an UnsupportedError) at `at`, kept by its
+   * value. When the plan knew it already and shows the data all the same (the
+   * load data, say), planning again would find the same, for ever: it throws
+   * the refusal instead, saying that planning stopped there. No known
+   * schedule gets that far: it guards against a planner that does.
+   */
+  refuseRender(data: T, error: unknown, at: number, cancelled?: boolean): void;
   /** The old data refused on recovery: answer it for this update alone. */
   refuseRecovery(change: DataChange<T>, error: unknown): void;
   /**
@@ -484,8 +490,16 @@ export class Schedule<T> {
         }
       },
       refuseRecovery,
-      refuseRender: (data, error, cancelled) =>
-        this.#refuse(renderKey(data, cancelled), 'render', error),
+      refuseRender: (data, error, at, cancelled) => {
+        const key = renderKey(data, cancelled);
+        if (
+          isErrorOf(error, UnsupportedError) &&
+          this.#known.get(key)?.refusal?.by === 'render'
+        ) {
+          throw planningStopped(at, error);
+        }
+        this.#refuse(key, 'render', error);
+      },
       check: (states, stopsAt) => this.#prepareFor(states, stopsAt),
       rendered: (data) => {
         const key = JSON.stringify(data);
