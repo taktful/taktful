@@ -326,41 +326,51 @@ describe.each([
     expect(failures()).toEqual(['later', 'later']);
   });
 
-  // An UnsupportedError thrown while the animation binds is logged as it is.
-  // Export alone: live answers the stop with it and stays on air.
-  test('an UnsupportedError from the bind, twice at one time', async () => {
-    const error = new UnsupportedError('not bound', 409);
-    const x = await exported(
-      {
-        characteristics,
-        hooks: (box) => ({
-          takeout: () =>
-            to(box, {
-              opacity: () => {
-                throw error;
-              },
-              duration: 300,
-            }),
-        }),
-      },
-      [
-        [10, 'playAction'],
-        [1000, 'stopAction'],
-        [1000, 'playAction', { skipAnimation: true }],
-        [1000, 'stopAction'],
-      ]
-    );
-    expect(await x.seek(999)).toEqual({ statusCode: 200 });
+  // An UnsupportedError thrown while the animation binds refuses the action,
+  // live too (refused-takeout-bind.test.ts): no cut, so nothing to log. Only
+  // the takeout after it, which can't start, is one.
+  test('an UnsupportedError from the bind: not logged', async () => {
+    const options: O = {
+      characteristics,
+      hooks: (box) => ({
+        takeout: (data) =>
+          data.text === 'B'
+            ? nowhere()
+            : to(box, {
+                opacity: () => {
+                  throw new UnsupportedError('not bound', 409);
+                },
+                duration: 300,
+              }),
+      }),
+    };
+    const steps: Step[] = [
+      [10, 'playAction'],
+      [1000, 'stopAction'],
+      [1000, 'playAction', { skipAnimation: true }],
+      [1000, 'stopAction'],
+      [1200, 'updateAction', { data: { text: 'B' } }],
+      [2000, 'stopAction'],
+    ];
+    const live = await liveOf(options, steps, 2300);
+    expect(live.statuses).toEqual([200, 409, 409, 409, 200, 500]);
+    expect(failures()).toEqual([live.messages[5]]);
+
+    const x = await exported(options, steps);
+    const seek = async (t: number) => {
+      expect(await x.seek(t)).toEqual(
+        t < 1000
+          ? { statusCode: 200 }
+          : { statusCode: 409, statusMessage: 'not bound' }
+      );
+      const frame = live.want(t);
+      if (frame !== undefined) expect(x.styles(), `${t}`).toBe(frame);
+    };
+    for (const t of [999, 1000, 1000, 1500, 0, 1980]) await seek(t);
     expect(logged).not.toHaveBeenCalled();
-    for (const t of [1000, 1000, 1500, 0, 1000, 1500]) {
-      expect(await x.seek(t)).toEqual({ statusCode: 200 });
-      if (t < 1000) continue;
-      expect(logged).toHaveBeenCalledTimes(2);
-    }
-    for (const [message, reason] of logged.mock.calls) {
-      expect(message).toContain('could not start at 1000 ms;');
-      expect(reason).toBe(error);
-    }
+    for (const t of [2000, 2200, 1000, 2200]) await seek(t);
+    expect(reports()).toEqual([2000]);
+    expect(logged).toHaveBeenCalledTimes(1);
   });
 
   // With a refused update that a skip may start early, set() plans to check

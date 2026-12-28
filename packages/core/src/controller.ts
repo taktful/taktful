@@ -1335,7 +1335,8 @@ export class GraphicController<
    * FailedTakeout, as a failure (logged, 500) that needs no recovery. The
    * planner has a `cut` there, and in the waiting queue the next action
    * starts there (#first, once the caller has undone what it changed). A
-   * refusal (an UnsupportedError from the hook) leaves the graphic on air.
+   * refusal (an UnsupportedError from the hook, or from a function value as
+   * the handle is built) leaves the graphic on air.
    */
   #takeout(data: DataOf<D>): AnimationHandle | undefined {
     const animation = this.#hooks.takeout?.(data);
