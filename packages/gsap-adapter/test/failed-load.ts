@@ -2,9 +2,13 @@ import { gsap } from 'gsap';
 import { defineGraphic, gdd } from '@taktful/schema';
 import type { OgrafGraphic } from '@taktful/core';
 import { expect, vi } from 'vitest';
-import { gsapElement, type GsapRestState } from '../src/gsap.ts';
+import {
+  gsapElement,
+  type GsapHooks,
+  type GsapRestState,
+} from '../src/gsap.ts';
 
-/** For the nrt-failed-load-*.test.ts files. */
+/** For the nrt-failed-load-* and nrt-failed-hooks-* tests. */
 
 /** Throws `message` when it is put back from 10 to 1, while it is `armed`. */
 export const scored = (message: string) => {
@@ -25,8 +29,8 @@ export const scored = (message: string) => {
 };
 
 let count = 0;
-/** What load() of a graphic in export answers. */
-export async function load(rest: () => GsapRestState) {
+/** An element of a graphic with these hooks, in the document. */
+export function element(setup: () => GsapHooks<any, any>) {
   const Element = gsapElement(
     defineGraphic({
       id: 'failed-load',
@@ -35,23 +39,25 @@ export async function load(rest: () => GsapRestState) {
       stepCount: 1,
       supportsNonRealTime: true,
     }),
-    {
-      url: 'https://x/failed-load.mjs',
-      setup: () => ({ render() {}, rest, takeout: () => gsap.timeline() }),
-    }
+    { url: 'https://x/failed-load.mjs', setup: setup as never }
   );
   const tag = `failed-load-${++count}`;
   customElements.define(
     tag,
     class extends (Element as unknown as CustomElementConstructor) {}
   );
-  const element = document.createElement(tag) as OgrafGraphic<any>;
-  document.body.append(element);
-  return element.load({
-    renderType: 'non-realtime',
-    renderCharacteristics: {},
-  });
+  const made = document.createElement(tag) as OgrafGraphic<any>;
+  document.body.append(made);
+  return made;
 }
+
+/** What load() of a graphic in export answers. */
+export const load = (rest: () => GsapRestState) =>
+  loadExport(
+    element(() => ({ render() {}, rest, takeout: () => gsap.timeline() }))
+  );
+export const loadExport = (graphic: OgrafGraphic<any>) =>
+  graphic.load({ renderType: 'non-realtime', renderCharacteristics: {} });
 
 /**
  * Two paused timelines whose setters throw as a rest state moves them, each
@@ -95,7 +101,10 @@ export async function works(
   const called = vi.fn();
   gsap.set(host, { opacity: 0.3, attr: { width: 3 }, onComplete: called });
   gsap.delayedCall(0.01, called);
+  const tweened = make();
+  gsap.to(tweened, { attr: { width: 9 }, duration: 0.01 });
   expect(frames()).toEqual([]);
+  expect(tweened.getAttribute('width')).toBe('9');
   expect(host.style.opacity).toBe('0.3');
   expect(host.getAttribute('width')).toBe('3');
   expect(called).toHaveBeenCalledTimes(2);
@@ -105,4 +114,20 @@ export async function works(
   expect(answer?.statusCode ?? 200).toBe(200);
   expect(box.style.opacity).toBe('0.2');
   expect(box.getAttribute('width')).toBe('2');
+  // And its frames: one drawn on a page GSAP is broken on is 1 here.
+  const shown = make();
+  const graphic = element(() => ({
+    render() {},
+    rest: () => [[shown, { opacity: 0.2 }]],
+    take: () =>
+      gsap.timeline().to(shown, { opacity: 1, duration: 1, ease: 'none' }),
+    takeout: () => gsap.timeline(),
+  }));
+  expect((await loadExport(graphic))?.statusCode ?? 200).toBe(200);
+  await graphic.setActionsSchedule!({
+    schedule: [{ timestamp: 0, action: { type: 'playAction', params: {} } }],
+  });
+  const seek = await graphic.goToTime!({ timestamp: 500 });
+  expect(seek?.statusCode ?? 200).toBe(200);
+  expect(shown.style.opacity).toBe('0.6');
 }

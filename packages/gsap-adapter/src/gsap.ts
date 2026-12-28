@@ -279,6 +279,13 @@ export function gsapAnimator<D extends GraphicDescriptor>(
 ): Animator<Timeline> {
   // Read when needed: the hooks exist once setup() has run, in load().
   const rest = () => (graphic.hooks as GsapHooks<D>).rest?.() ?? [];
+  const replayed = timelinePartsOf();
+  // The replay undoes a frame in a job of its own too. Undoing it may wake
+  // GSAP and run a frame of the host's, so what an error left goes first.
+  const undo = (run: () => void) => {
+    if (guards === 0) clearLeft();
+    run();
+  };
   return {
     toHandle: (timeline, _role, start) => handleOf(timeline, start),
     // As startMark() does, before a hook builds an animation: woken by
@@ -311,11 +318,18 @@ export function gsapAnimator<D extends GraphicDescriptor>(
     },
     hookKeys: ['rest'],
     restAfterOffAirRender: true,
+    // Not guardedAfresh(): in export only the controller's guardHook() and the
+    // replay's around() call it, so it is never the outermost.
     reset: () =>
       graphic.renderType === 'non-realtime'
         ? guarded(() => applyRest(rest(), true))
         : applyRest(rest(), false),
-    ...replay(graphic, timelinePartsOf()),
+    guardHook,
+    ...replay(graphic, {
+      ...replayed,
+      revert: (part) => undo(() => replayed.revert(part)),
+      revertUnbuilt: () => undo(() => replayed.revertUnbuilt?.()),
+    }),
   };
 }
 
@@ -857,6 +871,9 @@ const setContext = (context: gsap.Context | null | undefined) => {
   (context as { last?: unknown }).last = last;
 };
 
+/** The calls of guarded() that are running, one inside the other. */
+let guards = 0;
+
 /**
  * `run`, with nothing of it left in GSAP when it throws. GSAP keeps state for
  * the whole page while it renders, and puts it back after, with no `finally`:
@@ -874,8 +891,11 @@ const setContext = (context: gsap.Context | null | undefined) => {
  *   reverts them with its own.
  * What is on the root is up to those who put it there: see setNow(), revert()
  * and build().
+ * It throws without `run` when a listener or an animation of the host's throws
+ * as GSAP's ticker wakes. With `failed`, that error goes there, and `run` runs
+ * with all of the above.
  */
-const guarded = <T>(run: () => T): T => {
+const guarded = <T>(run: () => T, failed?: (error: unknown) => void): T => {
   const flag = reverting();
   const context = gsap.context();
   // A new frame can run during `run`: when a listener of the host's or the
@@ -886,19 +906,88 @@ const guarded = <T>(run: () => T): T => {
   const markNew = () => {
     if (gsap.ticker.frame !== eagerIn) markFrame();
   };
-  try {
-    // In here, as both may run a frame of the host's, which may throw.
-    drawAtOnce();
-    gsap.ticker.add(markNew);
-    return run();
-  } finally {
-    gsap.ticker.remove(markNew);
+  const putBack = () => {
     // 0 for undefined, which revert() reads as its default config.
     if (reverting() !== flag) {
       upToThrow((stop) => revertingWith(flag || 0, stop));
     }
     if ((gsap.context() || null) !== (context || null)) setContext(context);
+  };
+  guards++;
+  try {
+    // In here, as both may run a frame of the host's, which may throw.
+    try {
+      drawAtOnce();
+      gsap.ticker.add(markNew);
+    } catch (error) {
+      if (!failed) throw error;
+      failed(error);
+      // What the host's frame left in GSAP goes first: adding the listener
+      // again may wake the ticker and run a frame of the host's, which must
+      // not find the failed frame's flag or context. Then again what was cut
+      // short: the listener (GSAP adds it before it wakes a ticker the host
+      // has put to sleep again, so it is on also if that throws) and the mark
+      // of this frame, and once more what those left, before `run`.
+      putBack();
+      for (const step of [() => gsap.ticker.add(markNew), markNew]) {
+        try {
+          step();
+        } catch {
+          // The first one is told.
+        }
+      }
+      putBack();
+    }
+    return run();
+  } finally {
+    guards--;
+    gsap.ticker.remove(markNew);
+    putBack();
   }
+};
+
+/**
+ * No reverting flag and no current context, where nothing of GSAP's is on the
+ * stack: GSAP sets both for the length of one call of its own, so what is set
+ * then was left by one that threw, whoever made it. So nothing need be known
+ * of how a hook found them, or held while one waits.
+ */
+const clearLeft = () => {
+  if (reverting()) upToThrow((stop) => revertingWith(0, stop));
+  if (gsap.context()) setContext(undefined);
+};
+
+/**
+ * guarded(), for the calls the controller and the replay start: each in a job
+ * of its own, after an await, so nothing of GSAP's is on the stack. What an
+ * error left before is cleared first: put back as found, a graphic would draw
+ * wrong frames while another's hook that caught its error still waits. One
+ * inside another puts back what it found.
+ */
+const guardedAfresh = <T>(
+  run: () => T,
+  failed?: (error: unknown) => void
+): T => {
+  if (guards === 0) clearLeft();
+  return guarded(run, failed);
+};
+
+/**
+ * A hook the controller calls in export. After its first await it runs outside
+ * the guard, and what it leaves in GSAP is cleared as its promise settles,
+ * before the controller goes on: it awaits the same promise, later (a native
+ * one is its own resolve(), and a thenable's then() is called once). Not the
+ * queue of first draws, which GSAP can't empty without drawing it: one put off
+ * there, in a frame GSAP hasn't drawn its root in, is drawn by a later frame.
+ */
+const guardHook = <T>(run: () => T, failed?: (error: unknown) => void): T => {
+  const returned = guardedAfresh(run, failed);
+  if (typeof (returned as PromiseLike<unknown> | null)?.then !== 'function') {
+    return returned;
+  }
+  const work = Promise.resolve(returned);
+  work.then(clearLeft, clearLeft);
+  return work as T;
 };
 
 /**
@@ -1254,7 +1343,7 @@ const timelinePartsOf = (): ReplayParts<Timeline, Timeline> => {
         const wasHooking = hooking;
         hooking = kills;
         try {
-          return guarded(run);
+          return guardedAfresh(run);
         } finally {
           hooking = wasHooking;
         }
