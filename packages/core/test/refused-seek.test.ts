@@ -4,7 +4,8 @@
 // graphic that draws its own frames from the plan; the animators have their
 // own tests.
 import { defineGraphic, gdd } from '@taktful/schema';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { timedAnimation } from '../src/animation.ts';
 import { ografElement } from '../src/create.ts';
 import type { OgrafGraphic } from '../src/element.ts';
 import type { GraphicHooks } from '../src/controller.ts';
@@ -17,7 +18,10 @@ const schema = gdd.object({
 });
 
 let tagCount = 0;
-afterEach(() => document.body.replaceChildren());
+afterEach(() => {
+  vi.useRealTimers();
+  document.body.replaceChildren();
+});
 
 /** A graphic whose seek() reads the plan with `lengths`, loaded on `schedule`. */
 async function exported(
@@ -283,6 +287,161 @@ describe('a seek past a refused action, for a graphic that draws its own frames'
     );
     expect(await element.goToTime({ timestamp: 2000 })).toEqual({
       statusCode: 200,
+    });
+  });
+});
+
+// Item 359. The plan knows only the lengths the graphic gives, and live only
+// the animations its hooks return, so the two agree on whether an update
+// prepare() refuses takes the graphic off air when hooks and lengths do.
+describe('an update prepare() refuses on air, live and planned', () => {
+  const UPDATE_AT = 1000;
+  const WATCHED = 400;
+  type Mode = 'retake' | 'in place';
+
+  /** The first half's animation takes `hook` ms live; none when undefined. */
+  function make(
+    mode: Mode,
+    hook: number | undefined,
+    length: number | undefined
+  ) {
+    const descriptor = defineGraphic({
+      id: 'refused-on-air',
+      name: 'Refused on air',
+      schema,
+      stepCount: 1,
+      supportsNonRealTime: true,
+    });
+    const first = () => (hook === undefined ? undefined : timedAnimation(hook));
+    const lengths: SegmentLengths =
+      length === undefined
+        ? {}
+        : mode === 'retake'
+          ? { takeout: length }
+          : { updateOut: length };
+    let onAir = () => false;
+    let planned = (_ms: number) => false;
+    const Element = ografElement(descriptor, {
+      url: 'https://renderer.example/graphics/refused-on-air.mjs',
+      setup: (g) => {
+        onAir = () => g.onAir;
+        planned = (ms) => g.stateAt(ms, lengths).onAir;
+        return {
+          prepare: (data) => {
+            if (data.text === 'BAD') throw new UnsupportedError('No BAD');
+          },
+          ...(mode === 'retake'
+            ? { takeout: first }
+            : { update: () => ({ out: first }) }),
+          seek: (ms: number) => void planned(ms),
+        };
+      },
+    });
+    const tag = `refused-on-air-${++tagCount}`;
+    customElements.define(
+      tag,
+      class extends (Element as unknown as CustomElementConstructor) {}
+    );
+    const element = document.createElement(tag) as OgrafGraphic<
+      typeof descriptor
+    >;
+    document.body.append(element);
+    return {
+      element,
+      onAir: () => onAir(),
+      planned: (ms: number) => planned(ms),
+    };
+  }
+
+  /**
+   * In ms after the update: when it is first off air and when it is first
+   * answered 400, looking at every ms; undefined for never.
+   */
+  interface Seen {
+    offAir: number | undefined;
+    refused: number | undefined;
+  }
+
+  async function live(...graphic: Parameters<typeof make>): Promise<Seen> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { element, onAir } = make(...graphic);
+    await element.load({ renderType: 'realtime', renderCharacteristics: {} });
+    expect(await element.playAction({})).toMatchObject({ statusCode: 200 });
+    await vi.advanceTimersByTimeAsync(UPDATE_AT);
+    expect(onAir()).toBe(true);
+    const seen: Seen = { offAir: undefined, refused: undefined };
+    let ms = 0;
+    const answer = element
+      .updateAction({ data: { text: 'BAD' } })
+      .then((answer) => {
+        seen.refused = ms;
+        return answer;
+      });
+    await vi.advanceTimersByTimeAsync(0);
+    while (true) {
+      if (!onAir()) seen.offAir ??= ms;
+      // Once off air, it stays off air.
+      else expect(seen.offAir).toBeUndefined();
+      if (ms === WATCHED) break;
+      ms++;
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(await answer).toEqual({ statusCode: 400, statusMessage: 'No BAD' });
+    vi.useRealTimers();
+    return seen;
+  }
+
+  async function plan(...graphic: Parameters<typeof make>): Promise<Seen> {
+    const { element, planned } = make(...graphic);
+    await element.load({
+      renderType: 'non-realtime',
+      renderCharacteristics: {},
+    });
+    await element.setActionsSchedule({
+      schedule: [play(0), update(UPDATE_AT, 'BAD')],
+    });
+    expect(planned(UPDATE_AT - 1)).toBe(true);
+    const seen: Seen = { offAir: undefined, refused: undefined };
+    for (let ms = 0; ms <= WATCHED; ms++) {
+      const timestamp = UPDATE_AT + ms;
+      const answer = await element.goToTime({ timestamp });
+      if (answer?.statusCode === 400) seen.refused ??= ms;
+      else expect(seen.refused).toBeUndefined();
+      if (!planned(timestamp)) seen.offAir ??= ms;
+      else expect(seen.offAir).toBeUndefined();
+    }
+    return seen;
+  }
+
+  describe.each<Mode>(['retake', 'in place'])('%s', (mode) => {
+    test('no animation and no length: both stay on air', async () => {
+      const stays = { offAir: undefined, refused: 0 };
+      expect(await live(mode, undefined, undefined)).toEqual(stays);
+      expect(await plan(mode, undefined, undefined)).toEqual(stays);
+    });
+
+    // Live doesn't wait for the animation to end; the plan does.
+    test('an animation and its length: both go off air', async () => {
+      expect(await live(mode, 300, 300)).toEqual({ offAir: 0, refused: 0 });
+      expect(await plan(mode, 300, 300)).toEqual({ offAir: 300, refused: 300 });
+    });
+
+    test('an animation of no time and a length of 0: both go off air', async () => {
+      const goes = { offAir: 0, refused: 0 };
+      expect(await live(mode, 0, 0)).toEqual(goes);
+      expect(await plan(mode, 0, 0)).toEqual(goes);
+    });
+
+    // What the docs say not to do: a length for an animation live hasn't got.
+    test('a length and no animation: only the plan goes off air', async () => {
+      expect(await live(mode, undefined, 300)).toEqual({
+        offAir: undefined,
+        refused: 0,
+      });
+      expect(await plan(mode, undefined, 300)).toEqual({
+        offAir: 300,
+        refused: 300,
+      });
     });
   });
 });
