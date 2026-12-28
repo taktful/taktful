@@ -949,9 +949,13 @@
     <li>
       An update on air refused after it started (from <code>prepare</code>,
       <code>render</code>, <code>in</code> or the take) leaves the graphic off
-      air, with the old data rendered. If that render refuses too, the graphic
-      still goes off air at its rest state, and the update answers with the last
-      refusal.
+      air: the old data is rendered once, without its preparation, and the rest
+      state is applied. If that render refuses too, it is not tried again. The
+      graphic still goes off air at its rest state, the update answers with that
+      refusal, and the page keeps what the renders before left on it, the
+      refused update's data too if that rendered. With <code>prepare</code>, the
+      next play prepares and renders the old data again. Without it, the next
+      play runs over what the page shows.
     </li>
     <li>
       A <code>stepCount: 0</code> graphic played again, whose take refuses after
