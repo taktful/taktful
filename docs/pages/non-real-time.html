@@ -148,6 +148,19 @@
         <a href="#/hooks/on-air"><code>out()</code></a> can still start late
         live.
       </p>
+      <p>
+        Export also goes on as live does when <code>render()</code> refuses data
+        that was already shown. At the cut after an update refused on air, the
+        old data is rendered again without its preparation, and the rest state
+        is applied. If that render refuses, the page keeps what the renders
+        before left on it, the refused update's too if the new data rendered.
+        The old data is then rendered a second time, over the rest state, which
+        is applied again after it. When the cut comes because the
+        <code>takeout()</code> animation couldn't start, such as a
+        <code>to()</code> on an element that isn't on the page, there is no
+        second time. When the data is prepared again before a take or custom
+        action and refuses, the page stays as it is and the hook runs over it.
+      </p>
     </li>
     <li>
       GSAP and Web Animations replay one action at a time. Each hook runs after
@@ -182,14 +195,6 @@
         new data's, live and in export: <code>rest()</code> and
         <code>reset()</code> read it in <code>graphic.data</code>.
       </p>
-      <p>
-        A <code>render()</code> that refuses because of what is on the page can
-        refuse data the plan has no way to leave out. Planning goes on over such
-        a refusal as live does. As a last resort, if it still can't go on, it
-        ends there: seeks before that time draw their frames, and seeks at or
-        after it answer the refusal, with <code>planning stopped at</code>
-        and the time in its message.
-      </p>
     </li>
     <li>
       A graphic without an animation library draws its frames itself, with
@@ -199,6 +204,14 @@
       >).
     </li>
   </ul>
+  <p>
+    With tempo, GSAP and Web Animations, a <code>render()</code> that refuses
+    because of what is on the page can refuse data the plan has no way to leave
+    out. Planning goes on over such a refusal as live does. As a last resort, if
+    it still can't go on, it ends there: seeks before that time draw their
+    frames, and seeks at or after it answer the refusal, with
+    <code>planning stopped at</code> and the time in its message.
+  </p>
   <p>
     A <code>&lt;video&gt;</code> or <code>&lt;audio&gt;</code> runs on its own
     clock, which no seek sets and the stage watch can't see. In a tempo graphic,
