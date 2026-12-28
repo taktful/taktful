@@ -4,7 +4,7 @@
 // as it is, and tempo's export draws the same frames and gives the same answer.
 import { fromTo, set, to } from '@taktful/tempo';
 import { UnsupportedError } from '@taktful/core';
-import { describe, expect, test, vi } from 'vitest';
+import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import {
   type Action,
   at,
@@ -15,6 +15,7 @@ import {
   type O,
   type Step,
 } from './support/probes.ts';
+import { hosts, makeGraphic } from './support/harness.ts';
 
 // A live-equals-export test draws every live frame four ways in non-real
 // time, each time on a fresh graphic once: seconds, more under load.
@@ -851,6 +852,69 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
     }
   );
 
+  // Item 355: nor is it a frame later when the takeout can't start and the
+  // old data renders. The first take ends at 510; the frame is at 520. Live
+  // answers the takeout's error, export 200.
+  describe.each([
+    ['timers on time', false],
+    ['late timers', true],
+  ])('wait, %s', (_timers, lateTimers) => {
+    test.each<[string, Action, O]>([
+      ['a stop', stop(100), {}],
+      ['a retake', update(100, { mode: 'b' }), {}],
+      ['a stepCount 0 replay', play(100), { stepCount: 0 }],
+    ])(
+      '%s whose takeout is not bound, a play waiting',
+      async (_case, action, more) => {
+        const { frames, results } = await liveEqualsExport(
+          [play(10), action, play(200)],
+          1200,
+          {
+            whileAnimating: 'wait',
+            lateTimers,
+            characteristics,
+            data: { hold: 5000 },
+            hooks: hooks({
+              rule: () => undefined,
+              more: () => ({ takeout: nowhere }),
+            }),
+            statuses: [200, 500, 200],
+            ...more,
+          }
+        );
+        expect(results[1]).toMatchObject({
+          statusCode: 500,
+          statusMessage: expect.stringContaining('no value to capture'),
+        });
+        expect(frame(frames, 500)).toContain('opacity: 0.98');
+        expect(frame(frames, 520)).toContain('opacity: 0.02');
+        expect(frame(frames, 1020)).toContain('opacity: 1');
+      }
+    );
+
+    // The hold ends at 810, during the update, which ends at 1200. The
+    // second take runs from there to 1700.
+    test('the takeout after the hold is not bound, a play waiting', async () => {
+      const { frames } = await liveEqualsExport(
+        [play(10), update(700, { text: 'B' }), play(900)],
+        1900,
+        {
+          whileAnimating: 'wait',
+          lateTimers,
+          characteristics,
+          stepCount: 0,
+          data: { hold: 300 },
+          hooks: hooks({
+            rule: () => undefined,
+            more: () => ({ takeout: nowhere }),
+          }),
+        }
+      );
+      expect(frame(frames, 1180)).toContain('div[]{opacity: 1}');
+      expect(frame(frames, 1220)).toContain('{opacity: 0.04}');
+    });
+  });
+
   // A waiting update a skip starts early renders without preparation; the
   // data rendered again for the play has it, and refuses.
   test('an update drained by a skip, its prepared retry refused', async () => {
@@ -872,4 +936,49 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
     );
     expect(frame(frames, 520)).toContain('B:undefined');
   });
+});
+
+// Item 355. A build tempo holds until the frame window ends runs once the
+// queue has started its turn, so the next action starts inside the handover:
+// it must come after the retake has put its data back.
+test('a retake held by the frame window, its takeout not bound', async () => {
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  onTestFinished(() => report.mockRestore());
+  let refuse!: (error: unknown) => void;
+  const slow = new Promise<string>((_, reject) => {
+    refuse = reject;
+  });
+  const live = makeGraphic({
+    whileAnimating: 'wait',
+    hooks: () => ({
+      prepare: (data) => (data.text === 'slow' ? slow : data.text),
+      update: (prev, next) => (prev.mode === next.mode ? {} : undefined),
+      takeout: nowhere,
+    }),
+  });
+  const { host, graphic: g, clock } = live;
+  hosts.push(host);
+  await live.loaded;
+  const taken = g.playAction({});
+  await clock.advance(560);
+  await taken;
+  const refused = g.updateAction({ data: { text: 'slow' } });
+  const retake = g.updateAction({ data: { mode: 'b' } });
+  await clock.advance(600, undefined, { holdWindow: true });
+  // Between the updates, so they don't merge.
+  const nothing = g.customAction({ id: 'nothing', payload: null });
+  const update = g.updateAction({ data: { text: 'B' } });
+  refuse(new UnsupportedError('no slow', 409));
+  await refused;
+  // The retake's turn has started, and its build waits.
+  expect(g.data).toMatchObject({ text: 'Hello', mode: 'b' });
+  clock.endWindow();
+  await clock.advance(680);
+  const answers = await Promise.all([refused, retake, nothing, update]);
+  expect(answers.map((answer) => answer.statusCode)).toEqual([
+    409, 500, 200, 200,
+  ]);
+  expect(live.label.textContent).toBe('B');
+  expect(g.data).toMatchObject({ text: 'B', mode: 'a' });
+  expect(report).toHaveBeenCalledOnce();
 });
