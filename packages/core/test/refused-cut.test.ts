@@ -1,6 +1,7 @@
 // taktful#148 item 353. A chained update whose second half refuses goes off
 // air where its first half ended: the old data rendered once, without its
 // preparation, then the rest state. That recovery can refuse or fail itself.
+// Items 355 and 357: a takeout that can't start is recovered from the same way.
 // The animator is a fake whose animations end when the test ends them, at a
 // time before the clock's, as under a timer that runs late.
 import { defineGraphic, gdd } from '@taktful/schema';
@@ -9,15 +10,17 @@ import { GraphicController, type Animator } from '../src/controller.ts';
 import { UnsupportedError } from '../src/protocol.ts';
 import type { AnimationHandle } from '../src/queue.ts';
 
-const descriptor = defineGraphic({
-  id: 'refused-cut',
-  name: 'Refused cut',
-  schema: gdd.object({
-    text: gdd.singleLine({ default: 'Hello' }),
-    mode: gdd.singleLine({ default: 'a' }),
-  }),
-  stepCount: 1,
-});
+const descriptorOf = (stepCount: number) =>
+  defineGraphic({
+    id: 'refused-cut',
+    name: 'Refused cut',
+    schema: gdd.object({
+      text: gdd.singleLine({ default: 'Hello' }),
+      mode: gdd.singleLine({ default: 'a' }),
+    }),
+    stepCount,
+    customActions: [{ id: 'flash', name: 'Flash', schema: null }],
+  });
 
 /** Every promise reaction that is due, with no timer. */
 const flush = async () => {
@@ -38,17 +41,23 @@ type Fake = AnimationHandle & {
 };
 
 const noX = new UnsupportedError('no X', 409);
+/** What a takeout that can't start throws: the same object every time. */
 const bind = new Error('does not bind');
 
 async function onAir(
   whileAnimating: 'supersede' | 'wait',
   thrown: Thrown = {},
-  unbound = false
+  unbound = false,
+  stepCount = 1
 ) {
   const log: string[] = [];
   const clock = { now: 0, pinned: undefined as number | undefined };
   const time = () => clock.pinned ?? clock.now;
   const made: Record<string, Fake> = {};
+  /** What the callbacks given to after() threw: all an animator sees. */
+  const caught: unknown[] = [];
+  /** What waits for a time, such as the deadline after the hold. */
+  let timers: { at: number; run: (time: number) => void }[] = [];
   function animation(name: string): Fake {
     let resolve!: () => void;
     let reject!: (error: unknown) => void;
@@ -92,10 +101,13 @@ async function onAir(
           try {
             resolve(next(at));
           } catch (error) {
+            caught.push(error);
             reject(error);
           }
         };
         if (typeof first === 'object') (first as Fake).after(run);
+        else if (typeof first === 'number' && first > time())
+          timers.push({ at: first, run });
         else run(time());
       }),
   });
@@ -106,16 +118,18 @@ async function onAir(
   };
   let recovering = false;
   const host = document.body.appendChild(document.createElement('div'));
-  const g = new GraphicController(host, descriptor, {
+  const g = new GraphicController(host, descriptorOf(stepCount), {
     url: 'https://x/refused-cut.mjs',
     whileAnimating,
     animator,
-    setup: () => ({
+    setup: ({ stage }) => ({
+      hold: () => 1000,
       prepare: (data) => data.text,
       render(data, prepared) {
         log.push(`render ${data.text}:${String(prepared)}`);
         recovering = prepared === undefined;
         if (recovering) once('render');
+        stage.textContent = data.text;
       },
       reset() {
         log.push('reset');
@@ -138,6 +152,7 @@ async function onAir(
               },
             }
           : undefined,
+      actions: { flash: () => animation('flash') },
     }),
   });
   expect(
@@ -149,12 +164,29 @@ async function onAir(
     await flush();
     return { answer };
   };
+  /** The timers due at `at`, run then though the clock is at `now`. */
+  const due = (at: number, now: number) => {
+    clock.now = now;
+    const ready = timers.filter((timer) => timer.at <= at);
+    timers = timers.filter((timer) => timer.at > at);
+    clock.pinned = at;
+    for (const { run } of ready) run(at);
+    clock.pinned = undefined;
+  };
   const { answer } = await play(10);
   made.take!.end(510);
   expect(await answer).toMatchObject({ statusCode: 200 });
   log.length = 0;
-  return { g, log, clock, made, play };
+  return { g, log, clock, made, caught, play, due };
 }
+
+/** These objects, in this order: toEqual() takes errors alike for equal. */
+function expectSame(found: unknown[], errors: unknown[]) {
+  expect(found).toEqual(errors);
+  errors.forEach((error, i) => expect(found[i]).toBe(error));
+}
+const loggedBy = (report: { mock: { calls: unknown[][] } }) =>
+  report.mock.calls.flat();
 
 const refusal = new UnsupportedError('not again', 422);
 const broken = new Error('broken');
@@ -266,21 +298,149 @@ describe.each(['supersede', 'wait'] as const)('%s', (whileAnimating) => {
   });
 
   // The action answers what the recovery threw, so only the log has the
-  // error of the takeout.
+  // error of the takeout. The animator sees what the action answers.
   describe.each([
     ['a stop', 'stopAction', {}],
     ['a retake', 'updateAction', { data: { mode: 'b' } }],
   ] as const)('%s whose takeout does not bind', (_action, type, params) => {
-    test.each<[string, Thrown, number, unknown[]]>([
-      ['is accepted', {}, 500, [bind]],
-      ['refuses', { render: { error: refusal } }, 422, [bind]],
-      ['fails', { render: { error: broken } }, 500, [bind, broken]],
-    ])('the recovery %s', async (_name, thrown, statusCode, logged) => {
+    test.each<[string, Thrown, number, Error, Error[]]>([
+      ['is accepted', {}, 500, bind, [bind]],
+      ['refuses', { render: { error: refusal } }, 422, refusal, [bind]],
+      ['fails', { render: { error: broken } }, 500, broken, [bind, broken]],
+    ])('the recovery %s', async (_name, thrown, statusCode, error, logged) => {
       const report = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const { g } = await onAir(whileAnimating, thrown, true);
-      expect(await g[type](params as never)).toMatchObject({ statusCode });
-      expect(report.mock.calls).toEqual(logged.map((error) => [error]));
+      const { g, caught } = await onAir(whileAnimating, thrown, true);
+      expect(await g[type](params as never)).toMatchObject({
+        statusCode,
+        statusMessage: error.message,
+      });
+      expectSame(loggedBy(report), logged);
+      expectSame(caught, [error]);
       expect(g.onAir).toBe(false);
     });
   });
+
+  // Item 357. The recovery from a takeout that can't start counts for that
+  // failure only, also when the animator kept what it caught from the takeout
+  // and a later animation fails with it.
+  test.each([
+    ['what the animator caught', undefined],
+    ['another error', new Error('no in')],
+  ])(
+    'after a failed takeout, an in() rejects with %s',
+    async (_name, another) => {
+      const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { g, log, made, caught, play } = await onAir(
+        whileAnimating,
+        {},
+        true
+      );
+      const recovery = ['render Hello:undefined', 'reset'];
+      expect(await g.stopAction({})).toEqual({
+        statusCode: 500,
+        statusMessage: bind.message,
+      });
+      expect(log).toEqual(recovery);
+      await play(1500);
+      made.take!.end();
+      await flush();
+      log.length = 0;
+
+      const update = g.updateAction({ data: { text: 'Y' } });
+      await flush();
+      made.first!.end();
+      await flush();
+      expect(g.stage.textContent).toBe('Y');
+      const error = another ?? caught[0];
+      made.in!.fail(error);
+      expect(await update).toEqual({
+        statusCode: 500,
+        statusMessage: (another ?? bind).message,
+      });
+      expect(log).toEqual(['render Y:Y', ...recovery, 'recover']);
+      expect(g.stage.textContent).toBe('Hello');
+      expect(g.data).toEqual({ text: 'Hello', mode: 'a' });
+      expect(g.onAir).toBe(false);
+      expectSame(caught, [bind]);
+      expectSame(loggedBy(report), [bind, error]);
+    }
+  );
+
+  // The recovery failed, so the action's own comes after it: also when it
+  // threw the takeout's error object, or both have been thrown before.
+  test.each([
+    ['another error', broken],
+    ["the takeout's error object", bind],
+  ])('a failed takeout whose recovery throws %s', async (_name, error) => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const thrown: Thrown = {};
+    const { g, log, made, play } = await onAir(whileAnimating, thrown, true);
+    const recovery = ['render Hello:undefined', 'reset'];
+    await g.stopAction({});
+    await play(1500);
+    made.take!.end();
+    await flush();
+    log.length = 0;
+    report.mockClear();
+
+    thrown.render = { error };
+    expect(await g.stopAction({})).toEqual({
+      statusCode: 500,
+      statusMessage: error.message,
+    });
+    expect(log).toEqual([...recovery, ...recovery, 'recover']);
+    expectSame(loggedBy(report), [bind, error]);
+  });
+
+  test('an automatic takeout that fails recovers once', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { g, log, caught, due } = await onAir(whileAnimating, {}, true, 0);
+    due(1510, 1516);
+    await flush();
+    expect(log).toEqual(['render Hello:undefined', 'reset']);
+    expectSame(loggedBy(report), [bind]);
+    // By default core catches it itself, before it queues the action.
+    expectSame(caught, whileAnimating === 'wait' ? [bind] : []);
+    expect(g.onAir).toBe(false);
+  });
 });
+
+// Item 357. By default the takeout after the hold starts at the end of the
+// animation running past the deadline, before the action it answers for: the
+// action still ahead of it recovers from its own failure, with that object too.
+test.each([
+  ["the takeout's error object", bind],
+  ['another error', broken],
+])(
+  'an automatic takeout that fails, the action ahead of it failing with %s',
+  async (_name, error) => {
+    const { g, log, clock, made } = await onAir('supersede', {}, true, 0);
+    const report = vi
+      .spyOn(console, 'error')
+      .mockImplementation(
+        (logged) => void log.push(`logged ${(logged as Error).message}`)
+      );
+    clock.now = 1000;
+    const flash = g.customAction({ id: 'flash', payload: null });
+    await flush();
+    clock.now = 1616;
+    made.flash!.fail(error);
+    made.flash!.end(1600);
+    const recovery = ['render Hello:undefined', 'reset'];
+    expect(log).toEqual(recovery);
+    expect(await flash).toEqual({
+      statusCode: 500,
+      statusMessage: error.message,
+    });
+    await flush();
+    expect(log).toEqual([
+      ...recovery,
+      ...recovery,
+      'recover',
+      `logged ${error.message}`,
+      `logged ${bind.message}`,
+    ]);
+    expectSame(loggedBy(report), [error, bind]);
+    expect(g.onAir).toBe(false);
+  }
+);
