@@ -7,9 +7,9 @@ import descriptor from './manifest.ts';
  * The ticket's box, linear, with a prepare() that waits `prepareMs` real ms
  * in real time, as a picture loading slowly would, before it hands its text
  * to render(); with a negative `prepareMs` it never ends. In non-real time
- * it hands it at once: export waits for a
- * prepare whatever it takes, so only live's timing is under test. An update
- * fades the old text out while the prepare runs, and the new one in.
+ * it waits `exportMs` instead, 0 by default: export waits for a prepare
+ * whatever it takes. An update fades the old text out while the prepare
+ * runs, and the new one in.
  */
 export default tempoElement(descriptor, {
   styles: `.box { position: absolute; top: 96px; left: 96px; opacity: 0; }`,
@@ -26,9 +26,8 @@ export default tempoElement(descriptor, {
         ).v_clock;
         const start = clock?.now();
         if (live && data.prepareMs < 0) await new Promise(() => {});
-        if (live && data.prepareMs > 0) {
-          await new Promise((resolve) => setTimeout(resolve, data.prepareMs));
-        }
+        const wait = live ? data.prepareMs : data.exportMs;
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
         // A refusal that tells the conformance test whether the clock
         // moved during prepare(). Export prepares before it draws.
         if (data.text === 'Refused') {
