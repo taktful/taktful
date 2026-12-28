@@ -3,8 +3,9 @@
   <code>@taktful/tempo/media</code> makes a <code>&lt;video&gt;</code> or
   <code>&lt;audio&gt;</code> a tween target. Its one property is
   <code>time</code>, milliseconds into the clip, so a timeline moves a clip as
-  it moves anything else. Live, the clip plays along with the timeline; in an
-  export, it is sought to each frame.
+  it moves anything else. Live, the clip plays along with the timeline. A
+  taktful export plays no media: it
+  <a href="#/loading/video-export">refuses a graphic with a media target</a>.
 </p>
 <p>
   In an OGraf graphic these names come from <code>taktful</code>.
@@ -30,29 +31,31 @@
   <div data-file="docs/snippets/media/wipe.ts"></div>
   <p>
     Make the target once the clip has loaded, as the example does. A target on
-    an element with no data waits for data before every seek: each seek in an
-    export fails after the target's
+    an element with no data waits for data before every seek: each seek fails
+    after the target's
     <a href="#/media/timeouts"><code>timeoutMs</code></a
-    >, and live the element can still load later and show a frame the export
-    never shows.
+    >, and live the element can still load later and start in the middle of a
+    take.
   </p>
 </section>
 
 <section id="clocks">
-  <h2>Live and in an export</h2>
+  <h2>When it plays, and when it seeks</h2>
   <p>How the element follows <code>time</code> depends on the clock:</p>
   <ul>
     <li>
-      <strong>In a program, and on a clock that isn't real time</strong> (every
-      export, and a player whose clock says
+      <strong>In a program, and on a clock that isn't real time</strong> (a
+      player whose clock says
       <a href="#/clock/clock-interface"><code>realTime: false</code></a
       >, such as a manual test clock): the element stays paused and is sought to
       the centre of each frame, <code>floor(time × frameRate / 1000)</code>. A
-      host that exports frames must wait until the target reports the frame as
+      host that captures frames must wait until the target reports the frame as
       shown, by its
       <a href="#/utilities/draw-verdict"><code>drawVerdict</code></a
-      >, before it captures it; taktful's export does. On a starved machine the
-      screen can still show an earlier frame (<a href="#/media/measured"
+      >, before it captures it; <code>frame()</code> in
+      <a href="#/testing/mount"><code>taktful/testing</code></a> does. On a
+      starved machine the screen can still show an earlier frame (<a
+        href="#/media/measured"
         >Measured hosts</a
       >).
     </li>
@@ -68,6 +71,11 @@
       <code>warp()</code>, <code>reverse()</code>) isn't played: after three
       such intervals the clip is sought to each frame instead, with one console
       warning, until the timeline moves at 1× again.
+    </li>
+    <li>
+      <strong>In a taktful export</strong> a graphic can't use a media target.
+      The load answers 400, or the first step that animates the target answers
+      500 (<a href="#/loading/video-export">Video in an export</a>).
     </li>
   </ul>
 </section>
@@ -248,7 +256,7 @@
     without metadata fails and an <code>error</code> listener of the page's,
     added before <code>createMedia()</code>, sets the new source. A draw before
     <code>emptied</code> can then get the old source's error, or fail as lost
-    twice. For an export, still load the new source with
+    twice. Still load the new source with
     <a href="#/loading/video"><code>loadMedia()</code></a> before you draw it:
     the draw then has only the seek to wait for.
   </p>
@@ -290,9 +298,9 @@
   </p>
   <ul>
     <li>
-      <strong>In a taktful export</strong>, <code>goToTime()</code> answers 500
-      with the message. The rest of the frame is drawn, but the clip may show
-      another frame, so don't capture it.
+      <strong>In a program, or on a clock that isn't real time</strong>, the
+      draw's verdict has the failure. The rest of the frame is drawn, but the
+      clip may show another frame, so don't capture it.
     </li>
     <li>
       <strong>Live</strong>, the timeline runs on and the player sends no
@@ -329,7 +337,7 @@
     <code>play()</code>, the timeline continues. The target warns once in the
     console for that start and seeks the picture to each frame without sound.
     Slow seeks can skip frames. It tries <code>play()</code> again at the next
-    start. An export always seeks.
+    start. A program always seeks.
   </p>
   <p>
     A clip that plays live starts a little behind the timeline (the time a seek
@@ -458,7 +466,7 @@
     <code>loop</code> clip's wrap are separate and can come at each wrap (<a
       href="#/media/limits"
       >Limits</a
-    >). An export still seeks each frame.
+    >). A program still seeks each frame.
   </p>
   <p>
     An audible clip gets no correction under <code>'auto'</code>: set
@@ -496,8 +504,10 @@
   <p>
     A seek decodes from the keyframe before it. Give a clip timed to an
     animation a keyframe every 10 frames, or make it all intra: a 4 s 1080p wipe
-    exports in about 25&ndash;30 s with one every 10 frames, and in 1.5 to 5
-    minutes with one every 128 or 200.
+    sought to every frame takes about 25&ndash;30 s with one every 10 frames,
+    and 1.5 to 5 minutes with one every 128 or 200. Live, a stop, a cut and a
+    clip that isn't played at 1× all seek, and a slow seek shows the earlier
+    frame for longer.
   </p>
 </section>
 
@@ -628,7 +638,7 @@
       A native <code>loop</code> wraps by the file's duration; the picture's
       period is <code>frames / frameRate</code>. When the two differ by more
       than half a frame a console warning says so; only a clip that is sought to
-      each frame (in an export, or on a clock that isn't real time such as a
+      each frame (in a program, or on a clock that isn't real time such as a
       manual test clock) wraps at the picture's period. A smaller mismatch
       leaves an offset each lap, which the check at each wrap (below) corrects
       once it passes two frames.
@@ -692,8 +702,8 @@
       A clip hidden in a way only the observer sees (an ancestor's
       <code>clip-path</code>, a zero-size overflow clip, off the stage,
       <code>scale(0)</code>) whose time runs while hidden waits for each draw's
-      observer answer before it seeks, about a frame per exported frame. Hold
-      its time until it is shown, or hide it by <code>opacity</code>,
+      observer answer before it seeks, about a frame per seek. Hold its time
+      until it is shown, or hide it by <code>opacity</code>,
       <code>visibility</code> or <code>display</code>.
     </li>
     <li>
@@ -701,8 +711,8 @@
       can count as a showing, and waits eight frames: once per target when it is
       made and first drawn in one task (about 50 ms more than the load's wait),
       and at each seek when a manual clock steps a clip slower than its own
-      frames (a 25p clip on a 50p manual clock: about 130 ms per seek). An
-      export through a host that renders between captures doesn't pay it.
+      frames (a 25p clip on a 50p manual clock: about 130 ms per seek). A host
+      that renders between captures doesn't pay it.
     </li>
   </ul>
 </section>

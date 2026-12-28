@@ -553,7 +553,9 @@ function laterSource(source: Element): boolean {
  * Given an open `budget`, it waits until the budget is spent instead (or
  * `timeoutMs`, if given and sooner), and warns if the budget gives it up.
  *
- * In non-real time, keep a video paused: see the docs' "Video" section.
+ * An export plays no video. In non-real time, make no video and show an image
+ * instead; one held paused shows whatever frame it has, which depends on its
+ * load (the docs' "Video in an export" section).
  *
  * @example
  * prepare: async (data, signal) => {

@@ -180,9 +180,9 @@
       <code>createMedia()</code> target on the element, and stop its load
       (remove its <code>src</code> and its <code>&lt;source&gt;</code> children,
       then call <code>load()</code>). A target on an element with no data waits
-      for data before every seek: each export seek fails after the target's
-      <code>timeoutMs</code>, and live the element can still load later and show
-      a frame the export never shows. The example below makes its target only
+      for data before every seek: on a manual clock each seek fails after the
+      target's <code>timeoutMs</code>, and live the element can still load later
+      and start in the middle of a take. The example below makes its target only
       once the clip has loaded.
     </li>
   </ul>
@@ -191,10 +191,12 @@
     <code>createMedia()</code> makes a <code>&lt;video&gt;</code> or
     <code>&lt;audio&gt;</code> a target whose <code>time</code> a timeline
     animates, and <code>mediaTime()</code> is the usual track, the clip at 1×.
-    Live, the clip plays along with the timeline; in export, it stays paused and
-    is sought to each frame. <a href="#/media">Video and audio targets</a> in
-    the tempo docs has all of it:
-    <a href="#/media/clocks">the two ways it follows the clock</a>,
+    Live, the clip plays along with the timeline. An export plays no media (<a
+      href="#/loading/video-export"
+      >Video in an export</a
+    >), so the wipe below is for real time only.
+    <a href="#/media">Video and audio targets</a> in the tempo docs has all of
+    it: <a href="#/media/clocks">when it plays and when it seeks</a>,
     <a href="#/media/reset">what a reset does</a>,
     <a href="#/media/sync">sync and sound</a>,
     <a href="#/media/showing">hiding and showing a video</a>,
@@ -203,10 +205,6 @@
   </p>
   <div data-file="docs/snippets/loading/video.ts"></div>
   <ul>
-    <li>
-      The element must be in the graphic's stage: export lists the stage, and a
-      seek whose target draws an element outside it fails, naming it.
-    </li>
     <li>
       Dispose the target when the graphic is disposed, as the example's
       <code>teardown</code> does.
@@ -231,8 +229,8 @@
       (<a href="#/testing/mount">mount()</a>). The frames a test reads with
       <code>frame()</code> differ between two pages too, since each holds every
       video's <code>currentTime</code>. And <code>play()</code> is a write
-      outside an animation, which the stage watch can't see, so an export shows
-      a still where live has motion.
+      outside an animation, which the stage watch can't see. In an export, show
+      an image (<a href="#/loading/video-export">Video in an export</a>).
     </li>
     <li>
       <strong>A live stream</strong> is real time only: either
@@ -261,6 +259,102 @@
       >). There is no such check in production.
     </li>
   </ul>
+</section>
+
+<section id="video-export">
+  <h2>Video in an export</h2>
+  <p>
+    An export plays no video or audio. A graphic with a clip says in its own
+    code what an export does instead, in one of two ways:
+  </p>
+  <ul>
+    <li>
+      <strong>The graphic needs its clip</strong>, as a wipe does. Set
+      <code>supportsNonRealTime: false</code> in the descriptor. A load for
+      non-real time then answers 400 before <code>setup()</code> runs.
+    </li>
+    <li>
+      <strong>The clip is decoration</strong>, as a moving background is. Where
+      <code>graphic.renderType === 'non-realtime'</code>, make no
+      <code>&lt;video&gt;</code> and no target, and show an image, or nothing.
+      Keep the actions as long as they are live, so that the rest of the graphic
+      runs at the same times.
+    </li>
+  </ul>
+  <div data-file="docs/snippets/loading/still.ts"></div>
+  <p>
+    An export of a tempo graphic refuses a media target
+    (<code>createMedia()</code>) in a graphic that does neither. The message
+    names the element and both ways out:
+  </p>
+  <ul>
+    <li>
+      The load answers 400 when <code>rest()</code> animates a media target made
+      in <code>setup()</code>. That is found before <code>build()</code> runs.
+    </li>
+    <li>
+      The load answers 400 when the stage holds a media target's element after
+      the load's <code>render()</code>, whether or not anything animates it. The
+      clip may have been fetched by then. An element in a shadow root of its own
+      isn't found there, only when an animation first binds its target.
+    </li>
+    <li>
+      Otherwise seeks answer 500 from the first step that animates a media
+      target, on the stage or off it. A takeout is such a step too, and is not
+      cut to off air. Seeks to times before that step aren't refused. When the
+      first animation to do so is the
+      <code>rest()</code> before the first action, because the target was made
+      in <code>build()</code> or <code>render()</code>, every seek answers 500.
+    </li>
+  </ul>
+  <p>
+    After a 400 from <code>rest()</code> or the stage, that graphic can't be
+    loaded again: a new load answers 409. Dispose it and make a new one. When a
+    schedule is set after a seek and one of its steps animates a media target,
+    <code>setActionsSchedule()</code> can reject with the same message. The
+    earlier schedule then stays, and seeks answer by it.
+  </p>
+  <p>
+    The refusal is no substitute for the declaration, as some graphics pass it:
+  </p>
+  <ul>
+    <li>
+      A graphic that makes its target only when the clip has loaded is refused
+      only when the clip loaded. When it didn't, the export has no clip and
+      answers 200.
+    </li>
+    <li>
+      A target made on the stage after the load, that no step animates, isn't
+      refused. A clip without data shows nothing, and seeks don't wait for the
+      data. Once it has data, the target seeks the clip to its first frame,
+      where it stands paused if that seek succeeds. Seeks wait for that first
+      frame, and answer 500 when the clip doesn't reach it within
+      <code>timeoutMs</code>. They also answer 500 when the clip fails after the
+      target was made. An export can plan later steps before it answers a seek.
+      Once it has planned the step that makes the target, animated or not, a
+      seek to an earlier time can fail in this way too.
+    </li>
+    <li>
+      A <code>&lt;video&gt;</code> with no target isn't refused. Held paused, it
+      shows whatever frame it has, which depends on its load, so show an image
+      instead. One that plays isn't refused either, and its frames are not what
+      the times give.
+    </li>
+    <li>
+      Only the tempo adapter refuses targets. A graphic with a
+      <code>seek()</code> of its own, and one that animates with GSAP or WAAPI,
+      has to leave its media out itself. A tempo graphic with a
+      <code>seek()</code> of its own still gets the 400 at load, but its seeks
+      aren't checked.
+    </li>
+  </ul>
+  <p>
+    <code>ografLiveEqualsExport()</code> can't check media playback: an export
+    refuses the clip, and a graphic that shows an image instead differs from its
+    live frames. Give such a graphic live tests of its own, on a manual clock
+    and in real time, and a test of its export: the 400, or the seeks with the
+    image in place.
+  </p>
 </section>
 
 <section id="other">

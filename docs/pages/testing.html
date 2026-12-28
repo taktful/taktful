@@ -210,7 +210,11 @@
     <code>currentTime</code> and <code>paused</code>. Two equal frames on a
     manual clock say the element was sought to the same time, not that the same
     picture was painted, and they test neither the native playback a real clock
-    gives nor sound.
+    gives nor sound. Test those in a mount on a real clock.
+    <code>ografLiveEqualsExport()</code> can't check them either, since an
+    export plays no media (<a href="#/loading/video-export"
+      >Video in an export</a
+    >).
   </p>
   <p>
     Each call and read is a round trip to the page. A test that seeks and reads

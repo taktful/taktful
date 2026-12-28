@@ -81,8 +81,11 @@
       error thrown while rendering or resetting the old data can still fail it
       (see <a href="#/non-real-time/how">How each engine draws a frame</a>). An
       error that <code>takeout()</code> itself throws fails the seeks, as any
-      hook's does, and so does a thrown value that isn't an <code>Error</code>
-      (a string, for example). If a function value in the animation throws an
+      hook's does, and so does a thrown value that isn't an
+      <code>Error</code> (a string, for example). So does a takeout that
+      animates a media target (<a href="#/loading/video-export"
+        >Video in an export</a
+      >). If a function value in the animation throws an
       <code>UnsupportedError</code>
       as it starts, the takeout is refused instead, as in real time: the graphic
       stays on air and nothing is logged. Seeks answer the refusal if an action
@@ -271,11 +274,11 @@
   </p>
   <p>
     A <code>&lt;video&gt;</code> or <code>&lt;audio&gt;</code> runs on its own
-    clock, which no seek sets and the stage watch can't see. In a tempo graphic,
-    drive a clip timed to the animation with
-    <a href="#/media"><code>createMedia()</code></a
-    >, which seeks it to each frame. Hold any other paused in non-real time, or
-    leave non-real time out (<a href="#/loading/video">Video</a>).
+    clock, which no seek sets and the stage watch can't see, so an export plays
+    none. Show an image in its place in non-real time, or leave non-real time
+    out. A tempo graphic that animates a
+    <a href="#/media"><code>createMedia()</code></a> target in an export is
+    refused (<a href="#/loading/video-export">Video in an export</a>).
   </p>
   <p>
     Hooks run more than once in non-real time: <code>update</code>,

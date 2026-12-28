@@ -53,6 +53,8 @@ Optional parts have entries of their own: `/ease`, `/path`, `/split`, `/text`, `
 
 `createMedia()` from `@taktful/tempo/media` keeps a video or audio element at the time a timeline gives it. Its waits were measured in headless Chromium 158 and Chrome 115, with software compositing at about 60 Hz. No playout host has been measured, nor high-refresh displays or GPU video decode. Until they are, the supported hosts are those at 50–60 Hz, and any other needs a measurement of its own first. [Measured hosts](https://taktful.github.io/taktful/#/media/measured) has the details.
 
+A taktful export plays no media and [refuses a graphic with a media target](https://taktful.github.io/taktful/#/loading/video-export).
+
 ## Docs
 
 - [Introduction](https://taktful.github.io/taktful/#/introduction)
