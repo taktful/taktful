@@ -31,7 +31,13 @@ import {
   type TrialWatch,
 } from '@taktful/core/animator';
 import { statesFrom } from '@taktful/core/plan';
-import { checkpointsOff, FlagError, probeOf, refusal } from './common.ts';
+import {
+  checkpointsOff,
+  FlagError,
+  isTempoError,
+  probeOf,
+  refusal,
+} from './common.ts';
 import type { PlannedSoFar, TempoHooks } from './tempo.ts';
 
 // Non-real time for tempo graphics: the export walk, its canvas checks and
@@ -331,6 +337,12 @@ function stageWatch(stage: HTMLElement, id: string, between: () => boolean) {
 const DRAW_FAILURE = Symbol.for('tempo.drawFailure');
 /** The key under which a canvas gives its last draw's verdict (§5.3.1). */
 const DRAW_VERDICT = Symbol.for('tempo.drawVerdict');
+
+/**
+ * What hookOf answers for a takeout whose animation can't start. A symbol of
+ * its own: a hook may return anything, also the planner's `'cut'`.
+ */
+const FAILED_START = Symbol('failed start');
 
 /** Where the seek check lists: the graphic's shadow root, or the stage. */
 function scopeOf(stage: Node): ParentNode {
@@ -700,7 +712,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
      */
     failed: { at: number; error: unknown } | undefined;
     /**
-     * The takeouts whose animation tempo refused to bind, in time order,
+     * The takeouts whose animation could not start, in time order,
      * for reportUnbound: with the walk, so a round that is planned again
      * takes its own along. `nth` is which one at that time, from 0.
      */
@@ -919,7 +931,10 @@ export function nonRealTime<D extends GraphicDescriptor>(
 
   /** The refusal of the last bind place() answered null for. */
   let bindRefusal: UnsupportedError | undefined;
-  /** What that bind threw: the error live logs for a takeout. */
+  /**
+   * What that bind threw, or the error that cut the last takeout
+   * (cutsTakeout): the one live logs for a takeout.
+   */
   let bindError: unknown;
   /** Place `anim` now; null when tempo refuses to bind it. */
   const place = (anim: Animation): Placed | null => {
@@ -1338,8 +1353,41 @@ export function nonRealTime<D extends GraphicDescriptor>(
       ? graphic.withData(update.next, run)
       : run();
 
-  /** The segment's animation, as its hook returns it; null if refused. */
-  const hookOf = (segment: Segment<T>): Animation | undefined | null => {
+  /**
+   * Whether `error` cuts the takeout `segment`, whose hook has returned, as
+   * live's `#takeout` goes off air without recover(): an Error thrown as
+   * the takeout starts, by a function value, a getter or a check that the
+   * hook returned an animation (item 363). place() answers null for a tempo
+   * bind error, which cuts too. Everything else is thrown on:
+   * - a refusal (an UnsupportedError), which leaves the graphic on air
+   *   (place() answers null for one, with bindRefusal);
+   * - what is thrown and is no Error, for which live calls recover();
+   * - the walk's own errors;
+   * - a tempo draw error, thrown once the placement is in the program;
+   * - a tempo time error: place() checks the walk's own time before it binds,
+   *   and a wrong one is a bug here, not in the takeout. A function value
+   *   that uses a program of its own can throw one too, and fails the seeks
+   *   as well, where live goes off air;
+   * - an error in a build: the plan has the takeout placed, so no cut would
+   *   be drawn or logged there.
+   */
+  const cutsTakeout = (segment: Segment<T>, error: unknown): boolean =>
+    phase === 'plan' &&
+    segment.kind === 'takeout' &&
+    isErrorOf(error, Error) &&
+    !isErrorOf(error, UnsupportedError) &&
+    !walkOwns(error) &&
+    !isTempoError(error, 'draw') &&
+    !isTempoError(error, 'time');
+
+  /**
+   * The segment's animation, as its hook returns it; null if refused;
+   * FAILED_START for a takeout() that returned a promise, as live, which
+   * finds the promise where it starts the animation.
+   */
+  const hookOf = (
+    segment: Segment<T>
+  ): Animation | undefined | null | typeof FAILED_START => {
     const { data } = segment;
     const call = (): Animation | undefined => {
       const h = hooks();
@@ -1373,10 +1421,16 @@ export function nonRealTime<D extends GraphicDescriptor>(
     try {
       fresh();
       const anim = withDataOf(segment, call);
-      assertNotPromise(
-        anim,
-        `The ${segment.kind} hook of "${graphic.descriptor.id}"`
-      );
+      try {
+        assertNotPromise(
+          anim,
+          `The ${segment.kind} hook of "${graphic.descriptor.id}"`
+        );
+      } catch (error) {
+        if (!cutsTakeout(segment, error)) throw error;
+        bindError = error;
+        return FAILED_START;
+      }
       return anim ?? undefined;
     } catch (error) {
       if (!isErrorOf(error, UnsupportedError)) throw error;
@@ -1482,7 +1536,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     // otherwise.
     const rewound =
       entered && segment.kind === 'updateIn' && current?.rewound === true;
-    let anim: Animation | undefined | null;
+    let anim: Animation | undefined | null | typeof FAILED_START;
     let onAir: Placed | undefined;
     try {
       // In place: restart, keep or stop the loop, then build onAir().
@@ -1502,13 +1556,22 @@ export function nonRealTime<D extends GraphicDescriptor>(
       if (rewound && movedSoFar(segment)) throw new RewindMiss('refused');
       return refusedAfterRender(segment);
     }
+    if (anim === FAILED_START) return 'cut';
     if (anim !== undefined) {
       const bound = anim;
-      const p = withDataOf(segment, () => bindIn(bound, rewound));
+      let p: Placed | null;
+      try {
+        p = withDataOf(segment, () => bindIn(bound, rewound));
+      } catch (error) {
+        if (!cutsTakeout(segment, error)) throw error;
+        bindError = error;
+        return 'cut';
+      }
       if (p === null && rewound) throw new RewindMiss('refused');
-      // A takeout tempo can't bind fails (choice 5): a cut, as live. One
-      // whose function value refuses (an UnsupportedError) is refused, as
-      // live and as when its hook refuses: the graphic stays on air.
+      // A takeout tempo can't bind (a bind error) fails (choice 5): a cut,
+      // as live and as for the errors caught above. One whose function value
+      // refuses (an UnsupportedError) is refused, as live and as when its
+      // hook refuses: the graphic stays on air.
       if (
         p === null &&
         segment.kind === 'takeout' &&
