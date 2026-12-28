@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { ScheduledAction } from '../src/protocol.ts';
-import { planSchedule, type Segment } from '../src/plan.ts';
+import { createPlanner, planSchedule, type Segment } from '../src/plan.ts';
 
 const at = (timestamp: number, type: string, params: object = {}) =>
   ({ timestamp, action: { type, params } }) as ScheduledAction;
@@ -816,6 +816,79 @@ describe('planSchedule', () => {
         ['take', 2600, 400, 'a'],
         ['cut', 4000, 0, 'a'],
       ]);
+    });
+
+    // Item 354: live answers the action with the refusal of the old data's
+    // render at the cut, from the cut on, not from the call.
+    describe('the refusal at the cut', () => {
+      const old = new Error('the old data');
+      const refusals = (
+        entries: ScheduledAction[],
+        {
+          stepCount = 1,
+          mode = 'default' as 'default' | 'supersede' | 'wait',
+          refuses = true,
+        } = {}
+      ) => {
+        const planner = createPlanner({
+          entries,
+          initial: { label: 'a' },
+          stepCount,
+          merge: (data, patch) => ({ ...data, ...(patch as object) }),
+          hold: () => 1000,
+          update: () => 'retake',
+          duration: (segment: Segment<{ label: string }>) => {
+            if (segment.kind === 'cut' && refuses) segment.refusal = old;
+            return segment.kind === 'takeout'
+              ? 'cut'
+              : lengths[segment.kind as keyof typeof lengths];
+          },
+          supersede: mode !== 'default',
+          waits: mode === 'wait',
+        });
+        while (planner.step());
+        const cut = planner.segments.find((s) => s.kind === 'cut');
+        return { refusals: planner.refusals, cut: cut?.start };
+      };
+      const play = at(0, 'playAction');
+      const actions = {
+        stop: at(200, 'stopAction'),
+        replay: at(200, 'playAction'),
+        retake: at(200, 'updateAction', { data: { label: 'b' } }),
+      };
+      const cuts = { default: 400, supersede: 200, wait: 400 };
+
+      for (const mode of ['default', 'supersede', 'wait'] as const) {
+        for (const name of ['stop', 'replay', 'retake'] as const) {
+          const options = { mode, stepCount: name === 'replay' ? 0 : 1 };
+          test(`${mode}: answers the ${name}, from the cut`, () => {
+            expect(refusals([play, actions[name]], options)).toEqual({
+              refusals: [{ at: cuts[mode], requested: 200, error: old }],
+              cut: cuts[mode],
+            });
+          });
+          test(`${mode}: no refusal at the ${name}'s cut, none in the plan`, () => {
+            expect(
+              refusals([play, actions[name]], {
+                ...options,
+                refuses: false,
+              })
+            ).toEqual({ refusals: [], cut: cuts[mode] });
+          });
+        }
+        test(`${mode}: the auto-out's answers no action`, () => {
+          const options = { mode, stepCount: 0 };
+          const alone = { refusals: [], cut: 1400 };
+          expect(refusals([play], options)).toEqual(alone);
+          // Due before an entry, and planned with it.
+          expect(
+            refusals(
+              [play, at(2000, 'updateAction', { data: { label: 'b' } })],
+              options
+            )
+          ).toEqual(alone);
+        });
+      }
     });
   });
 });

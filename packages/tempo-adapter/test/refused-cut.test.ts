@@ -11,7 +11,9 @@ import {
   type Data,
   exportOf,
   liveEqualsExport,
+  liveOf,
   type O,
+  type Step,
 } from './support/probes.ts';
 
 // A live-equals-export test draws every live frame four ways in non-real
@@ -29,6 +31,8 @@ type Found = {
   /** The box's: a take's end leaves it at 1, a rest() here sets it to 0. */
   moved: boolean;
   rested: boolean;
+  /** A take has started and nothing has cleared it: any opacity. */
+  taken: boolean;
 };
 type Rule = (found: Found) => string | undefined;
 
@@ -94,6 +98,7 @@ const hooks =
           faded: label().style.opacity === '0',
           moved: box.style.opacity === '1',
           rested: box.style.opacity === '0',
+          taken: box.style.opacity !== '',
         });
         if (refused) throw new UnsupportedError(refused, 422);
         label().textContent = `${data.text}:${String(made)}`;
@@ -157,6 +162,63 @@ const update = (t: number, data: Partial<Data>, skip = false): Action => [
       ...(skip && { skipAnimation: true }),
     }),
 ];
+
+/**
+ * Live, then export's seeks to `times`, forward, backward and each on a fresh
+ * graphic: the frames where live drew one, then the answers, which are 200
+ * before `refusedAt` and `answer` from it on. Compared apart, so that neither
+ * hides the other. A seek that fails draws nothing to compare: frames are
+ * compared before `framesBefore` only.
+ */
+async function framesThenAnswers(
+  options: O,
+  steps: Step[],
+  end: number,
+  times: number[],
+  want: {
+    statuses: number[];
+    refusedAt?: number;
+    answer?: { statusCode: number; statusMessage: string };
+    framesBefore?: number;
+  }
+) {
+  const live = await liveOf(options, steps, end);
+  const schedule = steps.map(([t, type, params]) => at(t, type, params));
+  const drawn: [string, string][] = [];
+  const answered: [string, unknown][] = [];
+  const seek = async (order: string, list: number[]) => {
+    const { nrt } = await exportOf(options, schedule, undefined);
+    for (const t of list) {
+      const answer = await nrt.graphic.goToTime({ timestamp: t });
+      answered.push([`${order} ${t}`, answer]);
+      drawn.push([`${order} ${t}`, nrt.styles()]);
+    }
+  };
+  const sorted = [...times].sort((a, b) => a - b);
+  await seek('forward', sorted);
+  await seek('backward', [...sorted].reverse());
+  for (const t of sorted) await seek('fresh', [t]);
+
+  const timeOf = (name: string) => Number(name.split(' ')[1]);
+  const compared = drawn.filter(
+    ([name]) =>
+      timeOf(name) < (want.framesBefore ?? Infinity) && live.want(timeOf(name))
+  );
+  expect(compared.length).toBeGreaterThan(0);
+  expect(compared).toEqual(
+    compared.map(([name]) => [name, live.want(timeOf(name))])
+  );
+  expect(live.statuses).toEqual(want.statuses);
+  expect(answered).toEqual(
+    answered.map(([name]) => [
+      name,
+      timeOf(name) < (want.refusedAt ?? Infinity)
+        ? { statusCode: 200 }
+        : want.answer,
+    ])
+  );
+  return live;
+}
 
 /** The first frame drawn at or after `t`. */
 const frame = (frames: [number, string][], t: number) =>
@@ -403,8 +465,7 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
     );
 
     // Live renders the old data once for these: a second render, over the
-    // rest state, would succeed. No `refusedAt`, as export's seeks answer 200
-    // (#148, item 354).
+    // rest state, would succeed.
     describe.each([
       ['a retake', update(1000, { mode: 'b' })],
       ['a stop', stop(1000)],
@@ -418,6 +479,7 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
             more: () => ({ takeout: nowhere }),
           }),
           statuses: [200, 422, 200],
+          refusedAt: 1000,
         });
         // The take's page, rendered on air, not the recovery's.
         expect(frame(frames, 1000)).toContain(
@@ -425,6 +487,217 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
         );
         expect(frame(frames, 1000)).not.toContain('opacity');
       });
+    });
+
+    // Item 354: the takeout doesn't bind, so the graphic cuts to the old data,
+    // whose render refuses. The action that asked for the takeout answers that
+    // refusal from the cut, which in wait mode comes after the call when a
+    // take is running.
+    describe.each<[string, number, Step, O]>([
+      ['a stop', 1, [0, 'stopAction'], {}],
+      ['a replay', 0, [0, 'playAction'], { data: { hold: 5000 } }],
+      ['a retake', 1, [0, 'updateAction', { data: { mode: 'b' } }], {}],
+    ])('%s, its takeout not bound', (_action, stepCount, step, more) => {
+      const [, type, params] = step;
+      const failing = (rule: Rule, prepare = true): O => ({
+        characteristics,
+        whileAnimating,
+        stepCount,
+        ...more,
+        hooks: hooks({ rule, prepare, more: () => ({ takeout: nowhere }) }),
+      });
+      const steps = (called: number): Step[] => [
+        [10, 'playAction'],
+        [called, type, params],
+        [1700, 'playAction'],
+      ];
+      /** Around the cut, on live's frames and off them, and much later. */
+      const around = (called: number, cut: number) => [
+        ...new Set([called, cut - 1, cut, cut + 1]),
+        ...[cut - 30, cut - 10, cut + 10, cut + 30].map(
+          (t) => Math.round(t / 20) * 20
+        ),
+        1600,
+        2000,
+      ];
+      const during = whileAnimating === 'wait' ? 510 : 300;
+
+      describe.each([
+        ['after the take', 1000, 1000],
+        ['during the take', 300, during],
+      ])('%s', (_when, called, cut) => {
+        test.each<[string, Rule, boolean, string]>([
+          ['the data and its preparation', unprepared, true, 'not prepared'],
+          [
+            'the page',
+            ({ onAir, taken }) =>
+              !onAir && taken ? 'over the take' : undefined,
+            false,
+            'over the take',
+          ],
+        ])('refused by %s', async (_by, rule, prepare, statusMessage) => {
+          const { results } = await framesThenAnswers(
+            failing(rule, prepare),
+            steps(called),
+            2300,
+            around(called, cut),
+            {
+              statuses: [200, 422, 200],
+              refusedAt: cut,
+              answer: { statusCode: 422, statusMessage },
+            }
+          );
+          expect(results[1]).toMatchObject({ statusMessage });
+        });
+
+        // The bind error is the author's bug: live answers it, export draws
+        // the cut and answers 200.
+        test('the old data accepted: export answers 200', () =>
+          framesThenAnswers(
+            failing(() => undefined),
+            steps(called),
+            2300,
+            around(called, cut),
+            { statuses: [200, 500, 200] }
+          ));
+      });
+
+      // No refusal, so the seek fails, as before.
+      test('the old data throws an error', () =>
+        framesThenAnswers(
+          failing(({ made }) => {
+            if (made === undefined) throw new Error('broken');
+            return undefined;
+          }),
+          steps(1000),
+          2300,
+          [980, 999, 1000, 1001, 1020, 2000],
+          {
+            statuses: [200, 500, 200],
+            refusedAt: 1000,
+            answer: { statusCode: 500, statusMessage: 'broken' },
+            framesBefore: 1000,
+          }
+        ));
+
+      // An update refused by its out() leaves the graphic on air.
+      test('an earlier refusal keeps answering', () =>
+        framesThenAnswers(
+          {
+            ...failing(unprepared),
+            hooks: hooks({
+              rule: unprepared,
+              refuse: 'out',
+              more: () => ({ takeout: nowhere }),
+            }),
+          },
+          [
+            [10, 'playAction'],
+            [1000, 'updateAction', { data: { text: 'X' } }],
+            [1500, type, params],
+            [1700, 'playAction'],
+          ],
+          2300,
+          [980, 999, 1000, 1200, 1499, 1500, 1520, 2000],
+          {
+            statuses: [200, 409, 422, 200],
+            refusedAt: 1000,
+            answer: { statusCode: 409, statusMessage: 'no out X' },
+          }
+        ));
+
+      // Planning starts over without X, and finds the cut's refusal again:
+      // that neither ends planning nor starts it over for ever.
+      test('a later update refused off air', () => {
+        let renders = 0;
+        return framesThenAnswers(
+          {
+            ...failing(unprepared),
+            hooks: hooks({
+              rule({ text, made }) {
+                if (++renders > 3000) throw new Error('rendered for ever');
+                if (text === 'X') return 'no X';
+                return made === undefined ? 'not prepared' : undefined;
+              },
+              more: () => {
+                renders = 0;
+                return { takeout: nowhere };
+              },
+            }),
+          },
+          [
+            [10, 'playAction'],
+            [1000, type, params],
+            [1300, 'updateAction', { data: { text: 'X' } }],
+            [1700, 'playAction'],
+          ],
+          2300,
+          [...around(1000, 1000), 1299, 1300, 1320],
+          {
+            statuses: [200, 422, 422, 200],
+            refusedAt: 1000,
+            answer: { statusCode: 422, statusMessage: 'not prepared' },
+          }
+        );
+      });
+
+      // The page stays as it is and the take plays over it.
+      test('the prepared retry refused too', () => {
+        let renders = 0;
+        return framesThenAnswers(
+          {
+            ...failing(unprepared),
+            hooks: hooks({
+              rule({ made, onAir, rested }) {
+                if (++renders > 3000) throw new Error('rendered for ever');
+                if (made === undefined) return 'not prepared';
+                return !onAir && rested ? 'over the rest state' : undefined;
+              },
+              more: (box) => {
+                renders = 0;
+                return {
+                  takeout: nowhere,
+                  rest: () => set(box, { opacity: 0 }),
+                };
+              },
+            }),
+          },
+          steps(1000),
+          2300,
+          around(1000, 1000),
+          {
+            statuses: [200, 422, 200],
+            refusedAt: 1000,
+            answer: { statusCode: 422, statusMessage: 'not prepared' },
+          }
+        );
+      });
+    });
+
+    // No action asked for this takeout, so none answers its refusal.
+    test('an automatic takeout not bound, the old data refused', async () => {
+      const live = await framesThenAnswers(
+        {
+          characteristics,
+          whileAnimating,
+          stepCount: 0,
+          data: { hold: 500 },
+          hooks: hooks({
+            rule: unprepared,
+            more: () => ({ takeout: nowhere }),
+          }),
+        },
+        [
+          [10, 'playAction'],
+          [1700, 'playAction'],
+        ],
+        // Past the second one, which the second play waits for.
+        2900,
+        [980, 1000, 1009, 1010, 1020, 1040, 1600, 1720, 2000],
+        { statuses: [200, 200] }
+      );
+      expect(live.want(1000)).toContain('opacity: 1');
+      expect(live.want(1020)).not.toContain('opacity');
     });
 
     // The data rendered again for the play, with its preparation, refuses by
