@@ -22,7 +22,10 @@ const describeWith = (stepCount: number) =>
     name: 'export rerender',
     stepCount,
     supportsNonRealTime: true,
-    schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
+    schema: gdd.object({
+      text: gdd.singleLine({ default: 'A' }),
+      share: gdd.number({ default: 0.2 }),
+    }),
     customActions: [{ id: 'fill', name: 'Fill', schema: null }],
   });
 type D = ReturnType<typeof describeWith>;
@@ -65,6 +68,7 @@ function gsapGraphic({
     v: 0,
     x: 0,
     text: '',
+    share: 0,
     seen: '',
     prepared: undefined as unknown,
     /** A text render() refuses from now on. */
@@ -116,6 +120,7 @@ function gsapGraphic({
           log.push('render');
           if (data.text.includes('R')) throw new UnsupportedError('No R');
           model.text = data.text;
+          model.share = data.share;
           model.seen = `${g.onAir ? 'on' : 'off'}/${restFromText ? model.x : model.v}`;
         },
         rest: () => {
@@ -377,8 +382,13 @@ const at = (timestamp: number, type: string, params = {}) =>
   ({ timestamp, action: { type, params } }) as ScheduledAction;
 const fill = (timestamp: number) =>
   at(timestamp, 'customAction', { id: 'fill', payload: null });
-const update = (timestamp: number, text: string) =>
-  at(timestamp, 'updateAction', { data: { text } });
+const update = (
+  timestamp: number,
+  data: string | { text?: string; share?: number }
+) =>
+  at(timestamp, 'updateAction', {
+    data: typeof data === 'string' ? { text: data } : data,
+  });
 const play = (timestamp: number, params = {}) =>
   at(timestamp, 'playAction', params);
 const stop = (timestamp: number) => at(timestamp, 'stopAction');
@@ -390,6 +400,7 @@ const routes: [string, (t: number) => number[]][] = [
   ['by way of the refusal', () => [2000, 2500, 2600]],
   ['backward', () => [9000]],
   ['backward to the refusal, then on', () => [9000, 2500]],
+  ['by way of a later update', () => [5100]],
   ['repeated', (t) => [t, t]],
 ];
 async function exported(
@@ -824,11 +835,6 @@ describe('replay: data shown already keeps refusing, whatever the seek order', (
       tries: 'B is tried again at R',
     },
   ];
-  const seeks = [
-    ...routes,
-    ['by way of a later update', () => [5100]],
-  ] as typeof routes;
-
   for (const {
     name,
     options,
@@ -840,7 +846,7 @@ describe('replay: data shown already keeps refusing, whatever the seek order', (
   } of cases) {
     const all = { takeFromSeen: true, ...options };
     const answer = { statusCode: 400, statusMessage: refusal };
-    test.each(seeks)(`${name}: %s`, async (_route, before) => {
+    test.each(routes)(`${name}: %s`, async (_route, before) => {
       const seek = async (
         element: ReturnType<typeof gsapGraphic>['element'],
         timestamp: number
@@ -1070,12 +1076,14 @@ describe("replay: a retake's rest state is of the new data", () => {
 
 // Item 348. Live renders every accepted update off air when it comes, with the
 // rest state after it, also one a later update replaces before anything plays.
-// So does export, in planning and in every replay.
+// So does export, in planning and in every replay. Item 351: also those that
+// come at one time, or wait for the same animation. Each is answered on its
+// own, as live when it is answered before the next comes.
 describe('replay: every accepted update off air is rendered', () => {
   const take = [play(3000), stop(3700)];
   /** What the custom action left, then B, replaced by C. */
   const replaced = [fill(1000), update(2000, 'B'), update(2300, 'C')];
-  const cases: {
+  type Case = {
     name: string;
     options?: Parameters<typeof gsapGraphic>[0];
     schedule: ScheduledAction[];
@@ -1083,7 +1091,9 @@ describe('replay: every accepted update off air is rendered', () => {
     refusal?: string;
     from?: number;
     text?: string;
-  }[] = [
+    share?: number;
+  };
+  const cases: Case[] = [
     { name: 'one replaced', schedule: [...replaced, ...take] },
     {
       name: 'one replaced, with prepare() and hold()',
@@ -1129,6 +1139,83 @@ describe('replay: every accepted update off air is rendered', () => {
       refusal: 'No R',
       from: 1000,
     },
+    // Item 351. The custom action is from 1000 to 1200.
+    ...(
+      [
+        ['at one time', 2000, 2000, 2000],
+        ['during a custom action', 1050, 1100, 1200],
+      ] as const
+    ).flatMap(([when, first, second, start]): Case[] => [
+      {
+        name: `two ${when}`,
+        schedule: [
+          fill(1000),
+          update(first, 'B'),
+          update(second, 'C'),
+          ...take,
+        ],
+      },
+      {
+        name: `two ${when}, with prepare() and hold()`,
+        options: { prepare: true, hold: true },
+        schedule: [
+          fill(1000),
+          update(first, 'B'),
+          update(second, 'C'),
+          ...take,
+        ],
+      },
+      {
+        name: `two ${when}, and a step count read from the page`,
+        options: { countFromSeen: true },
+        schedule: [
+          fill(1000),
+          update(first, 'B'),
+          update(second, 'C'),
+          play(3000, { goto: 1 }),
+          stop(3700),
+        ],
+      },
+      {
+        // v is 0 before the take: the rest state after B.
+        name: `two ${when}, back to the data shown before`,
+        schedule: [
+          fill(1000),
+          update(first, 'B'),
+          update(second, 'A'),
+          ...take,
+        ],
+        text: 'A',
+      },
+      ...[false, true].flatMap((prepare): Case[] => [
+        {
+          name: `one of another field, then a refused one, ${when}, prepare() ${prepare}`,
+          options: { prepare },
+          schedule: [
+            fill(1000),
+            update(first, { share: 0.9 }),
+            update(second, 'R'),
+            update(2700, 'C'),
+            ...take,
+          ],
+          refusal: 'No R',
+          from: start,
+          share: 0.9,
+        },
+        {
+          name: `a refused one, then an accepted one, ${when}, prepare() ${prepare}`,
+          options: { prepare },
+          schedule: [
+            fill(1000),
+            update(first, { text: 'R', share: 0.9 }),
+            update(second, 'C'),
+            ...take,
+          ],
+          refusal: 'No R',
+          from: start,
+        },
+      ]),
+    ]),
   ];
   for (const {
     name,
@@ -1137,6 +1224,7 @@ describe('replay: every accepted update off air is rendered', () => {
     refusal,
     from = Infinity,
     text = 'C',
+    share = 0.2,
   } of cases) {
     const all = { takeFromSeen: true, ...options };
     const refused = { statusCode: 400, statusMessage: refusal };
@@ -1159,6 +1247,7 @@ describe('replay: every accepted update off air is rendered', () => {
           v: expect.closeTo(v, 5),
           x: expect.closeTo(x, 5),
           text,
+          share,
           seen: 'off/0',
         });
       }
@@ -1173,7 +1262,8 @@ describe('replay: every accepted update off air is rendered', () => {
       const nrt = await exported(all, schedule);
       await nrt.element.goToTime({ timestamp: 9000 });
       const { v, x, seen } = live.model;
-      expect(nrt.model).toMatchObject({ v, x, text, seen });
+      expect(live.model).toMatchObject({ text, share });
+      expect(nrt.model).toMatchObject({ v, x, text, share, seen });
       // The replay alone, planned and loaded already. A refused update's own
       // render is not in the plan.
       await nrt.element.goToTime({ timestamp: 0 });
@@ -1188,13 +1278,22 @@ describe('replay: every accepted update off air is rendered', () => {
   // No custom action after the stop: B and C are off air all the same. C reads
   // the rest state B left (8), so its take is the long one, and the stop waits
   // for its end.
-  test.each(routes)('after a take and a stop: %s', async (_route, before) => {
+  // Item 351: also at one time, and during the takeout (2000 to 2400).
+  test.each(
+    [
+      [2500, 2700],
+      [2500, 2500],
+      [2100, 2200],
+    ].flatMap(([b, c]) =>
+      routes.map(([route, before]) => [b!, c!, route, before] as const)
+    )
+  )('after a take and a stop, %i and %i: %s', async (b, c, _route, before) => {
     const options = { takeFromSeen: true, restFromText: true };
     const schedule = [
       play(1000),
       stop(2000),
-      update(2500, 'B'),
-      update(2700, 'C'),
+      update(b, 'B'),
+      update(c, 'C'),
       ...take,
     ];
     const live = gsapGraphic(options);

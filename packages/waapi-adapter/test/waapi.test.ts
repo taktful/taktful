@@ -316,7 +316,10 @@ function makeGraphic(
     name: 'WAAPI test',
     stepCount,
     supportsNonRealTime: nonRealTime,
-    schema: gdd.object({ text: gdd.singleLine({ default: 'Hello' }) }),
+    schema: gdd.object({
+      text: gdd.singleLine({ default: 'Hello' }),
+      share: gdd.number({ default: 0.2 }),
+    }),
     customActions: [{ id: 'pulse', name: 'Pulse', schema: null }],
   });
   const made: FakeAnimation[] = [];
@@ -2647,6 +2650,8 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
     restFromText = false,
   } = {}) {
     let seen = '';
+    let drawn = '';
+    let shownBox!: HTMLElement;
     let renders = 0;
     const log: string[] = [];
     const { element, made } = makeGraphic(
@@ -2658,7 +2663,7 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
           const opacity = restFromText && g.data.text === 'B' ? 0.3 : 0;
           return [[box, { opacity }]];
         },
-        render(data: { text: string }, prepared: unknown) {
+        render(data: { text: string; share: number }, prepared: unknown) {
           // A planning pass that starts over for ever never gives the
           // test's timeout a turn.
           if (++renders > 1000) throw new Error('rendered for ever');
@@ -2684,6 +2689,8 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
           if (data.text === 'X') box.dataset.flag = 'X';
           if (data.text === 'Hello') delete box.dataset.flag;
           seen = box.style.opacity;
+          drawn = `${data.text} ${data.share}`;
+          shownBox = box;
         },
         stepCount: () => (seen === '0' ? 2 : 1),
         take: () => {
@@ -2724,7 +2731,9 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
           .at(-1);
         return last && [last.effect.getTiming().duration, last.currentTime];
       });
-    return { element, log, shown, seen: () => seen };
+    /** The text and share rendered last, and the opacity on the page. */
+    const page = () => [drawn, shownBox.style.opacity];
+    return { element, log, shown, seen: () => seen, page };
   }
 
   const pulseAt = (timestamp: number) =>
@@ -2786,6 +2795,8 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
     frames?: [number, Shown[], seen?: string][];
     /** What render() read last, in the frames after the refusal. */
     lastSeen?: string;
+    /** The text and share render() wrote last, in every frame. */
+    drawn?: string;
     /** When live refuses. */
     from?: number;
   };
@@ -2929,22 +2940,64 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
       ],
       from: 500,
     },
-    {
-      // No custom action after the stop: B and C are off air all the same. C
-      // reads the rest state B left, so the stop waits for the long take.
-      name: 'an update off air a later one replaces, after a take and a stop',
+    // No custom action after the stop: B and C are off air all the same. C
+    // reads the rest state B left, so the stop waits for the long take. Item
+    // 351: also during the takeout (1200 to 1600).
+    ...[
+      [2000, 2500],
+      [1300, 1400],
+    ].map(([b, c]): Case => ({
+      name: `an update off air a later one replaces, after a take and a stop, ${b} and ${c}`,
       options: { refuseRecovery: false, restFromText: true },
       schedule: [
         entry(500, 'playAction'),
         entry(1200, 'stopAction'),
-        update('B'),
-        entry(2500, 'updateAction', { data: { text: 'C' } }),
+        entry(b!, 'updateAction', { data: { text: 'B' } }),
+        entry(c!, 'updateAction', { data: { text: 'C' } }),
         play,
         stop,
       ],
       frames: long.slice(2).map(([t, shown]) => [t, shown, '0.3']),
       from: Infinity,
-    },
+    })),
+    // Item 351. Updates off air at one time, or during a custom action (from
+    // 1000 to 1200): each rendered, with the rest state after it, and
+    // answered on its own.
+    ...[{}, { prepare: false }, { hold: true }].flatMap((options) =>
+      (
+        [
+          ['at one time', 2000, 2000, 2000],
+          ['during a custom action', 1050, 1100, 1200],
+        ] as const
+      ).flatMap(([when, first, second, start]): Case[] =>
+        (
+          [
+            ['one replaced', { text: 'B' }, { text: 'C' }, 'C 0.2'],
+            ['back', { text: 'B' }, { text: 'Hello' }, 'Hello 0.2'],
+            ['a refused one last', { share: 0.9 }, { text: 'R' }, 'Hello 0.9'],
+            [
+              'a refused one first',
+              { text: 'R', share: 0.9 },
+              { text: 'C' },
+              'C 0.2',
+            ],
+          ] as const
+        ).map(([what, one, other, drawn]) => ({
+          name: `two updates off air ${when}, ${what}, ${JSON.stringify(options)}`,
+          options: { refuseRecovery: false, ...options },
+          schedule: [
+            pulse,
+            entry(first, 'updateAction', { data: one }),
+            entry(second, 'updateAction', { data: other }),
+            play,
+            stop,
+          ],
+          statusMessage: 'No R',
+          drawn,
+          from: what.startsWith('a refused') ? start : Infinity,
+        }))
+      )
+    ),
     {
       name: 'control: a cut whose render refuses',
       schedule: [entry(0, 'playAction'), update('X'), play, stop],
@@ -2972,11 +3025,12 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
     names = ['take', 'takeout'],
     frames = take,
     lastSeen = '0',
+    drawn: text,
     from = 2000,
   } of cases) {
     test.each(routes)(`${name}: %s`, async (_route, before) => {
       const seek = async (t: number) => {
-        const { element, shown, seen } = await graphic(options);
+        const { element, shown, seen, page } = await graphic(options);
         await element.setActionsSchedule!({ schedule } as never);
         for (const timestamp of [...before(t), t])
           expect(
@@ -2987,16 +3041,42 @@ describe('waapiElement, the take after a refusal off air, whatever the seek orde
               ? { statusCode: 200 }
               : { statusCode: 400, statusMessage }
           );
-        return { shown, seen };
+        return { shown, seen, page };
       };
       for (const t of [from - 1, from, 3000].filter(Number.isFinite))
         await seek(t);
       for (const [t, expected, read = t < from ? '0' : lastSeen] of frames) {
-        const { shown, seen } = await seek(t);
+        const { shown, seen, page } = await seek(t);
         expect(shown(names), `frame at ${t}`).toEqual(expected);
         expect(seen(), `read at ${t}`).toBe(read);
+        // The custom action left 0.7; the rest state is put back over it.
+        if (text) expect(page(), `page at ${t}`).toEqual([text, '0']);
       }
     });
+
+    if (text) {
+      test(`${name}: as live`, async () => {
+        const live = await graphic({ ...options, nonRealTime: false });
+        const answers: object[] = [];
+        for (const { action } of schedule as ReturnType<typeof entry>[]) {
+          answers.push(
+            await (
+              live.element as unknown as Record<
+                string,
+                (p: object) => Promise<object>
+              >
+            )[action.type]!({ ...action.params, ...skip })
+          );
+        }
+        expect(
+          answers.filter(
+            (answer) => (answer as { statusCode: number }).statusCode !== 200
+          )
+        ).toEqual(from < Infinity ? [{ statusCode: 400, statusMessage }] : []);
+        expect(live.page()).toEqual([text, '0']);
+        expect(live.seen()).toBe(lastSeen);
+      });
+    }
 
     if (!options || !('refuseShown' in options)) continue;
     test(`${name}: as live, and rendered no more often`, async () => {

@@ -3897,12 +3897,13 @@ describe('a seek before a step that fails', () => {
     errors.mockRestore();
   });
 
-  test('merged data whose prepare() throws, off air (item 173)', async () => {
-    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  // Item 351: off air they are two updates. X is refused, as live when the
+  // calls come in separate tasks, and no seek prepares the merged X/0.5. This
+  // test pinned export's old rule before: 500 "No X at 0.5" from 1400.
+  test('the same two off air are not merged', async () => {
     const prepares: string[] = [];
     const g = graphic(() => failingX(prepares));
-    // Both during the takeout (1000-1400): merged into one update at 1400,
-    // off air; the play after it shows the same data.
+    // Both during the takeout (1000-1400): two updates at 1400.
     await g.schedule([
       play(0),
       stop(1000),
@@ -3910,19 +3911,28 @@ describe('a seek before a step that fails', () => {
       update(1200, { share: 0.5 }),
       play(2000),
     ]);
-    const frames = await seeks(
-      g,
-      1400,
-      'No X at 0.5',
-      [1300, 1400, 2500, 1300]
-    );
-    expect(frames.map(({ text }) => text)).toEqual(['A', 'A']);
-    close(frames[0]!.v, 0.25);
-    // Once by the schedule, then by each seek that measures the plan again:
-    // the first, and each after the one that dropped it. The check after
-    // the pass that found it failing doesn't prepare it again.
-    expect(prepares.filter((data) => data === 'X/0.5')).toHaveLength(1 + 3);
-    errors.mockRestore();
+    // Setting the schedule tries X/0.5 once, before it knows X is refused.
+    const tried = ['A/0.2', 'X/0.2', 'X/0.5', 'A/0.5'];
+    expect(prepares).toEqual(tried);
+    for (const [timestamp, target, v] of [
+      [1300, 0.2, 0.25],
+      [1400, 0.5, 0],
+      [2500, 0.5, 1],
+      [1300, 0.2, 0.25],
+    ] as const) {
+      expect(await g.element.goToTime!({ timestamp })).toEqual(
+        timestamp < 1400
+          ? { statusCode: 200 }
+          : { statusCode: 400, statusMessage: 'No X' }
+      );
+      expect(g.model, `frame at ${timestamp}`).toMatchObject({
+        text: 'A',
+        target,
+      });
+      close(g.model.v, v);
+    }
+    // The seeks prepare nothing again.
+    expect(prepares).toEqual(tried);
   });
 
   test('merged data whose render() throws, on air (item 173)', async () => {

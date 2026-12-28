@@ -184,17 +184,23 @@ describe('tempo: the walk brings the page to a play before stepCount()', () => {
 });
 
 // Item 348, the replay's cases above. render() reads the text it replaces and
-// what the custom action left, and the take's length depends on both.
-test.each([{}, { v_tempoPlanning: 'whole' }])(
-  'tempo: an update off air a later one replaces is rendered (%o)',
-  async (characteristics) => {
+// what the custom action left, and the take's length depends on both. Item
+// 351: also when both come at one time.
+test.each([
+  [{}, 1300],
+  [{}, 1000],
+  [{ v_tempoPlanning: 'whole' }, 1300],
+  [{ v_tempoPlanning: 'whole' }, 1000],
+])(
+  'tempo: an update off air a later one replaces is rendered (%o, at %i)',
+  async (characteristics, second) => {
     const update = (text: string) => (g: GraphicController<any, any>) =>
       g.updateAction({ data: { text } });
     const { frames } = await liveEqualsExport(
       [
         [500, (g) => g.customAction({ id: 'flash', payload: null })],
         [1000, update('B')],
-        [1300, update('C')],
+        [second, update('C')],
         [1600, (g) => g.playAction({})],
         [2500, (g) => g.stopAction({})],
       ],
