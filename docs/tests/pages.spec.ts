@@ -1070,6 +1070,32 @@ test('non-real time says what stays on the page when undoing an animation throws
   );
 });
 
+test("non-real time says when GSAP's rest state is written in export, and what stands still between seeks (issue 148, item 358)", () => {
+  const text = unescapeHtml(
+    pageSource('non-real-time').replace(/<[^>]+>/g, '')
+  ).replace(/\s+/g, ' ');
+  expect(text).toContain(
+    'With GSAP, export writes the values of rest() at once.'
+  );
+  expect(text).toContain(
+    'Live, a delay or a stagger can put the write off, and a paused entry stays unwritten by default; export writes them all the same.'
+  );
+  expect(text).toContain(
+    "Don't use keyframes in rest(), export leaves them out: put the rest value there directly. A timed effect belongs in an action."
+  );
+  expect(text).toContain(
+    'export keeps the timelines that hooks return paused, and none of its own rest writes run'
+  );
+  // Not every animation: item 360.
+  expect(text).toContain('Anything else a hook starts still runs on the clock');
+  const adapter = unescapeHtml(
+    pageSource('gsap').replace(/<[^>]+>/g, '')
+  ).replace(/\s+/g, ' ');
+  expect(adapter).toContain(
+    'In export the values are written at once, also with a delay, paused: true or another timing var, and keyframes are left out: put the rest value there directly, and a timed effect in an action'
+  );
+});
+
 test('the Video section says what to do when loadMedia() resolves false, and its example makes its target only once the clip has loaded (issue 1, item 226)', () => {
   const text = unescapeHtml(pageSource('loading').replace(/<[^>]+>/g, ''))
     .replace(/\s+/g, ' ')

@@ -26,7 +26,12 @@
     In <code>rest()</code>, a target that is <code>null</code>, or a list with
     nothing in it, is skipped. <code>rest()</code> first runs right after
     <code>setup()</code>, before any render: name the elements
-    <code>setup()</code> made.
+    <code>setup()</code> made. In export the values are written at once, also
+    with a <code>delay</code>, <code>paused: true</code> or another timing var,
+    and <code>keyframes</code> are left out: put the rest value there directly,
+    and a timed effect in an action (<a href="#/non-real-time/how"
+      >How each engine draws a frame</a
+    >).
   </p>
 </section>
 

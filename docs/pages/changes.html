@@ -202,6 +202,22 @@
       draws: that clock's time at the call, for a target that draws itself.
     </li>
   </ul>
+
+  <h3>Non-real-time export</h3>
+  <ul>
+    <li>
+      With the GSAP adapter, export writes the values of <code>rest()</code> at
+      once. A <code>delay</code>, <code>stagger</code>,
+      <code>immediateRender: false</code> or another timing var in its vars no
+      longer puts them off, and values with <code>paused: true</code> are
+      written too. <code>keyframes</code> are left out: put the rest value there
+      directly, and a timed effect in an action. Before, GSAP ran these vars on
+      its own clock, after the seek had answered. Live is as before (<a
+        href="#/non-real-time/how"
+        >How each engine draws a frame</a
+      >).
+    </li>
+  </ul>
 </section>
 
 <section id="fixes">
@@ -278,6 +294,29 @@
       plan can't leave out: such schedules now plan to the end. As a last
       resort, if planning still can't go on, seeks from that time on answer the
       refusal and say where planning stopped.
+    </li>
+    <li>
+      With the GSAP adapter, a setter that throws while export writes the values
+      of <code>rest()</code> no longer leaves the write to run between seeks.
+      Before, once undoing an animation had thrown and the seek was tried again,
+      the failed rest writes ran on every frame of GSAP's clock: they threw
+      outside any seek, and wrote over the frame drawn once the setter worked
+      again. Undoing now also goes on with the rest of an animation's timelines
+      after the first throw, so one that a hook played again is stopped. So is a
+      returned timeline with a negative <code>delay</code> when a setter throws
+      as export takes it over.
+    </li>
+    <li>
+      With the GSAP adapter, GSAP works as before after a setter throws in
+      export while an animation is undone, or while a <code>from()</code> or
+      <code>fromTo()</code> tween is first drawn. Before, for as long as the
+      page lived and for everything on it that uses the same copy of GSAP,
+      <code>gsap.set()</code> wrote no CSS, <code>attr</code> tweens drew their
+      start and callbacks didn't run. A later seek could answer 200 with an
+      element's rest state missing. Nor does a tween's first draw still run on
+      GSAP's next frame after the load that failed, and a
+      <code>gsap.context()</code> whose callback threw no longer takes in
+      animations made later elsewhere on the page.
     </li>
     <li>
       With the tempo adapter, export draws what live shows when an update is
