@@ -975,12 +975,13 @@
       answer says so and keeps its status code. This holds for refusals too.
     </li>
     <li>
-      With tempo, a <code>takeout()</code> animation that can't start, such as a
-      <code>to()</code> on an element that isn't on the page, takes the graphic
-      off air at once: the old data is rendered once and the rest state is
-      applied. If both succeed, the action answers the takeout's error (500). If
-      the render or <code>reset()</code> refuses, the action answers that
-      refusal. In both cases <code>recover()</code> isn't called, and with
+      With tempo, a <code>takeout()</code> animation that can't start (a
+      <code>to()</code> on an element that isn't on the page, or a function
+      value that throws an ordinary error, for example) takes the graphic off
+      air at once: the old data is rendered once and the rest state is applied.
+      If both succeed, the action answers the takeout's error (500). If the
+      render or <code>reset()</code> refuses, the action answers that refusal.
+      In both cases <code>recover()</code> isn't called, and with
       <code>whileAnimating: 'wait'</code> the next waiting action starts at the
       time of the cut. If the render or <code>reset()</code> throws any other
       error, the action answers 500 with that error, and <code>recover()</code>

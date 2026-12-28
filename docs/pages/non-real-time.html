@@ -68,14 +68,20 @@
       an error that is not an <code>UnsupportedError</code>, which real time
       answers with 500) fails every seek at or after its time with the same 500
       and message, and the frame isn't drawn; a seek before it draws the frame
-      as real time does and answers 200. With tempo, if tempo reports a bind
-      error for the animation returned by <code>takeout()</code> (it can't
-      start, such as a <code>to()</code> on an element that isn't on the page),
-      export cuts to off air and logs the error when a seek first reaches the
-      cut. That error alone doesn't fail the seek; an error thrown while
-      rendering or resetting the old data can still fail it (see
-      <a href="#/non-real-time/how">How each engine draws a frame</a>). If a
-      function value in that animation throws an <code>UnsupportedError</code>
+      as real time does and answers 200. With tempo, if
+      <code>takeout()</code> returns and its animation then can't start, export
+      cuts to off air and logs the error when a seek first reaches the cut. That
+      happens when tempo reports a bind error (a <code>to()</code> on an element
+      that isn't on the page, for example), when an ordinary error is thrown
+      while the takeout binds (by a function value in the animation, for
+      example), or when <code>takeout()</code> returned a promise or something
+      that is no animation. The takeout's error alone doesn't fail the seek; an
+      error thrown while rendering or resetting the old data can still fail it
+      (see <a href="#/non-real-time/how">How each engine draws a frame</a>). An
+      error that <code>takeout()</code> itself throws fails the seeks, as any
+      hook's does, and so does a thrown value that isn't an <code>Error</code>
+      (a string, for example). If a function value in the animation throws an
+      <code>UnsupportedError</code>
       as it starts, the takeout is refused instead, as in real time: the graphic
       stays on air and nothing is logged. Seeks answer the refusal if an action
       started the takeout. After a refused automatic takeout they still answer
@@ -171,12 +177,13 @@
         is applied. If that render refuses, the page keeps what the renders
         before left on it, the refused update's too if the new data rendered.
         When the cut comes because the <code>takeout()</code> animation couldn't
-        start, such as a <code>to()</code> on an element that isn't on the page,
-        and the old data's render refuses, the stop, play or update that needed
-        the takeout answers that refusal, and seeks answer it from the cut on.
-        If the old data renders and its reset succeeds, live answers the action
-        with the takeout's error (500), while export draws the cut and its seeks
-        answer 200. Whether the old data renders, refuses or throws, and when an
+        start (a <code>to()</code> on an element that isn't on the page, or a
+        function value that throws an ordinary error, for example) and the old
+        data's render refuses, the stop, play or update that needed the takeout
+        answers that refusal, and seeks answer it from the cut on. If the old
+        data renders and its reset succeeds, live answers the action with the
+        takeout's error (500), while export draws the cut and its seeks answer
+        200. Whether the old data renders, refuses or throws, and when an
         automatic takeout can't start, export logs the takeout's error with
         <code>console.error</code>, once for each such takeout in a schedule,
         when a seek first reaches the cut. With
