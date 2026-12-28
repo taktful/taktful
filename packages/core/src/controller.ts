@@ -3252,7 +3252,13 @@ export class GraphicController<
 
   /** Resolves once everything is torn down; a second call shares the first. */
   dispose(): Promise<ReturnPayload> {
-    this.#disposing ??= this.#disposeOnce();
+    if (!this.#disposing) {
+      // Set before the disposal starts: an abort listener it calls may call
+      // dispose() again.
+      let settle!: (answer: Promise<ReturnPayload>) => void;
+      this.#disposing = new Promise((resolve) => (settle = resolve));
+      settle(this.#disposeOnce());
+    }
     return this.#disposing;
   }
 
