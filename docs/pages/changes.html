@@ -228,6 +228,13 @@
       planning no longer starts over for ever.
     </li>
     <li>
+      With the tempo adapter, when the <code>takeout()</code> animation of a
+      stop, a play or an update couldn't start and the old data's
+      <code>render()</code> then refuses, seeks from that cut on answer the
+      refusal, as the action does live. Before, they could answer 200. The
+      frames are the same as before.
+    </li>
+    <li>
       With the tempo, GSAP and Web Animations adapters, a retake in export
       applies the new data's rest state between the takeout and the new data, as
       live does. Before, it applied the old data's, which showed when
