@@ -33,6 +33,15 @@
       >How each engine draws a frame</a
     >).
   </p>
+  <p>
+    While the page has GSAP's root paused, a <code>gsap.set()</code> in the
+    graphic's own <code>reset()</code> writes nothing until the root resumes,
+    live and in export. Live, the values of <code>rest()</code> wait too; in
+    export they don't. What waited is written when the root resumes, over what a
+    seek or a skipped play has drawn since. For a value that must be there at
+    once in both, add <code>immediateRender: true</code> or write the style
+    directly.
+  </p>
 </section>
 
 <section id="page-gsap">
