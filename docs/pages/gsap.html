@@ -49,6 +49,15 @@
       what a hook kills. A wrapper already there is kept.
     </li>
     <li>
+      In export, each load, seek and <code>dispose()</code> wakes GSAP's ticker
+      if it sleeps, also for a graphic that doesn't use GSAP there. That can run
+      a frame of the page's ticker listeners and animations during the call. If
+      one of them throws, the call answers 500. On a page that has taken
+      <code>gsap.updateRoot</code> off the ticker, the ticker may then stay
+      awake: call <code>gsap.ticker.sleep()</code> after the call if it should
+      sleep.
+    </li>
+    <li>
       A timeline a hook returns starts when it was made, plus its own delay.
       Build the timeline in the hook, or return it paused: one made earlier and
       left running gets a stall before the call added to its start.

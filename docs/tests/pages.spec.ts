@@ -1096,6 +1096,20 @@ test("non-real time says when GSAP's rest state is written in export, and what s
   );
 });
 
+test("the GSAP page says that export wakes GSAP's ticker, and what follows (issue 148, item 358)", () => {
+  const text = unescapeHtml(pageSource('gsap').replace(/<[^>]+>/g, '')).replace(
+    /\s+/g,
+    ' '
+  );
+  expect(text).toContain(
+    "In export, each load, seek and dispose() wakes GSAP's ticker if it sleeps, also for a graphic that doesn't use GSAP there."
+  );
+  expect(text).toContain('If one of them throws, the call answers 500.');
+  expect(text).toContain(
+    'On a page that has taken gsap.updateRoot off the ticker, the ticker may then stay awake: call gsap.ticker.sleep() after the call if it should sleep.'
+  );
+});
+
 test('the Video section says what to do when loadMedia() resolves false, and its example makes its target only once the clip has loaded (issue 1, item 226)', () => {
   const text = unescapeHtml(pageSource('loading').replace(/<[^>]+>/g, ''))
     .replace(/\s+/g, ' ')
