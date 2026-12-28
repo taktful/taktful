@@ -6,7 +6,8 @@ import { fromTo, set, timeline, to } from '@taktful/tempo';
 import { describe, expect, test, vi } from 'vitest';
 import { type ScheduledAction, UnsupportedError } from '@taktful/core';
 import type { TempoProbe } from '../src/tempo.ts';
-import { flush, hosts, makeGraphic } from './support/harness.ts';
+import { alive } from './support/gc.ts';
+import { hosts, makeGraphic } from './support/harness.ts';
 import {
   buildSteps,
   createTempoGraphic,
@@ -35,27 +36,6 @@ import {
 // of 15 to 31, when a worker can stall for seconds. The limit only catches
 // a hang, so it leaves room (item 209).
 vi.setConfig({ testTimeout: 240_000 });
-
-// The collector, to see that a mark is gone: Node's, reached without its
-// types (this package has none).
-const nodeModule = (name: string) => import(/* @vite-ignore */ `node:${name}`);
-const { setFlagsFromString } = (await nodeModule('v8')) as {
-  setFlagsFromString(flags: string): void;
-};
-const { runInNewContext } = (await nodeModule('vm')) as {
-  runInNewContext(code: string): unknown;
-};
-setFlagsFromString('--expose-gc');
-const gc = runInNewContext('gc') as () => void;
-
-/** The marks `refs` holds that are still alive after a few collections. */
-const alive = async (refs: WeakRef<object>[]) => {
-  for (let i = 0; i < 6; i++) {
-    await flush();
-    gc();
-  }
-  return refs.filter((r) => r.deref()).length;
-};
 
 /** Keyed rows dropped when their letter goes; in() animates the rows. */
 const dropRows: O['hooks'] = (box) => {
@@ -474,12 +454,8 @@ describe('a build step that throws drops its unfinished mark (§7)', () => {
         expect(answer.statusCode).toBe(500);
         expect(answer.statusMessage).toContain('in failed');
         expect(refs.length).toBeGreaterThan(0);
-        for (let i = 0; i < 6; i++) {
-          await flush();
-          gc();
-        }
         // Without the drop in a finally, B's mark stays in the plan's marks.
-        expect(refs.filter((r) => r.deref()).length).toBe(0);
+        expect(await alive(refs)).toBe(0);
       } finally {
         error.mockRestore();
       }

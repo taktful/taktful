@@ -3627,8 +3627,11 @@ export class GraphicController<
       }
       return task();
     });
-    // The next call runs after this one, whether it failed or not.
-    this.#nonRealTime = result.catch(() => undefined);
+    // The next call runs after this one, whether it failed or not. Its
+    // result isn't kept: a refusal a seek answered may hold the whole walk
+    // by its unread stack, also after dispose().
+    const nothing = () => undefined;
+    this.#nonRealTime = result.then(nothing, nothing);
     return result;
   }
 }
