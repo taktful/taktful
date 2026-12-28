@@ -323,6 +323,17 @@
       other frames than live.
     </li>
     <li>
+      With the tempo adapter, export goes off air as live does when an ordinary
+      error is thrown while a <code>takeout()</code> animation binds (by a
+      function value or a getter, for example), or when
+      <code>takeout()</code> returns a promise or something that is no
+      animation. It logs the error with <code>console.error</code>, once for
+      each such takeout in a schedule, and the error alone no longer fails a
+      seek. Before, every seek from that takeout on answered 500, also when the
+      takeout was automatic or a later play worked live. An error that
+      <code>takeout()</code> itself throws still fails the seeks.
+    </li>
+    <li>
       With the tempo, GSAP and Web Animations adapters, a retake in export
       applies the new data's rest state between the takeout and the new data, as
       live does. Before, it applied the old data's, which showed when
