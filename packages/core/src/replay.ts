@@ -518,7 +518,9 @@ export function replay<D extends GraphicDescriptor, R, P>(
     },
     drawnPlan: () => current,
     teardown() {
-      revertAll();
+      // Real time drew nothing here, and the undoing may do work of its own
+      // (GSAP's wakes its ticker).
+      if (graphic.renderType === 'non-realtime') revertAll();
       current = undefined;
     },
   };

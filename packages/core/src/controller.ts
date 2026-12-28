@@ -299,6 +299,27 @@ export interface Animator<R> {
    */
   userHook?<T>(run: () => T): T;
   /**
+   * Non-real time only: around each call the controller makes into the
+   * graphic outside the animator's own `seek()`, which guards its own:
+   * `setup()`, the rest state at load, `build()`, `prepare()`, the load's
+   * `render()`, a schedule's check of one, the hooks' own `seek()`, and
+   * `teardown()`. For a library that keeps state for the whole page while it
+   * draws (GSAP), which a hook that throws leaves behind. Not around `hold()`,
+   * `stepCount()` and `update()` when `planned()` asks them outside a hook.
+   *
+   * It calls `run` once, at once, and returns what `run` returns, or throws
+   * what it throws. Of a promise, or another object with a `then()`, it may
+   * return `Promise.resolve()` instead: the controller only awaits it. A hook
+   * goes on after its first `await` outside it. The controller calls it with
+   * nothing else of the page's on the stack.
+   *
+   * It may throw before it calls `run`: the call then fails without the hook.
+   * Not for `teardown()`, which has to run: `failed` is given for it alone, to
+   * be called with such an error, and `run` is then called all the same. The
+   * controller calls a `teardown()` that `guardHook()` didn't, unguarded.
+   */
+  guardHook?<T>(run: () => T, failed?: (error: unknown) => void): T;
+  /**
    * Real time, for an animator that chains exactly (tempo): run `next`
    * synchronously at the effective end of `first`, with the time pinned
    * there, where the planner puts what follows; at once (at the command
@@ -861,7 +882,9 @@ export class GraphicController<
       // With `graphic.data` the data checked, and the state the plan shows
       // it in, as in real time, for a render() that reads them.
       render: (data, prepared, state) =>
-        this.#inFrameState(state, () => this.#render(data, prepared)),
+        this.#guard(() =>
+          this.#inFrameState(state, () => this.#render(data, prepared))
+        ),
       checkedPayload: (id, payload) => this.#payloads.check(id, payload),
       checkUpdates: async (repeats) => {
         this.#seeking = true;
@@ -1043,6 +1066,13 @@ export class GraphicController<
       return;
     }
     slot.value = value;
+  }
+
+  /** A call into the graphic, through Animator.guardHook in export. */
+  #guard<T>(run: () => T, failed?: (error: unknown) => void): T {
+    return this.#type === 'non-realtime' && this.#animator.guardHook
+      ? this.#animator.guardHook(run, failed)
+      : run();
   }
 
   /** The rest state: the hooks' `reset()`, or the animator's. */
@@ -1574,12 +1604,14 @@ export class GraphicController<
     signal: AbortSignal
   ) {
     preloadedImages.set(signal, []);
-    this.#hookCalls++;
-    try {
-      return prepare(data, signal);
-    } finally {
-      this.#hookCalls--;
-    }
+    return this.#guard(() => {
+      this.#hookCalls++;
+      try {
+        return prepare(data, signal);
+      } finally {
+        this.#hookCalls--;
+      }
+    });
   }
 
   /**
@@ -2714,7 +2746,7 @@ export class GraphicController<
       const read: Plan<DataOf<D>>[] = [];
       this.#seekPlans = read;
       try {
-        await this.#hooks.seek(ms);
+        await this.#guard(() => this.#hooks.seek!(ms));
       } finally {
         this.#seekPlans = undefined;
       }
@@ -3124,16 +3156,20 @@ export class GraphicController<
         if (p.status === 'rejected') throw p.reason;
         if (p.value) this.#schedule = this.#makeSchedule(p.value.Schedule);
       }
-      setupRan = true;
-      this.#hooks = this.#setup(this.#graphic());
+      this.#hooks = this.#guard(() => {
+        setupRan = true;
+        return this.#setup(this.#graphic());
+      });
+      assertNotPromise(this.#hooks, `setup() of "${this.descriptor.id}"`);
       this.#check();
       // At rest from here on, so build() and prepare() see the elements as
       // they stand off air (GSAP's and Web Animations' rest(),
       // a reset() hook, tempo's rest animation). The load's render is
       // followed by a reset again, which draws the same.
-      if (this.#chained) await this.#now(() => this.#rest());
-      else this.#rest();
-      await this.#hooks.build?.(this.#lifetime.signal);
+      const rest = () => this.#guard(() => this.#rest());
+      if (this.#chained) await this.#now(rest);
+      else rest();
+      await this.#guard(() => this.#hooks.build?.(this.#lifetime.signal));
       // The signal of build() lasts for the graphic. Only prepare()'s
       // signal holds decoded images, and only until the load answers.
       if (this.#lifetime.signal.aborted) preparing.abort();
@@ -3149,15 +3185,14 @@ export class GraphicController<
       if (this.#lifetime.signal.aborted) {
         return { statusCode: 409, statusMessage: 'Disposed during load()' };
       }
-      if (this.#chained) {
-        await this.#now(() => {
-          this.#render(data, prepared);
-          this.#reset();
-        });
-      } else {
-        this.#render(data, prepared);
-        this.#reset();
-      }
+      // Each in a guard of its own: a render() that caught its error may have
+      // left something too, and the rest state is written after it.
+      const first = () => {
+        this.#guard(() => this.#render(data, prepared));
+        this.#guard(() => this.#reset());
+      };
+      if (this.#chained) await this.#now(first);
+      else first();
       if (this.#animator.wrapHooks) {
         this.#hooks = this.#animator.wrapHooks(this.#hooks);
       }
@@ -3184,11 +3219,13 @@ export class GraphicController<
       return ok(problems);
     } catch (error) {
       // Failed before setup() ran (a render type the graphic does not
-      // support, a failed beforeSetup() or import of the planner): nothing
-      // was built, so it may be loaded again. The data goes back to the
-      // defaults, which planned() reads until the next load.
+      // support, a failed beforeSetup() or import of the planner, a
+      // guardHook() that threw first): nothing was built, so it may be loaded
+      // again. The data goes back to the defaults, which planned() reads until
+      // the next load.
       if (this.#state === 'loading' && !setupRan) {
         this.#state = 'new';
+        this.#schedule = undefined;
         this.#data = this.#store.defaults;
         this.#stageControl.disconnect();
         return failure(error);
@@ -3247,7 +3284,17 @@ export class GraphicController<
       this.#schedule?.clear();
       errors.push(...this.#stopAll());
       await attempt(() => this.#animator.teardown?.());
-      await attempt(() => this.#hooks.teardown?.());
+      // Once, whatever guardHook() does. Guarded without a teardown() too: what
+      // the graphic's abort listeners left goes.
+      let entered = false;
+      const teardown = () => {
+        entered = true;
+        return this.#hooks.teardown?.();
+      };
+      await attempt(() =>
+        this.#guard(teardown, (error) => void errors.push(error))
+      );
+      if (!entered) await attempt(teardown);
     } finally {
       this.#stageControl.disconnect();
       this.stage.replaceChildren();
