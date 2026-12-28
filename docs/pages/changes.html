@@ -190,6 +190,11 @@
       <code>build()</code> or <code>prepare()</code>. Before, the load could
       answer 200 with nothing drawn.
     </li>
+    <li>
+      A <code>dispose()</code> called again from an <code>abort</code> listener
+      of the graphic's signals answers with the first, as any later one does.
+      Before, <code>teardown()</code> ran twice.
+    </li>
   </ul>
 
   <h3>Dev server and build</h3>
