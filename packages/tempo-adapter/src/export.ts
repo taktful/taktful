@@ -1328,6 +1328,16 @@ export function nonRealTime<D extends GraphicDescriptor>(
     return updates.get(update);
   };
 
+  /**
+   * `run`, the hook of `segment` or its bind (function values are read
+   * there), with the `graphic.data` real time has: for the first half of an
+   * update the new data, with the old one still rendered.
+   */
+  const withDataOf = <R>({ kind, update }: Segment<T>, run: () => R): R =>
+    update && (kind === 'updateOut' || kind === 'takeout')
+      ? graphic.withData(update.next, run)
+      : run();
+
   /** The segment's animation, as its hook returns it; null if refused. */
   const hookOf = (segment: Segment<T>): Animation | undefined | null => {
     const { data } = segment;
@@ -1360,16 +1370,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
           return undefined;
       }
     };
-    // The first half of an update is built with `graphic.data` the new
-    // data, the old one still rendered, as in real time.
-    const firstHalf =
-      segment.update &&
-      (segment.kind === 'updateOut' || segment.kind === 'takeout');
     try {
       fresh();
-      const anim = firstHalf
-        ? graphic.withData(segment.update!.next, call)
-        : call();
+      const anim = withDataOf(segment, call);
       assertNotPromise(
         anim,
         `The ${segment.kind} hook of "${graphic.descriptor.id}"`
@@ -1402,7 +1405,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
   /**
    * A segment at its start, in the order real time builds it: its length
    * as the planner wants it (undefined, no animation; null, refused;
-   * `'cut'`, a takeout that does not bind, off air at once instead).
+   * `'cut'`, a takeout whose animation can't start, off air at once
+   * instead).
    * `entered`: a start-over enters a retake's take after its reset.
    */
   const segmentStart = (
@@ -1499,10 +1503,19 @@ export function nonRealTime<D extends GraphicDescriptor>(
       return refusedAfterRender(segment);
     }
     if (anim !== undefined) {
-      const p = bindIn(anim, rewound);
+      const bound = anim;
+      const p = withDataOf(segment, () => bindIn(bound, rewound));
       if (p === null && rewound) throw new RewindMiss('refused');
-      // A takeout that does not bind fails (choice 5): a cut, as live.
-      if (p === null && segment.kind === 'takeout') return 'cut';
+      // A takeout tempo can't bind fails (choice 5): a cut, as live. One
+      // whose function value refuses (an UnsupportedError) is refused, as
+      // live and as when its hook refuses: the graphic stays on air.
+      if (
+        p === null &&
+        segment.kind === 'takeout' &&
+        !isErrorOf(bindError, UnsupportedError)
+      ) {
+        return 'cut';
+      }
       if (p === null) {
         segment.refusal = bindRefusal;
         return refusedAfterRender(segment);
