@@ -241,6 +241,17 @@
         the load data's rest state again, which puts back the values
         <code>rest()</code> sets if they can be written.
       </p>
+      <p>
+        With GSAP, export writes the values of <code>rest()</code> at once.
+        Live, a <code>delay</code> or a <code>stagger</code> can put the write
+        off, and a <code>paused</code> entry stays unwritten by default; export
+        writes them all the same. Don't use <code>keyframes</code> in
+        <code>rest()</code>, export leaves them out: put the rest value there
+        directly. A timed effect belongs in an action. Between seeks, also after
+        one that failed, export keeps the timelines that hooks return paused,
+        and none of its own rest writes run. Anything else a hook starts still
+        runs on the clock (<a href="#/gsap/nrt">GSAP, non-real time</a>).
+      </p>
     </li>
     <li>
       A graphic without an animation library draws its frames itself, with
