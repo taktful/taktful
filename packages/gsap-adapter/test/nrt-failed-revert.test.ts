@@ -13,13 +13,14 @@ import {
 import {
   gsapAnimator,
   gsapElement,
+  timelineParts,
   type GsapHooks,
   type GsapRestState,
 } from '../src/gsap.ts';
 
 /**
  * What export leaves on GSAP when a setter of the graphic's throws: nothing
- * it made renders between seeks.
+ * it made renders between seeks, and GSAP works as before.
  */
 
 /**
@@ -47,6 +48,8 @@ const frames = (count = 15) => {
   }
   return thrown;
 };
+const reverting = () =>
+  !!(gsap.core as unknown as { reverting(): unknown }).reverting();
 const onRoot = () => gsap.globalTimeline.getChildren(false).length;
 
 let errors: MockInstance;
@@ -56,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
   errors.mockRestore();
   document.body.replaceChildren();
+  expect(reverting()).toBe(false);
 });
 
 const ok = { statusCode: 200 };
@@ -89,8 +93,8 @@ const broken = (message: string) => ({ error: new Error(message) });
 
 let count = 0;
 type Hooks = Partial<GsapHooks<any, any>>;
-/** A graphic in export; `seek` answers what goToTime() answers. */
-async function exported(hooks: Hooks, schedule = [play, stop]) {
+/** A graphic loaded for export, and what load() answered. */
+async function loaded(hooks: Hooks) {
   const Element = gsapElement(
     defineGraphic({
       id: 'failed-revert',
@@ -112,12 +116,47 @@ async function exported(hooks: Hooks, schedule = [play, stop]) {
   );
   const element = document.createElement(tag) as OgrafGraphic<any>;
   document.body.append(element);
-  await element.load({
+  const answer = await element.load({
     renderType: 'non-realtime',
     renderCharacteristics: {},
   });
+  return { element, answer };
+}
+/** A graphic in export; `seek` answers what goToTime() answers. */
+async function exported(hooks: Hooks, schedule = [play, stop]) {
+  const { element } = await loaded(hooks);
   await element.setActionsSchedule!({ schedule });
   return (timestamp: number) => element.goToTime!({ timestamp });
+}
+
+/** Another graphic; checks that it and the host's own animations work. */
+async function others() {
+  const make = () => {
+    const element = document.createElement('div');
+    document.body.append(element);
+    element.style.opacity = '0.5';
+    element.setAttribute('width', '4');
+    return element;
+  };
+  const [host, box] = [make(), make()];
+  const seek = await exported({
+    rest: () => [[box, { opacity: 0.2, attr: { width: 2 } }]],
+    take: () => gsap.timeline(),
+  });
+  return async () => {
+    const onComplete = vi.fn();
+    const called = vi.fn();
+    gsap.set(host, { opacity: 0.3, attr: { width: 3 }, onComplete });
+    gsap.delayedCall(0.01, called);
+    expect(frames()).toEqual([]);
+    expect(host.style.opacity).toBe('0.3');
+    expect(host.getAttribute('width')).toBe('3');
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(called).toHaveBeenCalledTimes(1);
+    expect(await seek(500)).toEqual(ok);
+    expect(box.style.opacity).toBe('0.2');
+    expect(box.getAttribute('width')).toBe('2');
+  };
 }
 
 /** The seeks up to a frame at `t`, as export-rerender.test.ts has them. */
@@ -196,6 +235,33 @@ describe.each([false, true])('prepare(): %s', (prepare) => {
       );
     }
   );
+
+  // One failed revert, and no rest write that failed.
+  test.each([
+    ['in rest()', true],
+    ['not in rest()', false],
+  ])('one failed revert of a value %s', async (_name, resting) => {
+    const target = scored();
+    const root = onRoot();
+    const seek = await exported({
+      ...(prepare && { prepare: async () => 'made' }),
+      ...(resting && { rest: () => [[target, { score: 1 }]] }),
+      take: () =>
+        gsap.timeline().to(target, { score: 10, duration: 0.1, ease: 'none' }),
+    });
+    expect(await seek(1500)).toEqual(ok);
+    target.broken = broken('revert');
+    expect(await seek(500)).toEqual(failed('revert'));
+    expect(reverting()).toBe(false);
+    target.broken = undefined;
+    target.writes.length = 0;
+    expect(frames()).toEqual([]);
+    expect(target.writes).toEqual([]);
+    expect(onRoot()).toBe(root);
+    expect(await seek(1500)).toEqual(ok);
+    expect(target.score).toBe(10);
+    expect(onRoot()).toBe(root);
+  });
 });
 
 describe('the rest state in export', () => {
@@ -347,6 +413,33 @@ describe('the rest state in export', () => {
     expect(vars).toEqual({ score: 3 });
   });
 
+  // load() resets outside a pass or a frame. Drawn past its start, a from()
+  // tween has GSAP revert it.
+  test.each([{ progress: 0.5, paused: true }, { progress: 0.5 }])(
+    'one that moves a timeline whose setter throws, as it loads: %o',
+    async (vars) => {
+      const work = await others();
+      const target = scored();
+      const timeline = gsap
+        .timeline({ paused: true })
+        .from(target, { score: 10, duration: 0.2 });
+      const root = onRoot();
+      target.broken = broken('start');
+      const { answer } = await loaded({
+        rest: () => [[timeline, vars]],
+        take: () => timeline,
+      });
+      expect(answer).toEqual(failed('start'));
+      expect(reverting()).toBe(false);
+      expect(onRoot()).toBe(root);
+      target.writes.length = 0;
+      expect(frames()).toEqual([]);
+      expect(target.writes).toEqual([]);
+      await work();
+      timeline.kill();
+    }
+  );
+
   test('a callback that keeps the set() holds one on no timeline', () => {
     const target = { v: 10 };
     let kept: gsap.core.Tween | undefined;
@@ -394,4 +487,1147 @@ describe('the rest state in export', () => {
       expect(gsap.getTweensOf(target)).toEqual([]);
     }
   );
+});
+
+// GSAP's reverting flag is the whole page's: see guarded().
+describe('after a failed revert, with no other seek', () => {
+  /** A graphic whose take was put back once, and threw. */
+  const failOnce = async (hooks: (target: object) => Hooks = () => ({})) => {
+    const target = scored();
+    const seek = await exported({
+      take: () => gsap.timeline().to(target, { score: 10, duration: 0.1 }),
+      ...hooks(target),
+    });
+    expect(await seek(1500)).toEqual(ok);
+    target.broken = broken('revert');
+    expect(await seek(500)).toEqual(failed('revert'));
+    target.broken = undefined;
+    return seek;
+  };
+  const make = (name: 'div' | 'i') => {
+    const element = document.createElement(name);
+    document.body.append(element);
+    return element;
+  };
+
+  test("the host's own set(), attr tween and delayedCall() work", async () => {
+    await failOnce();
+    const div = make('div');
+    div.style.opacity = '0.3';
+    div.setAttribute('width', '0');
+    gsap.set(div, { opacity: 1 });
+    expect(div.style.opacity).toBe('1');
+    const called = vi.fn();
+    gsap.delayedCall(0.05, called);
+    const completed = vi.fn();
+    gsap.to(div, {
+      attr: { width: 100 },
+      duration: 0.05,
+      onComplete: completed,
+    });
+    expect(frames()).toEqual([]);
+    expect(div.getAttribute('width')).toBe('100');
+    expect(called).toHaveBeenCalledTimes(1);
+    expect(completed).toHaveBeenCalledTimes(1);
+  });
+
+  test('the rest state of an element is written, and attr tweens are drawn part way', async () => {
+    const box = make('div');
+    const bar = make('i');
+    bar.setAttribute('width', '0');
+    const seek = await failOnce((target) => ({
+      rest: () => [
+        [box, { opacity: 0 }],
+        [bar, { attr: { width: 0 } }],
+      ],
+      take: () =>
+        gsap
+          .timeline()
+          .to(box, { opacity: 1, duration: 0.1 })
+          .to(bar, { attr: { width: 100 }, duration: 1, ease: 'none' }, 0)
+          .to(target, { score: 10, duration: 0.1 }, 0),
+    }));
+    expect(await seek(500)).toEqual(ok);
+    expect(box.style.opacity).toBe('0');
+    expect(bar.getAttribute('width')).toBe('0');
+    expect(await seek(1500)).toEqual(ok);
+    expect(Number(bar.getAttribute('width'))).toBeCloseTo(50, 5);
+  });
+
+  test('another graphic is drawn as before', async () => {
+    const box = make('div');
+    const bar = make('i');
+    bar.setAttribute('width', '0');
+    const other = await exported({
+      rest: () => [[box, { opacity: 0 }]],
+      take: () =>
+        gsap
+          .timeline()
+          .to(bar, { attr: { width: 100 }, duration: 1, ease: 'none' })
+          .to(box, { opacity: 1, duration: 0.1 }, 0),
+    });
+    await failOnce();
+    expect(await other(500)).toEqual(ok);
+    expect(box.style.opacity).toBe('0');
+    expect(await other(1500)).toEqual(ok);
+    expect(Number(bar.getAttribute('width'))).toBeCloseTo(50, 5);
+    expect(box.style.opacity).toBe('1');
+  });
+});
+
+/**
+ * GSAP calls its own revert() in a forward draw: a from() or fromTo() tween
+ * reverts its start the first time it is drawn past it.
+ */
+describe.each([false, true])(
+  'a start that throws as the take is drawn, prepare(): %s',
+  (prepare) => {
+    const takes: [string, (target: object) => gsap.core.Timeline][] = [
+      [
+        'from()',
+        (target) =>
+          gsap
+            .timeline()
+            .from(target, { score: 10, duration: 1, ease: 'none' }),
+      ],
+      [
+        'fromTo()',
+        (target) =>
+          gsap
+            .timeline()
+            .fromTo(
+              target,
+              { score: 10 },
+              { score: 1, duration: 1, ease: 'none' }
+            ),
+      ],
+      [
+        'from() with a stagger',
+        (target) =>
+          gsap.timeline().from([target, { score: 1 }], {
+            score: 10,
+            duration: 1,
+            stagger: 0.1,
+            ease: 'none',
+          }),
+      ],
+    ];
+    test.each(takes)('%s', async (_name, take) => {
+      const make = () => {
+        const element = document.createElement('div');
+        document.body.append(element);
+        element.style.opacity = '0.3';
+        element.setAttribute('width', '3');
+        return element;
+      };
+      const [host, box, own] = [make(), make(), make()];
+      const target = scored();
+      const seek = await exported({
+        ...(prepare && { prepare: async () => 'made' }),
+        rest: () => [
+          [own, { opacity: 0, attr: { width: 0 } }],
+          [target, { score: 1 }],
+        ],
+        take: () =>
+          take(target)
+            .to(own, { opacity: 1, duration: 1, ease: 'none' }, 0)
+            .to(own, { attr: { width: 100 }, duration: 1, ease: 'none' }, 0),
+      });
+      const other = await exported({
+        rest: () => [[box, { opacity: 0, attr: { width: 0 } }]],
+        take: () =>
+          gsap
+            .timeline()
+            .to(box, { attr: { width: 100 }, duration: 1, ease: 'none' }),
+      });
+      const root = onRoot();
+      target.broken = broken('start');
+      expect(await seek(1500)).toEqual(failed('start'));
+      expect(reverting()).toBe(false);
+
+      // The host's own animations.
+      gsap.set(host, { opacity: 1 });
+      expect(host.style.opacity).toBe('1');
+      const called = vi.fn();
+      gsap.delayedCall(0.05, called);
+      const onComplete = vi.fn();
+      gsap.to(host, { attr: { width: 100 }, duration: 0.05, onComplete });
+      target.writes.length = 0;
+      expect(frames()).toEqual([]);
+      expect(target.writes).toEqual([]);
+      expect(host.getAttribute('width')).toBe('100');
+      expect(called).toHaveBeenCalledTimes(1);
+      expect(onComplete).toHaveBeenCalledTimes(1);
+      expect(onRoot()).toBe(root);
+
+      // Another graphic.
+      expect(await other(500)).toEqual(ok);
+      expect(box.style.opacity).toBe('0');
+      expect(box.getAttribute('width')).toBe('0');
+      expect(await other(1500)).toEqual(ok);
+      expect(Number(box.getAttribute('width'))).toBeCloseTo(50, 5);
+
+      // This one, mended.
+      target.broken = undefined;
+      expect(await seek(500)).toEqual(ok);
+      expect(target.score).toBe(1);
+      expect(own.style.opacity).toBe('0');
+      expect(own.getAttribute('width')).toBe('0');
+      expect(await seek(1500)).toEqual(ok);
+      expect(target.score).toBeCloseTo(5.5, 5);
+      expect(Number(own.style.opacity)).toBeCloseTo(0.5, 5);
+      expect(Number(own.getAttribute('width'))).toBeCloseTo(50, 5);
+    });
+  }
+);
+
+/**
+ * A timeline a hook returned is resumed as it is handed over, before the
+ * replay has it as a part. One with a negative delay is drawn part way there.
+ */
+describe.each([false, true])(
+  'a returned timeline that throws as it is resumed, prepare(): %s',
+  (prepare) => {
+    const linear = { duration: 0.2, ease: 'none' };
+    const kinds: [string, (tl: gsap.core.Timeline, target: object) => void][] =
+      [
+        [
+          'from()',
+          (tl, target) => tl.from(target, { score: 10, ...linear }, 0),
+        ],
+        [
+          'fromTo()',
+          (tl, target) =>
+            tl.fromTo(target, { score: 10 }, { score: 1, ...linear }, 0),
+        ],
+        ['to()', (tl, target) => tl.to(target, { score: 10, ...linear }, 0)],
+        ['set()', (tl, target) => tl.set(target, { score: 10 }, 0)],
+      ];
+    describe.each(kinds)('%s', (kind, add) => {
+      test.each(['made anew', 'kept', 'kept, and drawn before'])(
+        '%s',
+        async (how) => {
+          const work = await others();
+          const model = { v: 0 };
+          let score = 1;
+          let armed = false;
+          const writes: number[] = [];
+          const target = {
+            get score() {
+              return score;
+            },
+            set score(value: number) {
+              writes.push(value);
+              // A from()'s start undone, which GSAP does the first time
+              // only, or any value but its ends.
+              const start = kind.startsWith('from');
+              const throws = start
+                ? value !== 10 && (value !== 1 || score === 10)
+                : value > 1;
+              if (armed && throws) throw new Error('resumed');
+              score = value;
+            },
+          };
+          let last: gsap.core.Timeline | undefined;
+          const make = () => {
+            const timeline = gsap
+              .timeline({ paused: true, delay: -0.05 })
+              .to(model, { v: 10, duration: 1, ease: 'none' });
+            add(timeline, target);
+            return timeline;
+          };
+          const root = onRoot();
+          const seek = await exported({
+            ...(prepare && { prepare: async () => 'made' }),
+            rest: () => [
+              [target, { score: 1 }],
+              [model, { v: 0 }],
+            ],
+            take: () =>
+              (last = (how === 'made anew' ? undefined : last) ?? make()),
+          });
+          const drawn = async (timestamp: number) => {
+            expect(await seek(timestamp)).toEqual(ok);
+            return [model.v, score];
+          };
+          if (how === 'kept, and drawn before') {
+            await drawn(1200);
+            await drawn(500);
+          }
+          armed = true;
+          for (const _again of [1, 2]) {
+            expect(await seek(1200)).toEqual(failed('resumed'));
+            expect(reverting()).toBe(false);
+            expect(last!.paused()).toBe(true);
+            expect(last!.parent).toBeNull();
+            expect(onRoot()).toBe(root);
+            const { v } = model;
+            writes.length = 0;
+            expect(frames(3)).toEqual([]);
+            // Mended before GSAP's next frame, too.
+            armed = false;
+            expect(frames()).toEqual([]);
+            expect(writes).toEqual([]);
+            expect(model.v).toBe(v);
+            armed = true;
+          }
+          await work();
+          armed = false;
+
+          // 50 ms in as it starts, also a kept one.
+          const at0 = { 'from()': 7.75, 'fromTo()': 7.75, 'to()': 3.25 }[kind];
+          const past = kind.startsWith('from') ? 1 : 10;
+          expect(await drawn(500)).toEqual([0, 1]);
+          for (const _again of [1, 2]) {
+            const [v, now] = await drawn(1000);
+            expect(v).toBeCloseTo(0.5, 5);
+            expect(now).toBeCloseTo(at0 ?? 10, 5);
+            const [later, then] = await drawn(1200);
+            expect(later).toBeCloseTo(2.5, 5);
+            expect(then).toBeCloseTo(past, 5);
+          }
+          expect(await drawn(500)).toEqual([0, 1]);
+        }
+      );
+    });
+  }
+);
+
+test('an error of undoing a timeline that threw as it was handed over is the one thrown, and kills are still noted', () => {
+  let score = 1;
+  let thrown = 0;
+  const target = {
+    get score() {
+      return score;
+    },
+    set score(value: number) {
+      if (score === 10 && value === 1) throw new Error(`throw ${++thrown}`);
+      score = value;
+    },
+  };
+  const [model, other] = [{ v: 0 }, { v: 0 }];
+  const kept = gsap.timeline().to(model, { v: 1, duration: 0.1 });
+  timelineParts.revert(timelineParts.build(kept));
+  const failing = gsap
+    .timeline({ paused: true, delay: -0.05 })
+    .from(target, { score: 10, duration: 0.2 })
+    .to(other, { v: 1, duration: 0.1 }, 0);
+  timelineParts.around!(() => {
+    expect(() => timelineParts.build(failing)).toThrow('throw 2');
+    expect(reverting()).toBe(false);
+    // A hook's kill after it is still undone with the pass.
+    kept.getChildren()[0]!.kill();
+    expect(kept.getChildren()).toHaveLength(0);
+  });
+  timelineParts.revertUnbuilt!();
+  expect(kept.getChildren()).toHaveLength(1);
+  expect(failing.parent).toBeNull();
+  expect(frames()).toEqual([]);
+});
+
+/**
+ * GSAP doesn't draw a tween at the time it already has, and a revert that
+ * throws doesn't reach the tweens before the one that threw.
+ */
+describe('a kept timeline whose revert threw, mended', () => {
+  const linear = { duration: 0.4, ease: 'none' };
+  const late = { score: 10, duration: 0.2, ease: 'none' };
+  type Kept = (
+    a: object,
+    c: object,
+    target: object,
+    later: object
+  ) => gsap.core.Timeline;
+  const paused = { paused: true };
+  const kinds: [string, Kept][] = [
+    [
+      'two tweens',
+      (a, c, target) =>
+        gsap
+          .timeline(paused)
+          .to([a], { v: 10, ...linear })
+          .to([c], { v: 10, ...linear }, 0)
+          .to(target, late, 0.1),
+    ],
+    [
+      'a stagger',
+      (a, c, target) =>
+        gsap
+          .timeline(paused)
+          .to([a, c], { v: 10, ...linear, stagger: 0.1 })
+          .to(target, late, 0.1),
+    ],
+    [
+      // Reverted on its own, after `later` threw.
+      'a stagger that throws, before another that does',
+      (a, c, target, later) =>
+        gsap
+          .timeline(paused)
+          .to([a, target], { v: 10, ...late, stagger: 0.05 }, 0)
+          .to(c, { v: 10, ...linear }, 0)
+          .to(later, late, 0),
+    ],
+    [
+      'timelines in it',
+      (a, c, target) =>
+        gsap
+          .timeline(paused)
+          .add(gsap.timeline().to(a, { v: 10, ...linear }))
+          .add(
+            gsap
+              .timeline()
+              .to(c, { v: 10, ...linear })
+              .to(target, late, 0.1),
+            0
+          ),
+    ],
+    [
+      'smoothChildTiming',
+      (a, c, target) =>
+        gsap
+          .timeline({ ...paused, smoothChildTiming: true })
+          .to([a, c], { v: 10, ...linear })
+          .to(target, late, 0.1),
+    ],
+  ];
+  test.each(kinds)('%s', async (name, make) => {
+    const [target, later] = [scored(), scored()];
+    Object.assign(target, { v: 0 });
+    const [a, c] = [{ v: 0, score: 1 }, { v: 0 }];
+    let kept: gsap.core.Timeline | undefined;
+    const seek = await exported({
+      rest: () => [
+        [[a, c], { v: 0 }],
+        [[target, later], { score: 1 }],
+      ],
+      take: () => (kept ??= make(a, c, target, later)).restart(),
+      takeout: () => kept!.reverse(),
+    });
+    const drawn = () => [a.v, c.v, target.score];
+    expect(await seek(1300)).toEqual(ok);
+    const before = drawn();
+    expect(before).toEqual([
+      name.startsWith('a stagger that') ? 10 : 7.5,
+      name === 'a stagger' ? 5 : 7.5,
+      10,
+    ]);
+    const starts = kept!.getChildren().map((child) => child.startTime());
+    target.broken = later.broken = broken('revert');
+    expect(await seek(500)).toEqual(failed('revert'));
+    target.broken = later.broken = undefined;
+    expect(await seek(500)).toEqual(ok);
+    expect(drawn()).toEqual([0, 0, 1]);
+    for (const _again of [1, 2]) {
+      expect(await seek(1300)).toEqual(ok);
+      expect(drawn()).toEqual(before);
+    }
+    expect(kept!.getChildren().map((child) => child.startTime())).toEqual(
+      starts
+    );
+    expect(kept!.smoothChildTiming).toBe(name === 'smoothChildTiming');
+  });
+});
+
+// The second tween reads its start as GSAP undoes the first, whose write
+// threw: from the page as that left it.
+describe('two tweens of a property, whose first draw threw, mended', () => {
+  const drawn = async (keep: boolean) => {
+    let v = 0;
+    let armed = false;
+    const target = {
+      get v() {
+        return v;
+      },
+      set v(value: number) {
+        if (armed && value === 10) {
+          armed = false;
+          throw new Error('drawn');
+        }
+        v = value;
+      },
+    };
+    let kept: gsap.core.Timeline | undefined;
+    const make = () =>
+      gsap
+        .timeline({ paused: true })
+        .to(target, { v: 10, duration: 0.2, ease: 'none' })
+        .to(target, { v: 4, duration: 0.2, ease: 'none' });
+    const seek = await exported({
+      rest: () => [[target, { v: 0 }]],
+      take: () => (keep ? (kept ??= make()) : make()),
+    });
+    armed = true;
+    const statuses = [];
+    const values = [];
+    for (const timestamp of [1100, 1300, 1200]) {
+      statuses.push((await seek(timestamp))?.statusCode);
+      values.push(Number(v.toFixed(5)));
+    }
+    return { statuses, values: values.slice(1) };
+  };
+  const statuses = [500, 200, 200];
+
+  test('made anew', async () => {
+    expect(await drawn(false)).toEqual({ statuses, values: [7, 10] });
+  });
+  test('kept: the seeks', async () => {
+    expect((await drawn(true)).statuses).toEqual(statuses);
+  });
+  // Issue 148, item 365: it draws 2 and 0.
+  test.fails('kept: the values', async () => {
+    expect((await drawn(true)).values).toEqual([7, 10]);
+  });
+});
+
+describe('the steps of a revert after one that throws', () => {
+  test('a kept timeline a hook played again does not run between seeks', async () => {
+    const target = scored();
+    const model = { v: 0 };
+    let kept: gsap.core.Timeline | undefined;
+    const root = onRoot();
+    const seek = await exported({
+      take: () =>
+        (kept = gsap
+          .timeline()
+          .to(target, { score: 10, duration: 0.1 })
+          .to(model, { v: 1, duration: 0.1 }, 0)),
+      takeout() {
+        // Not returned: on the clock, until the revert takes it back.
+        kept!.restart();
+        target.broken = broken('revert');
+        return gsap.timeline();
+      },
+    });
+    expect(await seek(2500)).toEqual(failed('revert'));
+    target.writes.length = 0;
+    const { v } = model;
+    expect(frames()).toEqual([]);
+    expect(target.writes).toEqual([]);
+    expect(model.v).toBe(v);
+    expect(onRoot()).toBe(root);
+  });
+
+  /** A part drawn to its end, as the replay does. */
+  const built = (timeline: gsap.core.Timeline) => {
+    const part = timelineParts.build(timeline);
+    timelineParts.toEnd(part);
+    return part;
+  };
+  const thrownBy = (run: () => void) => {
+    const thrown: unknown[] = [];
+    try {
+      run();
+    } catch (error) {
+      thrown.push(error);
+    }
+    return thrown;
+  };
+
+  test.each([new Error('first'), undefined, 0, null, 'text'])(
+    'the first error is the one thrown, as it is: %s',
+    (error) => {
+      // GSAP undoes the last tween first, so the outer one's error is the
+      // first; the timeline the part moves, reverted after it, throws too.
+      const [outer, inner] = [scored(), scored()];
+      const ramp = gsap.timeline().to(inner, { score: 10, duration: 0.1 });
+      const part = built(
+        gsap
+          .timeline()
+          .to(ramp, { totalTime: 0.1, duration: 0.1 })
+          .to(outer, { score: 10, duration: 0.1 }, 0)
+      );
+      outer.broken = { error };
+      inner.broken = broken('later');
+      inner.writes.length = 0;
+      const thrown = thrownBy(() => timelineParts.revert(part));
+      expect(inner.writes).toContain(1);
+      expect(thrown).toHaveLength(1);
+      expect(thrown[0]).toBe(error);
+      expect(reverting()).toBe(false);
+      expect(frames()).toEqual([]);
+    }
+  );
+
+  test("a timeline the part's tweens move is reverted too", () => {
+    const [outer, inner] = [scored(), scored()];
+    const ramp = gsap.timeline().to(inner, { score: 10, duration: 0.1 });
+    const part = built(
+      gsap
+        .timeline()
+        .to(outer, { score: 10, duration: 0.1 })
+        .to(ramp, { totalTime: 0.1, duration: 0.1 }, 0)
+    );
+    expect([outer.score, inner.score]).toEqual([10, 10]);
+    outer.broken = broken('outer');
+    const thrown = thrownBy(() => timelineParts.revert(part));
+    expect(thrown).toEqual([new Error('outer')]);
+    expect(inner.score).toBe(1);
+    expect(ramp.parent).toBeNull();
+    inner.writes.length = 0;
+    expect(frames()).toEqual([]);
+    expect(inner.writes).toEqual([]);
+  });
+
+  test('a paused timeline in it stays where it is, as in a revert that does not throw', () => {
+    const [target, model] = [scored(), { v: 0 }];
+    const inner = gsap
+      .timeline({ paused: true })
+      .to(model, { v: 1, duration: 1, ease: 'none' });
+    inner.totalTime(0.5, true);
+    const part = built(
+      gsap.timeline().add(inner).to(target, { score: 10, duration: 0.1 }, 0)
+    );
+    for (const thrown of [[], [new Error('revert')]]) {
+      target.broken = thrown[0] && { error: thrown[0] };
+      expect(thrownBy(() => timelineParts.revert(part))).toEqual(thrown);
+      expect([inner.totalTime(), model.v]).toEqual([0.5, 0.5]);
+      target.broken = undefined;
+      timelineParts.build(part);
+      timelineParts.toEnd(part);
+    }
+    timelineParts.revert(part);
+  });
+
+  test('a kept timeline is left the way it first came', () => {
+    const target = scored();
+    const timeline = gsap
+      .timeline({ delay: 0.2 })
+      .to(target, { score: 10, duration: 0.1 });
+    const part = built(timeline);
+    // A takeout runs it back, faster.
+    timeline.timeScale(2).delay(0).reversed(true);
+    target.broken = broken('revert');
+    expect(thrownBy(() => timelineParts.revert(part))).toEqual([
+      new Error('revert'),
+    ]);
+    expect(timeline.timeScale()).toBe(1);
+    expect(timeline.delay()).toBe(0.2);
+    expect(timeline.reversed()).toBe(false);
+    // Mended, the next pass draws it from its start.
+    target.broken = undefined;
+    timelineParts.build(timeline);
+    expect(timelineParts.length(part)).toBeCloseTo(300);
+    timelineParts.place(part, 250);
+    expect(target.score).toBeGreaterThan(1);
+    expect(target.score).toBeLessThan(10);
+    timelineParts.revert(part);
+    expect(target.score).toBe(1);
+  });
+
+  // The tween is put back first, which renders it: before GSAP's revert.
+  test('a killed tween that throws as it is put back does not stop the revert', () => {
+    let failing = false;
+    let score = 1;
+    const target = {
+      get score() {
+        return score;
+      },
+      set score(value: number) {
+        if (failing) throw new Error('put back');
+        score = value;
+      },
+    };
+    const model = { v: 0 };
+    const timeline = gsap
+      .timeline()
+      .to(model, { v: 1, duration: 0.1 })
+      .set(target, { score: 10 }, 0);
+    const set = timeline
+      .getChildren(false, true, false)
+      .find((tween) => (tween as gsap.core.Tween).targets()[0] === target)!;
+    const part = built(timeline);
+    timelineParts.around!(() => {
+      set.kill();
+      timeline.restart();
+    });
+    failing = true;
+    expect(thrownBy(() => timelineParts.revert(part))).toEqual([
+      new Error('put back'),
+    ]);
+    expect(model.v).toBe(0);
+    expect(part.paused()).toBe(true);
+    expect(part.parent).toBeNull();
+    expect(frames()).toEqual([]);
+    expect(model.v).toBe(0);
+  });
+
+  // Put back, a from() tween is drawn past its start, and GSAP reverts its
+  // start there.
+  test.each([
+    ['revert()', (part: gsap.core.Timeline) => timelineParts.revert(part)],
+    ['revertUnbuilt()', () => timelineParts.revertUnbuilt!()],
+  ])(
+    'the flag is clear after a killed from() throws as %s puts it back',
+    (_name, revert) => {
+      const target = scored();
+      const timeline = gsap
+        .timeline()
+        .to({ v: 0 }, { v: 1, duration: 0.1 })
+        .from(target, { score: 10, duration: 0.1 }, 0);
+      const part = timelineParts.build(timeline);
+      // Before it was drawn past its start, and the part drawn on.
+      timelineParts.around!(() => gsap.killTweensOf(target));
+      timelineParts.toEnd(part);
+      expect(target.score).toBe(10);
+      target.broken = broken('put back');
+      expect(thrownBy(() => revert(part))).toEqual([new Error('put back')]);
+      expect(reverting()).toBe(false);
+      target.broken = undefined;
+      timeline.kill();
+      expect(frames()).toEqual([]);
+    }
+  );
+
+  test('the flag is as the revert found it, inside another revert', () => {
+    const target = scored();
+    const part = built(
+      gsap.timeline().to(target, { score: 10, duration: 0.1 })
+    );
+    target.broken = broken('inner');
+    const flag = () =>
+      (gsap.core as unknown as { reverting(): unknown }).reverting();
+    const config = { suppressEvents: true };
+    const seen: unknown[] = [];
+    const model = {
+      get v() {
+        return 0;
+      },
+      set v(_value: number) {
+        if (!reverting() || seen.length > 0) return;
+        seen.push(...thrownBy(() => timelineParts.revert(part)), flag());
+      },
+    };
+    const other = gsap
+      .timeline({ paused: true })
+      .to(model, { v: 1, duration: 0.1 });
+    other.totalTime(0.1, true);
+    // With a config of its own: the flag is the config, and the part's
+    // revert has GSAP's default.
+    other.revert(config);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toEqual(new Error('inner'));
+    expect(seen[1]).toBe(config);
+    expect(reverting()).toBe(false);
+  });
+});
+
+/**
+ * GSAP renders with state of the whole page's, and puts it back after with
+ * no `finally`. See guarded(), which keeps each of these from outliving a
+ * throw; the reverting flag has its own tests above and below.
+ */
+describe('what else a throw could leave in GSAP', () => {
+  const animator = (rest: () => GsapRestState) =>
+    gsapAnimator({
+      renderType: 'non-realtime',
+      hooks: { rest },
+    } as unknown as Parameters<typeof gsapAnimator>[0]);
+  /** `run` first in GSAP's next frame, before its own render. */
+  const firstInFrame = (run: () => void) => {
+    gsap.ticker.add(run, true, true);
+    expect(frames(1)).toEqual([]);
+  };
+  const thrownBy = (run: () => void) => {
+    try {
+      run();
+    } catch (error) {
+      return error;
+    }
+    return undefined;
+  };
+
+  // A tween before the one that throws, whose first draw GSAP puts off until
+  // the seek ends, in a frame it hasn't rendered yet.
+  const siblings: [string, string, (target: object) => gsap.core.Timeline][] = [
+    [
+      'a tween',
+      'first',
+      (target) =>
+        gsap
+          .timeline({ paused: true })
+          .to(target, { score: 10, duration: 0.2, ease: 'none' }),
+    ],
+    [
+      'one that moves a timeline whose setter throws too',
+      // Drawn as it is sought, before the other.
+      'second',
+      (target) =>
+        gsap
+          .timeline({ paused: true })
+          .to(
+            gsap
+              .timeline({ paused: true })
+              .from(target, { score: 10, duration: 0.2, lazy: false }),
+            { progress: 1, duration: 0.2, ease: 'none' }
+          ),
+    ],
+  ];
+  const failing = (sibling: (target: object) => gsap.core.Timeline) => {
+    const [first, second] = [scored(), scored()];
+    const timeline = sibling(second).from(
+      first,
+      { score: 10, duration: 0.2, lazy: false },
+      0
+    );
+    first.broken = broken('first');
+    second.broken = broken('second');
+    const still = () => {
+      for (const target of [first, second]) target.writes.length = 0;
+      expect(frames()).toEqual([]);
+      expect([first.writes, second.writes]).toEqual([[], []]);
+      expect(reverting()).toBe(false);
+    };
+    return { first, second, timeline, still };
+  };
+
+  describe.each(siblings)(
+    'a first draw put off: %s',
+    (_name, message, sibling) => {
+      test('a rest state that fails before GSAP renders the frame', async () => {
+        const work = await others();
+        const { timeline, first, second, still } = failing(sibling);
+        const { reset } = animator(() => [
+          [timeline, { progress: 0.5, paused: true }],
+        ]);
+        let thrown: unknown;
+        firstInFrame(() => {
+          thrown = thrownBy(reset!);
+          for (const target of [first, second]) target.writes.length = 0;
+        });
+        expect(thrown).toEqual(new Error(message));
+        // In GSAP's own render of the same frame.
+        expect([first.writes, second.writes]).toEqual([[], []]);
+        still();
+        await work();
+        timeline.kill();
+      });
+
+      // GSAP renders no frame then, so every first draw is put off.
+      test("a rest state that fails while the host has GSAP's root paused", async () => {
+        const work = await others();
+        const { timeline, first, second, still } = failing(sibling);
+        const root = gsap.globalTimeline;
+        root.pause();
+        try {
+          expect(frames(1)).toEqual([]);
+          const time = root.time();
+          const { reset } = animator(() => [
+            [timeline, { progress: 0.5, paused: true }],
+          ]);
+          expect(thrownBy(reset!)).toEqual(new Error(message));
+          expect([root.paused(), root.time()]).toEqual([true, time]);
+          expect((root as unknown as { _ts: number })._ts).toBe(0);
+          for (const target of [first, second]) target.writes.length = 0;
+        } finally {
+          root.resume();
+        }
+        // In resume(), which renders the root.
+        expect([first.writes, second.writes]).toEqual([[], []]);
+        still();
+        await work();
+        timeline.kill();
+      });
+    }
+  );
+
+  test("the host's own first draws stay put off, and its animations where they are", () => {
+    const [waiting, moving, target] = [{ v: 0 }, { v: 0 }, { v: 5 }];
+    const root = gsap.globalTimeline;
+    const tween = gsap.to(moving, { v: 1, duration: 10, ease: 'none' });
+    frames(2);
+    const { reset } = animator(() => [[target, { v: 1 }]]);
+    const seen: unknown[] = [];
+    firstInFrame(() => {
+      gsap.from(waiting, { v: 5, duration: 0.1 });
+      const before = [waiting.v, moving.v];
+      reset!();
+      expect([waiting.v, moving.v]).toEqual(before);
+      seen.push(target.v, waiting.v);
+    });
+    expect(seen).toEqual([1, 0]);
+    expect(waiting.v).toBeGreaterThan(0);
+    expect(Object.hasOwn(root, 'render')).toBe(false);
+    expect(root.paused()).toBe(false);
+    tween.kill();
+    frames();
+  });
+
+  describe('the current context', () => {
+    /** What a context left current would do to the host. */
+    const separate = (context: gsap.Context) => {
+      expect(gsap.context()).toBeFalsy();
+      const host = { v: 0 };
+      const tween = gsap.to(host, { v: 1, duration: 0.05 });
+      frames();
+      context.revert();
+      expect(host.v).toBe(1);
+      tween.kill();
+    };
+
+    test('a callback that throws as the rest state is written, at load', async () => {
+      const work = await others();
+      let armed = true;
+      let timeline: gsap.core.Timeline;
+      const context = gsap.context(() => {
+        timeline = gsap
+          .timeline({
+            paused: true,
+            onUpdate() {
+              if (armed) throw new Error('callback');
+            },
+          })
+          .to({ v: 0 }, { v: 1, duration: 0.2 });
+      });
+      const { answer } = await loaded({
+        rest: () => [[timeline!, { progress: 0.5 }]],
+      });
+      expect(answer).toEqual(failed('callback'));
+      armed = false;
+      separate(context);
+      await work();
+    });
+
+    test.each([true, false])(
+      'a hook whose context throws, caught by the hook: %s',
+      async (caught) => {
+        const work = await others();
+        const context = gsap.context(() => {});
+        const seek = await exported({
+          take: () => {
+            const thrown = thrownBy(() =>
+              context.add(() => {
+                throw new Error('in it');
+              })
+            );
+            if (!caught) throw thrown;
+            return gsap.timeline();
+          },
+        });
+        expect((await seek(1500))?.statusCode).toBe(caught ? 200 : 500);
+        separate(context);
+        await work();
+      }
+    );
+
+    test('the one that was current is current again, as it was', () => {
+      const inner = gsap.context(() => {});
+      const outer = gsap.context(() => {});
+      const { data } = inner as unknown as { data: unknown[] };
+      outer.add(() => {
+        const { last } = outer as unknown as { last: unknown };
+        const thrown = thrownBy(() =>
+          timelineParts.around!(() =>
+            inner.add(() => {
+              throw new Error('in it');
+            })
+          )
+        );
+        expect(thrown).toEqual(new Error('in it'));
+        expect(gsap.context()).toBe(outer);
+        expect((outer as unknown as { last: unknown }).last).toBe(last);
+        expect(data).toEqual([]);
+        // And none, when none was.
+        outer.ignore(() => {
+          thrownBy(() =>
+            timelineParts.around!(() =>
+              inner.add(() => {
+                throw new Error('in it');
+              })
+            )
+          );
+          expect(gsap.context()).toBeFalsy();
+        });
+      });
+      expect(gsap.context()).toBeFalsy();
+    });
+  });
+});
+
+// In real time the hook's kill takes the kept tween, and it is undone with
+// the pass here.
+test("a tween that an onInterrupt kills as a timeline's handover fails is back for the next seek", async () => {
+  let v = 1;
+  let armed = false;
+  const target = {
+    get v() {
+      return v;
+    },
+    set v(value: number) {
+      if (armed && value > 1) throw new Error('handover');
+      v = value;
+    },
+  };
+  const model = { v: 0 };
+  const kept = gsap
+    .timeline({ paused: true })
+    .to(model, { v: 10, duration: 0.4, ease: 'none' });
+  const seek = await exported(
+    {
+      rest: () => [
+        [model, { v: 0 }],
+        [target, { v: 1 }],
+      ],
+      take: () => kept,
+      update: () => ({
+        in: () =>
+          gsap
+            .timeline({
+              paused: true,
+              delay: -0.05,
+              onInterrupt() {
+                if (armed) kept.getChildren()[0]?.kill();
+              },
+            })
+            .to(target, { v: 10, duration: 0.4 }),
+      }),
+    },
+    [
+      play,
+      at(1500, 'updateAction', { data: { text: 'B' } }),
+      at(3000, 'stopAction'),
+    ]
+  );
+  const drawn = async () => {
+    const values: number[] = [];
+    for (const timestamp of [500, 1200, 1700, 500]) {
+      expect(await seek(timestamp)).toEqual(ok);
+      values.push(model.v, v);
+    }
+    return values;
+  };
+  const before = await drawn();
+  armed = true;
+  expect(await seek(1700)).toEqual(failed('handover'));
+  armed = false;
+  expect(kept.getChildren()).toHaveLength(1);
+  expect(await drawn()).toEqual(before);
+});
+
+// What guarded() is there for, and what it uses. If the first test
+// fails after a GSAP upgrade, look at which half: when a failed revert()
+// leaves the flag clear, guarded() can go; when the second call leaves
+// it set, guarded() needs another way.
+describe('GSAP', () => {
+  const failing = () => {
+    const target = scored();
+    const timeline = gsap
+      .timeline({ paused: true })
+      .to(target, { score: 10, duration: 0.1 });
+    timeline.totalTime(0.1, true);
+    target.broken = broken('revert');
+    return timeline;
+  };
+
+  test('a revert() that throws leaves the flag set; one on an object that throws when read puts it to its config', () => {
+    const timeline = failing();
+    const { revert } = gsap.core.Animation.prototype;
+    const unreadable = {
+      get _initted() {
+        throw new Error('unreadable');
+      },
+    } as unknown as gsap.core.Animation;
+    expect(() => timeline.revert()).toThrow('revert');
+    const left = reverting();
+    expect(() => revert.call(unreadable, 0 as unknown as object)).toThrow(
+      'unreadable'
+    );
+    expect(left).toBe(true);
+    expect(reverting()).toBe(false);
+    timeline.kill();
+  });
+
+  test('a GSAP that puts the flag back itself is left alone', () => {
+    const { prototype } = gsap.core.Animation;
+    const { revert } = prototype;
+    const clear = () => {
+      const unreadable = {
+        get _initted() {
+          throw new Error('unreadable');
+        },
+      } as unknown as gsap.core.Animation;
+      try {
+        revert.call(unreadable, 0 as unknown as object);
+      } catch {}
+    };
+    const target = scored();
+    const part = timelineParts.build(
+      gsap.timeline().to(target, { score: 10, duration: 0.1 })
+    );
+    timelineParts.toEnd(part);
+    target.broken = broken('revert');
+    // The flag as this GSAP's own `finally` has it.
+    clear();
+    const reverted: unknown[] = [];
+    prototype.revert = function (this: gsap.core.Animation, config?: object) {
+      reverted.push(this);
+      try {
+        return revert.call(this, config);
+      } catch (error) {
+        clear();
+        throw error;
+      }
+    } as typeof revert;
+    try {
+      expect(() => timelineParts.revert(part)).toThrow('revert');
+    } finally {
+      prototype.revert = revert;
+    }
+    // Only animations: no object that throws when read.
+    expect(reverted[0]).toBe(part);
+    for (const each of reverted) {
+      expect(each).toBeInstanceOf(gsap.core.Animation);
+    }
+    expect(reverting()).toBe(false);
+  });
+
+  // If one of the next two fails after a GSAP upgrade: when the state is as
+  // before after the throw, that part of guarded() can go; otherwise it needs
+  // another way.
+  test("a first draw waits in GSAP's queue in a frame it has not rendered; updateRoot() in a revert, with a root that draws nothing, ends that and draws nothing", () => {
+    const root = gsap.globalTimeline as unknown as { render?: () => unknown };
+    const make = () => {
+      const target = scored();
+      const { writes } = target;
+      return { writes, tween: gsap.from(target, { score: 10, duration: 1 }) };
+    };
+    let seen: unknown[] = [];
+    const listener = () => {
+      const waiting = make();
+      const before = [...waiting.writes];
+      root.render = () => root;
+      const nothing = {
+        data: 'nested',
+        get _initted() {
+          gsap.updateRoot(gsap.ticker.time);
+          return false;
+        },
+      } as unknown as gsap.core.Animation;
+      try {
+        gsap.core.Animation.prototype.revert.call(nothing, {});
+      } finally {
+        delete root.render;
+      }
+      const left = reverting();
+      const next = make();
+      seen = [before, [...waiting.writes], left, [...next.writes]];
+      waiting.tween.kill();
+      next.tween.kill();
+    };
+    gsap.ticker.add(listener, true, true);
+    expect(frames(1)).toEqual([]);
+    expect(seen).toEqual([[], [], false, [10]]);
+  });
+
+  test('a throw in a context leaves it current; one in ignore() leaves none', () => {
+    const stop = () => {
+      throw new Error('stop');
+    };
+    const context = gsap.context(() => {});
+    expect(gsap.context()).toBeFalsy();
+    expect(() => context.add(stop)).toThrow('stop');
+    const left = gsap.context();
+    expect(() => context.ignore(stop)).toThrow('stop');
+    expect(left).toBe(context);
+    expect(gsap.context()).toBeFalsy();
+  });
 });
