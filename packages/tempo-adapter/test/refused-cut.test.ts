@@ -554,7 +554,7 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
         });
 
         // The bind error is the author's bug: live answers it, export draws
-        // the cut and answers 200.
+        // the cut, answers 200 and logs it (unbound-takeout-log.test.ts).
         test('the old data accepted: export answers 200', () =>
           framesThenAnswers(
             failing(() => undefined),

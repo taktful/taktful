@@ -699,6 +699,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
      * stopped there, and a seek at or after it fails with `error`.
      */
     failed: { at: number; error: unknown } | undefined;
+    /**
+     * The takeouts whose animation tempo refused to bind, in time order,
+     * for reportUnbound: with the walk, so a round that is planned again
+     * takes its own along. `nth` is which one at that time, from 0.
+     */
+    unbound: { at: number; nth: number; error: unknown }[];
     /** This stretch plans on from a candidate: what it finds is tentative. */
     resumed: boolean;
     /** Where this stretch began. */
@@ -913,6 +919,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
 
   /** The refusal of the last bind place() answered null for. */
   let bindRefusal: UnsupportedError | undefined;
+  /** What that bind threw: the error live logs for a takeout. */
+  let bindError: unknown;
   /** Place `anim` now; null when tempo refuses to bind it. */
   const place = (anim: Animation): Placed | null => {
     try {
@@ -925,6 +933,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       const refused = refusal(error);
       if (!isErrorOf(refused, UnsupportedError)) throw error;
       bindRefusal = refused;
+      bindError = error;
       return null;
     }
   };
@@ -2317,6 +2326,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
         if (length !== null && length !== 'cut' && segment.kind !== 'cut') {
           segmentSinceReset = true;
         }
+        if (length === 'cut') {
+          const at = segment.start;
+          const last = w.unbound.at(-1);
+          const nth = last?.at === at ? last.nth + 1 : 0;
+          w.unbound.push({ at, nth, error: bindError });
+        }
         if (renderRefused) {
           w.refusals.push({
             iteration: w.planner.iterations,
@@ -2414,6 +2429,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       cancelled: new Set(),
       fresh: true,
       failed: undefined,
+      unbound: [],
       resumed: false,
       from: { iteration: 0, segments: 0, changes: 0, steps: 0 },
       refusals: [],
@@ -3050,6 +3066,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       };
     }
     const plan = current;
+    sought = plan;
     if (plannedFor(plan, ms)) return;
     walkSeek = ms;
     let w = plan.walk;
@@ -3133,6 +3150,36 @@ export function nonRealTime<D extends GraphicDescriptor>(
     done: w.planner.done,
     ...plan.last,
   });
+
+  /**
+   * The plan of the running seek, also once a failure has dropped it. The
+   * seek clears it as it ends, so a dropped plan isn't kept.
+   */
+  let sought: Current | undefined;
+  /** The failed takeouts of the schedule `version` logged, by time and `nth`. */
+  let reported = { version: -1, keys: new Set<string>() };
+  /**
+   * Logs the error of each takeout that could not start at or before `ms`,
+   * as live logs it. Seeks answer 200 past the cut (or the refusal of the
+   * old data's render), and no action asked for an automatic takeout, so
+   * the log is all an export shows of it. Once for each such takeout of a
+   * schedule, when a seek ends, drawn or failed. Not where the takeout is
+   * planned: planning runs ahead of the seek, and a round may be planned
+   * again. Nor kept with the plan, which a failed seek drops.
+   */
+  const reportUnbound = ({ version, walk }: Current, ms: number) => {
+    if (reported.version !== version) reported = { version, keys: new Set() };
+    for (const { at, nth, error } of walk?.unbound ?? []) {
+      if (at > ms) break;
+      const key = `${at} ${nth}`;
+      if (reported.keys.has(key)) continue;
+      reported.keys.add(key);
+      console.error(
+        `tempo: the takeout() animation of "${graphic.descriptor.id}" could not start at ${at} ms; export takes it off air there:`,
+        error
+      );
+    }
+  };
 
   /** The step built; for a segment, segmentStart's answer. */
   const perform = (step: Step, entered: boolean) => {
@@ -4025,7 +4072,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
         seeking = false;
         phase = undefined;
         time = undefined;
+        const plan = sought;
+        sought = undefined;
         watch?.drain();
+        // Not for set()'s check of its updates, which is no seek.
+        if (plan && !repeats) reportUnbound(plan, ms);
       }
       if (!keyed) return;
       // Step 3: only with a keyed canvas, after the seek has ended.

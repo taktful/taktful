@@ -45,7 +45,9 @@ async function expectFailure(
       statusCode: 500,
       statusMessage: 'a thrown object whose message cannot be read',
     });
-    expect(logged.mock.calls[0]?.[0]).toBe(reason);
+    // Not always the first: export also logs a takeout() animation that
+    // didn't start, as after a take that returns none.
+    expect(logged.mock.calls.some(([first]) => first === reason)).toBe(true);
   } finally {
     logged.mockRestore();
   }
