@@ -68,6 +68,21 @@
       every refusal is recovered when a later <code>in()</code> animation
       rejects with it. Before, the old data wasn't recovered then.
     </li>
+    <li>
+      When a <code>takeout()</code> animation couldn't start and the old data
+      rendered and was reset, with <code>whileAnimating: 'wait'</code>, the next
+      waiting action starts at the time of the cut, also when timers run late.
+      Before, live could start it a frame later than export. The action that
+      needed the takeout still answers 500 (<a href="#/hooks/failures"
+        >Failures and recovery</a
+      >).
+    </li>
+    <li>
+      A graphic whose <code>takeout()</code> animation couldn't start is
+      recovered when a later action fails with the same error object. Before,
+      the old data wasn't rendered then and <code>recover()</code> wasn't
+      called.
+    </li>
   </ul>
 
   <h3>Players and programs</h3>
