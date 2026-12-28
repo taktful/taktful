@@ -6,6 +6,7 @@ import {
   answerKey,
   mount,
   ografLiveEqualsExport,
+  type MountedGraphic,
 } from '@taktful/vite/testing';
 import { chromium, expect, test, type Page } from '@playwright/test';
 
@@ -352,6 +353,115 @@ test.describe('the media guard in non-real-time mounts (issue 1, item 11)', () =
     const live = await mount(page, 'flick', { outDir });
     expect(await live.play()).toMatchObject({ statusCode: 200 });
     expect(await paused(live)).toBe(false);
+  });
+});
+
+test.describe('a media target in an export (issue 148, item 370)', () => {
+  test('one on the stage at the load: the load is refused', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'flick', {
+      outDir,
+      renderType: 'non-realtime',
+      data: { target: 'prepare' },
+    });
+    expect(g.loadResult).toMatchObject({
+      statusCode: 400,
+      statusMessage: expect.stringMatching(
+        /^tempo: "flick" has a media target on <video>, and an export plays no video or audio: set supportsNonRealTime: false/
+      ),
+    });
+  });
+
+  test('one the take animates: seeks fail from the take on', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'flick', {
+      outDir,
+      renderType: 'non-realtime',
+      data: { target: 'take' },
+    });
+    expect(g.loadResult).toMatchObject({ statusCode: 200 });
+    await g.schedule([
+      { timestamp: 200, action: { type: 'playAction', params: {} } },
+    ]);
+    const refused = {
+      statusCode: 500,
+      statusMessage: expect.stringMatching(
+        /^tempo: at 200 ms "flick" animates a media target on <video>, and an export plays no video or audio/
+      ),
+    };
+    expect(await g.goToTime(400)).toMatchObject(refused);
+    expect(await g.goToTime(100)).toMatchObject({ statusCode: 200 });
+    expect(await g.goToTime(200)).toMatchObject(refused);
+  });
+
+  /** Whether the video in the graphic's iframe is another window's. */
+  const foreign = (g: MountedGraphic) =>
+    g.eval('iframe', (el) => {
+      const video = (el as HTMLIFrameElement).contentDocument!.querySelector(
+        'video'
+      )!;
+      return video.localName === 'video' && !(video instanceof Element);
+    });
+
+  test("one on an iframe's video, which rest() animates: the load is refused", async ({
+    page,
+  }) => {
+    const g = await mount(page, 'flick', {
+      outDir,
+      renderType: 'non-realtime',
+      data: { target: 'frame-rest' },
+    });
+    expect(g.loadResult).toMatchObject({
+      statusCode: 400,
+      statusMessage: expect.stringMatching(
+        /^tempo: rest\(\) of "flick" animates a media target on <video>, and an export plays no video or audio/
+      ),
+    });
+  });
+
+  test("one on an iframe's video, which the take animates: seeks fail from the take on", async ({
+    page,
+  }) => {
+    const g = await mount(page, 'flick', {
+      outDir,
+      renderType: 'non-realtime',
+      data: { target: 'frame-take' },
+    });
+    expect(g.loadResult).toMatchObject({ statusCode: 200 });
+    expect(await foreign(g)).toBe(true);
+    await g.schedule([
+      { timestamp: 200, action: { type: 'playAction', params: {} } },
+    ]);
+    const refused = {
+      statusCode: 500,
+      statusMessage: expect.stringMatching(
+        /^tempo: at 200 ms "flick" animates a media target on <video>, and an export plays no video or audio/
+      ),
+    };
+    expect(await g.goToTime(400)).toMatchObject(refused);
+    expect(await g.goToTime(100)).toMatchObject({ statusCode: 200 });
+    expect(await g.goToTime(200)).toMatchObject(refused);
+  });
+
+  test('on a manual clock the clip is sought to each frame', async ({
+    page,
+  }) => {
+    const g = await mount(page, 'flick', {
+      outDir,
+      clock: 'manual',
+      data: { target: 'take' },
+    });
+    await g.begin('playAction');
+    await g.advance(400);
+    await g.frame();
+    expect(
+      await g.eval('video', (el) => {
+        const { currentTime, paused } = el as HTMLVideoElement;
+        return { currentTime, paused };
+      })
+    ).toEqual({ currentTime: expect.closeTo(0.42, 3), paused: true });
   });
 });
 

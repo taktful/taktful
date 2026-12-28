@@ -7,6 +7,7 @@ export default defineGraphic({
     'The spool graphic with a rest animation that binds the clip to its first frame, for the conformance suite (issue 1, item 213).',
   stepCount: 1,
   supportsRealTime: true,
-  supportsNonRealTime: true,
+  // An export plays no media.
+  supportsNonRealTime: false,
   schema: gdd.object({}),
 });

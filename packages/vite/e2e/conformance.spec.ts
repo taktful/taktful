@@ -102,10 +102,16 @@ const framesOnly = new Proxy(test, {
   },
 });
 
-test.describe('slow export seeks', () => {
-  // The clip's seeks and paint waits together exceed this suite's budget.
-  test.describe.configure({ timeout: 500 });
-  ografConformance(framesOnly, expect, 'spool', { outDir, timeout: 30_000 });
+test.describe('slow export preparation', () => {
+  // The update's prepare() in non-real time, which setActionsSchedule()
+  // waits for, takes longer than this suite's timeout. The rest of the test
+  // takes about a second.
+  test.describe.configure({ timeout: 3000 });
+  ografConformance(framesOnly, expect, 'lag', {
+    outDir,
+    updateData: { text: 'Slow', exportMs: 3500 },
+    timeout: 30_000,
+  });
 });
 
 test.describe('slow prepare on the manual clock', () => {
