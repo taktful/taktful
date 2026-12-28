@@ -1,5 +1,5 @@
 import { defineGraphic, gdd } from '@taktful/schema';
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { UnsupportedError, type ScheduledAction } from '../src/protocol.ts';
 import { replay } from '../src/replay.ts';
 import {
@@ -226,6 +226,126 @@ test.each([
     }
   );
   await expect(frames.seek(0)).rejects.toBe(reason);
+});
+
+// A revert that throws keeps no other part from being undone. The first error
+// is the one that comes out, unchanged, and a planning pass is off air after it.
+describe.each(['planning', 'a seek back', 'teardown'])(
+  'a part that fails to revert at %s',
+  (when) => {
+    test.each<[string, string[], unknown]>([
+      ['alone', [], reason],
+      ['and those after it', ['take', 'unbuilt'], reason],
+      ['alone, throwing undefined', [], undefined],
+      [
+        'throwing undefined, and those after it',
+        ['take', 'unbuilt'],
+        undefined,
+      ],
+    ])('%s', async (_, others, thrown) => {
+      const s = schedule();
+      await s.set([
+        play,
+        {
+          timestamp: 100,
+          action: { type: 'customAction', params: { id: 'flash', payload: 1 } },
+        },
+      ]);
+      const events: string[] = [];
+      let broken = when === 'planning';
+      const undo = (part: string) => {
+        events.push(part);
+        if (!broken) return;
+        if (part === 'flash') throw thrown;
+        // Not the undo before anything is built.
+        if (events.includes('flash') && others.includes(part))
+          throw new Error(part);
+      };
+      const frames = replay(
+        {
+          descriptor,
+          stage: document.createElement('div'),
+          renderType: 'non-realtime',
+          renderCharacteristics: {},
+          scheduleVersion: s.version,
+          planning: s.planning,
+          hooks: { take: () => 'take', actions: { flash: () => 'flash' } },
+          reset() {},
+          setFrameState: (onAir, step) => events.push(`${onAir} ${step}`),
+          withData: (_, run) => run(),
+          showFrame() {},
+          measuredPlan: (pass, ms) => s.measuredPlan(pass, ms),
+        },
+        {
+          build: (part) => part as string,
+          length: () => 10,
+          place() {},
+          toEnd() {},
+          revert: undo,
+          revertUnbuilt: () => undo('unbuilt'),
+        }
+      );
+      if (!broken) await frames.seek(200);
+      broken = true;
+      events.length = 0;
+      await expect(
+        (async () =>
+          when === 'teardown' ? frames.teardown() : await frames.seek(0))()
+      ).rejects.toBe(thrown);
+      const undone = events.slice(events.indexOf('flash'));
+      expect(undone).toEqual([
+        'flash',
+        'take',
+        'unbuilt',
+        ...(when === 'planning' ? ['false undefined'] : []),
+      ]);
+      // Once it reverts again, a seek starts over.
+      broken = false;
+      await frames.seek(200);
+      expect(frames.drawnPlan()).toBeDefined();
+    });
+  }
+);
+
+// The plan knows the action fails, so this seek doesn't plan again: nothing but
+// the seek itself takes the frame shown off the page.
+test('a seek past an action that fails undoes the frame shown', async () => {
+  const s = schedule();
+  await s.set([
+    play,
+    {
+      timestamp: 100,
+      action: { type: 'customAction', params: { id: 'flash', payload: 1 } },
+    },
+  ]);
+  const events: string[] = [];
+  const frames = replay(
+    {
+      descriptor,
+      stage: document.createElement('div'),
+      renderType: 'non-realtime',
+      renderCharacteristics: {},
+      scheduleVersion: s.version,
+      planning: s.planning,
+      hooks: { take: () => 'take', actions: { flash: fail } },
+      reset() {},
+      setFrameState() {},
+      withData: (_, run) => run(),
+      showFrame() {},
+      measuredPlan: (pass, ms) => s.measuredPlan(pass, ms),
+    },
+    {
+      build: (part) => (events.push(`build ${part}`), part as string),
+      length: () => 10,
+      place() {},
+      toEnd() {},
+      revert: (part) => events.push(`undo ${part}`),
+    }
+  );
+  await frames.seek(50);
+  events.length = 0;
+  await expect(frames.seek(200)).rejects.toBe(reason);
+  expect(events).toEqual(['undo take']);
 });
 
 // Item 345. Planning again can't leave the load data out, so a refusal of it

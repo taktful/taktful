@@ -4056,3 +4056,84 @@ test('a revert that fails after planning fails the seek', async () => {
   expect(g.model.text).toBe('B');
   errors.mockRestore();
 });
+
+// The takeout's target throws when it is undone. The take, built before it, is
+// undone all the same, so a later seek draws it from its start.
+test.each(['planning', 'a seek back', 'a frame that fails'])(
+  'after a revert that fails after %s, the other parts are still undone',
+  async (when) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const taken = { x: 0 };
+    let score = 1;
+    let broken = when === 'planning';
+    let failing = false;
+    const target = {
+      get score() {
+        return score;
+      },
+      set score(value: number) {
+        if (broken && value === 1) throw new Error('stuck');
+        score = value;
+      },
+    };
+    const g = graphic((model) => ({
+      render(data: Data) {
+        if (failing && data.text === 'B') throw new Error('render');
+        model.text = data.text;
+      },
+      take: () =>
+        gsap.timeline().to(taken, { x: 10, duration: 0.5, ease: 'none' }),
+      takeout: () => gsap.timeline().to(target, { score: 10, duration: 0.1 }),
+    }));
+    const seek = (timestamp: number) => g.element.goToTime!({ timestamp });
+    await g.schedule([play(0), stop(1000), update(2000, { text: 'B' })]);
+    if (when !== 'planning') {
+      expect(await seek(1500)).toEqual({ statusCode: 200 });
+      expect([taken.x, score]).toEqual([10, 10]);
+      broken = true;
+      failing = when === 'a frame that fails';
+    }
+    // The revert's error, also over the render's.
+    expect(await seek(failing ? 2500 : 0)).toMatchObject({
+      statusCode: 500,
+      statusMessage: 'stuck',
+    });
+    expect(taken.x).toBe(0);
+    broken = false;
+    failing = false;
+    expect(await seek(250)).toEqual({ statusCode: 200 });
+    close(taken.x, 5);
+    errors.mockRestore();
+  }
+);
+
+// Item 352. A retry doesn't undo what a failed revert left, but the rest state
+// is written before it plans again.
+test('a value in rest() is put back after a failed revert', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  let score = 1;
+  let broken = true;
+  const target = {
+    get score() {
+      return score;
+    },
+    set score(value: number) {
+      if (broken && score === 10 && value === 1) throw new Error('stuck');
+      score = value;
+    },
+  };
+  const g = graphic((model) => ({
+    rest: () => [
+      [model, { v: 0, bar: 0 }],
+      [target, { score: 1 }],
+    ],
+    take: () => gsap.timeline().to(target, { score: 10, duration: 0.1 }),
+  }));
+  await g.schedule([play(1000), stop(2000)]);
+  const seek = () => g.element.goToTime!({ timestamp: 0 });
+  expect(await seek()).toMatchObject({ statusCode: 500 });
+  broken = false;
+  expect(await seek()).toEqual({ statusCode: 200 });
+  expect(score).toBe(1);
+  errors.mockRestore();
+});

@@ -3727,3 +3727,65 @@ describe("waapiElement, an update's onAir() and a kept loop (item 43)", () => {
     expect(await retake).toMatchObject({ statusCode: 200 });
   });
 });
+
+// GSAP's case is in packages/gsap-adapter/test/nrt-updates.test.ts.
+test.each(['planning', 'a seek back'])(
+  "a revert that fails after %s leaves no other action's animation on the page",
+  async (when) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let broken = when === 'planning';
+    const { element, made } = makeGraphic(
+      (made) => ({
+        take: animation(made, 'take', { duration: 100 }),
+        actions: {
+          pulse: () => {
+            // Its fill is what the replay needs: only a revert writes it.
+            const pulse = animation(made, 'pulse', {
+              duration: 100,
+              fill: 'both',
+            })();
+            const { updateTiming } = pulse.effect as AnimationEffect;
+            (pulse.effect as AnimationEffect).updateTiming = (timing) => {
+              if (broken) throw new Error('stuck');
+              updateTiming(timing);
+            };
+            return pulse;
+          },
+        },
+      }),
+      { nonRealTime: true }
+    );
+    await element.load({
+      renderType: 'non-realtime',
+      renderCharacteristics: {},
+    });
+    await element.setActionsSchedule!({
+      schedule: [
+        { timestamp: 0, action: { type: 'playAction', params: {} } },
+        {
+          timestamp: 1000,
+          action: {
+            type: 'customAction',
+            params: { id: 'pulse', payload: null },
+          },
+        },
+      ],
+    } as never);
+    const seek = (timestamp: number) => element.goToTime!({ timestamp });
+    if (!broken) {
+      expect(await seek(1500)).toEqual({ statusCode: 200 });
+      broken = true;
+    }
+    expect(await seek(0)).toMatchObject({
+      statusCode: 500,
+      statusMessage: 'stuck',
+    });
+    const takes = made.filter(({ name }) => name === 'take');
+    expect(takes.length).toBeGreaterThan(0);
+    expect(takes.map(({ playState }) => playState)).toEqual(
+      takes.map(() => 'idle')
+    );
+    broken = false;
+    errors.mockRestore();
+  }
+);
