@@ -38,10 +38,12 @@ type Fake = AnimationHandle & {
 };
 
 const noX = new UnsupportedError('no X', 409);
+const bind = new Error('does not bind');
 
 async function onAir(
   whileAnimating: 'supersede' | 'wait',
-  thrown: Thrown = {}
+  thrown: Thrown = {},
+  unbound = false
 ) {
   const log: string[] = [];
   const clock = { now: 0, pinned: undefined as number | undefined };
@@ -80,7 +82,10 @@ async function onAir(
     });
   }
   const animator = (): Animator<AnimationHandle> => ({
-    toHandle: (handle) => handle,
+    toHandle(handle) {
+      if ((handle as unknown) === 'unbound') throw bind;
+      return handle;
+    },
     after: (first, next) =>
       new Promise((resolve, reject) => {
         const run = (at: number) => {
@@ -122,7 +127,7 @@ async function onAir(
         log.push(`take@${time()}`);
         return animation('take');
       },
-      takeout: () => animation('first'),
+      takeout: () => (unbound ? ('unbound' as never) : animation('first')),
       update: (prev, next) =>
         prev.mode === next.mode
           ? {
@@ -258,5 +263,24 @@ describe.each(['supersede', 'wait'] as const)('%s', (whileAnimating) => {
     });
     expect(log).toEqual(['render Y:Y', 'render Hello:undefined', 'reset']);
     expect(g.onAir).toBe(false);
+  });
+
+  // The action answers what the recovery threw, so only the log has the
+  // error of the takeout.
+  describe.each([
+    ['a stop', 'stopAction', {}],
+    ['a retake', 'updateAction', { data: { mode: 'b' } }],
+  ] as const)('%s whose takeout does not bind', (_action, type, params) => {
+    test.each<[string, Thrown, number, unknown[]]>([
+      ['is accepted', {}, 500, [bind]],
+      ['refuses', { render: { error: refusal } }, 422, [bind]],
+      ['fails', { render: { error: broken } }, 500, [bind, broken]],
+    ])('the recovery %s', async (_name, thrown, statusCode, logged) => {
+      const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { g } = await onAir(whileAnimating, thrown, true);
+      expect(await g[type](params as never)).toMatchObject({ statusCode });
+      expect(report.mock.calls).toEqual(logged.map((error) => [error]));
+      expect(g.onAir).toBe(false);
+    });
   });
 });
