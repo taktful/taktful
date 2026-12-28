@@ -807,8 +807,8 @@ let eagerIn = -1;
  * nothing and isn't paused (paused, it does nothing), and as in a revert, in
  * which it leaves the queue alone, with what the host has in it. What the host
  * makes later in the frame is drawn at once too.
- * GSAP's ticker is woken first, if it sleeps. Woken by the first animation
- * made or moved after this, it would run a new frame then, not marked.
+ * GSAP's ticker is woken first, if it sleeps: the frame that runs then is over
+ * before anything is drawn. guarded() marks the ones that run after this.
  */
 const drawAtOnce = () => {
   const { ticker } = gsap;
@@ -878,11 +878,21 @@ const setContext = (context: gsap.Context | null | undefined) => {
 const guarded = <T>(run: () => T): T => {
   const flag = reverting();
   const context = gsap.context();
+  // A new frame can run during `run`: when a listener of the host's or the
+  // graphic calls ticker.tick(), or puts the ticker to sleep and the next
+  // animation wakes it. Each call has a listener of its own: ticker.add() first
+  // takes off one that is there already, which would be an outer call's. Added
+  // at the end, as in drawAtOnce().
+  const markNew = () => {
+    if (gsap.ticker.frame !== eagerIn) markFrame();
+  };
   try {
-    // In here, as it may run a frame of the host's, which may throw.
+    // In here, as both may run a frame of the host's, which may throw.
     drawAtOnce();
+    gsap.ticker.add(markNew);
     return run();
   } finally {
+    gsap.ticker.remove(markNew);
     // 0 for undefined, which revert() reads as its default config.
     if (reverting() !== flag) {
       upToThrow((stop) => revertingWith(flag || 0, stop));
