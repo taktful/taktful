@@ -290,14 +290,16 @@ export interface PlanOptions<T> {
    * hook returned no animation; `null` when the graphic refuses it (its
    * hook threw an UnsupportedError, which it sets as the segment's
    * `refusal`), which leaves the graphic as it was;
-   * for a takeout, `'cut'` when its animation fails (a tempo bind error,
-   * the author's bug): a takeout with no animation, the graphic off air at
-   * once with the data shown, and a `cut` in its place (the stop, play or
-   * retake fails, as in real time, and answers the `refusal` set on that
-   * cut, if any). Asked for every segment in order, a cut too, whose answer
-   * is ignored. `plan` is the plan so far: its data changes are every one
-   * before the segment in the plan's order (only an update's own change at
-   * the end may still be taken back, see cut()).
+   * for a takeout, `'cut'` when its animation can't start (a tempo bind
+   * error, an ordinary error thrown as it binds, or a hook that returned a
+   * promise or another value that isn't an animation): a takeout with no
+   * animation, the graphic off air at once with the data shown, and a `cut`
+   * in its place (the stop, play or retake fails, as in real time, and
+   * answers the `refusal` set on that cut, if any). Asked for every segment
+   * in order, a cut too, whose answer is ignored. `plan` is the plan so far:
+   * its data changes are every one before the segment in the plan's order
+   * (only an update's own change at the end may still be taken back, see
+   * cut()).
    */
   duration(
     segment: Segment<T>,

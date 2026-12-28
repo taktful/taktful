@@ -1329,8 +1329,9 @@ export class GraphicController<
 
   /**
    * Chained: the takeout of `data` (the data shown) as a handle. One whose
-   * handle fails to build with an error that is not a refusal (a tempo
-   * bind error) is a takeout with no animation: off air at once, at the
+   * handle fails to build with an Error that is not a refusal (a tempo
+   * bind error, one thrown by a function value or a getter, a hook that
+   * returned a promise) is a takeout with no animation: off air at once, at the
    * time pinned now, showing `data`, and the error thrown on in a
    * FailedTakeout, as a failure (logged, 500) that needs no recovery. The
    * planner has a `cut` there, and in the waiting queue the next action
