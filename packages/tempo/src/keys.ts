@@ -94,6 +94,9 @@ export interface DrawTarget {
    * takes it in the same turn as what it checks, then awaits it (§7). A
    * target whose draw finds every error before it returns has none:
    * `drawFailure`, read after the draw, is its verdict.
+   *
+   * On a `<video>` or `<audio>` the key is reserved for media targets: a
+   * taktful export refuses a graphic whose stage holds one with it.
    */
   [drawVerdict]?(): Promise<TempoError | undefined>;
 }

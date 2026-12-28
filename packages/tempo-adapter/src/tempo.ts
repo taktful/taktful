@@ -410,7 +410,8 @@ export function tempoAnimator<D extends GraphicDescriptor>(
     const rest = exp().user(() => hooks().rest?.());
     if (!rest) return;
     const program = createProgram();
-    exp().user(() => program.place(rest, { at: 0 }));
+    const p = exp().user(() => program.place(rest, { at: 0 }));
+    exp().refuseMediaAtRest(program.targetsOf(p));
     program.write(0);
     restAtLoad = () => program.restore();
   };
@@ -434,7 +435,12 @@ export function tempoAnimator<D extends GraphicDescriptor>(
     // non-real-time load that failed once it was in (core's import of the
     // planner failing), and a real-time load after it must not make the
     // walk, which reads `graphic.planning`.
-    wrapHooks: (h) => (realtime() ? h : exp().wrapHooks(h)),
+    // The load has rendered: a media target on the stage refuses it here.
+    wrapHooks(h) {
+      if (realtime()) return h;
+      exp().refuseMediaOnStage();
+      return exp().wrapHooks(h);
+    },
     // Only a walk throws errors of its own out of a hook call.
     ownsError: (error) =>
       !realtime() && nrt !== undefined && nrt.ownsError(error),

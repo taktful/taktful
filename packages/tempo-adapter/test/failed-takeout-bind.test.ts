@@ -585,6 +585,89 @@ describe.each([
     ]);
   });
 
+  // The error holds a placement, of the author's program. The walk's own has
+  // none to look at, and the error is the seek's as it is: as with a time
+  // error, export can't tell it from one of the walk's draws.
+  describe("a draw error of the author's own program", () => {
+    const inner = new Error('inner draw error');
+    const drawing = (box: Box) =>
+      to(box, {
+        opacity() {
+          createProgram({
+            draw() {
+              throw inner;
+            },
+          }).place(to({ x: 0 }, { x: 10, duration: 100 }), { at: 0 });
+          return 0;
+        },
+        duration: 400,
+      });
+
+    test('seeks fail', async () => {
+      const options: O = {
+        characteristics,
+        hooks: (box) => ({ takeout: () => drawing(box) }),
+      };
+      const live = await liveOf(options, stop, 2300);
+      expect(live.statuses).toEqual([200, 500, 200]);
+      expect(live.messages[1]).toContain('inner draw error');
+      const x = await exported(options, stop);
+      for (const t of [999, 1000, 2200, 999, 1000])
+        expect(await x.seek(t), `${t}`).toEqual(
+          t < 1000 ? ok : answer(live.messages[1]!)
+        );
+      expect(reports()).toEqual([]);
+      expect(seekErrors()).toMatchObject([
+        { code: 'draw', cause: inner },
+        { code: 'draw', cause: inner },
+        { code: 'draw', cause: inner },
+      ]);
+    });
+
+    const others: [string, O, Step][] = [
+      [
+        'a custom action',
+        {
+          hooks: (box) => ({
+            actions: { flash: () => drawing(box), nothing: () => undefined },
+          }),
+        },
+        [0, 'customAction', { id: 'flash' }],
+      ],
+      [
+        "an in-place update's out",
+        { hooks: (box) => ({ update: () => ({ out: () => drawing(box) }) }) },
+        [0, 'updateAction', { data: { text: 'New' } }],
+      ],
+    ];
+    describe.each(['supersede', 'wait'] as const)('%s', (whileAnimating) => {
+      test.each([...actions, ...others])(
+        '%s: seeks fail',
+        async (_what, more, [, type, params]) => {
+          const x = await exported(
+            {
+              characteristics,
+              whileAnimating,
+              hooks: (box) => ({ takeout: () => drawing(box) }),
+              ...more,
+            },
+            [
+              [10, 'playAction'],
+              [1000, type, params],
+            ]
+          );
+          for (const t of [999, 1000, 1100, 999, 1500])
+            expect(await x.seek(t), `${t}`).toEqual(
+              t < 1000
+                ? ok
+                : answer(expect.stringContaining('inner draw error') as never)
+            );
+          expect(reports()).toEqual([]);
+        }
+      );
+    });
+  });
+
   // The plan has the takeout placed, and only a plan can cut: an error met
   // only as the frame is built may not answer 200 with nothing logged.
   test.each([

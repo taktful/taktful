@@ -153,6 +153,14 @@ class KeyedHookError extends Error {
   override name = 'KeyedHookError';
 }
 
+/**
+ * What placeNow() throws for an animation that binds a media target (item
+ * 370): an Error, not an UnsupportedError, which would leave the step out as
+ * refused. A class of its own, so that a takeout fails its step for it and is
+ * not cut, as for an ordinary error (cutsTakeout).
+ */
+class MediaTargetError extends Error {}
+
 /** A node as a short selector, for the watch's messages. */
 const nodeName = (node: Node): string => {
   if (!(node instanceof Element)) return node.nodeName.toLowerCase();
@@ -356,15 +364,42 @@ function scopeOf(stage: Node): ParentNode {
 
 /**
  * The canvases and media elements of the graphic's shadow root: the ones
- * `frame()` reads (a media target's verdicts are on its element).
+ * `frame()` reads (a media target's verdicts are on its element). In an
+ * export the media here is a `<video>` or `<audio>` with no target, which has
+ * no verdict to wait for, or that of a target made on the stage after the
+ * load. Once such a clip has data the seek waits for its first frame, and it
+ * fails if the clip or its seek does: also a seek to a time before the step
+ * that made the target, once planning has reached that step.
  */
 function canvasesOf(stage: Node): Element[] {
   return [...scopeOf(stage).querySelectorAll('canvas, video, audio')];
 }
 
+/**
+ * An element's local name, by the platform's own getter: a `localName` the
+ * page defines on the element doesn't shadow it. An object that is no element
+ * of the platform's (createMedia() takes one) is read as it is; undefined
+ * when that throws.
+ */
+function localNameOf(el: Element): string | undefined {
+  try {
+    const name: unknown = Reflect.get(Element.prototype, 'localName', el);
+    if (typeof name === 'string') return name;
+  } catch {
+    // Not an element of the platform's.
+  }
+  try {
+    const name: unknown = el.localName;
+    return typeof name === 'string' ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `a canvas`, or `a <video>`, for a message. */
 function nameOf(el: Element | undefined): string {
-  return !el || el.localName === 'canvas' ? 'a canvas' : `a <${el.localName}>`;
+  const name = el && localNameOf(el);
+  return !name || name === 'canvas' ? 'a canvas' : `a <${name}>`;
 }
 
 /** The seek check's error for a failure: its message holds the failure's. */
@@ -379,8 +414,10 @@ function canvasError(id: string, failure: unknown, el?: Element): Error {
  * A media element a bound target draws that is not on the graphic's stage:
  * the seek check could not wait for its frame, so the seek fails, naming it.
  * Found from the program's targets, by the media target's brand
- * (`mediaElementOf`), not from the page or a target's shape; a disposed
- * media target draws nothing and is skipped (item 224).
+ * (`mediaOf`), not from the page or a target's shape; a disposed
+ * media target draws nothing and is skipped (item 224). Unreachable since
+ * item 370, as placeNow() keeps no placement that binds a media target;
+ * removed with item 371.
  */
 function checkMediaOnStage(
   targets: readonly object[],
@@ -389,12 +426,12 @@ function checkMediaOnStage(
 ): void {
   const scope = scopeOf(stage) as unknown as Node;
   for (const t of targets) {
-    if (t instanceof Node) continue;
-    const el = mediaElementOf(t);
-    if (!el || scope.contains(el)) continue;
+    const media = mediaOf(t);
+    if (!media || scope.contains(media.el)) continue;
+    const { el, name } = media;
     const where = el.isConnected ? 'outside the graphic' : 'not in the page';
     throw new Error(
-      `tempo: a media target of "${id}" draws <${el.localName}${el.id ? `#${el.id}` : ''}>, which is ${where}: export waits only for elements on the graphic's stage. Put the element in the stage.`
+      `tempo: a media target of "${id}" draws ${tagOf(el, name)}, which is ${where}: export waits only for elements on the graphic's stage. Put the element in the stage.`
     );
   }
 }
@@ -402,25 +439,98 @@ function checkMediaOnStage(
 /** The brand every media target carries (`true`), across copies of tempo. */
 const MEDIA = Symbol.for('tempo.media');
 
+/** A live media target's element, with its name as it was recognised. */
+interface FoundMedia {
+  readonly el: Element;
+  /** Undefined when it can't be read. */
+  readonly name: string | undefined;
+}
+
 /**
  * A media target's element, which the checkpoints judge it by (§7,
  * "Memory"): a target with the media target's brand, live while its
  * `element` carries the target's own verdict key. `null` for a media
  * target disposed (its element's key is no longer its own: it never draws
- * again), undefined for any other object, whatever its shape.
+ * again), undefined for any other object, whatever its shape. The element
+ * may be another document's (a same-origin iframe's `<video>`, which
+ * createMedia() takes), so it is told by its key, not by this window's
+ * `Element`; a disposed one by its name. Never throws, and so asks no `instanceof`
+ * first, which a proxy's `getPrototypeOf` can make throw: a node has no
+ * brand.
  */
-function mediaElementOf(t: object): Element | null | undefined {
+function mediaOf(t: object): FoundMedia | null | undefined {
   const target = t as Record<symbol, unknown> & { element?: unknown };
-  if (target[MEDIA] !== true) return undefined;
-  const el = target.element;
-  if (typeof Element === 'undefined' || !(el instanceof Element)) {
+  let el: Element;
+  let live: boolean;
+  try {
+    if (target[MEDIA] !== true) return undefined;
+    const key = target[DRAW_VERDICT];
+    const element = target.element;
+    if (
+      typeof key !== 'function' ||
+      typeof element !== 'object' ||
+      element === null
+    ) {
+      return undefined;
+    }
+    el = element as Element;
+    live = (element as Record<symbol, unknown>)[DRAW_VERDICT] === key;
+  } catch {
+    // Not one of createMedia()'s, whose getters read here don't throw. Live
+    // never reads them, and plays the animation.
     return undefined;
   }
-  const key = target[DRAW_VERDICT];
-  if (typeof key !== 'function') return undefined;
-  return (el as unknown as Record<symbol, unknown>)[DRAW_VERDICT] === key
-    ? el
-    : null;
+  const name = localNameOf(el);
+  // A live key decides, whatever the name reads: createMedia() goes by the
+  // element's own `localName`, which a custom element can set to 'video'.
+  if (live) return { el, name };
+  return name === 'video' || name === 'audio' ? null : undefined;
+}
+
+/** The error for a media target in an export; `where` names the target. */
+const mediaMessage = (where: string): string =>
+  `tempo: ${where}, and an export plays no video or audio: set supportsNonRealTime: false in the manifest, or make no media target when graphic.renderType is 'non-realtime', and show a still image there (see https://taktful.github.io/taktful/#/loading/video-export)`;
+
+/** The first live media target's element among `targets`. Never throws. */
+function mediaIn(targets: readonly object[]): FoundMedia | undefined {
+  for (const t of targets) {
+    const media = mediaOf(t);
+    if (media) return media;
+  }
+  return undefined;
+}
+
+/**
+ * `<video#clip>`, for a message. Never throws, so that it doesn't replace the
+ * error named here: the id may be a getter of the page's, and is left out when
+ * it throws.
+ */
+function tagOf(el: Element, name = localNameOf(el)): string {
+  let id = '';
+  try {
+    const own = el.id;
+    if (own) id = `#${own}`;
+  } catch {
+    // The bare tag.
+  }
+  return `<${name ?? 'video or audio'}${id}>`;
+}
+
+/**
+ * A load refused for a media target the stage holds after the load's
+ * render: a video or audio element with the verdict key, which on those two
+ * is reserved for media targets. The scan is flat: an element in a shadow
+ * root of its own, or off the stage, is found when an animation binds its
+ * target instead. A graphic with a seek() of its own is refused here too.
+ */
+function refuseMediaOnStage(stage: Node, id: string): void {
+  for (const el of scopeOf(stage).querySelectorAll('video, audio')) {
+    const key = (el as unknown as Record<symbol, unknown>)[DRAW_VERDICT];
+    if (typeof key !== 'function') continue;
+    throw new UnsupportedError(
+      mediaMessage(`"${id}" has a media target on ${tagOf(el)}`)
+    );
+  }
 }
 
 /** The brand every shader carries, across copies of tempo: `true` while live. */
@@ -448,8 +558,9 @@ function shaderCanvasOf(t: object): Element | null | undefined {
  * any other object.
  */
 function elementOf(t: object): Element | null | undefined {
-  const media = mediaElementOf(t);
-  return media !== undefined ? media : shaderCanvasOf(t);
+  const media = mediaOf(t);
+  if (media === undefined) return shaderCanvasOf(t);
+  return media && media.el;
 }
 
 /**
@@ -482,7 +593,7 @@ function keptName(t: object): string {
     typeof Element !== 'undefined' && el instanceof Element
       ? ` of ${nodeName(el)}`
       : '';
-  return mediaElementOf(t) === null
+  return mediaOf(t) === null
     ? `the media target${of} (disposed)`
     : `the media target${of}`;
 }
@@ -936,14 +1047,81 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * (cutsTakeout): the one live logs for a takeout.
    */
   let bindError: unknown;
-  /** Place `anim` now; null when tempo refuses to bind it. */
-  const place = (anim: Animation): Placed | null => {
+  /**
+   * `anim` placed at the event's time. One that binds a media target throws
+   * a MediaTargetError: the step fails, and the plan covers the frames
+   * before it. `ofRest` says that rest() returned it, for the message.
+   *
+   * Its placement is taken out of the program first. Planning runs ahead of
+   * the seek's time, so the program outlives the failed step: the next
+   * restore() would draw every target still bound, and seek the clip in a
+   * frame before the step.
+   */
+  const placeNow = (anim: Animation, ofRest = false): Placed => {
+    const program = programOf();
+    const mark = program.mark();
+    let p: Placed;
+    let failed: { error: unknown } | undefined;
     try {
       // A bind's function values, its pre-write and a capture's ease are
       // user code too (§7, a read of the plan).
-      const p = user(() => programOf().place(anim, { at: now() }));
-      placedSinceReset = true;
-      return p;
+      p = user(() => program.place(anim, { at: now() }));
+    } catch (error) {
+      // Another target's draw failed: the placement is in the program. A
+      // draw error of a program of the author's own, which a function value
+      // runs as the animation binds, holds that program's placement, and
+      // nothing was placed here.
+      const made =
+        isTempoError(error, 'draw') && program.mark().entries > mark.entries
+          ? error.placed
+          : undefined;
+      if (!made) throw error;
+      p = made;
+      failed = { error };
+    }
+    const media = mediaIn(program.targetsOf(p));
+    if (media) {
+      // First: the message reads the element, which is the page's.
+      dropPlaced(mark);
+      const id = `"${graphic.descriptor.id}"`;
+      const when =
+        now() === LOAD_TIME
+          ? 'before the first scheduled action'
+          : `after the reset at ${now()} ms`;
+      const where = ofRest
+        ? `rest() of ${id}, ${when},`
+        : `at ${now()} ms ${id}`;
+      throw new MediaTargetError(
+        mediaMessage(
+          `${where} animates a media target on ${tagOf(media.el, media.name)}`
+        )
+      );
+    }
+    if (failed) throw failed.error;
+    placedSinceReset = true;
+    return p;
+  };
+  /**
+   * The program as it was at `mark`, with no draw of a target bound after
+   * it. A rewind to a mark of 0 entries restores, and so draws, before it
+   * drops them; with none before the mark, truncate() has nothing to put
+   * back.
+   */
+  const dropPlaced = (mark: Mark) => {
+    const program = programOf();
+    try {
+      if (mark.entries === 0) program.truncate();
+      else program.rewind(mark);
+    } catch {
+      // Both drop the entries before they write, and neither refuses the
+      // mark, taken just before the placement. So a draw or a setter of a
+      // target that stays bound failed; the step fails for its media.
+    }
+  };
+  /** Place `anim` now; null when tempo refuses to bind it. */
+  const place = (anim: Animation, ofRest = false): Placed | null => {
+    try {
+      return placeNow(anim, ofRest);
     } catch (error) {
       const refused = refusal(error);
       if (!isErrorOf(refused, UnsupportedError)) throw error;
@@ -1271,9 +1449,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     return refusedAs(name, () => {
       try {
-        const p = user(() => programOf().place(anim, { at: now() }));
-        placedSinceReset = true;
-        return p;
+        return placeNow(anim);
       } catch (error) {
         throw refusal(error);
       }
@@ -1363,6 +1539,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
    *   (place() answers null for one, with bindRefusal);
    * - what is thrown and is no Error, for which live calls recover();
    * - the walk's own errors;
+   * - a media target's refusal (item 370), which is export's own: live plays
+   *   the takeout, so a cut would be a frame live never shows;
    * - a tempo draw error, thrown once the placement is in the program;
    * - a tempo time error: place() checks the walk's own time before it binds,
    *   and a wrong one is a bug here, not in the takeout. A function value
@@ -1377,6 +1555,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     isErrorOf(error, Error) &&
     !isErrorOf(error, UnsupportedError) &&
     !walkOwns(error) &&
+    !isErrorOf(error, MediaTargetError) &&
     !isTempoError(error, 'draw') &&
     !isTempoError(error, 'time');
 
@@ -3967,7 +4146,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       }
       const parts = [
         elements && 'each element it animates was out of the page',
-        targets.some((t) => mediaElementOf(t) !== undefined) &&
+        targets.some((t) => mediaOf(t) !== undefined) &&
           'each media target it animates was disposed or its element out of the page',
         targets.some((t) => shaderCanvasOf(t) !== undefined) &&
           'each shader it animates was disposed or its canvas out of the page',
@@ -4055,7 +4234,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       if (time === undefined || !hooks().rest) return;
       fresh();
       const anim = user(() => hooks().rest?.());
-      if (anim && place(anim) === null) {
+      if (anim && place(anim, true) === null) {
         throw new Error(`rest() of "${graphic.descriptor.id}" did not bind`);
       }
     },
@@ -4175,6 +4354,19 @@ export function nonRealTime<D extends GraphicDescriptor>(
      * over as a hook's own error is (Animator.ownsError).
      */
     ownsError: walkOwns,
+    /** Refuses the load whose rest animation binds a media target. */
+    refuseMediaAtRest(targets: readonly object[]) {
+      const media = mediaIn(targets);
+      if (!media) return;
+      throw new UnsupportedError(
+        mediaMessage(
+          `rest() of "${graphic.descriptor.id}" animates a media target on ${tagOf(media.el, media.name)}`
+        )
+      );
+    },
+    /** Refuses the load whose stage holds a media target's element. */
+    refuseMediaOnStage: () =>
+      refuseMediaOnStage(graphic.stage, graphic.descriptor.id),
     /** The hooks watched in 'check' and 'watch' (the stage watch, above). */
     wrapHooks<H extends object>(h: H): H {
       if (graphic.renderType !== 'non-realtime' || !mode()) return h;
