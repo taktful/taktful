@@ -524,6 +524,19 @@ const onAirFailure = (where: string, error: unknown): unknown =>
     ? new Error(`${where} refused: ${thrownMessage(error)}`, { cause: error })
     : error;
 
+/**
+ * What a failed takeout throws once the graphic is off air with its data
+ * rendered back and the rest state applied: `cause` is the takeout's own
+ * error. #takeoutError unwraps it and records the recovery for the action
+ * that failed, inside the callback the animator runs: an animator that kept
+ * this could fail a later action with it.
+ */
+class FailedTakeout extends Error {
+  constructor(cause: unknown) {
+    super('A takeout failed', { cause });
+  }
+}
+
 const handles: Animator<AnimationHandle> = { toHandle: (a) => a };
 
 /** `scheduled` without a schedule: one array, as a schedule keeps one. */
@@ -666,6 +679,8 @@ export class GraphicController<
    * cut also aborts the signal, but must still build the second half.
    */
   readonly #failed = new WeakSet<ActionContext>();
+  /** Actions whose takeout failed and was recovered from (FailedTakeout). */
+  readonly #recovered = new WeakSet<ActionContext>();
   /** A refused play or stop puts back the deadline it moved, before handover. */
   readonly #restoreDeadline = new WeakMap<ActionContext, () => void>();
   /** A refused play answers with the step it left, even after another play. */
@@ -705,11 +720,6 @@ export class GraphicController<
    * the paint) has not settled yet.
    */
   #animated: ActionContext | undefined;
-  /**
-   * The errors of takeouts that failed, already recovered from where they
-   * happened (chained).
-   */
-  readonly #recovered = new WeakSet<object>();
   #loading: Promise<unknown> = Promise.resolve();
   /**
    * Where `setResult()` puts the result of the action running now. `signal`
@@ -1185,13 +1195,24 @@ export class GraphicController<
     this.#waiting.handover(time);
   }
 
+  /** The error of `ctx`: a FailedTakeout's own, its recovery recorded. */
+  #takeoutError(ctx: ActionContext, thrown: unknown): unknown {
+    if (!isErrorOf(thrown, FailedTakeout)) return thrown;
+    this.#recovered.add(ctx);
+    return thrown.cause;
+  }
+
   /** A first build can refuse without placing anything at this time. */
   #first<T>(ctx: ActionContext, build: () => T): T {
-    if (!this.#waiting) return build();
     try {
       return build();
-    } catch (error) {
-      if (isErrorOf(error, UnsupportedError) && this.#owns(ctx)) {
+    } catch (thrown) {
+      const error = this.#takeoutError(ctx, thrown);
+      if (
+        this.#waiting &&
+        isErrorOf(error, UnsupportedError) &&
+        this.#owns(ctx)
+      ) {
         this.#restoreDeadline.get(ctx)?.();
         // Inside a pin this runs before the enclosing callback returns.
         this.#now((time) => this.#handover(ctx, time)).catch(console.error);
@@ -1204,7 +1225,6 @@ export class GraphicController<
     ctx: ActionContext,
     fn: (time: number) => T
   ): Promise<T | undefined> {
-    if (!this.#waiting) return this.#now(fn);
     return this.#now((time) => this.#first(ctx, () => fn(time)));
   }
 
@@ -1305,9 +1325,10 @@ export class GraphicController<
    * Chained: the takeout of `data` (the data shown) as a handle. One whose
    * handle fails to build with an error that is not a refusal (a tempo
    * bind error) is a takeout with no animation: off air at once, at the
-   * time pinned now, showing `data`, and the error thrown on as a failure
-   * (logged, 500) that needs no recovery. The planner has a `cut` there. A
-   * refusal (an UnsupportedError from the hook) leaves the graphic on air.
+   * time pinned now, showing `data`, and the error thrown on in a
+   * FailedTakeout, as a failure (logged, 500) that needs no recovery. The
+   * planner has a `cut` there. A refusal (an UnsupportedError from the
+   * hook) leaves the graphic on air.
    */
   #takeout(data: DataOf<D>): AnimationHandle | undefined {
     const animation = this.#hooks.takeout?.(data);
@@ -1324,8 +1345,7 @@ export class GraphicController<
         console.error(error);
         throw again;
       }
-      this.#recovered.add(error);
-      throw error;
+      throw new FailedTakeout(error);
     }
   }
 
@@ -1458,7 +1478,11 @@ export class GraphicController<
       // As an action that did: refused, the graphic stays on air (400);
       // failed, it is off air already (a takeout that did not bind went
       // off air in #takeout) or the failure takes it off air (500).
-      void this.#act(false, () => Promise.reject(error), { supersede: false });
+      void this.#act(
+        false,
+        (ctx) => Promise.reject(this.#takeoutError(ctx, error)),
+        { supersede: false }
+      );
       return;
     }
     void this.#act(
@@ -2965,7 +2989,7 @@ export class GraphicController<
       this.#cancelAutoOut();
       this.#onAir = false;
       this.#step = undefined;
-      if (!this.#recovered.has(error as object)) {
+      if (!this.#recovered.has(ctx)) {
         try {
           if (this.#chained) await this.#now(() => this.#recover());
           else this.#recover();
