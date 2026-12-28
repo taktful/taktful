@@ -44,7 +44,13 @@ const nonRealTime = {
   renderCharacteristics: {},
 } as const;
 
-afterEach(() => document.body.replaceChildren());
+afterEach(() => {
+  document.body.replaceChildren();
+  // GSAP's flag is the whole page's: one left set by a revert that threw
+  // would be set for every test after it.
+  const core = gsap.core as unknown as { reverting(): unknown };
+  expect(!!core.reverting()).toBe(false);
+});
 
 let count = 0;
 function create<D extends Parameters<typeof gsapElement>[0]>(

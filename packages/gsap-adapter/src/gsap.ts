@@ -311,7 +311,10 @@ export function gsapAnimator<D extends GraphicDescriptor>(
     },
     hookKeys: ['rest'],
     restAfterOffAirRender: true,
-    reset: () => applyRest(rest(), graphic.renderType === 'non-realtime'),
+    reset: () =>
+      graphic.renderType === 'non-realtime'
+        ? guarded(() => applyRest(rest(), true))
+        : applyRest(rest(), false),
     ...replay(graphic, timelinePartsOf()),
   };
 }
@@ -758,10 +761,195 @@ const asJustMade = (animation: gsap.core.Animation) => {
   gsap.core.Animation.prototype.invalidate.call(animation);
 };
 
+/** What GSAP is reverting with, falsy when it isn't. GSAP only lets it be read. */
+const reverting = () =>
+  (gsap.core as unknown as { reverting(): unknown }).reverting();
+
+/**
+ * `run` with GSAP's reverting flag at `flag`. revert() sets the flag to the
+ * config it is given before it reads anything of the animation, and puts it
+ * back last: this is one of nothing, that runs `run` as it is read. When
+ * `run` throws, the flag stays at `flag`.
+ */
+const revertingWith = (flag: unknown, run: () => void) =>
+  gsap.core.Animation.prototype.revert.call(
+    {
+      // Nothing to revert or kill.
+      data: 'nested',
+      get _initted() {
+        run();
+        return false;
+      },
+    } as unknown as gsap.core.Animation,
+    flag as object
+  );
+
+/** What `run` does up to its throw, which is not an error of the graphic's. */
+const upToThrow = (run: (stop: () => never) => void) => {
+  try {
+    run(() => {
+      throw new Error('stop');
+    });
+  } catch {
+    // Its own.
+  }
+};
+
+/** The frame of GSAP's in which drawAtOnce() last ran. */
+let eagerIn = -1;
+/**
+ * GSAP's tweens drawn as they are sought for the rest of this frame, as they
+ * are once GSAP has rendered its root in it. Before that, a tween's first
+ * draw waits in a queue of the whole page's until the seek ends: when a later
+ * tween throws, it stays there, and the next frame draws it, outside any seek.
+ * GSAP has no way to empty the queue without drawing what is in it. So the
+ * frame counts as rendered from here on: updateRoot() with a root that draws
+ * nothing and isn't paused (paused, it does nothing), and as in a revert, in
+ * which it leaves the queue alone, with what the host has in it. What the host
+ * makes later in the frame is drawn at once too.
+ * GSAP's ticker is woken first, if it sleeps. Woken by the first animation
+ * made or moved after this, it would run a new frame then, not marked.
+ */
+const drawAtOnce = () => {
+  const { ticker } = gsap;
+  // Adding a listener wakes a sleeping ticker only; ticker.wake() could run a
+  // frame of one that is awake. There are two, kept until the frame is marked:
+  // updateRoot() may put a ticker with fewer listeners to sleep, and a host
+  // with a clock of its own may have taken GSAP's off. Added at the end, as in
+  // startMark().
+  const awake = [() => {}, () => {}];
+  try {
+    for (const listener of awake) ticker.add(listener);
+    if (ticker.frame !== eagerIn) markFrame();
+  } finally {
+    for (const listener of awake) ticker.remove(listener);
+  }
+};
+const markFrame = () => {
+  const { frame, time } = gsap.ticker;
+  eagerIn = frame;
+  const root = gsap.globalTimeline as unknown as {
+    _ts: number;
+    render: () => unknown;
+  };
+  const { _ts: speed } = root;
+  const own = Object.getOwnPropertyDescriptor(root, 'render');
+  root._ts = 1;
+  root.render = () => root;
+  try {
+    revertingWith({}, () => gsap.updateRoot(time));
+  } finally {
+    root._ts = speed;
+    if (own) Object.defineProperty(root, 'render', own);
+    else delete (root as { render?: unknown }).render;
+  }
+};
+
+/** `context` current again (falsy: none). GSAP only lets it be read. */
+const setContext = (context: gsap.Context | null | undefined) => {
+  const now = gsap.context() as gsap.Context | null | undefined;
+  // ignore() has none current while it runs, add() its own, and neither puts
+  // back the one before when what it runs throws.
+  if (now) upToThrow((stop) => now.ignore(stop));
+  if (!context) return;
+  const { last } = context as { last?: unknown };
+  upToThrow((stop) => context.add(stop));
+  (context as { last?: unknown }).last = last;
+};
+
+/**
+ * `run`, with nothing of it left in GSAP when it throws. GSAP keeps state for
+ * the whole page while it renders, and puts it back after, with no `finally`:
+ * a setter or a callback of the graphic's that throws leaves it there. So
+ * this goes around whatever may render in export: a pass or a frame, the rest
+ * state (load() resets outside both, and it may move a timeline), the handover
+ * of a timeline, and each step of a revert. It sees to:
+ * - the reverting flag. Left set, every graphic's CSS set() on the page
+ *   writes nothing, attr tweens draw their start and callbacks don't run. A
+ *   from() or fromTo() tween reverts its start too, the first time it is
+ *   drawn past it.
+ * - the queue of first draws (see drawAtOnce()).
+ * - the current gsap.context(). Left at the one of an animation whose
+ *   callback threw, it takes in every animation made on the page after, and
+ *   reverts them with its own.
+ * What is on the root is up to those who put it there: see setNow(), revert()
+ * and build().
+ */
+const guarded = <T>(run: () => T): T => {
+  const flag = reverting();
+  const context = gsap.context();
+  try {
+    // In here, as it may run a frame of the host's, which may throw.
+    drawAtOnce();
+    return run();
+  } finally {
+    // 0 for undefined, which revert() reads as its default config.
+    if (reverting() !== flag) {
+      upToThrow((stop) => revertingWith(flag || 0, stop));
+    }
+    if ((gsap.context() || null) !== (context || null)) setContext(context);
+  }
+};
+
+/**
+ * The timeline whose children `animation` draws: itself, or the one GSAP
+ * makes inside a tween with a stagger or keyframes.
+ */
+const insideOf = (animation: gsap.core.Animation) =>
+  animation instanceof gsap.core.Timeline
+    ? animation
+    : (animation as { timeline?: Timeline }).timeline || undefined;
+
+/**
+ * `animation.revert(config)`, each step through `attempt`. GSAP reverts the
+ * last child first and stops at one that throws. The ones it didn't reach
+ * keep the time they were drawn at, and GSAP doesn't draw a tween where it
+ * already is: a kept timeline sought there next would leave them out. So
+ * after a throw each child is reverted on its own, in GSAP's order. Not a
+ * paused one, which GSAP's revert of its parent leaves too.
+ */
+const revertEach = (
+  animation: gsap.core.Animation,
+  attempt: (step: () => void) => void,
+  config?: object
+) => {
+  let done = false;
+  attempt(() => {
+    animation.revert(config);
+    done = true;
+  });
+  const inside = insideOf(animation);
+  if (done || !inside) return;
+  // Or a child moved by itself is given another start.
+  const { smoothChildTiming } = inside;
+  inside.smoothChildTiming = false;
+  for (const child of inside.getChildren(false).reverse()) {
+    if (child.paused()) continue;
+    revertEach(child, attempt, { suppressEvents: true, kill: false });
+  }
+  inside.smoothChildTiming = smoothChildTiming;
+  // The tween around the inner timeline, which its revert() moves last.
+  if (inside !== animation) attempt(() => animation.totalTime(-0.01, true));
+};
+
 // With overwrites off throughout: a revert first-renders the tweens a
-// seek never reached, and the restore below renders too.
+// seek never reached, and the restore below renders too. A step that throws
+// (a setter of the graphic's) doesn't stop the ones after it: a timeline a
+// hook played again would run on the clock between frames. The first error
+// is thrown at the end.
 const revert = (part: Timeline, kills: Kills) =>
   withoutOverwrites(() => {
+    let failed: { error: unknown } | undefined;
+    const attempt = (step: () => void) => {
+      try {
+        guarded(step);
+      } catch (error) {
+        failed ??= { error };
+      }
+    };
+    // Wakes GSAP's ticker, see drawAtOnce(): on its own, so that a listener
+    // of the host's that throws then skips none of the steps below.
+    attempt(() => {});
     const known = parts.get(part);
     // Its own calls below must not put a parked part back.
     if (known) known.parked = false;
@@ -777,18 +965,28 @@ const revert = (part: Timeline, kills: Kills) =>
     // killed either.
     // movedBy() puts back the tweens a hook killed in it first, so they are
     // reverted with it (see KilledTween).
-    const moved = movedBy(part, kills);
-    part.revert();
+    let moved: gsap.core.Animation[] = [];
+    attempt(() => (moved = movedBy(part, kills)));
+    revertEach(part, attempt);
     // Its own kill, not the graphic's.
     killedTimelines.delete(part);
     // Paused, whatever a hook did: one played again after it ended has
     // left the root, and the restore below would put it back, running on
     // the clock between frames.
     part.pause();
+    // Off the root as GSAP's kill leaves it, which a revert() that threw
+    // didn't get to.
+    part.parent?.remove(part);
     for (const inner of moved) {
-      inner.revert({ suppressEvents: true, isStart: true, kill: false });
+      revertEach(inner, attempt, {
+        suppressEvents: true,
+        isStart: true,
+        kill: false,
+      });
       // As a part that came at 0 is put: a later hook may return it.
-      if (inner.paused() && !inner.totalTime()) asJustMade(inner);
+      if (inner.paused() && !inner.totalTime()) {
+        attempt(() => asJustMade(inner));
+      }
       if (inner.parent === gsap.globalTimeline) {
         gsap.globalTimeline.remove(inner);
         released.add(inner);
@@ -803,9 +1001,11 @@ const revert = (part: Timeline, kills: Kills) =>
     // next moves it or a hook returns it: a render here, after the revert,
     // would show in earlier frames.
     const { time, reversed } = known?.first ?? { time: 0, reversed: false };
-    if (known) part.timeScale(known.first.speed).delay(known.first.delay);
-    part.reversed(reversed);
-    asJustMade(part);
+    attempt(() => {
+      if (known) part.timeScale(known.first.speed).delay(known.first.delay);
+      part.reversed(reversed);
+      asJustMade(part);
+    });
     if (known) {
       Object.assign(known, { reverted: true, killed: false, parked: !!time });
     }
@@ -818,9 +1018,18 @@ const revert = (part: Timeline, kills: Kills) =>
     const killed = standIns.get(part);
     if (killed) {
       standIns.delete(part);
-      revert(killed, kills);
+      attempt(() => revert(killed, kills));
     }
+    if (failed) throw failed.error;
   });
+
+/** How a hook first returned `part`, see Part.first. */
+const firstOf = (part: Timeline): Part['first'] => ({
+  time: part.totalTime(),
+  reversed: part.reversed(),
+  speed: Math.abs(part.timeScale()),
+  delay: part.delay(),
+});
 
 /**
  * @internal The handover of a timeline a hook returned, not killed, as
@@ -879,12 +1088,7 @@ export const handOver = (part: Timeline, known: Part | undefined): Part => {
   const now: Part = {
     from,
     wait,
-    first: known?.first ?? {
-      time: part.totalTime(),
-      reversed: part.reversed(),
-      speed: Math.abs(part.timeScale()),
-      delay: part.delay(),
-    },
+    first: known?.first ?? firstOf(part),
     reverted: false,
     killed: false,
     parked: false,
@@ -1005,16 +1209,42 @@ const timelinePartsOf = (): ReplayParts<Timeline, Timeline> => {
   const kills: Kills = { tweens: new Map(), timelines: new Map() };
   return {
     ...drawing,
+    // Handing a timeline over resumes it, which draws one with a negative
+    // delay part way: a setter may throw there. The replay hasn't got the
+    // part then, so it is undone here, or it would run on GSAP's clock. An
+    // error of the undoing goes before the one that led to it.
+    build(part) {
+      try {
+        return guarded(() => drawing.build(part));
+      } catch (error) {
+        // Known from now on, so a kept one a later hook returns is put back
+        // where it first came (GSAP moves a timeline before what is in it).
+        if (!parts.has(part)) {
+          parts.set(part, {
+            from: 0,
+            wait: 0,
+            first: firstOf(part),
+            reverted: false,
+            killed: false,
+            parked: false,
+          });
+        }
+        revert(part, kills);
+        throw error;
+      }
+    },
     revert: (part) => revert(part, kills),
-    revertUnbuilt: () => revertUnbuilt(kills),
+    revertUnbuilt: () => guarded(() => revertUnbuilt(kills)),
     // Every render, reset and hook of a pass or a frame with overwrites
-    // off, and what they kill undone with the pass (see Kills).
+    // off, what they kill undone with the pass (see Kills), and guarded(). The
+    // replay calls build(), place() and toEnd() in here only, and a throw of
+    // the last two ends it.
     around: (run) =>
       withoutOverwrites(() => {
         const wasHooking = hooking;
         hooking = kills;
         try {
-          return run();
+          return guarded(run);
         } finally {
           hooking = wasHooking;
         }
