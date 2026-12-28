@@ -24,7 +24,9 @@ gsap.ticker.lagSmoothing(0);
  * The rest state, nothing on screen, as `gsap.set()` calls: pairs of
  * targets and vars. Applied for `reset()`: after every takeout and after
  * an update off air, among others, with a copy of the vars each time,
- * since GSAP writes into the vars it is given.
+ * since GSAP writes into the vars it is given. In export they are written
+ * at once: a `delay` or another timing var doesn't put them off, and
+ * `keyframes` are left out.
  */
 export type GsapRestState = ReadonlyArray<
   readonly [targets: gsap.TweenTarget, vars: gsap.TweenVars]
@@ -55,7 +57,35 @@ const withoutOverwrites = <T>(run: () => T): T => {
   }
 };
 
-const applyRest = (rest: GsapRestState) => {
+/**
+ * `gsap.set()` now, off GSAP's root, for export. GSAP adds a set() to its
+ * root before it renders it and takes it off after: one that throws stays
+ * there, with no handle to it, and one with a delay waits there, and both
+ * could write on GSAP's clock between seeks. So this one is made in a
+ * paused timeline that is off the root before the set() is in it, and it is
+ * written as it is made, whatever its timing vars say: forwards, as GSAP
+ * writes the start of a `reversed` one. Without `keyframes`:
+ * GSAP makes tweens of them, which write each value as they are made, and may
+ * wait in its lazy queue and write after this has returned.
+ */
+const setNow = (targets: unknown[], vars: gsap.TweenVars) => {
+  const values = {
+    ...vars,
+    immediateRender: true,
+    lazy: false,
+    reversed: false,
+  };
+  delete values.keyframes;
+  const parent = gsap.timeline({ paused: true });
+  gsap.globalTimeline.remove(parent);
+  try {
+    parent.set(targets, values, 0);
+  } finally {
+    parent.clear();
+  }
+};
+
+const applyRest = (rest: GsapRestState, exporting: boolean) => {
   for (const [targets, vars] of rest) {
     // What render() has not made yet (rest() first runs before it) is
     // skipped, as Web Animations' does: GSAP warns at a null target, an
@@ -63,7 +93,9 @@ const applyRest = (rest: GsapRestState) => {
     const list = (targets == null ? [] : gsap.utils.toArray(targets)).filter(
       (target) => target != null
     );
-    if (list.length > 0) gsap.set(list, { ...vars });
+    if (list.length === 0) continue;
+    if (exporting) setNow(list, vars);
+    else gsap.set(list, { ...vars });
   }
 };
 
@@ -279,7 +311,7 @@ export function gsapAnimator<D extends GraphicDescriptor>(
     },
     hookKeys: ['rest'],
     restAfterOffAirRender: true,
-    reset: () => applyRest(rest()),
+    reset: () => applyRest(rest(), graphic.renderType === 'non-realtime'),
     ...replay(graphic, timelinePartsOf()),
   };
 }
