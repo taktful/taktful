@@ -1028,6 +1028,14 @@ describe('timelineHandle', () => {
 
   test("an in-place update that adds a loop after GSAP's ticker went to sleep starts it and in() where the update renders (issue 1, item 126)", async () => {
     gsap.config({ autoSleep: 1 });
+    // The next check for sleep was booked up to 120 frames ahead, which can
+    // take seconds on a slow ticker: manual ticks pass it, and every frame
+    // checks from then on. fps() puts the next frame's deadline back, which
+    // the ticks moved over a second ahead: until then an awake ticker draws
+    // no frame either.
+    for (let i = 0; i < 300; i++) gsap.ticker.tick();
+    gsap.ticker.fps(240);
+    const requests = vi.spyOn(globalThis, 'requestAnimationFrame');
     const rootNow = rootClock();
     const descriptor = defineGraphic({
       id: 'update-asleep',
@@ -1072,17 +1080,34 @@ describe('timelineHandle', () => {
         renderCharacteristics: {},
       });
       await controller.playAction({});
-      // Asleep: no frame for a while.
-      await new Promise((r) => setTimeout(r, 800));
-      const idle = gsap.ticker.frame;
+      // Asleep, by itself: no new frame in 15 reads in a row. Reads, not a
+      // time: after a stall a timer can run before the frame that is due.
+      let idle = NaN;
+      let still = 0;
+      await expect
+        .poll(
+          () => {
+            still = gsap.ticker.frame === idle ? still + 1 : 0;
+            idle = gsap.ticker.frame;
+            return still;
+          },
+          { interval: 10, timeout: 5000 }
+        )
+        .toBeGreaterThanOrEqual(15);
+      // And it stays so, with no frame requested: an awake ticker requests
+      // one after another, also while none is due.
+      expect(requests).toHaveBeenCalled();
+      requests.mockClear();
       await new Promise((r) => setTimeout(r, 150));
       expect(gsap.ticker.frame).toBe(idle);
+      expect(requests).not.toHaveBeenCalled();
       await controller.updateAction({ data: { text: 'B' } });
       await gsapFrames();
     } finally {
       await controller.dispose();
       loop?.kill();
       into?.kill();
+      requests.mockRestore();
       gsap.config({ autoSleep: 120 });
     }
     expectNear(loop!.startTime(), rendered);
@@ -1724,6 +1749,12 @@ describe("an update's onAir() timeline is kept until the takeout's end (issue 1,
       await controller.updateAction({ data: { text: 'first' } });
       await new Promise((resolve) => setTimeout(resolve, 100));
       if (second) await controller.updateAction({ data: { text: 'second' } });
+      // Playing again (slowed down, by duration(10)) before the takeout:
+      // the graphic's own code resumes it a while after its end, and after
+      // a stall the wait above can be over before the frame that ends it.
+      await expect
+        .poll(() => own.timeScale(), { interval: 10, timeout: 5000 })
+        .toBeLessThan(1);
       await new Promise((resolve) => setTimeout(resolve, 20));
       const kills = vi.spyOn(own, 'kill');
       await controller.stopAction({ skipAnimation: true });

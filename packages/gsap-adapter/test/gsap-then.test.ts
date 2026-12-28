@@ -81,17 +81,24 @@ describe("GSAP's then()", () => {
   test('a restarted timeline settles new waiters at its new end', async () => {
     const tl = timeline(0.05);
     await tl.then();
-    tl.restart();
+    // Slowed down to 10 s and ended by hand, so a stall after the restart
+    // can't end it before the first check.
+    tl.duration(10).restart();
     const again = tl.then(() => 'again');
     expect(await settled(again)).toBe(false);
+    tl.totalProgress(1);
+    expect(await settled(again)).toBe(true);
     await expect(again).resolves.toBe('again');
   });
 
   test('then() pending at a kill() never settles', async () => {
-    const tl = timeline(0.1);
+    // 10 s, so a stall can't end it before the kill(). Back to 100 ms just
+    // before that, so it would end in the wait below if it still ran.
+    const tl = timeline(10);
     const builder = tl.then();
     const handle = timelineHandle(tl);
     await frames(1);
+    tl.duration(0.1);
     tl.kill();
     await frames(10);
     expect(await settled(builder)).toBe(false);
@@ -108,10 +115,13 @@ describe("GSAP's then()", () => {
   });
 
   test('then() pending at a revert() never settles', async () => {
-    const tl = timeline(0.1);
+    // 10 s, so a stall can't end it before the revert(). Back to 100 ms just
+    // before that, so it would end in the wait below if it still ran.
+    const tl = timeline(10);
     const builder = tl.then();
     const handle = timelineHandle(tl);
     await frames(1);
+    tl.duration(0.1);
     tl.revert();
     await frames(10);
     expect(await settled(builder)).toBe(false);
