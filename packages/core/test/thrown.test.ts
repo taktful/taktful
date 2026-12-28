@@ -110,7 +110,8 @@ test('only the last planning pass can drop a prepare refusal after a skip', asyn
       measure();
       s.planning.refuseRender(
         { text: 'long' },
-        new UnsupportedError('no long')
+        new UnsupportedError('no long'),
+        0
       );
       measure();
     },
@@ -283,7 +284,7 @@ test.each(['take', 'render', 'render again'] as const)(
     const next = { text: 'new' };
     await s.set([update(0, next.text), play]);
     if (where === 'render again')
-      s.planning.refuseRender(next, new UnsupportedError('no'));
+      s.planning.refuseRender(next, new UnsupportedError('no'), 0);
     let shown = false;
     const frames = replay(
       {
@@ -314,3 +315,29 @@ test.each(['take', 'render', 'render again'] as const)(
     await expect(frames.seek(10)).rejects.toBe(reason);
   }
 );
+
+test('a render refusal the plan already knew stops planning', () => {
+  const { planning } = schedule();
+  const refusal = new UnsupportedError('bad', 422, { tried: true });
+  // Rolled back with the pass that found it, it is not known.
+  planning.journal.open();
+  planning.refuseRender(initial, refusal, 1200);
+  planning.journal.rollback();
+  planning.refuseRender(initial, refusal, 1200);
+  // Without its preparation, the same data is another render.
+  planning.refuseRender(initial, refusal, 1200, true);
+  for (const cancelled of [false, true]) {
+    expect(() =>
+      planning.refuseRender(initial, refusal, 1500, cancelled)
+    ).toThrowError(
+      expect.objectContaining({
+        message: expect.stringContaining(
+          'bad (planning stopped at 1500 ms:'
+        ) as string,
+        statusCode: 422,
+        result: { tried: true },
+        cause: refusal,
+      }) as Error
+    );
+  }
+});

@@ -1148,9 +1148,10 @@ export function nonRealTime<D extends GraphicDescriptor>(
 
   // ------------------------------------------------------------ building
 
+  /** `data` rendered, unless it is the data shown; `again`, even then. */
   const show = (data: T, again?: DataChange<T>['again']) => {
     const key = JSON.stringify(data);
-    if (key === shown) return;
+    if (!again && key === shown) return;
     // Forgotten first: a render() that refuses may have written half of
     // its data, so the data before is rendered again, not skipped.
     shown = undefined;
@@ -1173,7 +1174,15 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const withoutPreparation =
       again === 'refused' ||
       (!again && (active ?? current?.walk)?.cancelled.has(data));
-    graphic.showFrame(data, false, withoutPreparation);
+    try {
+      graphic.showFrame(data, false, withoutPreparation);
+    } catch (error) {
+      // Data already accepted, rendered again and refused, still counts as
+      // the data shown: live goes on over the page as it is, and doesn't
+      // render it before the next hook (item 347).
+      if (again && isErrorOf(error, UnsupportedError)) shown = key;
+      throw error;
+    }
     shown = key;
     // The walk's own render is its data's check:
     // #prepareFor renders only data the walk never rendered.
@@ -1366,6 +1375,24 @@ export function nonRealTime<D extends GraphicDescriptor>(
   };
 
   /**
+   * The updates whose second half rendered the new data before its hook, or
+   * its bind, refused, as the walk found. The plan leaves that half out, so a
+   * build renders the data at the cut (item 347).
+   */
+  const renderedNext = new WeakSet<object>();
+  /** The updates whose takeout did not bind, which cut before any new data. */
+  const failedTakeout = new WeakSet<object>();
+  /**
+   * `segment`'s hook or bind refused, after `segment.data` was rendered: for
+   * a second half, the new data. A refused first half, over the old data, is
+   * noted too, but leaves the graphic on air, so no cut reads the note.
+   */
+  const refusedAfterRender = ({ update }: Planned): null => {
+    if (update) renderedNext.add(update);
+    return null;
+  };
+
+  /**
    * A segment at its start, in the order real time builds it: its length
    * as the planner wants it (undefined, no animation; null, refused;
    * `'cut'`, a takeout that does not bind, off air at once instead).
@@ -1380,31 +1407,44 @@ export function nonRealTime<D extends GraphicDescriptor>(
     retakeReset = undefined;
     graphic.setFrameState(segment.onAirBefore, segment.stepBefore);
     if (segment.kind === 'cut') {
-      // Off air at once, the old data rendered again in the off-air state
-      // even when it is the data shown (a render that reads onAir), then
-      // the rest state: as #offAir.
-      stopLoop();
+      const { update } = segment;
       // After a retake's take, or its render, refused: live reset before
       // that render, so the old data renders over the rest state, not over
       // the takeout's end. The walk performed that reset in the refused
       // take's segment, just before; a build, whose plan leaves the take
-      // out, performs it here.
-      if (segment.afterReset && resetBefore !== segment.update) {
-        graphic.withData(segment.update!.next, () => graphic.reset());
+      // out, performs it here. The loop stops first, as live; no frame is
+      // known to show whether it does.
+      if (segment.afterReset && resetBefore !== update) {
+        stopLoop();
+        graphic.withData(update!.next, () => graphic.reset());
       }
+      // Then the refused half's data, on air, in place over the loop too. The
+      // walk has it shown.
+      if (update && renderedNext.has(update)) show(update.next);
+      // Off air at once, the old data rendered again in the off-air state
+      // even when it is the data shown (a render that reads onAir), then
+      // the rest state: as #offAir, whose render has no preparation. The old
+      // data can itself refuse: live answers that and still resets.
+      stopLoop();
       graphic.setFrameState(false, undefined);
-      shown = undefined;
-      try {
-        show(segment.data, segment.unprepared ? 'refused' : undefined);
-      } catch (error) {
-        // The old data can itself refuse without preparation. Live
-        // answers that refusal and still resets the graphic.
-        if (!segment.unprepared || !isErrorOf(error, UnsupportedError))
-          throw error;
-        segment.refusal = error;
-        shown = JSON.stringify(segment.data);
-      }
-      graphic.reset();
+      const recover = (): boolean => {
+        let refused = false;
+        try {
+          show(segment.data, 'refused');
+        } catch (error) {
+          // Any other error ends the walk or the build here, with no reset.
+          if (!isErrorOf(error, UnsupportedError)) throw error;
+          segment.refusal = error;
+          refused = true;
+        }
+        graphic.reset();
+        return !refused;
+      };
+      // Live recovers an update a second time when the old data refuses (the
+      // controller's #changeChained), over the rest state; not one whose
+      // takeout failed, nor a stop. taktful/taktful#148, item 353, removes
+      // both second recoveries, and `failedTakeout` with them.
+      if (!recover() && update && !failedTakeout.has(update)) recover();
       return undefined;
     }
     // A retake: the rest state between its takeout and the new data, the
@@ -1459,16 +1499,19 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     if (anim === null) {
       if (rewound && movedSoFar(segment)) throw new RewindMiss('refused');
-      return null;
+      return refusedAfterRender(segment);
     }
     if (anim !== undefined) {
       const p = bindIn(anim, rewound);
       if (p === null && rewound) throw new RewindMiss('refused');
       // A takeout that does not bind fails (choice 5): a cut, as live.
-      if (p === null && segment.kind === 'takeout') return 'cut';
+      if (p === null && segment.kind === 'takeout') {
+        if (segment.update) failedTakeout.add(segment.update);
+        return 'cut';
+      }
       if (p === null) {
         segment.refusal = bindRefusal;
-        return null;
+        return refusedAfterRender(segment);
       }
       placed.set(segment, p);
       placedOrder.push(segment);
@@ -2206,8 +2249,6 @@ export function nonRealTime<D extends GraphicDescriptor>(
       const key = JSON.stringify(c.next);
       if (!segmentSinceReset && key !== shown) emptyAtFirstKind(c.at);
       graphic.setFrameState(c.onAir, c.step);
-      // The data shown rendered again (`again`), as a build does.
-      if (c.again) shown = undefined;
       try {
         show(c.next, c.again);
       } catch (error) {
@@ -2231,7 +2272,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           if (c.again === 'refused') planning.refuseRecovery(c, error);
           continue;
         }
-        planning.refuseRender(c.next, error, w.cancelled.has(c.next));
+        planning.refuseRender(c.next, error, c.at, w.cancelled.has(c.next));
         if (w.trace) {
           w.where = {
             kind: 'reach',
@@ -2334,7 +2375,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           show(data);
         } catch (error) {
           if (!isErrorOf(error, UnsupportedError)) throw error;
-          planning.refuseRender(data, error, w.cancelled.has(data));
+          planning.refuseRender(data, error, at, w.cancelled.has(data));
           if (w.trace) {
             w.where = {
               kind: 'reach',
@@ -3137,7 +3178,6 @@ export function nonRealTime<D extends GraphicDescriptor>(
         // an update off air whose render refused; the play or custom
         // action after it or a cut, which prepares it again).
         if (step.change.again) {
-          shown = undefined;
           try {
             show(step.change.next, step.change.again);
           } catch (error) {
