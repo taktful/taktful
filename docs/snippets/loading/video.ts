@@ -9,13 +9,13 @@ import {
 import { defineGraphic, gdd } from 'taktful/schema';
 import wipeUrl from './wipe.webm?url';
 
-// A wipe timed to the take: 25 fps, 50 frames (2 s), with no sound. Live it
-// plays natively; in export it stays paused and is sought to the wipe's frame
-// for each time.
+// A wipe timed to the take: 25 fps, 50 frames (2 s), with no sound. It is
+// for real time only: an export plays no video, and there is no graphic
+// without the wipe.
 const descriptor = defineGraphic({
   id: 'wipe',
   name: 'Wipe',
-  supportsNonRealTime: true,
+  supportsNonRealTime: false,
   schema: gdd.object({}),
 });
 
@@ -36,8 +36,8 @@ export default tempoElement(descriptor, {
           media = createMedia(video, { frameRate: 25, frames: 50 });
           return;
         }
-        // No wipe: no target, and the load stopped, so it can't show a
-        // frame later live that the export never shows.
+        // No wipe: no target, and the load stopped, so it can't start in
+        // the middle of a take.
         video.removeAttribute('src');
         video.load();
       },

@@ -11,7 +11,7 @@ import sheetUrl from './spinner.png?url';
 
 // A 12-frame loop as one image, its frames side by side, 64 px each. A
 // tween steps the image along behind a 64 px window: exact in export, as
-// any tween is, with no video to keep in time.
+// any tween is, where a video isn't played.
 const FRAMES = 12;
 const WIDTH = 64;
 

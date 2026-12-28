@@ -21,7 +21,8 @@ import { fromTo } from './tween.ts';
  * a microtask acts on each turn's last record:
  *
  * - **Seek mode**, for a write that is not on a real clock (every program,
- *   so every export, and a player on a clock that says `realTime: false`):
+ *   and a player on a clock that says `realTime: false`, such as a manual
+ *   clock in a test):
  *   the element is paused and sought to the centre of the frame `time`
  *   gives, one seek at a time, each confirmed two animation frames after
  *   `seeked`. The verdict (`drawVerdict`, on the element) says when the
@@ -37,6 +38,9 @@ import { fromTo } from './tween.ts';
  * Its `drawVerdict` and `drawFailure` live on the element, so a host that
  * sees only the page (an export, `frame()`) finds them, and they mark the
  * element as having a target, across copies of the library.
+ *
+ * An OGraf export by `@taktful/tempo-adapter` plays no media: it refuses a
+ * graphic with a media target (the docs' "Video in an export").
  */
 
 /**
@@ -1573,9 +1577,11 @@ function streamMessage(d: number): string {
 }
 
 /**
- * A target that drives `element` from a timeline's `time` (ms): exact
- * frames on a clock that is not real time (every export), as a seek per
- * frame. Refuses an element with `autoplay`, a `<video>` without a
+ * A target that drives `element` from a timeline's `time` (ms): played on
+ * a real clock, and exact frames, a seek per frame, in a program and on a
+ * clock that is not real time (a manual clock). `@taktful/tempo-adapter`
+ * refuses a graphic with one in an OGraf export (the docs' "Video in an
+ * export"). Refuses an element with `autoplay`, a `<video>` without a
  * positive finite `frameRate`, `frames` that isn't a positive integer, an
  * element that already has a target, and, once metadata is there, a
  * stream (a duration that isn't finite). Writes no attribute or style;

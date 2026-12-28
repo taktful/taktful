@@ -279,6 +279,11 @@ const chart = {
     <code>drawFailure</code>, read after the draw, is its verdict. A GLSL shader
     is one.
   </p>
+  <p>
+    On a <code>&lt;video&gt;</code> or <code>&lt;audio&gt;</code> the key is
+    reserved for media targets: a taktful export refuses a graphic whose stage
+    holds one with it (<a href="#/loading/video-export">Video in an export</a>).
+  </p>
   <pre><code>import { drawVerdict } from '@taktful/tempo';
 
 shader.set({ glow: 0.8 });

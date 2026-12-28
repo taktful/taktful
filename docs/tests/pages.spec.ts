@@ -1124,6 +1124,27 @@ test('the Video section says what to do when loadMedia() resolves false, and its
   expect(code).toContain("video.removeAttribute('src');");
 });
 
+test('Video in an export: the wipe example is for real time only, and the still example makes no video for an export', () => {
+  const text = unescapeHtml(pageSource('loading').replace(/<[^>]+>/g, ''))
+    .replace(/\s+/g, ' ')
+    .trim();
+  expect(pageSource('loading')).toContain('<section id="video-export">');
+  expect(text).toContain('An export plays no video or audio.');
+  expect(text).toContain(
+    'Otherwise seeks answer 500 from the first step that animates a media target'
+  );
+  expect(repoFile('docs/snippets/loading/video.ts')).toContain(
+    'supportsNonRealTime: false'
+  );
+  const still = repoFile('docs/snippets/loading/still.ts');
+  expect(still).toContain(
+    "graphic.renderType === 'non-realtime' ? undefined : clip()"
+  );
+  const loaded = still.indexOf('if (await loadMedia(video');
+  expect(loaded).toBeGreaterThan(-1);
+  expect(still.indexOf('createMedia(video')).toBeGreaterThan(loaded);
+});
+
 test('every demo is used by a page', () => {
   test.skip(!!only, 'only some pages');
   const html = readdirSync(pagesDir)

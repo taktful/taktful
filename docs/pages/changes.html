@@ -104,9 +104,18 @@
 
   <h3>Video and audio targets</h3>
   <p>
-    <a href="#/media/sync">sync and sound</a> has the details of each of these.
+    <a href="#/loading/video-export">Video in an export</a> has the details of
+    the first, <a href="#/media/sync">sync and sound</a> of the others.
   </p>
   <ul>
+    <li>
+      An export no longer plays media. A tempo graphic with a
+      <code>createMedia()</code> target answers 400 at a non-real-time load, or
+      500 from the first step that animates the target. Set
+      <code>supportsNonRealTime: false</code>, or show an image and make no
+      target where <code>graphic.renderType === 'non-realtime'</code>. Before,
+      the clip was sought to each frame.
+    </li>
     <li>
       A playing clip that is silent, or has <code>sync: 'catch-up'</code>, is
       slowed to 0.75× when it is more than two frames ahead. Before, it was
