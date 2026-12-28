@@ -308,6 +308,21 @@
       same as before.
     </li>
     <li>
+      With the tempo adapter, export refuses a takeout when a function value in
+      the <code>takeout()</code> animation throws an
+      <code>UnsupportedError</code> as the animation starts, as live does: the
+      graphic stays on air, nothing is logged, and seeks answer the refusal if
+      an action started the takeout (not the automatic one). Before, export went
+      off air there, logged the error and its seeks answered 200.
+    </li>
+    <li>
+      With the tempo adapter, function values in the
+      <code>takeout()</code> animation of a retake, and in an update's
+      <code>out()</code>, read the new data from <code>graphic.data</code> in
+      export, as live. Before, they read the old data, so export could draw
+      other frames than live.
+    </li>
+    <li>
       With the tempo, GSAP and Web Animations adapters, a retake in export
       applies the new data's rest state between the takeout and the new data, as
       live does. Before, it applied the old data's, which showed when
