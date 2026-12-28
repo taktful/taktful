@@ -1202,7 +1202,12 @@ export class GraphicController<
     return thrown.cause;
   }
 
-  /** A first build can refuse without placing anything at this time. */
+  /**
+   * A first build can refuse without placing anything at this time, or its
+   * takeout fail to start: the graphic is then off air already. The next
+   * action starts here either way. Another error hands nothing over, as
+   * #settle must recover from it first.
+   */
   #first<T>(ctx: ActionContext, build: () => T): T {
     try {
       return build();
@@ -1210,9 +1215,10 @@ export class GraphicController<
       const error = this.#takeoutError(ctx, thrown);
       if (
         this.#waiting &&
-        isErrorOf(error, UnsupportedError) &&
+        (isErrorOf(error, UnsupportedError) || this.#recovered.has(ctx)) &&
         this.#owns(ctx)
       ) {
+        // Does nothing once off air, as after a failed takeout.
         this.#restoreDeadline.get(ctx)?.();
         // Inside a pin this runs before the enclosing callback returns.
         this.#now((time) => this.#handover(ctx, time)).catch(console.error);
@@ -1327,8 +1333,9 @@ export class GraphicController<
    * bind error) is a takeout with no animation: off air at once, at the
    * time pinned now, showing `data`, and the error thrown on in a
    * FailedTakeout, as a failure (logged, 500) that needs no recovery. The
-   * planner has a `cut` there. A refusal (an UnsupportedError from the
-   * hook) leaves the graphic on air.
+   * planner has a `cut` there, and in the waiting queue the next action
+   * starts there (#first, once the caller has undone what it changed). A
+   * refusal (an UnsupportedError from the hook) leaves the graphic on air.
    */
   #takeout(data: DataOf<D>): AnimationHandle | undefined {
     const animation = this.#hooks.takeout?.(data);
