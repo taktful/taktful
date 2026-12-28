@@ -162,11 +162,33 @@
       export wakes GSAP's ticker if it sleeps, also for a graphic that makes no
       GSAP animation there. It answers 500 if a ticker listener or an animation
       of the page's throws in the frame that runs then. Before, that happened
-      only when export made or moved an animation. A graphic with its own
-      <code>reset()</code> or <code>seek()</code> can be an exception (<a
-        href="#/gsap/page-gsap"
+      only when export made or moved an animation.
+      <code>setActionsSchedule()</code> can wake it too, and then rejects with
+      that error (<a href="#/gsap/page-gsap"
         >What the adapter does to the page's GSAP</a
       >).
+    </li>
+    <li>
+      With the GSAP adapter, what a hook does up to its first
+      <code>await</code> no longer breaks the page's GSAP when it throws in
+      export: <code>setup()</code>, <code>build()</code>,
+      <code>prepare()</code>, <code>render()</code>, <code>teardown()</code>,
+      and a <code>reset()</code> or <code>seek()</code> of the graphic's own.
+      Before, <code>gsap.set()</code> could write nothing on the page after it,
+      and another graphic's export could draw wrong frames with no error. After
+      an <code>await</code> there are limits (<a href="#/gsap/page-gsap"
+        >What the adapter does to the page's GSAP</a
+      >).
+    </li>
+  </ul>
+
+  <h3>Hooks</h3>
+  <ul>
+    <li>
+      A <code>setup()</code> that returns a promise fails the load with 500,
+      live and in export (<a href="#/hooks/rules">Rules</a>). Do async work in
+      <code>build()</code> or <code>prepare()</code>. Before, the load could
+      answer 200 with nothing drawn.
     </li>
   </ul>
 
@@ -229,6 +251,10 @@
 
   <h3>Non-real-time export</h3>
   <ul>
+    <li>
+      An adapter of your own can wrap the hooks core calls in export with
+      <code>guardHook()</code> (<a href="#/adapters/animator">An animator</a>).
+    </li>
     <li>
       With the GSAP adapter, export writes the values of <code>rest()</code> at
       once. A <code>delay</code>, <code>stagger</code>,

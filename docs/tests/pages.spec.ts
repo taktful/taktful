@@ -1100,9 +1100,11 @@ test("the GSAP and Changes pages say when export wakes GSAP's ticker, when it st
   const [gsap, changes] = ['gsap', 'changes'].map((page) =>
     unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ')
   );
-  // The controller calls these hooks in place of the adapter's.
   expect(gsap).toContain(
-    "Two hooks are exceptions: with a reset() of the graphic's own, a load can leave the ticker asleep, and with a seek() of its own, a seek can."
+    "So does setActionsSchedule() when it runs the graphic's prepare() or draws the frame again."
+  );
+  expect(gsap).toContain(
+    'setActionsSchedule() rejects with the error instead, and keeps the schedule it had. A load that fails this way before setup() ran can be tried again on the same element.'
   );
   expect(gsap).toContain(
     "If the ticker is put to sleep during the call, a hook that makes or moves an animation wakes it again. When a listener throws in that frame, don't catch the error in the graphic: if a setter then throws, GSAP can be left in its reverting state at the page's next gsap.updateRoot(), or resume() of GSAP's root."
@@ -1115,6 +1117,43 @@ test("the GSAP and Changes pages say when export wakes GSAP's ticker, when it st
   );
   expect(changes).toContain(
     "With the GSAP adapter, each load, seek and dispose() in export wakes GSAP's ticker if it sleeps, also for a graphic that makes no GSAP animation there. It answers 500 if a ticker listener or an animation of the page's throws in the frame that runs then. Before, that happened only when export made or moved an animation."
+  );
+});
+
+test('the GSAP, adapter and Changes pages say what a hook that throws in export leaves in GSAP (issue 148, item 368)', () => {
+  const [gsap, adapters, changes] = ['gsap', 'adapters', 'changes'].map(
+    (page) =>
+      unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(
+        /\s+/g,
+        ' '
+      )
+  );
+  const next = 'the next load, seek or dispose() of a GSAP graphic on the page';
+  for (const said of [
+    "In that state gsap.set() writes no CSS and callbacks don't run. The next load, seek or dispose() of a GSAP graphic on the page ends it.",
+    "When a hook throws in export, three things it did up to its first await are not left in GSAP: GSAP's reverting state, a current gsap.context(), and a tween whose first draw GSAP had put off. The first two are cleared again when the hook's promise settles.",
+    "Animations the hook put on GSAP's root are the graphic's: a tween it started before it threw plays on.",
+    `After an await, don't catch an error that GSAP threw and then wait for something else. Until the hook is done, or ${next}, the page's own gsap.set() can write nothing.`,
+    'A hook of another graphic that is waiting at an await when this happens goes on with GSAP still broken, and its frames can then be wrong with no error. An export call that starts after it is not affected.',
+    "After an await, a hook can also go on in a frame where GSAP hasn't drawn its root: the root is paused, or the page has taken gsap.updateRoot off the ticker. If the hook then throws, a first draw that GSAP had put off can still run after the call.",
+    `It can write its values, or throw and leave GSAP in its reverting state until ${next}.`,
+    `What a listener of an abort signal leaves in GSAP after a load or a setActionsSchedule() that failed stays until ${next}.`,
+  ]) {
+    expect(gsap).toContain(said);
+  }
+  for (const said of [
+    "guardHook(run, failed), optional: called in non-real time around these hooks when core calls them outside the animator's seek()",
+    'Not around hold(), stepCount() and update() when planned() asks for them',
+    'return what it returns, or Promise.resolve() of it for a promise',
+    'teardown() has to run, and failed is given for it alone: give it the error, and call run all the same.',
+  ]) {
+    expect(adapters).toContain(said);
+  }
+  expect(changes).toContain(
+    "With the GSAP adapter, what a hook does up to its first await no longer breaks the page's GSAP when it throws in export"
+  );
+  expect(changes).toContain(
+    'A setup() that returns a promise fails the load with 500, live and in export'
   );
 });
 
