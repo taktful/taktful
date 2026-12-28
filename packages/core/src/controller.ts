@@ -1317,7 +1317,13 @@ export class GraphicController<
       if (isErrorOf(error, UnsupportedError) || !isErrorOf(error, Error)) {
         throw error;
       }
-      this.#offAir(data);
+      try {
+        this.#offAir(data);
+      } catch (again) {
+        // The action answers with this one: the first is only logged.
+        console.error(error);
+        throw again;
+      }
       this.#recovered.add(error);
       throw error;
     }

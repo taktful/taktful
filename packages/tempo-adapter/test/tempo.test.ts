@@ -3694,9 +3694,10 @@ describe('the checkpoints flag: where the read after a failed render falls', () 
           : g.graphic.stopAction({});
       expect(await g.live(pending)).toBe('500 flag');
       expect(g.graphic.onAir).toBe(false);
-      // The bind error is not reported.
-      expect(g.logged).toContain('flag');
-      expect(g.logged.every((m) => m === 'flag')).toBe(true);
+      // The bind error isn't answered, so it is logged, once.
+      expect(g.logged[0]).toMatch('there is no value to capture');
+      expect(g.logged.slice(1)).toContain('flag');
+      expect(g.logged.slice(1).every((m) => m === 'flag')).toBe(true);
     });
   }
 
