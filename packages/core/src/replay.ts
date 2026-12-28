@@ -380,14 +380,39 @@ export function replay<D extends GraphicDescriptor, R, P>(
         );
       });
     } finally {
-      for (const part of built.reverse()) parts.revert(part);
-      parts.revertUnbuilt?.();
-      next = 0;
-      shown = undefined;
-      updates = new Map();
-      graphic.setFrameState(false, undefined);
+      try {
+        revertParts(built);
+      } finally {
+        next = 0;
+        shown = undefined;
+        updates = new Map();
+        graphic.setFrameState(false, undefined);
+      }
     }
   };
+
+  /**
+   * Undo what was built, the newest first, then what the hooks did to the
+   * parts not built. Every part is tried, also after one threw (what else
+   * is in the one that threw is up to its adapter), and then the first error
+   * is thrown, whatever its value, also over what the pass or the frame threw,
+   * since the page is not as it was.
+   */
+  function revertParts(built: readonly (P | undefined)[]) {
+    let failed: { error: unknown } | undefined;
+    const attempt = (undo: () => void) => {
+      try {
+        undo();
+      } catch (error) {
+        failed ??= { error };
+      }
+    };
+    for (const part of [...built].reverse()) {
+      if (part !== undefined) attempt(() => parts.revert(part));
+    }
+    attempt(() => parts.revertUnbuilt?.());
+    if (failed) throw failed.error;
+  }
 
   /** The parts built for the frame on screen, in order. */
   let live: { segment: Planned; part: P | undefined; ended: boolean }[] = [];
@@ -396,16 +421,13 @@ export function replay<D extends GraphicDescriptor, R, P>(
   let lastMs = -Infinity;
 
   function revertAll() {
-    const reverting = [...live].reverse();
+    const built = live.map(({ part }) => part);
     live = [];
     next = 0;
     shown = undefined;
     retakeReset = undefined;
     updates = new Map();
-    for (const { part } of reverting) {
-      if (part !== undefined) parts.revert(part);
-    }
-    parts.revertUnbuilt?.();
+    revertParts(built);
   }
 
   /** Run a built part to where it is at `ms`. */
@@ -431,8 +453,9 @@ export function replay<D extends GraphicDescriptor, R, P>(
       } catch (error) {
         // Planning failed, or a step at or before `ms` failed as live fails
         // its action (issue 1, item 161): the plan is dropped, and what
-        // was built with it too.
-        revertAll();
+        // was built with it too. A pass has tried to undo its own parts
+        // already: only a frame still shown is left to undo.
+        if (shown || live.length > 0) revertAll();
         current = undefined;
         lastMs = -Infinity;
         throw error;
