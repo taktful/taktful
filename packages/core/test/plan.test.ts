@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import type { ScheduledAction } from '../src/protocol.ts';
+import { UnsupportedError, type ScheduledAction } from '../src/protocol.ts';
 import { createPlanner, planSchedule, type Segment } from '../src/plan.ts';
 
 const at = (timestamp: number, type: string, params: object = {}) =>
@@ -502,7 +502,8 @@ describe('planSchedule', () => {
           // On air: its own segments show it.
           at(1000, 'updateAction', { data: { label: 'd' } }),
           at(2000, 'stopAction'),
-          // Both wait for the takeout, so they are one update at its end.
+          // Both wait for the takeout, and each is an update of its own. This
+          // test pinned export's old rule before item 351: one update, f.
           at(2100, 'updateAction', { data: { label: 'e' } }),
           at(2200, 'updateAction', { data: { label: 'f' } }),
         ],
@@ -533,6 +534,7 @@ describe('planSchedule', () => {
         'updateOut',
         'updateIn',
         'takeout',
+        'e@2300 off',
         'f@2300 off',
       ]);
     });
@@ -890,5 +892,148 @@ describe('planSchedule', () => {
         });
       }
     });
+  });
+});
+
+// Item 351. Live renders and answers an update off air on its own when its
+// call is answered before the next comes, also during a takeout or a custom
+// action. So does the plan: each takes effect at the time it can start, in
+// schedule order. On air an update has an animation, which an export can't
+// cut, so those that wait, or come at one time, stay one update.
+describe('consecutive updates', () => {
+  type Data = { label: string; share: number };
+  const run = (entries: ScheduledAction[], hold = Infinity) => {
+    const { dataChanges, refusals, segments, stateAt } = planSchedule<Data>({
+      entries,
+      initial: { label: 'a', share: 0.2 },
+      stepCount: 0,
+      merge: (data, patch) => ({ ...data, ...(patch as object) }),
+      hold: () => hold,
+      update: () => 'in-place',
+      refused: ({ label }) => label === 'R',
+      refusal: () => new UnsupportedError('No R'),
+      duration: ({ kind }) =>
+        ({ ...lengths, updateOut: 200, updateIn: 300 })[kind as 'take'] ?? 0,
+    });
+    return {
+      changes: dataChanges.map(({ at, next }) => [at, next.label, next.share]),
+      refused: refusals!.map(({ at }) => at),
+      segments: segments.map(({ kind, start }) => [kind, start]),
+      last: stateAt(9000).data,
+    };
+  };
+  const update = (timestamp: number, data: Partial<Data>, skip = false) =>
+    at(timestamp, 'updateAction', { data, skipAnimation: skip });
+  const play = at(0, 'playAction');
+  // The takeout is from 1000 to 1300, the custom action from 1000 to 1100.
+  const takeout = [play, at(1000, 'stopAction')];
+  const custom = [at(1000, 'customAction', { id: 'pulse', payload: null })];
+
+  describe.each<[string, ScheduledAction[], number, number, number, number?]>([
+    ['at one time, before anything', [], 0, 0, 0],
+    ['at one time, after a takeout', takeout, 2000, 2000, 2000],
+    ['at one time, as the takeout ends', takeout, 1300, 1300, 1300],
+    ['during the takeout', takeout, 1100, 1200, 1300],
+    ['during the takeout and as it ends', takeout, 1100, 1300, 1300],
+    ['at one time, during the takeout', takeout, 1100, 1100, 1300],
+    // The take ends at 400, and the takeout after the hold is from 1400.
+    ['during the takeout after the hold', [play], 1500, 1600, 1700, 1000],
+    ['during a custom action off air', custom, 1020, 1080, 1100],
+    [
+      'a skipped stop, then both at its time',
+      [play, at(1000, 'stopAction', { skipAnimation: true })],
+      1000,
+      1000,
+      1000,
+    ],
+  ])('off air, %s', (_, before, first, second, start, hold) => {
+    test('both accepted', () => {
+      const got = run(
+        [
+          ...before,
+          update(first, { label: 'b' }),
+          update(second, { label: 'c' }),
+        ],
+        hold
+      );
+      expect(got.changes).toEqual([
+        [start, 'b', 0.2],
+        [start, 'c', 0.2],
+      ]);
+      // They take no time.
+      expect(got.segments).toEqual(run(before, hold).segments);
+    });
+    test('back to the data shown before', () => {
+      expect(
+        run(
+          [
+            ...before,
+            update(first, { label: 'b' }),
+            update(second, { label: 'a' }),
+          ],
+          hold
+        ).changes
+      ).toEqual([
+        [start, 'b', 0.2],
+        [start, 'a', 0.2],
+      ]);
+    });
+    test('the first keeps its data when the second is refused', () => {
+      const got = run(
+        [
+          ...before,
+          update(first, { share: 0.9 }),
+          update(second, { label: 'R' }),
+        ],
+        hold
+      );
+      expect(got.changes).toEqual([[start, 'a', 0.9]]);
+      expect(got.refused).toEqual([start]);
+      expect(got.last).toEqual({ label: 'a', share: 0.9 });
+    });
+    test('the second gets nothing from the first, which is refused', () => {
+      const got = run(
+        [
+          ...before,
+          update(first, { label: 'R', share: 0.9 }),
+          update(second, { label: 'c' }),
+        ],
+        hold
+      );
+      expect(got.changes).toEqual([[start, 'c', 0.2]]);
+      expect(got.refused).toEqual([start]);
+    });
+  });
+
+  test('off air, one that changes nothing is no change', () => {
+    expect(
+      run([
+        update(0, { label: 'b' }),
+        update(0, { label: 'b' }, true),
+        update(0, { label: 'c' }),
+      ]).changes
+    ).toEqual([
+      [0, 'b', 0.2],
+      [0, 'c', 0.2],
+    ]);
+  });
+
+  test.each<[string, ScheduledAction[], number, number, number]>([
+    ['at one time', [play], 1000, 1000, 1000],
+    ['during the take', [play], 100, 300, 400],
+    ['during the take and as it ends', [play], 100, 400, 400],
+    ['during a custom action', [play, ...custom], 1020, 1080, 1100],
+  ])('on air, %s: one update', (_, before, first, second, start) => {
+    const got = run([
+      ...before,
+      update(first, { label: 'b', share: 0.9 }),
+      update(second, { label: 'c' }),
+    ]);
+    // The new data is shown once the first half has played.
+    expect(got.changes).toEqual([[start + 200, 'c', 0.9]]);
+    expect(got.segments.slice(-2)).toEqual([
+      ['updateOut', start],
+      ['updateIn', start + 200],
+    ]);
   });
 });

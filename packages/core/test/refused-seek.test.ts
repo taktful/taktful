@@ -11,7 +11,10 @@ import type { GraphicHooks } from '../src/controller.ts';
 import { UnsupportedError } from '../src/protocol.ts';
 import type { ScheduledAction, SegmentLengths } from '../src/index.ts';
 
-const schema = gdd.object({ text: gdd.singleLine({ default: 'Hello' }) });
+const schema = gdd.object({
+  text: gdd.singleLine({ default: 'Hello' }),
+  share: gdd.number({ default: 0.2 }),
+});
 
 let tagCount = 0;
 afterEach(() => document.body.replaceChildren());
@@ -32,12 +35,14 @@ async function exported(
     customActions: [{ id: 'flash', name: 'Flash', schema: null }],
   });
   const states: string[] = [];
+  const drawn: object[] = [];
   const Element = ografElement(descriptor, {
     url: 'https://renderer.example/graphics/refused-seek.mjs',
     setup: (g) => ({
       seek(ms: number) {
         const state = g.stateAt(ms, lengths);
         states.push(`${state.phase} ${state.data.text}`);
+        drawn.push(state.data);
       },
       ...hooks,
       actions: { flash: () => undefined },
@@ -54,12 +59,16 @@ async function exported(
   document.body.append(element);
   await element.load({ renderType: 'non-realtime', renderCharacteristics: {} });
   const set = await element.setActionsSchedule({ schedule });
-  return { element, states, set };
+  return { element, states, drawn, set };
 }
 
 const play = (timestamp: number): ScheduledAction => ({
   timestamp,
   action: { type: 'playAction', params: {} },
+});
+const stop = (timestamp: number): ScheduledAction => ({
+  timestamp,
+  action: { type: 'stopAction', params: {} },
 });
 const update = (timestamp: number, text: string): ScheduledAction => ({
   timestamp,
@@ -169,6 +178,44 @@ describe('a seek past a refused action, for a graphic that draws its own frames'
     });
     expect(states).toEqual(['off Hello', 'off Hello']);
   });
+
+  // Item 351. Each is answered on its own, so the plan shows neither the
+  // refused text nor the load's share.
+  test.each([
+    ['at one time off air', [], 800, 800, 800],
+    ['during a takeout', [play(0), stop(1000)], 1100, 1200, 1400],
+  ])(
+    'a refused update, then one of another field, %s',
+    async (_, before, first, second, from) => {
+      const { element, drawn } = await exported(
+        1,
+        {
+          prepare: (data: { text: string }) => {
+            if (data.text === 'BAD') throw new UnsupportedError('No BAD');
+          },
+        },
+        [
+          ...before,
+          update(first, 'BAD'),
+          {
+            timestamp: second,
+            action: { type: 'updateAction', params: { data: { share: 0.9 } } },
+          },
+        ]
+      );
+      expect(await element.goToTime({ timestamp: from - 1 })).toEqual({
+        statusCode: 200,
+      });
+      expect(await element.goToTime({ timestamp: from })).toEqual({
+        statusCode: 400,
+        statusMessage: 'No BAD',
+      });
+      expect(drawn).toEqual([
+        { text: 'Hello', share: 0.2 },
+        { text: 'Hello', share: 0.9 },
+      ]);
+    }
+  );
 
   test('a prepare refusal with an unreadable message keeps its status', async () => {
     const refusal = new UnsupportedError('bad', 422);

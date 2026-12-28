@@ -9,8 +9,11 @@ import { maxTimeout, resolveTargetStep } from './steps.ts';
  *
  * - One animation at a time: an action whose time falls inside another's
  *   animation starts when that ends. (In real time a newer action cuts the
- *   running one short.) Updates that arrive while one waits are merged into
- *   it, as the newest data wins in real time.
+ *   running one short.) On air, updates that arrive while one waits, or at
+ *   the same time, are merged into it, as the newest data wins in real time.
+ *   Off air an update runs no animation, so each takes its own turn, also
+ *   when several wait for the same animation: as in real time when each call
+ *   is answered before the next one comes.
  * - The data never changes inside an animation.
  * - `skipAnimation` makes the action's animation take no time.
  * - An update on air animates as `options.update` says, as `update()` does
@@ -939,12 +942,15 @@ export function createPlanner<T>(
         const base = pending ? pending.data : data;
         let next = options.merge(base, action.params.data);
         let skipMerged = skip;
-        // Updates that arrive before this one can start are merged into it:
-        // the newest data wins, and its skipAnimation, as in real time. Not
-        // one after the auto-out deadline: the take-out is queued between.
+        // On air, updates that arrive before this one can start are merged
+        // into it: the newest data wins, and its skipAnimation, as in real
+        // time. Not one after the auto-out deadline: the take-out is queued
+        // between. Off air each update takes its own turn, as in real time
+        // when it is answered before the next comes. It takes no time, so
+        // none waits for another (item 351).
         const startsAt = waits ? at : Math.max(at, busyUntil);
         while (
-          (!supersede || (waits && !skip)) &&
+          (supersede ? waits && !skip : onAir) &&
           entries[i + 1]?.action.type === 'updateAction' &&
           (waits
             ? entries[i + 1]!.timestamp < startsAt

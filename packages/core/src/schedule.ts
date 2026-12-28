@@ -1035,7 +1035,8 @@ export class Schedule<T> {
         }
         // Marked, not dropped: the planner leaves the update out, unless it
         // merges it with a later one into data the graphic accepts, as real
-        // time would supersede it.
+        // time would supersede it. GSAP and Web Animations merge only on air
+        // (item 351); the message is written before the plan is made.
         problems.push(
           `At ${timestamp} ms: ${refusal.message}; left out unless merged with a later update`
         );
