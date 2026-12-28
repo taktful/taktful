@@ -241,6 +241,23 @@
       again.
     </li>
     <li>
+      With the same adapters, and in the plan a graphic with its own
+      <code>seek()</code> reads, updates off air are no longer merged: those at
+      the same timestamp, and those that wait for the same takeout or custom
+      action to end, each take effect on their own, as live when each is
+      answered before the next comes. Before, only the merged data was rendered,
+      an accepted update lost its data when a later one was refused, and a
+      refused update could go unreported. Seeks past such a refusal now answer
+      it, where they answered 200. On air, such updates are still merged.
+    </li>
+    <li>
+      With the GSAP and Web Animations adapters, when undoing an animation
+      throws, the seek still fails, but export now tries to undo the other
+      actions before it answers with the first error. Before, it stopped at the
+      first throw, the others stayed on the page, and later seeks could draw the
+      wrong frame and answer 200.
+    </li>
+    <li>
       With the same adapters, planning no longer starts over for ever when
       <code>render()</code> refuses, because of what is on the page, data the
       plan can't leave out: such schedules now plan to the end. As a last
