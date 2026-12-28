@@ -1157,6 +1157,16 @@ test('the GSAP, adapter and Changes pages say what a hook that throws in export 
   );
 });
 
+test('the GSAP page says what a paused root holds back, and what writes at once (issue 148, item 379)', () => {
+  const text = unescapeHtml(pageSource('gsap').replace(/<[^>]+>/g, '')).replace(
+    /\s+/g,
+    ' '
+  );
+  expect(text).toContain(
+    "While the page has GSAP's root paused, a gsap.set() in the graphic's own reset() writes nothing until the root resumes, live and in export. Live, the values of rest() wait too; in export they don't. What waited is written when the root resumes, over what a seek or a skipped play has drawn since. For a value that must be there at once in both, add immediateRender: true or write the style directly."
+  );
+});
+
 test("the GSAP page says that export wakes GSAP's ticker, and what follows (issue 148, item 358)", () => {
   const text = unescapeHtml(pageSource('gsap').replace(/<[^>]+>/g, '')).replace(
     /\s+/g,
