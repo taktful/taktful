@@ -68,12 +68,18 @@
       an error that is not an <code>UnsupportedError</code>, which real time
       answers with 500) fails every seek at or after its time with the same 500
       and message, and the frame isn't drawn; a seek before it draws the frame
-      as real time does and answers 200. With tempo, if the animation returned
-      by <code>takeout()</code> can't start, export cuts to off air and logs the
-      animation's error when a seek first reaches the cut. That error alone
-      doesn't fail the seek; an error thrown while rendering or resetting the
-      old data can still fail it (see
-      <a href="#/non-real-time/how">How each engine draws a frame</a>). A
+      as real time does and answers 200. With tempo, if tempo reports a bind
+      error for the animation returned by <code>takeout()</code> (it can't
+      start, such as a <code>to()</code> on an element that isn't on the page),
+      export cuts to off air and logs the error when a seek first reaches the
+      cut. That error alone doesn't fail the seek; an error thrown while
+      rendering or resetting the old data can still fail it (see
+      <a href="#/non-real-time/how">How each engine draws a frame</a>). If a
+      function value in that animation throws an <code>UnsupportedError</code>
+      as it starts, the takeout is refused instead, as in real time: the graphic
+      stays on air and nothing is logged. Seeks answer the refusal if an action
+      started the takeout. After a refused automatic takeout they still answer
+      200, since no action asked for it. A
       <code>prepare</code> that throws for data that appears only after a
       refused update (a later update merged with it, data no action gives) fails
       from the time of the update that shows it: where real time would fail an
