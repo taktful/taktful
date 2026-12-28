@@ -1380,8 +1380,6 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * build renders the data at the cut (item 347).
    */
   const renderedNext = new WeakSet<object>();
-  /** The updates whose takeout did not bind, which cut before any new data. */
-  const failedTakeout = new WeakSet<object>();
   /**
    * `segment`'s hook or bind refused, after `segment.data` was rendered: for
    * a second half, the new data. A refused first half, over the old data, is
@@ -1427,24 +1425,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
       // data can itself refuse: live answers that and still resets.
       stopLoop();
       graphic.setFrameState(false, undefined);
-      const recover = (): boolean => {
-        let refused = false;
-        try {
-          show(segment.data, 'refused');
-        } catch (error) {
-          // Any other error ends the walk or the build here, with no reset.
-          if (!isErrorOf(error, UnsupportedError)) throw error;
-          segment.refusal = error;
-          refused = true;
-        }
-        graphic.reset();
-        return !refused;
-      };
-      // Live recovers an update a second time when the old data refuses (the
-      // controller's #changeChained), over the rest state; not one whose
-      // takeout failed, nor a stop. taktful/taktful#148, item 353, removes
-      // both second recoveries, and `failedTakeout` with them.
-      if (!recover() && update && !failedTakeout.has(update)) recover();
+      try {
+        show(segment.data, 'refused');
+      } catch (error) {
+        // Any other error ends the walk or the build here, with no reset.
+        if (!isErrorOf(error, UnsupportedError)) throw error;
+        segment.refusal = error;
+      }
+      graphic.reset();
       return undefined;
     }
     // A retake: the rest state between its takeout and the new data, the
@@ -1505,10 +1493,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       const p = bindIn(anim, rewound);
       if (p === null && rewound) throw new RewindMiss('refused');
       // A takeout that does not bind fails (choice 5): a cut, as live.
-      if (p === null && segment.kind === 'takeout') {
-        if (segment.update) failedTakeout.add(segment.update);
-        return 'cut';
-      }
+      if (p === null && segment.kind === 'takeout') return 'cut';
       if (p === null) {
         segment.refusal = bindRefusal;
         return refusedAfterRender(segment);

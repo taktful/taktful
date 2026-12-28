@@ -47,7 +47,7 @@ const unprepared: Rule = ({ made }) =>
 const overOut: Rule = ({ text, onAir, faded }) =>
   !onAir && text === 'Hello' && faded ? 'over the out()' : undefined;
 /** Keeps it, but its message is by the page. */
-const twice: Rule = ({ made, faded }) =>
+const byPage: Rule = ({ made, faded }) =>
   made === undefined
     ? faded
       ? 'over the out()'
@@ -370,11 +370,10 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
       expect(frame(frames, 1400)).toContain('translate: 0px 0px');
     });
 
-    // Live recovers twice when the old data refuses: the second time over the
-    // rest state, where a render that refused over the out()'s end succeeds.
+    // The recovery renders the old data once: refused over the out()'s end, it
+    // isn't tried again over the rest state, where it would succeed.
     describe.each([false, true])('prepare(): %s', (prepare) => {
-      const made = prepare ? 'Hello:Hello' : 'Hello:undefined';
-      test('the old data refused over the out(), then accepted', async () => {
+      test('the old data refused over the out(), the new data stays', async () => {
         const { frames } = await both(
           [play(10), update(1000, { text: 'X' }), play(1400), stop(2000)],
           2500,
@@ -382,7 +381,7 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
             hooks: hooks({
               rule: overOut,
               prepare,
-              // What the last reset found: the second one runs too.
+              // What the last reset found: the cut's, at 1200.
               more: (box) => ({
                 reset: () =>
                   void (box.dataset.reset =
@@ -394,10 +393,14 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
           }
         );
         const cut = frame(frames, 1200);
-        expect(cut).toContain('Hello:undefined');
-        expect(cut).toContain('data-reset=Hello:undefined');
+        const refused = prepare ? 'X:X' : 'X:undefined';
+        expect(cut).toContain('}' + refused);
+        expect(cut).toContain('data-reset=' + refused);
         expect(cut).not.toContain('opacity');
-        expect(frame(frames, 1600)).toContain(made);
+        // Without prepare() the old data counts as shown: not rendered again.
+        expect(frame(frames, 1600)).toContain(
+          '}' + (prepare ? 'Hello:Hello' : refused)
+        );
       });
       test('a play cuts the out() short', () =>
         both(
@@ -410,23 +413,23 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
         ));
     });
 
-    test('both refused, the update answers the last refusal', async () => {
+    test('both refused, the update answers the refusal of the old data', async () => {
       const { results } = await both(
         [play(10), update(1000, { text: 'X' }), play(1500)],
         2200,
         {
-          hooks: hooks({ rule: twice }),
+          hooks: hooks({ rule: byPage }),
           statuses: [200, 422, 200],
           refusedAt: 1200,
         }
       );
       expect(results[1]).toMatchObject({
-        statusMessage: 'over the rest state',
+        statusMessage: 'over the out()',
       });
     });
 
     // No prepare(), so the play renders nothing again: the old data counts as
-    // shown, though it refused twice, and the take runs over X.
+    // shown, though it refused, and the take runs over X.
     test('both refused without prepare(), the next play still takes', async () => {
       const { frames } = await both(
         [play(10), update(1000, { text: 'X' }), play(1300)],
@@ -464,8 +467,7 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
       }
     );
 
-    // Live renders the old data once for these: a second render, over the
-    // rest state, would succeed.
+    // As for an update: a second render, over the rest state, would succeed.
     describe.each([
       ['a retake', update(1000, { mode: 'b' })],
       ['a stop', stop(1000)],
@@ -737,22 +739,21 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
     );
   });
 
-  // What is no refusal fails the seek from where the second recovery threw
-  // it: no reset follows its render, and no third recovery its reset.
+  // What is no refusal fails the seek from where the recovery threw it: no
+  // reset follows its render, and nothing is tried again.
   test.each<[string, 'render' | 'reset', unknown]>([
     ['render() throws an error', 'render', new Error('broken')],
     ['render() throws undefined', 'render', undefined],
     ['reset() throws an error', 'reset', new Error('broken')],
-  ])('in the second recovery, %s', async (_case, where, thrown) => {
+  ])('in the recovery, %s', async (_case, where, thrown) => {
     const calls: string[] = [];
     const { nrt } = await exportOf(
       {
         characteristics,
         hooks: hooks({
-          rule({ made, faded }) {
+          rule({ made }) {
             if (made !== undefined) return undefined;
-            calls.push(faded ? 'first' : 'second');
-            if (faded) return 'over the out()';
+            calls.push('render');
             if (where === 'render') throw thrown;
             return undefined;
           },
@@ -760,7 +761,7 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
             reset() {
               const last = calls.at(-1);
               calls.push('reset');
-              if (where === 'reset' && last === 'second') throw thrown;
+              if (where === 'reset' && last === 'render') throw thrown;
             },
           }),
         }),
@@ -781,10 +782,74 @@ describe.each(plannings)('%s planning', (_name, characteristics) => {
     } finally {
       logged.mockRestore();
     }
-    expect(calls.slice(calls.indexOf('first'))).toEqual(
-      ['first', 'reset', 'second'].concat(where === 'reset' ? 'reset' : [])
+    expect(calls.slice(calls.indexOf('render'))).toEqual(
+      where === 'reset' ? ['render', 'reset'] : ['render']
     );
   });
+
+  // Item 353: live's timers run after the frame they are due in. An action
+  // waiting behind the refused update still starts at the cut, not a frame
+  // later, when the old data refuses there too.
+  test.each<[string, Fixture, Action[], number, number[], number, O?]>([
+    [
+      'by its preparation',
+      { rule: unprepared },
+      [play(10), update(1000, { text: 'X' }), play(1100), stop(2000)],
+      2600,
+      [200, 422, 200, 200],
+      1200,
+    ],
+    [
+      'by the page',
+      { rule: overOut },
+      [play(10), update(1000, { text: 'X' }), play(1100), stop(2000)],
+      2600,
+      [200, 422, 200, 200],
+      1200,
+    ],
+    [
+      'by the page, no prepare()',
+      { rule: overOut, prepare: false },
+      [play(10), update(1000, { text: 'X' }), play(1100), stop(2000)],
+      2600,
+      [200, 422, 200, 200],
+      1200,
+    ],
+    // The generated program 2007 of item 347's design moot, which differed at
+    // the second refused retake, called at 3120.
+    [
+      'by its preparation, after other updates',
+      { rule: unprepared },
+      [
+        play(10),
+        update(900, { text: 'X', mode: 'b' }),
+        play(1500),
+        stop(1830),
+        play(2430),
+        update(2430, { text: 'B' }),
+        update(2520, { text: 'A', mode: 'b' }),
+        update(3120, { text: 'X', mode: 'b' }),
+        play(3720),
+      ],
+      4800,
+      [200, 422, 200, 200, 200, 200, 200, 422, 200],
+      1300,
+      { stepCount: 2 },
+    ],
+  ])(
+    'late timers, the old data refused %s, an action waiting',
+    async (_case, fixture, actions, end, statuses, refusedAt, more) => {
+      await liveEqualsExport(actions, end, {
+        whileAnimating: 'wait',
+        lateTimers: true,
+        characteristics,
+        hooks: hooks(fixture),
+        statuses,
+        refusedAt,
+        ...more,
+      });
+    }
+  );
 
   // A waiting update a skip starts early renders without preparation; the
   // data rendered again for the play has it, and refuses.

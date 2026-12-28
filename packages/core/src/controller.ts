@@ -706,7 +706,7 @@ export class GraphicController<
    */
   #animated: ActionContext | undefined;
   /**
-   * Refusals, and takeouts that failed, already recovered from where they
+   * The errors of takeouts that failed, already recovered from where they
    * happened (chained).
    */
   readonly #recovered = new WeakSet<object>();
@@ -2118,6 +2118,8 @@ export class GraphicController<
    */
   async #changeChained(prev: DataOf<D>, next: DataOf<D>, ctx: ActionContext) {
     let changed = false;
+    /** The second half refused, and went off air where it did. */
+    let recovered = false;
     /** The update's onAir(), built with the second half. */
     let onAir: AnimationHandle | undefined;
     type Outcome = { prepared: unknown } | { refused: unknown };
@@ -2181,12 +2183,20 @@ export class GraphicController<
               this.#startLoopAfter(second);
             }
           } catch (error) {
-            if (isErrorOf(error, UnsupportedError)) {
+            if (!isErrorOf(error, UnsupportedError)) throw error;
+            let answer = error;
+            recovered = true;
+            try {
               this.#offAir(prev);
-              this.#recovered.add(error);
-              if (this.#waiting) this.#handover(ctx, time);
+            } catch (again) {
+              // Not a refusal: the action fails, and #settle recovers from
+              // that before the next action starts.
+              if (!isErrorOf(again, UnsupportedError)) throw again;
+              // The old data refused too: off air at rest all the same.
+              answer = again;
             }
-            throw error;
+            if (this.#waiting) this.#handover(ctx, time);
+            throw answer;
           }
           // Registered here, at the first half's end: registered after
           // awaiting, a second half that ended in the same drain (none, or
@@ -2230,7 +2240,7 @@ export class GraphicController<
         isErrorOf(error, UnsupportedError) &&
         changed &&
         this.#owns(ctx) &&
-        !this.#recovered.has(error)
+        !recovered
       ) {
         await this.#now(() => this.#offAir(prev));
       }
