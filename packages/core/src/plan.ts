@@ -290,10 +290,11 @@ export interface PlanOptions<T> {
    * for a takeout, `'cut'` when its animation fails (a tempo bind error,
    * the author's bug): a takeout with no animation, the graphic off air at
    * once with the data shown, and a `cut` in its place (the stop, play or
-   * retake fails, as in real time). Asked for every segment in order, a
-   * cut too, whose answer is ignored. `plan` is the plan so far: its data
-   * changes are every one before the segment in the plan's order (only an
-   * update's own change at the end may still be taken back, see cut()).
+   * retake fails, as in real time, and answers the `refusal` set on that
+   * cut, if any). Asked for every segment in order, a cut too, whose answer
+   * is ignored. `plan` is the plan so far: its data changes are every one
+   * before the segment in the plan's order (only an update's own change at
+   * the end may still be taken back, see cut()).
    */
   duration(
     segment: Segment<T>,
@@ -565,7 +566,9 @@ export function createPlanner<T>(
     if (segment.skip) full.skipAnimation = true;
     const length = options.duration(full, planner);
     if (length === 'cut' && full.kind === 'takeout') {
-      offAir(start, full.update);
+      // When the old data's render refuses at that cut, live answers with it.
+      const { refusal } = offAir(start, full.update);
+      if (refusal) refuse(start, refusal);
       return 'cut';
     }
     if (length === null || length === 'cut') {
