@@ -856,10 +856,11 @@
     planning runs the hook and then leaves out what was refused.
   </p>
   <p>
-    With GSAP and Web Animations, a refusal that depends on what is on the page
-    doesn't hang export. But the page a hook reads there can differ from live's,
-    so export can accept what live refuses, or refuse what live accepts. The
-    frame and the message can differ too (<a href="#/non-real-time/how"
+    With tempo, GSAP and Web Animations, a <code>render()</code> refusal that
+    depends on what is on the page doesn't hang export. But the page a hook
+    reads there can differ from live's, so export can accept what live refuses,
+    or refuse what live accepts. The frame and the message can differ too (<a
+      href="#/non-real-time/how"
       >How each engine draws a frame</a
     >).
   </p>
@@ -949,8 +950,8 @@
       An update on air refused after it started (from <code>prepare</code>,
       <code>render</code>, <code>in</code> or the take) leaves the graphic off
       air, with the old data rendered. If that render refuses too, the graphic
-      still goes off air at its rest state, and the update answers with the
-      second refusal.
+      still goes off air at its rest state, and the update answers with the last
+      refusal.
     </li>
     <li>
       A <code>stepCount: 0</code> graphic played again, whose take refuses after
