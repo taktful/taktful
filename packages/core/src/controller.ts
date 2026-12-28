@@ -342,7 +342,8 @@ export interface Animator<R> {
    * controller calls itself (`hold()`, the planner's `update()`) goes
    * through what this returns, as one the animator calls does. Tempo's
    * stage watch wraps them (packages/tempo-adapter/src/export.ts); it returns
-   * `hooks` otherwise.
+   * `hooks` otherwise. It may refuse the load by throwing: in non-real time
+   * tempo's does when the loaded stage holds a media target's element.
    */
   wrapHooks?<H extends object>(hooks: H): H;
 }

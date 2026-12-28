@@ -1,8 +1,8 @@
 // On-air checkpoints with a shader (§7, "Memory"): the shader is not a node,
-// and the marks judge it by its canvas, or as gone once disposed, as a media
-// target by its video (issue 1, item 223), so a graphic that animates a
-// shader keeps its rewinds. Each frame is compared with the build from the
-// load (checkpoints off): the page, and the uniforms the canvas drew last.
+// and the marks judge it by its canvas, or as gone once disposed (issue 1,
+// item 223), so a graphic that animates a shader keeps its rewinds. Each
+// frame is compared with the build from the load (checkpoints off): the
+// page, and the uniforms the canvas drew last.
 import type { GraphicController } from '@taktful/core';
 import { defineGraphic, gdd } from '@taktful/schema';
 import {
@@ -11,6 +11,8 @@ import {
   drawTarget,
   fromTo,
   loop,
+  par,
+  set,
 } from '@taktful/tempo';
 import { createGlslShader, type Shader } from '@taktful/tempo/shader';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -81,6 +83,53 @@ const glow =
     };
   };
 
+const pulse = (shader: Shader<{ glow: number }>) =>
+  fromTo(shader, { glow: 0 }, { glow: 1, duration: 1000, ease: 'linear' });
+
+/**
+ * One shader, made with the graphic, animated by a loop every update keeps;
+ * the render for 'C' disposes it and makes a new one, which no loop
+ * animates. A history from after 'C' rewound to an update before it holds
+ * the old shader disposed, where the history that took the mark had it
+ * live. The loop also holds an attribute on the box, which stays in the
+ * page, so the kept-loop check doesn't report it.
+ */
+const keptOverDisposed: O['hooks'] = (box) => {
+  let shader = shaderIn(box);
+  return {
+    render(data) {
+      if (data.text !== 'C') return;
+      const old = shader;
+      shader = shaderIn(box);
+      old.canvas.replaceWith(shader.canvas);
+      old.dispose();
+    },
+    whileOnAir: () =>
+      loop(par(pulse(shader), set(box, { 'attr:data-loop': 'on' }))),
+    update: () => ({ whileOnAir: 'keep' as const }),
+  };
+};
+
+/**
+ * One shader, made with the graphic, animated by a loop every update keeps;
+ * the render for 'C' moves its canvas into another parent in the box. A
+ * history from after 'C' rewound to an update before it has the canvas
+ * where the history that took the mark did not: the shader's place is its
+ * canvas's, so the rewind must miss.
+ */
+const keptOverMoved: O['hooks'] = (box) => {
+  const shader = shaderIn(box);
+  const holder = document.createElement('div');
+  box.append(holder);
+  return {
+    render(data) {
+      if (data.text === 'C') holder.append(shader.canvas);
+    },
+    whileOnAir: () => loop(pulse(shader)),
+    update: () => ({ whileOnAir: 'keep' as const }),
+  };
+};
+
 const schedule = [at(0, 'playAction')];
 for (let i = 0; i < 6; i++) {
   schedule.push(
@@ -119,6 +168,21 @@ describe('a shader and the on-air checkpoints (item 223)', () => {
       expect(check.out).toEqual(load.out);
     });
   }
+
+  test('a loop kept over a shader a later render disposes: a rewind from after the disposal to a mark before it misses, and every frame is the build from the load’s', async () => {
+    const load = await frames(keptOverDisposed, 'load');
+    const watch = await frames(keptOverDisposed, 'watch');
+    expect(watch.out).toEqual(load.out);
+    expect(watch.counts.miss).toBeGreaterThanOrEqual(1);
+  });
+
+  test('a loop kept over a render that moves the canvas: the shader stands where its canvas does, so a rewind across the move misses, and every frame is the build from the load’s', async () => {
+    const load = await frames(keptOverMoved, 'load');
+    const watch = await frames(keptOverMoved, 'watch');
+    expect(watch.out).toEqual(load.out);
+    expect(watch.counts.miss).toBeGreaterThanOrEqual(1);
+    expect(watch.counts.rewind).toBeGreaterThanOrEqual(1);
+  });
 });
 
 /**

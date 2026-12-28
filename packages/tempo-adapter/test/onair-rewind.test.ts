@@ -685,6 +685,13 @@ describe("a step that throws in the test mode's replays drops its unfinished mar
             if (armed) refs.push(new WeakRef(mark));
             return mark;
           };
+          // Every placement takes a mark of its own first, to undo one that
+          // binds a media target; only the checkpoints' are counted.
+          const place = program.place.bind(program);
+          program.place = (...args) => {
+            if (armed) refs.pop();
+            return place(...args);
+          };
         },
       },
     });
