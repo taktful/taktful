@@ -68,6 +68,26 @@
       <code>seek</code> and <code>teardown</code>: non-real-time frames when the
       hooks have no <code>seek()</code>.
     </li>
+    <li>
+      <code>guardHook(run, failed)</code>, optional: called in non-real time
+      around these hooks when core calls them outside the animator's
+      <code>seek()</code>: <code>setup()</code>, <code>build()</code>,
+      <code>prepare()</code>, <code>render()</code> at load and when a
+      schedule's data is checked, the rest state at load, the graphic's own
+      <code>seek()</code>, and <code>teardown()</code>. Not around
+      <code>hold()</code>, <code>stepCount()</code> and
+      <code>update()</code> when <code>planned()</code> asks for them, so those
+      must not move an animation. Call <code>run</code> once, at once, and
+      return what it returns, or <code>Promise.resolve()</code> of it for a
+      promise. It is for a library with state for the whole page, which a hook
+      that throws can leave broken: the GSAP adapter restores GSAP's state
+      there. A hook that waits goes on outside it after its first
+      <code>await</code>. If it throws before it calls <code>run</code>, the
+      call fails without running the hook. <code>teardown()</code> has to run,
+      and <code>failed</code> is given for it alone: give it the error, and call
+      <code>run</code> all the same. <code>replay()</code>'s
+      <code>around()</code> does the same for the hooks of a replay.
+    </li>
   </ul>
   <p>
     When a newer action cuts an animation short, the queue calls the handle's

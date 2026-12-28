@@ -50,21 +50,54 @@
     </li>
     <li>
       In export, each load, seek and <code>dispose()</code> wakes GSAP's ticker
-      if it sleeps, also for a graphic that doesn't use GSAP there. Two hooks
-      are exceptions: with a <code>reset()</code> of the graphic's own, a load
-      can leave the ticker asleep, and with a <code>seek()</code> of its own, a
-      seek can.
+      if it sleeps, also for a graphic that doesn't use GSAP there. So does
+      <code>setActionsSchedule()</code> when it runs the graphic's
+      <code>prepare()</code> or draws the frame again.
     </li>
     <li>
       Waking the ticker can run a frame of the page's ticker listeners and
       animations during the call. If one of them throws, the call answers 500.
-      If the ticker is put to sleep during the call, a hook that makes or moves
-      an animation wakes it again. When a listener throws in that frame, don't
+      <code>setActionsSchedule()</code> rejects with the error instead, and
+      keeps the schedule it had. A load that fails this way before
+      <code>setup()</code> ran can be tried again on the same element. If the
+      ticker is put to sleep during the call, a hook that makes or moves an
+      animation wakes it again. When a listener throws in that frame, don't
       catch the error in the graphic: if a setter then throws, GSAP can be left
-      in its reverting state at the page's next
-      <code>gsap.updateRoot()</code>, or <code>resume()</code> of GSAP's root.
-      In that state <code>gsap.set()</code> writes no CSS and callbacks don't
-      run.
+      in its reverting state at the page's next <code>gsap.updateRoot()</code>,
+      or <code>resume()</code> of GSAP's root. In that state
+      <code>gsap.set()</code> writes no CSS and callbacks don't run. The next
+      load, seek or <code>dispose()</code> of a GSAP graphic on the page ends
+      it.
+    </li>
+    <li>
+      When a hook throws in export, three things it did up to its first
+      <code>await</code> are not left in GSAP: GSAP's reverting state, a current
+      <code>gsap.context()</code>, and a tween whose first draw GSAP had put
+      off. The first two are cleared again when the hook's promise settles.
+      Animations the hook put on GSAP's root are the graphic's: a tween it
+      started before it threw plays on.
+    </li>
+    <li>
+      After an <code>await</code>, don't catch an error that GSAP threw and then
+      wait for something else. Until the hook is done, or the next load, seek or
+      <code>dispose()</code> of a GSAP graphic on the page, the page's own
+      <code>gsap.set()</code> can write nothing. A hook of another graphic that
+      is waiting at an <code>await</code> when this happens goes on with GSAP
+      still broken, and its frames can then be wrong with no error. An export
+      call that starts after it is not affected.
+    </li>
+    <li>
+      After an <code>await</code>, a hook can also go on in a frame where GSAP
+      hasn't drawn its root: the root is paused, or the page has taken
+      <code>gsap.updateRoot</code> off the ticker. If the hook then throws, a
+      first draw that GSAP had put off can still run after the call. It can
+      write its values, or throw and leave GSAP in its reverting state until the
+      next load, seek or <code>dispose()</code> of a GSAP graphic on the page.
+    </li>
+    <li>
+      What a listener of an abort signal leaves in GSAP after a load or a
+      <code>setActionsSchedule()</code> that failed stays until the next load,
+      seek or <code>dispose()</code> of a GSAP graphic on the page.
     </li>
     <li>
       On a page that has taken <code>gsap.updateRoot</code> off the ticker, the

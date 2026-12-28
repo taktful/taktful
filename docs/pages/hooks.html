@@ -632,7 +632,7 @@
       Hooks are synchronous, except <code>build</code>, <code>prepare</code>,
       <code>seek</code> and <code>teardown</code>, which the controller awaits.
       A hook that returns a Promise (an <code>async render()</code>) fails
-      clearly instead of running late.
+      clearly instead of running late. So does an <code>async setup()</code>.
     </li>
     <li>
       A misspelt hook fails to compile, and fails <code>load()</code> with the
