@@ -75,7 +75,8 @@ import { maxTimeout, resolveTargetStep } from './steps.ts';
  * comes at the action's turn, after the animation ahead has ended or been
  * cut short (by default). An update refused before a cut leaves the
  * animation playing (see `update`). If an update on air refuses after it
- * started, the graphic goes off air with the old data rendered. A
+ * started (`render`, `in` or the take, or `prepare` when the update has an
+ * animation out), the graphic goes off air with the old data rendered. A
  * `stepCount: 0` graphic played again stays off air if its take (or
  * `hold()`) refuses after its takeout ran.
  */

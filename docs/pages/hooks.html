@@ -947,15 +947,18 @@
   <p>Two exceptions, where the screen has changed already:</p>
   <ul>
     <li>
-      An update on air refused after it started (from <code>prepare</code>,
-      <code>render</code>, <code>in</code> or the take) leaves the graphic off
-      air: the old data is rendered once, without its preparation, and the rest
-      state is applied. If that render refuses too, it is not tried again. The
-      graphic still goes off air at its rest state, the update answers with that
-      refusal, and the page keeps what the renders before left on it, the
-      refused update's data too if that rendered. With <code>prepare</code>, the
-      next play prepares and renders the old data again. Without it, the next
-      play runs over what the page shows.
+      An update on air that <code>render</code>, <code>in</code> or the take
+      refuses leaves the graphic off air, and so does one that
+      <code>prepare</code> refuses when the update has an animation out (its
+      <code>out()</code>, or <code>takeout()</code> in a retake, returned one).
+      With no such animation, a <code>prepare</code> refusal changes nothing and
+      the graphic stays on air. Off air, the old data is rendered once, without
+      its preparation, and the rest state is applied. If that render refuses
+      too, it is not tried again. The graphic still goes off air at its rest
+      state, the update answers with that refusal, and the page keeps what the
+      renders before left on it, the refused update's data too if that rendered.
+      With <code>prepare</code>, the next play prepares and renders the old data
+      again. Without it, the next play runs over what the page shows.
     </li>
     <li>
       A <code>stepCount: 0</code> graphic played again, whose take refuses after
