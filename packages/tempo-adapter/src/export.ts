@@ -4281,9 +4281,18 @@ export function nonRealTime<D extends GraphicDescriptor>(
     teardown() {
       watch?.disconnect();
       watch = undefined;
-      program?.restore();
-      program?.truncate();
-      current = undefined;
+      try {
+        // Throws what a setter of the graphic's throws.
+        program?.restore();
+        program?.truncate();
+      } finally {
+        current = undefined;
+        // The last failed bind's. The refusal holds the whole walk, with
+        // every error in it: V8 keeps the functions of an error's stack until
+        // the stack is read.
+        bindError = undefined;
+        bindRefusal = undefined;
+      }
     },
   };
 }
