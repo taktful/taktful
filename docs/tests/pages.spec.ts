@@ -1032,8 +1032,42 @@ test('non-real time explains how the default handles updates at the same time', 
   );
   expect(text).toContain('prepares the data of both');
   expect(text).toContain('tempo then plays them as separate calls too');
-  expect(text).toContain('GSAP and Web Animations merge them into one');
+  expect(text).toContain(
+    'GSAP and Web Animations do so off air; on air they merge them into one'
+  );
+  expect(text).toContain(
+    'If the graphic refuses the merged data, none of it is used'
+  );
+  expect(text).toContain(
+    'Updates off air are never merged: two at the same timestamp, or two that wait for the same takeout or custom action to end, each take effect on their own'
+  );
   expect(text).toContain('give both patches in one update');
+  expect(text).toContain(
+    'Export takes each prepare() as finished before the next call'
+  );
+});
+
+test('non-real time says what a graphic with its own seek() gets for consecutive updates (issue 148, item 351)', () => {
+  const text = unescapeHtml(
+    pageSource('non-real-time').replace(/<[^>]+>/g, '')
+  ).replace(/\s+/g, ' ');
+  expect(text).toContain(
+    'On air, consecutive updates that wait for the same animation to end, or have the same timestamp, are one update in the plan of such a graphic'
+  );
+  expect(text).toContain('Off air, each is an update of its own');
+});
+
+test('non-real time says what stays on the page when undoing an animation throws (issue 148, item 352)', () => {
+  const text = unescapeHtml(
+    pageSource('non-real-time').replace(/<[^>]+>/g, '')
+  ).replace(/\s+/g, ' ');
+  expect(text).toContain('Export still tries to undo the other actions');
+  expect(text).toContain(
+    'a later seek can start from them and still answer 200'
+  );
+  expect(text).toContain(
+    "When replay starts over, it applies the load data's rest state again, which puts back the values rest() sets if they can be written."
+  );
 });
 
 test('the Video section says what to do when loadMedia() resolves false, and its example makes its target only once the clip has loaded (issue 1, item 226)', () => {

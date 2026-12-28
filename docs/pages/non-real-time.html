@@ -97,13 +97,18 @@
     task. When two consecutive updates have the same timestamp, export by
     default (<code>whileAnimating: 'supersede'</code>) prepares the data of
     both, as a live graphic does when the calls arrive in separate tasks. tempo
-    then plays them as separate calls too; GSAP and Web Animations merge them
-    into one (<a href="#/non-real-time/how">How each engine draws a frame</a>).
-    A second update in the same task can supersede the first before its
+    then plays them as separate calls too. GSAP and Web Animations do so off
+    air; on air they merge them into one (<a href="#/non-real-time/how"
+      >How each engine draws a frame</a
+    >). A second update in the same task can supersede the first before its
     <code>prepare()</code> runs. If that hook would throw for the first update
     alone, both live calls can answer 200 even though
-    <code>setActionsSchedule()</code> rejects. To export what one live task
-    does, give both patches in one update.
+    <code>setActionsSchedule()</code> rejects. To request a single update, give
+    both patches in one update. An update called while the
+    <code>prepare()</code> of the update before it still runs supersedes it too,
+    also at a later timestamp, and live then doesn't answer a refusal by that
+    hook. Export takes each <code>prepare()</code> as finished before the next
+    call, so it can answer that refusal and leave the refused data out.
   </p>
   <p>
     The actions in real time (play, stop, update, custom) answer 409 on a
@@ -167,9 +172,11 @@
     <li>
       GSAP and Web Animations replay one action at a time. Each hook runs after
       its own data is rendered, from the state the animations before it leave.
-      Consecutive updates waiting for the same animation to end are merged into
-      one update that starts at its end. The last valid value for each field
-      wins, even from an update live refused. Live, an update can cut the
+      On air, consecutive updates waiting for the same animation to end are
+      merged into one update that starts at its end, and so are updates at the
+      same timestamp. The last valid value for each field wins, even from an
+      update live refused. If the graphic refuses the merged data, none of it is
+      used, not even what an update live accepted. Live, an update can cut the
       animation short. Off air, when <code>render()</code> refuses an update and
       the render with the old data refuses too (<a href="#/hooks/refusals"
         >Refusing</a
@@ -181,8 +188,10 @@
         applies the rest state after it, as live does, also when a later update
         replaces the data before anything plays. An update that changes nothing
         succeeds, but renders nothing and doesn't apply the rest state. Updates
-        one after the other at the same timestamp are merged into one first,
-        which live doesn't do.
+        off air are never merged: two at the same timestamp, or two that wait
+        for the same takeout or custom action to end, each take effect on their
+        own, in the schedule's order, and each is accepted or refused on its
+        own.
       </p>
       <p>
         Export also goes on as live does when <code>render()</code> refuses data
@@ -196,6 +205,15 @@
         In a retake, the rest state between the takeout and the new data is the
         new data's, live and in export: <code>rest()</code> and
         <code>reset()</code> read it in <code>graphic.data</code>.
+      </p>
+      <p>
+        If undoing an animation throws, for example in a setter the animation
+        writes to, the seek fails. Export still tries to undo the other actions,
+        but some values can stay on the page, and a later seek can start from
+        them and still answer 200. Put the values back yourself or make the
+        graphic again before you seek again. When replay starts over, it applies
+        the load data's rest state again, which puts back the values
+        <code>rest()</code> sets if they can be written.
       </p>
     </li>
     <li>
@@ -263,6 +281,12 @@
     <code>seek(ms)</code> read with <code>stateAt()</code> or
     <code>graphic.planned()</code> (see <code>goToTime</code> above); a
     <code>seek(ms)</code> that reads no plan answers 200.
+  </p>
+  <p>
+    On air, consecutive updates that wait for the same animation to end, or have
+    the same timestamp, are one update in the plan of such a graphic, with the
+    last valid value for each field, even from an update live refused. Off air,
+    each is an update of its own.
   </p>
   <p>
     Such a graphic gets data prepared only as the schedule's entries give it:
