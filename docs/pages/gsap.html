@@ -50,12 +50,36 @@
     </li>
     <li>
       In export, each load, seek and <code>dispose()</code> wakes GSAP's ticker
-      if it sleeps, also for a graphic that doesn't use GSAP there. That can run
-      a frame of the page's ticker listeners and animations during the call. If
-      one of them throws, the call answers 500. On a page that has taken
-      <code>gsap.updateRoot</code> off the ticker, the ticker may then stay
-      awake: call <code>gsap.ticker.sleep()</code> after the call if it should
-      sleep.
+      if it sleeps, also for a graphic that doesn't use GSAP there. Two hooks
+      are exceptions: with a <code>reset()</code> of the graphic's own, a load
+      can leave the ticker asleep, and with a <code>seek()</code> of its own, a
+      seek can.
+    </li>
+    <li>
+      Waking the ticker can run a frame of the page's ticker listeners and
+      animations during the call. If one of them throws, the call answers 500.
+      If the ticker is put to sleep during the call, a hook that makes or moves
+      an animation wakes it again. When a listener throws in that frame, don't
+      catch the error in the graphic: if a setter then throws, GSAP can be left
+      in its reverting state at the page's next
+      <code>gsap.updateRoot()</code>, or <code>resume()</code> of GSAP's root.
+      In that state <code>gsap.set()</code> writes no CSS and callbacks don't
+      run.
+    </li>
+    <li>
+      On a page that has taken <code>gsap.updateRoot</code> off the ticker, the
+      ticker may then stay awake: call <code>gsap.ticker.sleep()</code> after
+      the call if it should sleep. The same goes for a page with
+      <code>updateRoot</code> on the ticker that has another ticker listener, or
+      an unfinished animation that isn't paused. Without those, GSAP puts the
+      ticker to sleep again itself, also on a page that calls
+      <code>updateRoot()</code> itself in each frame.
+    </li>
+    <li>
+      GSAP can put off the first draw of a <code>from()</code> or
+      <code>fromTo()</code> tween. Once export has run in one of GSAP's frames,
+      those the page makes later in that frame draw their start at once instead,
+      also when the ticker was awake. Tweens queued before stay queued.
     </li>
     <li>
       A timeline a hook returns starts when it was made, plus its own delay.

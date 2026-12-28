@@ -1096,6 +1096,28 @@ test("non-real time says when GSAP's rest state is written in export, and what s
   );
 });
 
+test("the GSAP and Changes pages say when export wakes GSAP's ticker, when it stays awake, and which tweens draw at once (issue 148, items 369 and 373)", () => {
+  const [gsap, changes] = ['gsap', 'changes'].map((page) =>
+    unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ')
+  );
+  // The controller calls these hooks in place of the adapter's.
+  expect(gsap).toContain(
+    "Two hooks are exceptions: with a reset() of the graphic's own, a load can leave the ticker asleep, and with a seek() of its own, a seek can."
+  );
+  expect(gsap).toContain(
+    "If the ticker is put to sleep during the call, a hook that makes or moves an animation wakes it again. When a listener throws in that frame, don't catch the error in the graphic: if a setter then throws, GSAP can be left in its reverting state at the page's next gsap.updateRoot(), or resume() of GSAP's root."
+  );
+  expect(gsap).toContain(
+    "The same goes for a page with updateRoot on the ticker that has another ticker listener, or an unfinished animation that isn't paused. Without those, GSAP puts the ticker to sleep again itself, also on a page that calls updateRoot() itself in each frame."
+  );
+  expect(gsap).toContain(
+    "GSAP can put off the first draw of a from() or fromTo() tween. Once export has run in one of GSAP's frames, those the page makes later in that frame draw their start at once instead, also when the ticker was awake. Tweens queued before stay queued."
+  );
+  expect(changes).toContain(
+    "With the GSAP adapter, each load, seek and dispose() in export wakes GSAP's ticker if it sleeps, also for a graphic that makes no GSAP animation there. It answers 500 if a ticker listener or an animation of the page's throws in the frame that runs then. Before, that happened only when export made or moved an animation."
+  );
+});
+
 test("the GSAP page says that export wakes GSAP's ticker, and what follows (issue 148, item 358)", () => {
   const text = unescapeHtml(pageSource('gsap').replace(/<[^>]+>/g, '')).replace(
     /\s+/g,
