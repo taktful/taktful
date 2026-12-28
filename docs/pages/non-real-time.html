@@ -154,17 +154,14 @@
         old data is rendered again without its preparation, and the rest state
         is applied. If that render refuses, the page keeps what the renders
         before left on it, the refused update's too if the new data rendered.
-        The old data is then rendered a second time, over the rest state, which
-        is applied again after it. When the cut comes because the
-        <code>takeout()</code> animation couldn't start, such as a
-        <code>to()</code> on an element that isn't on the page, there is no
-        second time. If the old data's render refuses at that cut, the stop,
-        play or update that needed the takeout answers that refusal, and seeks
-        answer it from the cut on. If the old data renders, live answers the
-        action with the takeout's error (500), while export draws the cut and
-        its seeks answer 200. When the data is prepared again before a take or
-        custom action and refuses, the page stays as it is and the hook runs
-        over it.
+        When the cut comes because the <code>takeout()</code> animation couldn't
+        start, such as a <code>to()</code> on an element that isn't on the page,
+        and the old data's render refuses, the stop, play or update that needed
+        the takeout answers that refusal, and seeks answer it from the cut on.
+        If the old data renders, live answers the action with the takeout's
+        error (500), while export draws the cut and its seeks answer 200. When
+        the data is prepared again before a take or custom action and refuses,
+        the page stays as it is and the hook runs over it.
       </p>
     </li>
     <li>

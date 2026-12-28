@@ -37,6 +37,39 @@
     </li>
   </ul>
 
+  <h3>Refused on air</h3>
+  <p>
+    These hold with the tempo adapter, and live with any animator that has
+    <code>after()</code>.
+  </p>
+  <ul>
+    <li>
+      When an update is refused after it started and the old data's
+      <code>render()</code> refuses too, the old data is no longer rendered a
+      second time, over the rest state, live or in export. The update answers
+      with that refusal (<a href="#/hooks/refusals">Refusing</a>). Before, a
+      <code>render()</code> that refuses because of what is on the page could
+      accept the second time. Now the page keeps what the renders before left on
+      it, and without <code>prepare()</code> the next play runs over that.
+    </li>
+    <li>
+      In that case, with <code>whileAnimating: 'wait'</code>, the queue hands
+      over at the time of the cut, as after any other refused update, also when
+      timers run late. Before, live could start it a frame later than export.
+    </li>
+    <li>
+      When a <code>takeout()</code> animation couldn't start and the old data's
+      <code>render()</code> then refuses or throws, the action still answers
+      with the render's error, and live now logs the takeout's error with
+      <code>console.error</code>. Before, it was lost.
+    </li>
+    <li>
+      A graphic that throws the same <code>UnsupportedError</code> object for
+      every refusal is recovered when a later <code>in()</code> animation
+      rejects with it. Before, the old data wasn't recovered then.
+    </li>
+  </ul>
+
   <h3>Players and programs</h3>
   <ul>
     <li>
@@ -218,14 +251,15 @@
       With the tempo adapter, export draws what live shows when an update is
       refused on air and the old data's <code>render()</code> refuses too. If
       the new data rendered before <code>in()</code> or the take refused, and
-      both attempts to render the old data refuse, the new data stays on the
-      page. A recovery that succeeds shows the old data; if no render succeeds,
-      the page keeps what it showed before the update. Before, export showed the
-      old data, or in a graphic without <code>prepare()</code> stopped drawing
-      at the refusal. When <code>render()</code> refuses data prepared again
-      before the next take or custom action, export no longer leaves out the
-      action live plays. When that refusal depends on what is on the page,
-      planning no longer starts over for ever.
+      the old data's <code>render()</code> refuses too, the new data stays on
+      the page. A recovery that succeeds shows the old data; if neither
+      rendered, the page keeps what it showed before the update. Before, export
+      showed the old data, or in a graphic without
+      <code>prepare()</code> stopped drawing at the refusal. When
+      <code>render()</code> refuses data prepared again before the next take or
+      custom action, export no longer leaves out the action live plays. When
+      that refusal depends on what is on the page, planning no longer starts
+      over for ever.
     </li>
     <li>
       With the tempo adapter, when the <code>takeout()</code> animation of a
