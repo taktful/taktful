@@ -9,6 +9,8 @@ export interface DrawnFor {
   readonly time: number;
   /** `restore`: a `restore()`. `back`: earlier than the write before it. */
   readonly kind: 'restore' | 'back' | 'on';
+  /** To repeat a draw that succeeded: the time it was told. */
+  readonly told?: number | undefined;
 }
 
 /** A target that writes changed since it was last drawn. */
@@ -132,9 +134,21 @@ export class DeferredDraws {
     this.#drawn.add(target);
   }
 
-  /** Draw `target` again, for the write it was last drawn for. */
-  again(target: DrawTarget, by: DrawnFor | undefined): void {
-    if (!this.#waiting.has(target)) this.#wait(target).by = by ?? this.#by;
+  /**
+   * Draw `target` again, `by` the write it was last drawn for. One that never
+   * had a turn has none, and is drawn for the last write.
+   */
+  again(target: DrawTarget, by: DrawnFor = this.#by): void {
+    if (!this.#waiting.has(target)) this.#wait(target).by = by;
+  }
+
+  /**
+   * The write a target of the pass running was drawn for: the one that last
+   * changed it, or the last one for a target the pass drew unchanged. `told`
+   * is the time it was told, if the draw succeeded.
+   */
+  drawnFor(target: object, told: number | undefined): DrawnFor {
+    return { ...(this.writeOf(target) ?? this.#by), told };
   }
 
   /**
@@ -148,10 +162,14 @@ export class DeferredDraws {
   /**
    * A merged pass keeps the time of each change, including a reset's
    * last draw. A restore, the load or a change ahead of this draw has
-   * no time of its own to show.
+   * no time of its own to show. A retry repeats a draw that succeeded at the
+   * time it was told, since the picture showed that, also after a seek back
+   * to before it. One that failed follows the rule for the write: it may
+   * fail because of the time.
    */
   infoFor(target: object, info: DrawInfo): DrawInfo {
     const by = this.writeOf(target);
+    if (by?.told !== undefined) return { ...info, time: by.told };
     if (
       !by ||
       by.kind === 'restore' ||
