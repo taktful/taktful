@@ -1275,6 +1275,23 @@ test('the GSAP and Changes pages say when a context that an error left current i
   );
 });
 
+test('the GSAP and Changes pages say that a timeline with a repeat ends after a stall too, live (issue 148, item 391)', () => {
+  const [gsap, changes] = ['gsap', 'changes'].map((page) =>
+    unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ')
+  );
+  for (const said of [
+    'Live, a timeline that a hook returned, or one in it, ends also when one frame takes it from before its last repeat to its end.',
+    "The adapter draws it there once more, so its onUpdate runs once more, onComplete runs, and the action answers. With yoyo, a tween at the timeline's start can get one more onUpdate too. With repeatRefresh, the whole last round can be drawn again: its callbacks run again, and its values are read again. With skipAnimation it is the same.",
+    'Callbacks inside the repeats that the frame passed over can still be left out, and so can the onReverseComplete of a timeline that runs backwards inside a returned one.',
+    'When the graphic itself seeks a timeline to its end, such as with totalProgress(1), GSAP may still leave it there, and its action waits.',
+  ]) {
+    expect(gsap).toContain(said);
+  }
+  expect(changes).toContain(
+    "Before, a stall as long as its last round could leave gsap.timeline({ repeat: 1 }) at its end without ending it: its action wasn't answered, its onComplete didn't run, and after a takeout() the graphic wasn't reset."
+  );
+});
+
 test("the GSAP page says that export wakes GSAP's ticker, and what follows (issue 148, item 358)", () => {
   const text = unescapeHtml(pageSource('gsap').replace(/<[^>]+>/g, '')).replace(
     /\s+/g,

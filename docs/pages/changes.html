@@ -355,6 +355,20 @@
       <code>teardown()</code> of a graphic whose load failed or was cut short,
       or after an <code>await</code>, still stays.
     </li>
+    <li>
+      With the GSAP adapter, live, a timeline with a <code>repeat</code> ends
+      also when one frame takes it from before its last repeat to its end.
+      Before, a stall as long as its last round could leave
+      <code>gsap.timeline({ repeat: 1 })</code> at its end without ending it:
+      its action wasn't answered, its <code>onComplete</code> didn't run, and
+      after a <code>takeout()</code> the graphic wasn't reset. With
+      <code>skipAnimation</code> the action was answered, but
+      <code>onComplete</code> didn't run. The timeline's
+      <code>onUpdate</code> runs once more in that frame (<a
+        href="#/gsap/page-gsap"
+        >What the adapter does to the page's GSAP</a
+      >).
+    </li>
   </ul>
 
   <h3>Non-real-time export</h3>
