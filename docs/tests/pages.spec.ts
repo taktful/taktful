@@ -1107,7 +1107,7 @@ test("the GSAP and Changes pages say when export wakes GSAP's ticker, when it st
     'setActionsSchedule() rejects with the error instead, and keeps the schedule it had. A load that fails this way before setup() ran can be tried again on the same element.'
   );
   expect(gsap).toContain(
-    "If the ticker is put to sleep during the call, a hook that makes or moves an animation wakes it again. When a listener throws in that frame, don't catch the error in the graphic: if a setter then throws, GSAP can be left in its reverting state at the page's next gsap.updateRoot(), or resume() of GSAP's root."
+    "If the ticker is put to sleep during the call, a hook that makes or moves an animation wakes it again. When a listener throws in that frame, don't catch the error in the graphic: if a setter then throws, a first draw that GSAP had put off can still run at the page's next gsap.updateRoot(), or resume() of GSAP's root. It can write its values, or throw."
   );
   expect(gsap).toContain(
     "The same goes for a page with updateRoot on the ticker that has another ticker listener, or an unfinished animation that isn't paused. Without those, GSAP puts the ticker to sleep again itself, also on a page that calls updateRoot() itself in each frame."
@@ -1128,16 +1128,13 @@ test('the GSAP, adapter and Changes pages say what a hook that throws in export 
         ' '
       )
   );
-  const next = 'the next load, seek or dispose() of a GSAP graphic on the page';
   for (const said of [
-    "In that state gsap.set() writes no CSS and callbacks don't run. The next load, seek or dispose() of a GSAP graphic on the page ends it.",
     "When a hook throws in export, three things it did up to its first await are not left in GSAP: GSAP's reverting state, a current gsap.context(), and a tween whose first draw GSAP had put off. The first two are cleared again when the hook's promise settles.",
     "Animations the hook put on GSAP's root are the graphic's: a tween it started before it threw plays on.",
-    `After an await, don't catch an error that GSAP threw and then wait for something else. Until the hook is done, or ${next}, the page's own gsap.set() can write nothing.`,
-    'A hook of another graphic that is waiting at an await when this happens goes on with GSAP still broken, and its frames can then be wrong with no error. An export call that starts after it is not affected.',
-    "After an await, a hook can also go on in a frame where GSAP hasn't drawn its root: the root is paused, or the page has taken gsap.updateRoot off the ticker. If the hook then throws, a first draw that GSAP had put off can still run after the call.",
-    `It can write its values, or throw and leave GSAP in its reverting state until ${next}.`,
-    `What a listener of an abort signal leaves in GSAP after a load or a setActionsSchedule() that failed stays until ${next}.`,
+    "In export, after an await, don't catch an error that left a context current and then wait for something else. Until the hook is done, or export clears the context in another of the ways above, the page's own gsap.set() can write nothing.",
+    'A hook of another graphic that is waiting at an await when this happens goes on in that context, and its frames can then be wrong with no error. An export call that starts after it is not affected.',
+    "After an await, a hook can also go on in a frame where GSAP hasn't drawn its root: the root is paused, or the page has taken gsap.updateRoot off the ticker. If the hook then throws, a first draw that GSAP had put off can still run after the call. It can write its values, or throw.",
+    'In export, a context that a listener of an abort signal leaves current after a load or a setActionsSchedule() that failed stays until export clears it in one of the ways above.',
   ]) {
     expect(gsap).toContain(said);
   }
@@ -1179,18 +1176,8 @@ test('the GSAP, adapter and Changes pages say what is put back before the next h
     "In export, when a hook, or a setter in its animation, catches an error that GSAP threw, the next hook the replay calls starts with two things put back: GSAP's reverting state and the current gsap.context(). This goes for render(), reset(), rest() and each value it returns, and each hook that returns an animation, update() included. So what a later hook writes doesn't depend on the order of the seeks. hold() and stepCount() start the same way while a seek measures the plan."
   );
   expect(gsap).toContain(
-    'The same goes for what a timeline draws after one of its own setters caught such an error: it can be missing, or be there in one order of the seeks and not in another.'
-  );
-  expect(gsap).toContain(
-    'Code later in the same hook, after the catch, still runs with GSAP broken: its gsap.set() can write nothing.'
-  );
-  expect(gsap).toContain(
-    'A later hook that starts from what is on screen, such as a to(), then differs too.'
-  );
-  expect(gsap).toContain(
     'This holds for hooks the replay calls one after the other.'
   );
-  expect(gsap).toContain("Real time doesn't repair GSAP between hooks");
   expect(adapters).toContain(
     'hook(run), optional: inside around(), around each call of take(), takeout(), step(), a custom action, update() and its halves, and of hold() and stepCount() while a pass measures the plan.'
   );
@@ -1203,6 +1190,32 @@ test('the GSAP, adapter and Changes pages say what is put back before the next h
   expect(changes).toContain(
     'ReplayParts has an optional hook(), called around each hook of a replay but render() and reset(), and around hold() and stepCount() while a pass measures the plan'
   );
+});
+
+test("the GSAP and Changes pages say that GSAP's reverting state is put back when a setter throws, and what stays (issue 148, items 381, 384, 387 and 388)", () => {
+  const [gsap, changes] = ['gsap', 'changes'].map((page) =>
+    unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ')
+  );
+  for (const said of [
+    "It wraps revert() on them too, once for all copies of the adapter, live and in export. When a setter or a callback throws in it, GSAP's reverting state and current gsap.context() are put back as they were, and the error comes out unchanged.",
+    "Were the reverting state left, no gsap.set() on the page would write CSS, and some callbacks wouldn't run.",
+    "GSAP's reverting state doesn't stop what comes after the catch, live or in export: code later in the same hook, or the rest of a timeline whose own setter caught such an error. Other effects of the error stay, such as an animation it cut short, and what waits for a paused root still waits.",
+    'A gsap.context() can also still be current: one whose function threw, or one whose animation had a callback that threw.',
+    "Live, the adapter doesn't end a context left like that, not even in dispose() of the graphic that left it. It stays current for the whole page until export clears it: at a load, seek or dispose() of a GSAP graphic, at a setActionsSchedule() that runs prepare() or draws the frame again, or when an asynchronous hook settles. While it is current, selectors in any graphic can find nothing, and animations made later, also those of other graphics, are reverted with that context.",
+    'Export puts the context back between hooks, so its frames can differ from what is on air.',
+    "If a callback throws at the end of the action's timeline, or a setter throws every time, the action can stay unanswered until another action is queued for that graphic, or its dispose().",
+    'An update that changes the data, in a graphic without update(), or whose update() returns nothing, plays the same timeline again: it answers the first play, and can stay unanswered itself (with skipAnimation it answers 500).',
+    'Live, an animation that throws in every frame also holds up the animations GSAP draws after it, those of other graphics included. While it keeps throwing, they stand still.',
+    "When it is the graphic's whileOnAir(), that graphic's own next stop, update or play can wait in the same way, and the throwing goes on. A stop with skipAnimation, a second stop or dispose() ends it. So does an update that returns whileOnAir: 'stop' and no out().",
+  ]) {
+    expect(gsap).toContain(said);
+  }
+  for (const said of [
+    "With the GSAP adapter, a setter or a callback that throws live in a revert(), or a setter that throws while a from() or fromTo() tween is first drawn, no longer leaves GSAP in its reverting state. For this the adapter now wraps revert() on the page's GSAP.",
+    'A failed revert() no longer leaves the reverting state blocking writes after the catch in the same hook; a context the error left still can.',
+  ]) {
+    expect(changes).toContain(said);
+  }
 });
 
 test("the GSAP page says that export wakes GSAP's ticker, and what follows (issue 148, item 358)", () => {

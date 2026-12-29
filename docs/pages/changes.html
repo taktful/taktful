@@ -305,6 +305,23 @@
     </li>
   </ul>
 
+  <h3>GSAP</h3>
+  <ul>
+    <li>
+      With the GSAP adapter, a setter or a callback that throws live in a
+      <code>revert()</code>, or a setter that throws while a
+      <code>from()</code> or <code>fromTo()</code> tween is first drawn, no
+      longer leaves GSAP in its reverting state. For this the adapter now wraps
+      <code>revert()</code> on the page's GSAP. Before, for as long as the page
+      lived, <code>gsap.set()</code> wrote no CSS, <code>attr</code> tweens drew
+      their start and some callbacks didn't run, in the other graphics on the
+      page too, and their actions still answered 200. What an error in GSAP
+      still leaves is on the GSAP page (<a href="#/gsap/page-gsap"
+        >What the adapter does to the page's GSAP</a
+      >).
+    </li>
+  </ul>
+
   <h3>Non-real-time export</h3>
   <ul>
     <li>
@@ -374,11 +391,12 @@
       With the GSAP adapter, what a hook writes in export no longer depends on
       the order of the seeks when an earlier hook, or a setter in its animation,
       caught an error that GSAP threw: the next hook starts with GSAP's
-      reverting state and current context put back. Before, a hook after it in
-      the same seek could write nothing with <code>gsap.set()</code>, and in a
-      later seek it did, both with no error (<a href="#/gsap/page-gsap"
-        >What the adapter does to the page's GSAP</a
-      >).
+      reverting state and current context put back. A failed
+      <code>revert()</code> no longer leaves the reverting state blocking writes
+      after the catch in the same hook; a context the error left still can.
+      Before, a hook after it in the same seek could write nothing with
+      <code>gsap.set()</code>, and in a later seek it did, both with no error
+      (<a href="#/gsap/page-gsap">What the adapter does to the page's GSAP</a>).
     </li>
     <li>
       With the GSAP adapter, GSAP works as before after a setter throws in
@@ -386,7 +404,7 @@
       <code>fromTo()</code> tween is first drawn. Before, for as long as the
       page lived and for everything on it that uses the same copy of GSAP,
       <code>gsap.set()</code> wrote no CSS, <code>attr</code> tweens drew their
-      start and callbacks didn't run. A later seek could answer 200 with an
+      start and some callbacks didn't run. A later seek could answer 200 with an
       element's rest state missing. Nor does a tween's first draw still run on
       GSAP's next frame after the load that failed, and a
       <code>gsap.context()</code> whose callback threw no longer takes in
