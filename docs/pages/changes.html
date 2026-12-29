@@ -276,8 +276,10 @@
       longer puts them off, and values with <code>paused: true</code> are
       written too. <code>keyframes</code> are left out: put the rest value there
       directly, and a timed effect in an action. Before, GSAP ran these vars on
-      its own clock, after the seek had answered. Live, these vars work as
-      before (<a href="#/non-real-time/how">How each engine draws a frame</a>).
+      its own clock, after the seek had answered. Live, it is the same (<a
+        href="#/non-real-time/how"
+        >How each engine draws a frame</a
+      >).
     </li>
   </ul>
 </section>
@@ -321,14 +323,27 @@
     <li>
       With the GSAP adapter, the values of <code>rest()</code> are written at
       once live too while the page has GSAP's root paused, or its
-      <code>timeScale()</code> at 0, unless they have a <code>delay</code>,
-      <code>keyframes</code>, <code>paused: true</code>, an
-      <code>immediateRender</code> or a <code>parent</code> timeline of their
-      own. Before, they waited for the root: a play with
-      <code>skipAnimation</code> answered 200, and when the root ran again the
-      rest values were written over it, so the graphic was on air and blank. A
-      <code>gsap.set()</code> in the graphic's own <code>reset()</code> still
+      <code>timeScale()</code> at 0. Before, they waited for the root: a play
+      with <code>skipAnimation</code> answered 200, and when the root ran again
+      the rest values were written over it, so the graphic was on air and blank.
+      A <code>gsap.set()</code> in the graphic's own <code>reset()</code> still
       waits (<a href="#/gsap/element">The element</a>).
+    </li>
+    <li>
+      With the GSAP adapter, a <code>delay</code>, a <code>stagger</code>,
+      <code>paused: true</code>, <code>immediateRender: false</code> or a
+      <code>parent</code> timeline in the vars of <code>rest()</code> no longer
+      puts the values off live: they are written at once, as in export, and a
+      <code>repeat</code> doesn't write them again. Before, a value with a
+      <code>delay</code> or a <code>stagger</code> could be written over a play
+      that had ended by then, such as one with <code>skipAnimation</code>: it
+      had answered 200, and the graphic was on air and blank.
+      <code>keyframes</code> could do the same and are now left out, as in
+      export: a rest state that has only <code>keyframes</code> writes nothing,
+      so put the rest value there directly. With a <code>stagger</code>, a
+      <code>repeatDelay</code> or a <code>delay</code> that a function gives,
+      <code>onStart</code> and <code>onComplete</code> in the vars may no longer
+      run (<a href="#/gsap/element">The element</a>).
     </li>
     <li>
       With the GSAP adapter, live, an error that a returned timeline throws in a

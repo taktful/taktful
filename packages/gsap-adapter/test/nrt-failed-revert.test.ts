@@ -354,33 +354,74 @@ describe('the rest state in export', () => {
       },
     ],
   ];
-  test.each(keyframes)('keyframes are left out: %s', (_name, vars) => {
-    const [without, beside] = [scored(), scored()];
-    const root = onRoot();
-    const { reset } = gsapAnimator({
-      renderType: 'non-realtime',
-      hooks: {
-        rest: () => [
-          [without, vars],
-          [beside, { ...vars, score: 3 }],
-        ],
-      },
-    } as unknown as Parameters<typeof gsapAnimator>[0]);
-    reset!();
-    expect(without.writes).toEqual([]);
-    expect(new Set(beside.writes)).toEqual(new Set([3]));
-    // And first in a frame, before GSAP's own render.
-    gsap.ticker.add(() => reset!(), true, true);
-    expect(frames(30)).toEqual([]);
-    expect(without.writes).toEqual([]);
-    expect(new Set(beside.writes)).toEqual(new Set([3]));
-    expect(onRoot()).toBe(root);
-  });
+  const eachKeyframes = keyframes.flatMap(([name, vars]) =>
+    (['non-realtime', 'realtime'] as const).map(
+      (renderType) => [renderType, name, vars] as const
+    )
+  );
+  test.each(eachKeyframes)(
+    '%s: keyframes are left out: %s',
+    (renderType, _name, vars) => {
+      const [without, beside] = [scored(), scored()];
+      const root = onRoot();
+      const { reset } = gsapAnimator({
+        renderType,
+        hooks: {
+          rest: () => [
+            [without, vars],
+            [beside, { ...vars, score: 3 }],
+          ],
+        },
+      } as unknown as Parameters<typeof gsapAnimator>[0]);
+      reset!();
+      expect(without.writes).toEqual([]);
+      expect(new Set(beside.writes)).toEqual(new Set([3]));
+      // And first in a frame, before GSAP's own render.
+      gsap.ticker.add(() => reset!(), true, true);
+      expect(frames(30)).toEqual([]);
+      expect(without.writes).toEqual([]);
+      expect(new Set(beside.writes)).toEqual(new Set([3]));
+      expect(onRoot()).toBe(root);
+    }
+  );
 
-  test('in real time, a delay does', () => {
-    expect(written('realtime', { delay: 0.1 })).toEqual({
-      now: [10, 10, 10],
-      left: 1,
+  // The GSAP page says so. The values are the same in each.
+  const callbacks: [string, gsap.TweenVars, string[]][] = [
+    ['no timing vars', {}, ['update', 'complete']],
+    ['a delay', { delay: 0.1 }, ['update', 'complete']],
+    ['paused', { paused: true }, ['update', 'complete']],
+    ['immediateRender', { immediateRender: false }, ['update', 'complete']],
+    ['a repeat', { repeat: 2 }, ['update', 'complete']],
+    ['a delay function of 0', { delay: () => 0 }, ['update', 'complete']],
+    ['a delay function', { delay: () => 0.1 }, ['update']],
+    ['a stagger', { stagger: 0.1 }, ['update']],
+    ['a repeatDelay', { repeat: 2, repeatDelay: 0.1 }, ['update']],
+  ];
+  test.each(
+    callbacks.flatMap(([name, vars, runs]) =>
+      (['non-realtime', 'realtime'] as const).map(
+        (renderType) => [renderType, name, runs, vars] as const
+      )
+    )
+  )(
+    '%s: with %s, the callbacks that run: %j',
+    (renderType, _name, runs, vars) => {
+      const log: string[] = [];
+      const { now, later } = written(renderType, {
+        ...vars,
+        onStart: () => void log.push('start'),
+        onUpdate: () => void log.push('update'),
+        onComplete: () => void log.push('complete'),
+      });
+      expect([now, later]).toEqual([all, all]);
+      expect([...new Set(log)]).toEqual(runs);
+    }
+  );
+
+  test.each(timing)('nor in real time: %s', (_name, vars) => {
+    expect(written('realtime', vars)).toEqual({
+      now: all,
+      left: 0,
       later: all,
     });
   });

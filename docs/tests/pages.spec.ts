@@ -1075,13 +1075,10 @@ test("non-real time says when GSAP's rest state is written in export, and what s
     pageSource('non-real-time').replace(/<[^>]+>/g, '')
   ).replace(/\s+/g, ' ');
   expect(text).toContain(
-    'With GSAP, export writes the values of rest() at once.'
+    'With GSAP, the values of rest() are written at once, in export as live, whatever timing vars they have.'
   );
   expect(text).toContain(
-    'Live, a delay or a stagger can put the write off, and a paused entry stays unwritten by default; export writes them all the same.'
-  );
-  expect(text).toContain(
-    "Don't use keyframes in rest(), export leaves them out: put the rest value there directly. A timed effect belongs in an action."
+    'keyframes in rest() are left out: put the rest value there directly. A timed effect belongs in an action.'
   );
   expect(text).toContain(
     'export keeps the timelines that hooks return paused, and none of its own rest writes run'
@@ -1092,7 +1089,7 @@ test("non-real time says when GSAP's rest state is written in export, and what s
     pageSource('gsap').replace(/<[^>]+>/g, '')
   ).replace(/\s+/g, ' ');
   expect(adapter).toContain(
-    'In export the values are written at once, also with a delay, paused: true or another timing var, and keyframes are left out: put the rest value there directly, and a timed effect in an action'
+    'keyframes are left out: put the rest value there directly, and a timed effect in an action'
   );
 });
 
@@ -1169,13 +1166,28 @@ test("the GSAP and Changes pages say that rest() is written at once live too whi
     unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ')
   );
   expect(gsap).toContain(
-    "While the page has GSAP's root paused, or its timeScale() at 0, the values of rest() are still written at once, live and in export. A stagger is then written for all its targets at once. Live, those with a delay (also a function that returns 0), keyframes or immediateRender: false wait until the root runs again, and those with paused: true stay unwritten. Those with a parent timeline of their own follow it live, and it stands still with the root."
+    "The values of rest() are written at once, live and in export, also with a delay, a stagger, paused: true or another timing var, and while the page has GSAP's root paused, or its timeScale() at 0."
   );
   expect(changes).toContain(
-    "With the GSAP adapter, the values of rest() are written at once live too while the page has GSAP's root paused, or its timeScale() at 0, unless they have a delay, keyframes, paused: true, an immediateRender or a parent timeline of their own."
+    "With the GSAP adapter, the values of rest() are written at once live too while the page has GSAP's root paused, or its timeScale() at 0. Before, they waited for the root"
   );
   expect(changes).toContain(
     "A gsap.set() in the graphic's own reset() still waits"
+  );
+});
+
+test('the GSAP and Changes pages say that timing vars in rest() put nothing off live (issue 148, item 390)', () => {
+  const [gsap, changes] = ['gsap', 'changes'].map((page) =>
+    unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ')
+  );
+  expect(gsap).toContain(
+    "A parent timeline in the vars is not used, and keyframes are left out: put the rest value there directly, and a timed effect in an action. Don't count on callbacks in the vars either. onStart doesn't run, and with a stagger, a repeatDelay or a delay that a function gives, onComplete may not run either"
+  );
+  expect(changes).toContain(
+    "With the GSAP adapter, a delay, a stagger, paused: true, immediateRender: false or a parent timeline in the vars of rest() no longer puts the values off live: they are written at once, as in export, and a repeat doesn't write them again. Before, a value with a delay or a stagger could be written over a play that had ended by then, such as one with skipAnimation: it had answered 200, and the graphic was on air and blank."
+  );
+  expect(changes).toContain(
+    'keyframes could do the same and are now left out, as in export: a rest state that has only keyframes writes nothing, so put the rest value there directly. With a stagger, a repeatDelay or a delay that a function gives, onStart and onComplete in the vars may no longer run'
   );
 });
 

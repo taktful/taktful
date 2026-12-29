@@ -24,10 +24,9 @@ gsap.ticker.lagSmoothing(0);
  * The rest state, nothing on screen, as `gsap.set()` calls: pairs of
  * targets and vars. Applied for `reset()`: after every takeout and after
  * an update off air, among others, with a copy of the vars each time,
- * since GSAP writes into the vars it is given. In export they are written
- * at once: a `delay` or another timing var doesn't put them off, and
- * `keyframes` are left out. Live, GSAP times them, but a stopped root holds
- * back only those with timing or a parent of their own (see setLive()).
+ * since GSAP writes into the vars it is given. They are written at once: a
+ * `delay`, a `stagger` or another timing var doesn't put them off, and
+ * `keyframes` are left out. A callback in the vars may not run.
  */
 export type GsapRestState = ReadonlyArray<
   readonly [targets: gsap.TweenTarget, vars: gsap.TweenVars]
@@ -59,15 +58,17 @@ const withoutOverwrites = <T>(run: () => T): T => {
 };
 
 /**
- * `gsap.set()` now, off GSAP's root, for export. GSAP adds a set() to its
- * root before it renders it and takes it off after: one that throws stays
- * there, with no handle to it, and one with a delay waits there, and both
- * could write on GSAP's clock between seeks. So this one is made in a
- * paused timeline that is off the root before the set() is in it, and it is
- * written as it is made, whatever its timing vars say: forwards, as GSAP
- * writes the start of a `reversed` one. Without `keyframes`:
- * GSAP makes tweens of them, which write each value as they are made, and may
- * wait in its lazy queue and write after this has returned.
+ * `gsap.set()` now, off GSAP's root. On the root, one with a `delay` or a
+ * `stagger` waits, and a stopped root (paused, or at `timeScale(0)`) holds
+ * any set() back. It is then written on GSAP's clock: live, over what a
+ * skipped play has drawn since, so that the graphic is on air and blank, and
+ * in export between seeks. One that throws stays on the root too, with no
+ * handle to it. So this one is made in a paused timeline that is off the root
+ * before the set() is in it, and it is written as it is made, whatever its
+ * timing vars or its `parent` say: forwards, as GSAP writes the start of a
+ * `reversed` one. Without `keyframes`: GSAP makes tweens of them, which write
+ * each value as they are made, and may wait in its lazy queue and write after
+ * this has returned.
  */
 const setNow = (targets: unknown[], vars: gsap.TweenVars) => {
   const values = {
@@ -84,41 +85,6 @@ const setNow = (targets: unknown[], vars: gsap.TweenVars) => {
   } finally {
     parent.clear();
   }
-};
-
-/**
- * `gsap.set()` live, on GSAP's root. A stopped root (paused, or at
- * `timeScale(0)`) would hold it back and write it when it runs again, over
- * what a skipped play has drawn since: the graphic would be on air and blank.
- * So it is written at once then, as a running root does. One with a `delay`,
- * `keyframes`, `paused` or an `immediateRender`, of its own or inherited from
- * gsap.defaults(), keeps GSAP's timing. So does one in another `parent`,
- * which has defaults and a clock of its own. A `stagger` doesn't: all its
- * targets are written at once.
- */
-const setLive = (targets: unknown[], vars: gsap.TweenVars) => {
-  const values = { ...vars };
-  const root = gsap.globalTimeline;
-  if (root.paused() || !root.timeScale()) {
-    const {
-      parent = root,
-      delay,
-      keyframes,
-      paused,
-      immediateRender,
-    } = values.inherit === false ? values : { ...gsap.defaults(), ...values };
-    if (
-      // GSAP reads a `parent` of null as the root.
-      (parent ?? root) === root &&
-      !delay &&
-      !keyframes &&
-      !paused &&
-      immediateRender === undefined
-    ) {
-      values.immediateRender = true;
-    }
-  }
-  gsap.set(targets, values);
 };
 
 const applyRest = (
@@ -757,7 +723,7 @@ export function gsapAnimator<D extends GraphicDescriptor>(
               )
             )
           )
-        : kept(() => applyRest(rest(), setLive)),
+        : kept(() => applyRest(rest(), setNow)),
     render: whole,
     userHook: whole,
     guardHook,
