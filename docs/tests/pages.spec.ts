@@ -1207,7 +1207,7 @@ test('the GSAP, adapter and Changes pages say what is put back before the next h
   );
 });
 
-test("the GSAP and Changes pages say that GSAP's reverting state is put back when a setter throws, and what stays (issue 148, items 381 and 387)", () => {
+test("the GSAP and Changes pages say that GSAP's reverting state is put back when a setter throws, and what stays (issue 148, item 381)", () => {
   const [gsap, changes] = ['gsap', 'changes'].map((page) =>
     unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ')
   );
@@ -1216,7 +1216,7 @@ test("the GSAP and Changes pages say that GSAP's reverting state is put back whe
     "Were the reverting state left, no gsap.set() on the page would write CSS, and some callbacks wouldn't run.",
     "GSAP's reverting state doesn't stop what comes after the catch, live or in export: code later in the same hook, or the rest of a timeline whose own setter caught such an error. Other effects of the error stay, such as an animation it cut short, and what waits for a paused root still waits.",
     'A gsap.context() can also still be current: one whose function threw, or one whose animation had a callback that threw.',
-    "Live, the adapter doesn't end a context left like that, not even in dispose() of the graphic that left it. It stays current for the whole page until export clears it: at a load, seek or dispose() of a GSAP graphic, at a setActionsSchedule() that runs prepare() or draws the frame again, or when an asynchronous hook settles. While it is current, selectors in any graphic can find nothing, and animations made later, also those of other graphics, are reverted with that context.",
+    'It stays current for the whole page until export clears it: at a load, seek or dispose() of a GSAP graphic, at a setActionsSchedule() that runs prepare() or draws the frame again, or when an asynchronous hook settles. While it is current, selectors in any graphic can find nothing, and animations made later, also those of other graphics, are reverted with that context.',
     'Export puts the context back between hooks, so its frames can differ from what is on air.',
   ]) {
     expect(gsap).toContain(said);
@@ -1254,6 +1254,24 @@ test('the GSAP and Changes pages say what an animation that throws in a frame do
   );
   expect(changes).toContain(
     'An animation that no hook returned still does this, and an error in a first draw that GSAP puts off can still leave the frame, or cost another graphic a callback'
+  );
+});
+
+test('the GSAP and Changes pages say when a context that an error left current is put back, live, and when not (issue 148, item 387)', () => {
+  const [gsap, changes] = ['gsap', 'changes'].map((page) =>
+    unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ')
+  );
+  for (const said of [
+    'Live, the adapter puts the current context back as it was after each hook, up to its first await, and after an error that a returned timeline throws. A context the page has current stays.',
+    "The adapter doesn't do this after setup(), build() and the prepare() of a load, after the teardown() of a graphic whose load failed or was cut short, after an await, in a timeline's then(), or in the graphic's own timers and event handlers. A context left there isn't ended by dispose() either.",
+  ]) {
+    expect(gsap).toContain(said);
+  }
+  expect(changes).toContain(
+    'With the GSAP adapter, live, a gsap.context() that an error left current in a hook, or in a frame of a returned timeline, is put back to the one before it.'
+  );
+  expect(changes).toContain(
+    'One left in setup(), build() or the prepare() of a load, in the teardown() of a graphic whose load failed or was cut short, or after an await, still stays.'
   );
 });
 

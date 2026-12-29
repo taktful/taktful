@@ -9,9 +9,9 @@ import { element, failing, loadExport, scored } from './failed-load.ts';
  * When a setter throws in GSAP (item 381): the reverting flag, which GSAP
  * keeps for the whole page, is put back as revert() throws, so the other
  * graphics on the page, and the host, go on drawing. So they do when an
- * animation throws in a frame (items 384 and 388). In real time a current
- * gsap.context() that an error left stays (item 387): see "what stays". The
- * nrt-* files have export's guards, tested without the repair of revert().
+ * animation throws in a frame (items 384 and 388), and a gsap.context() that
+ * an error of the graphic's leaves current is put back, live too (item 387).
+ * The nrt-* files have export's guards, tested without the repair of revert().
  */
 
 /** GSAP's clock, moved on by hand: its own frames never come. */
@@ -387,7 +387,7 @@ describe('the reverting flag: a setter throws', () => {
 });
 
 // A current context is the host's as often as one that an error left. So the
-// adapter clears none in real time.
+// adapter puts back, in real time, the one it found, and clears none.
 describe("the host's own gsap.context() stays current", () => {
   test('after a revert() that returns', () => {
     const tween = gsap.to({ v: 0 }, { v: 1, duration: 1, paused: true });
@@ -703,145 +703,140 @@ describe('non-realtime: what the host draws after', () => {
   });
 });
 
-// What the repair leaves, most of it in the docs. Each fails when it is no
-// longer so.
-describe('what stays', () => {
-  // Item 387.
-  describe('a current context that an error left', () => {
-    test.each(Object.keys(contexts))(
-      '%s: selectors look in it, also after dispose()',
-      async (name) => {
-        const first = await loadsAndPlays('first');
-        const graphic = await broken(contexts[name]!, makeBox('scope'));
-        expect(state()).toBe('-C');
-        expect(hostDraws()).toEqual([0.5, 4, 1]);
-        const update = first.graphic.updateAction({ data: { text: 'B' } });
-        expect(await answer(update, 8)).toBe(200);
-        expect(first.shown()).toEqual([0.7, 7, 2]);
-        await answer(graphic.dispose({}));
-        expect(state()).toBe('-C');
-        const second = graphicOf('second');
-        expect(await answer(live(second.graphic))).toBe(200);
-        expect(await answer(second.graphic.playAction({}), 8)).toBe(200);
-        expect(second.shown()).toEqual([0.5, 4, 1]);
-      }
-    );
-
-    test("takes in another graphic's animations, and reverts them", async () => {
-      const box = makeBox('box');
-      let context!: gsap.Context;
-      const failed = element(() =>
-        hooks({
-          take: () => {
-            caught(() =>
-              gsap.context((self) => {
-                context = self;
-                thrower();
-              })
-            );
-            return still();
-          },
-          teardown: () => context.revert(),
-        })
-      );
-      await live(failed);
-      expect(await answer(failed.playAction({}), 2)).toBe(200);
-      const other = element(() =>
-        hooks({
-          rest: () => [[box, { opacity: 0.2 }]],
-          take: () => gsap.timeline().to(box, { opacity: 1, duration: 0.1 }),
-        })
-      );
-      expect(await answer(live(other))).toBe(200);
-      expect(shown(box)[0]).toBe(0.2);
-      expect(await answer(other.playAction({}), 8)).toBe(200);
-      expect(shown(box)[0]).toBe(1);
-      expect(await answer(failed.dispose({}))).toBe(200);
-      expect(shown(box)[0]).toBe(0.5);
-    });
-
-    test('every hook runs in it, until an export call of a graphic', async () => {
-      const seen: string[] = [];
-      const at = (name: string) => void seen.push(`${name} ${state()}`);
-      const all = () => {
-        at('setup');
-        return hooks({
-          reset: () => at('reset'),
-          build: () => at('build'),
-          prepare: () => at('prepare'),
-          render: () => at('render'),
-          take: () => (at('take'), still()),
-          update: () => ({ in: () => (at('in'), still()) }),
-          takeout: () => (at('takeout'), still()),
-          teardown: () => at('teardown'),
-        });
-      };
-      caught(() => gsap.context(thrower, makeBox('scope')));
-      const graphic = element(all);
-      await live(graphic);
-      await answer(graphic.playAction({}), 2);
-      await answer(graphic.updateAction({ data: { text: 'B' } }), 4);
-      await answer(graphic.stopAction({}), 4);
-      await answer(graphic.dispose({}));
-      const names = new Set(seen.map((each) => each.split(' ')[0]));
-      expect([...names].sort()).toEqual(
-        [
-          'setup',
-          'reset',
-          'build',
-          'prepare',
-          'render',
-          'take',
-          'in',
-          'takeout',
-          'teardown',
-        ].sort()
-      );
-      expect(seen.filter((each) => !each.endsWith(' -C'))).toEqual([]);
-      expect(state()).toBe('-C');
-      seen.length = 0;
-      await loadExport(element(all));
-      expect(seen.length).toBeGreaterThan(0);
-      expect(seen.filter((each) => !each.endsWith(' --'))).toEqual([]);
+// Item 387: more in frame-errors.test.ts.
+describe('a context that an error of the graphic left current is put back', () => {
+  test.each(Object.keys(contexts))(
+    '%s: selectors look in the whole page, before and after dispose()',
+    async (name) => {
+      const first = await loadsAndPlays('first');
+      const graphic = await broken(contexts[name]!, makeBox('scope'));
       expect(state()).toBe('--');
-    });
-
-    test('so a later hook draws in export what it leaves out live', async () => {
-      const setup = () =>
-        hooks({
-          take: () => (
-            caught(() => gsap.context(thrower, makeBox('scope'))),
-            still()
-          ),
-          update: () => ({
-            in: () => gsap.timeline().to('.box', { opacity: 1, duration: 0.1 }),
-          }),
-        });
-      const box = makeBox('box');
-      const graphic = element(setup);
-      await live(graphic);
-      expect(await answer(graphic.playAction({}), 2)).toBe(200);
-      const update = graphic.updateAction({ data: { text: 'B' } });
+      expect(hostDraws()).toEqual([0.3, 3, 1]);
+      const update = first.graphic.updateAction({ data: { text: 'B' } });
       expect(await answer(update, 8)).toBe(200);
-      expect(shown(box)[0]).toBe(0.5);
-      const exported = element(setup);
-      await loadExport(exported);
-      await exported.setActionsSchedule!({
-        schedule: [
-          { timestamp: 0, action: { type: 'playAction', params: {} } },
-          {
-            timestamp: 100,
-            action: { type: 'updateAction', params: { data: { text: 'B' } } },
-          },
-        ],
-      });
-      const seek = exported.goToTime!({ timestamp: 400 });
-      expect(await answer(seek)).toBe(200);
-      expect(shown(box)[0]).toBe(1);
-    });
+      expect(first.shown()).toEqual([0.9, 9, 2]);
+      await answer(graphic.dispose({}));
+      expect(state()).toBe('--');
+      await loadsAndPlays('second');
+    }
+  );
+
+  test("it doesn't take in another graphic's animations", async () => {
+    const box = makeBox('box');
+    let context!: gsap.Context;
+    const failed = element(() =>
+      hooks({
+        take: () => {
+          caught(() =>
+            gsap.context((self) => {
+              context = self;
+              thrower();
+            })
+          );
+          return still();
+        },
+        teardown: () => context.revert(),
+      })
+    );
+    await live(failed);
+    expect(await answer(failed.playAction({}), 2)).toBe(200);
+    const other = element(() =>
+      hooks({
+        rest: () => [[box, { opacity: 0.2 }]],
+        take: () => gsap.timeline().to(box, { opacity: 1, duration: 0.1 }),
+      })
+    );
+    expect(await answer(live(other))).toBe(200);
+    expect(await answer(other.playAction({}), 8)).toBe(200);
+    expect(shown(box)[0]).toBe(1);
+    expect(await answer(failed.dispose({}))).toBe(200);
+    expect(shown(box)[0]).toBe(1);
   });
 
-  // Item 387: the host's own context, too.
+  test('so a later hook draws live what it draws in export', async () => {
+    const setup = () =>
+      hooks({
+        take: () => (
+          caught(() => gsap.context(thrower, makeBox('scope'))),
+          still()
+        ),
+        update: () => ({
+          in: () => gsap.timeline().to('.box', { opacity: 1, duration: 0.1 }),
+        }),
+      });
+    const box = makeBox('box');
+    const graphic = element(setup);
+    await live(graphic);
+    expect(await answer(graphic.playAction({}), 2)).toBe(200);
+    const update = graphic.updateAction({ data: { text: 'B' } });
+    expect(await answer(update, 8)).toBe(200);
+    expect(shown(box)[0]).toBe(1);
+    box.style.opacity = '0.5';
+    const exported = element(setup);
+    await loadExport(exported);
+    await exported.setActionsSchedule!({
+      schedule: [
+        { timestamp: 0, action: { type: 'playAction', params: {} } },
+        {
+          timestamp: 100,
+          action: { type: 'updateAction', params: { data: { text: 'B' } } },
+        },
+      ],
+    });
+    const seek = exported.goToTime!({ timestamp: 400 });
+    expect(await answer(seek)).toBe(200);
+    expect(shown(box)[0]).toBe(1);
+  });
+});
+
+// In the docs. Each fails when it is no longer so.
+describe('what stays', () => {
+  test('every hook runs in a context the host left, until an export call of a graphic', async () => {
+    const seen: string[] = [];
+    const at = (name: string) => void seen.push(`${name} ${state()}`);
+    const all = () => {
+      at('setup');
+      return hooks({
+        reset: () => at('reset'),
+        build: () => at('build'),
+        prepare: () => at('prepare'),
+        render: () => at('render'),
+        take: () => (at('take'), still()),
+        update: () => ({ in: () => (at('in'), still()) }),
+        takeout: () => (at('takeout'), still()),
+        teardown: () => at('teardown'),
+      });
+    };
+    caught(() => gsap.context(thrower, makeBox('scope')));
+    const graphic = element(all);
+    await live(graphic);
+    await answer(graphic.playAction({}), 2);
+    await answer(graphic.updateAction({ data: { text: 'B' } }), 4);
+    await answer(graphic.stopAction({}), 4);
+    await answer(graphic.dispose({}));
+    const names = new Set(seen.map((each) => each.split(' ')[0]));
+    expect([...names].sort()).toEqual(
+      [
+        'setup',
+        'reset',
+        'build',
+        'prepare',
+        'render',
+        'take',
+        'in',
+        'takeout',
+        'teardown',
+      ].sort()
+    );
+    expect(seen.filter((each) => !each.endsWith(' -C'))).toEqual([]);
+    expect(state()).toBe('-C');
+    seen.length = 0;
+    await loadExport(element(all));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.filter((each) => !each.endsWith(' --'))).toEqual([]);
+    expect(state()).toBe('--');
+  });
+
   test("the first rest state of a load in the host's context is that context's", async () => {
     const box = makeBox('box');
     const graphic = element(() =>
