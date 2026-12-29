@@ -177,6 +177,32 @@
       action waits.
     </li>
     <li>
+      Live, a callback of a returned timeline, or of one in it, can call an
+      action of its graphic. The action skips that timeline to its end. GSAP is
+      in the middle of a draw then, and may go on with it after the skip, so the
+      adapter draws the timeline at its end once more as that draw returns. The
+      timeline is at its end, and its <code>onComplete</code> has run, before
+      <code>takeout()</code>, <code>update()</code> or a reset is called, and no
+      later frame draws it. That holds for the timelines in it too, though the
+      <code>onComplete</code> of one of those can be left out. The returned
+      timeline's <code>onUpdate</code>, and callbacks in its last round, can run
+      once more, and so can its <code>onComplete</code> if that is what calls
+      the action, after a stall. A callback that seeks, restarts, reverses or
+      kills the timeline after the call keeps what it did, and what one adds at
+      the end of one that runs forward is played. The timeline then goes on from
+      where it ended, without playing the end of that round again. After a stop
+      it can still come back on air: when the added part is long or whole rounds
+      are left, when it was made longer before it had ended, or when it is in a
+      timeline of the page without <code>smoothChildTiming</code>. What is added
+      isn't played if it is a <code>.call()</code> or a
+      <code>.set()</code> without a length, added to one that has ended and
+      doesn't repeat: GSAP leaves that out, in a callback or not. A callback
+      that pauses the timeline doesn't hold it: it has ended, and stays paused
+      at its end. If the callback both adds to it and pauses it, the action can
+      wait until it is resumed. A tween or timeline in it that the callback
+      seeks after the call can be put back at its end.
+    </li>
+    <li>
       An error in a seek goes to the code that seeks: with
       <code>skipAnimation</code> the action answers 500. Two things send it to
       the page, unless they suppress events: a direct call of

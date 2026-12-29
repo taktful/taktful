@@ -153,37 +153,87 @@ interface Inner {
   /** Where it was last drawn: in this iteration, and in all. */
   _time: number;
   _tTime: number;
+  /** Its speed on its parent: 0 while it is held. */
+  _ts: number;
   /** Below 0 when GSAP is to draw it again, also at the time it is at. */
   _zTime: number;
   /** 0 once GSAP has ended it. */
   _act: unknown;
   /** Set while GSAP draws a repeat; it ends nothing while it is. */
   _lock: number;
+  /** Set in a seek, which passes the markers of addPause(). */
+  _forcing: number;
+  /** What then() left, which GSAP calls each time it has ended it. */
+  _prom?: (() => void) | 0;
+  /** The context it was made in. GSAP reads it as it calls a callback of its. */
+  _ctx?: unknown;
+}
+
+/** GSAP's reading of a callback, to call it. */
+interface Read {
+  /** The guarded one it is for, if it is for one; false if it is for none. */
+  by?: object | false;
+  /** The one before it: GSAP may draw others between the reading and the call. */
+  before?: Read;
 }
 
 /** What guardFrames() keeps: one for all copies of this module. */
 interface Frames {
   /** Per guarded timeline: the handles that wait for its end. */
   waiting: WeakMap<object, Set<() => void>>;
+  /** Per guarded timeline: what a handle's finish() does. */
+  finish: WeakMap<object, () => void>;
   /** What has a totalTime() of guardSeek()'s. */
   seeks: WeakSet<object>;
   /** The guarded timeline that a frame of GSAP's draws now, the innermost. */
   drawn?: object;
+  /** The last reading of a noted callback that isn't called yet: see noting(). */
+  read?: Read;
+  /**
+   * For each function noting() made for a draw that is over: the graphic's. For
+   * each object it put between vars and what they inherit from: the latter.
+   */
+  noted: WeakMap<object, unknown>;
+  /**
+   * For each getter of noting()'s that is read after its draw: gives what was
+   * there, for a property that has that getter now.
+   */
+  kept: WeakMap<object, (now: PropertyDescriptor) => PropertyDescriptor>;
+  /** The timelines killed since a frame last began to draw them. */
+  killed: WeakSet<object>;
   /** What a caller seeks now, the innermost. */
   sought?: object;
+  /** The same, until it is drawn: GSAP draws a repeat in more than one draw. */
+  moved?: object;
   /** A timeline is drawn for the last time, without callbacks. */
   ending?: boolean;
   /** The timeline that a handle's finish() seeks to its end. */
   skipped?: object;
+  /**
+   * The timelines whose finish() was called in the draw they are in. Until that
+   * draw returns, or a callback moves the timeline off that end or kills it.
+   * With each, whether it ran backwards then, its length, and the round (from 0)
+   * and the time in that at which it ends forward, if its rounds have a length.
+   */
+  asked: Map<
+    object,
+    { back: boolean; total: number; place?: { round: number; at: number } }
+  >;
 }
 // Once for each GSAP, as revert() below: copies of this module that share one
 // guard a timeline once, and their handles all settle. A later copy that keeps
-// something else here takes a key of its own.
+// something else here takes a key of its own, as this one did (2): it guards a
+// timeline that an older copy has guarded once more, around or inside that.
 const frames = ((key: symbol) =>
   ((gsap.core.Animation as unknown as Record<symbol, Frames>)[key] ??= {
     waiting: new WeakMap(),
+    finish: new WeakMap(),
     seeks: new WeakSet(),
-  }))(Symbol.for('@taktful/gsap-adapter:frames'));
+    noted: new WeakMap(),
+    kept: new WeakMap(),
+    killed: new WeakSet(),
+    asked: new Map(),
+  }))(Symbol.for('@taktful/gsap-adapter:frames:2'));
 
 /**
  * then() back on it, where GSAP leaves null when a function that waits throws:
@@ -213,6 +263,13 @@ const thenBack = (animation: gsap.core.Animation): boolean => {
  * that a single draw takes from before its last repeat to its end is left there
  * (item 391). A stalled frame does that, and so does a handle's finish(). Such
  * a one is drawn there once more, and GSAP ends it.
+ *
+ * And a callback may call a handle's finish() while GSAP draws its timeline, as
+ * core does when the callback calls an action. GSAP then goes on with the draw
+ * it was in, at a repeat back to where that was, and leaves the timeline on its
+ * root, to draw it over whatever comes after it: the reset of a stop, say (item
+ * 398). So as that draw returns, before any promise job, the timeline is drawn
+ * at its end again (closeAsked()).
  */
 const guardFrames = (timeline: Timeline) => {
   guardSeek(timeline);
@@ -262,11 +319,12 @@ const guardSeek = (animation: gsap.core.Animation) => {
   const { totalTime } = inner;
   inner.totalTime = function (this: Inner, ...args) {
     if (args.length === 0) return totalTime.call(this);
-    const { drawn, sought, ending } = frames;
+    const { drawn, sought, moved, ending } = frames;
     const found = pageState();
     Object.assign(frames, {
       drawn: undefined,
       sought: animation,
+      moved: animation,
       ending: false,
     });
     try {
@@ -275,16 +333,34 @@ const guardSeek = (animation: gsap.core.Animation) => {
       putBackTo(found);
       throw error;
     } finally {
-      Object.assign(frames, { drawn, sought, ending });
+      Object.assign(frames, { drawn, sought, moved, ending });
     }
   };
 };
+/** The graphic's own, for what a callback kept of noting()'s from a draw. */
+const original = (value: unknown) => {
+  while (frames.noted.has(value as object)) {
+    value = frames.noted.get(value as object);
+  }
+  return value;
+};
+/** Whether for...in finds it there. */
+const isListed = (object: object | null, name: string) => {
+  for (const key in object) if (key === name) return true;
+  return false;
+};
+/** The handles that wait for its end in an older copy, if that has guarded it. */
+const olderWaiting = (timeline: Timeline) =>
+  (gsap.core.Animation as unknown as Record<symbol, Partial<Frames>>)[
+    Symbol.for('@taktful/gsap-adapter:frames')
+  ]?.waiting?.get(timeline);
 const guardFrame = (timeline: Timeline) => {
   if (frames.waiting.has(timeline)) return;
+  // Only the innermost guard catches what throws in a frame.
+  const olderInside = olderWaiting(timeline);
   const waiting = new Set<() => void>();
   frames.waiting.set(timeline, waiting);
   const inner = timeline as unknown as Inner;
-  const { render } = inner;
   /** Something was caught since the frame began to draw it. */
   let failed = false;
   /** By a function that waits with then(): GSAP has called them. */
@@ -297,6 +373,328 @@ const guardFrame = (timeline: Timeline) => {
    * doesn't move it.
    */
   let due = false;
+  /**
+   * GSAP has ended it, and it hasn't been drawn off that end since. Not whether
+   * a handle waits: a restart() plays it again with none that does.
+   */
+  let over = false;
+  /** What waited with then() as GSAP last ended it: `_prom` as it was called. */
+  let heard: Inner['_prom'];
+  /**
+   * What waits with then(): GSAP keeps the last here, which calls the one before
+   * it, and so on. GSAP calls it as it has ended the timeline, and so does a
+   * then() at its end, also a callback's before GSAP has ended it, when its own
+   * onComplete hasn't run. But only GSAP's end calls it on the timeline: so
+   * `this` tells, whichever then() that is, and whoever has put it back.
+   */
+  let { _prom: chain } = inner;
+  const settled = chain;
+  Object.defineProperty(inner, '_prom', {
+    configurable: true,
+    enumerable: true,
+    get: () => chain,
+    set(call: Inner['_prom']) {
+      chain =
+        call &&
+        function (this: unknown) {
+          if (this === timeline) over = true;
+          call();
+        };
+    },
+  });
+  inner._prom = () => {
+    heard = chain;
+    if (!inDraw) over = true;
+    if (settled) settled();
+  };
+  // To call a callback, GSAP reads these first. So a reading from before that
+  // nothing has claimed isn't for this one: a callback looked it up, say.
+  let { vars: current } = timeline;
+  Object.defineProperty(timeline, 'vars', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      if (frames.read) frames.read.by ??= false;
+      return current;
+    },
+    set(vars: gsap.TimelineVars) {
+      current = vars;
+    },
+  });
+  let { _ctx: context } = inner;
+  Object.defineProperty(inner, '_ctx', {
+    configurable: true,
+    get() {
+      if (frames.read) frames.read.by ??= timeline;
+      return context;
+    },
+    set(made: unknown) {
+      context = made;
+    },
+  });
+  /** After a function that waits threw: GSAP doesn't call those after it. */
+  const settleAll = () => {
+    // An older copy may have guarded it after this one, around this guard.
+    for (const handles of new Set([waiting, olderWaiting(timeline)])) {
+      for (const settle of handles ?? []) settle();
+      handles?.clear();
+    }
+  };
+  /** Where it ends, or its start if it runs backwards. */
+  const isThere = (back = timeline.reversed()) =>
+    back
+      ? !timeline.totalTime()
+      : timeline.totalTime() >= timeline.totalDuration();
+  if (olderInside) {
+    // Its guard catches what throws. At an end, it then settles its handles and
+    // clears this. For one that a callback paused at its start, GSAP doesn't
+    // call those that wait: nothing else tells this guard.
+    const clear = olderInside.clear.bind(olderInside);
+    olderInside.clear = () => {
+      clear();
+      for (const settle of waiting) settle();
+      waiting.clear();
+    };
+  }
+  /**
+   * Runs `draw`, and `note` before that callback of the timeline's own. What is
+   * in it may have the same vars, and the same callbackScope, so GSAP may call
+   * the callback for that, with nothing in the call to tell. But to call one,
+   * GSAP reads it in the vars, and next the `_ctx` of what it is for.
+   */
+  const noting = <T>(
+    name: 'onComplete' | 'onReverseComplete',
+    note: () => void,
+    draw: () => T
+  ): T => {
+    // Before own is read here, which counts too if this draws within another.
+    const { read } = frames;
+    const { vars } = timeline;
+    let own: unknown;
+    try {
+      own = original(vars[name]);
+    } catch {
+      // A getter that needs what a callback in this draw sets: GSAP reads it
+      // only as it calls it.
+    }
+    if (!own) {
+      frames.read = read;
+      return draw();
+    }
+    const marks = new Map<unknown, gsap.Callback>();
+    /** The same one each time, as a callback may compare what it reads. */
+    const marked = (callback: gsap.Callback) => {
+      const made =
+        marks.get(callback) ??
+        function noted(this: unknown, ...args: unknown[]) {
+          const { by, before } = frames.read ?? {};
+          if (by === timeline) note();
+          try {
+            callback.apply(this, args);
+          } finally {
+            frames.read = before;
+          }
+        };
+      marks.set(callback, made);
+      return made;
+    };
+    /** The graphic's own function, for one of those. */
+    const unmarked = (value: unknown) => {
+      for (const [callback, made] of marks) if (made === value) return callback;
+      return original(value);
+    };
+    let was = Object.getOwnPropertyDescriptor(vars, name);
+    // A copy made with descriptors in an earlier draw has the getter from then.
+    const kept = was?.get && frames.kept.get(was.get);
+    if (was && kept) was = kept(was);
+    if (was?.value) was.value = own;
+    let above: object | null = Object.getPrototypeOf(vars);
+    // A copy made in an earlier draw may inherit from the object put there then.
+    // Not skipped once the graphic has put something in it.
+    while (above && frames.noted.has(above) && !Reflect.ownKeys(above).length) {
+      above = Object.getPrototypeOf(above);
+    }
+    /**
+     * What has the accessor. For one that the vars inherit, an object put
+     * between them and what they inherit from: a copy of them has a key for it
+     * only if made with for...in, as without this.
+     */
+    const holder: object = was ? vars : Object.create(above);
+    /** Read as it would be without this, or a draw before this one. */
+    const plainly = (reader: unknown) => {
+      if (!was) return original(Reflect.get(above!, name, reader));
+      return original(was.get ? was.get.call(reader) : was.value);
+    };
+    /**
+     * What was there, with what a callback has changed since: whether it is
+     * listed, or the setter. One without a getter gets one then.
+     */
+    const restored = (now: PropertyDescriptor): PropertyDescriptor => {
+      const { enumerable, set } = now;
+      if (set === accessor.set) return { ...was, enumerable };
+      const { value, get = () => value } = was!;
+      return { ...now, get };
+    };
+    let drawing = true;
+    /** A callback has set one that the vars inherit: a setter may keep it. */
+    let changed = false;
+    /** What the vars have now, without the note. */
+    const held = () => (changed ? plainly(vars) : own);
+    /** What a callback has set in vars that were sealed in the draw. */
+    let sealed: { value: unknown } | undefined;
+    /**
+     * What one that inherits these gets, as a callback may make from them. A
+     * getter of the graphic's may find another callback in that one, which is
+     * the timeline's own only if a callback made that one its vars.
+     */
+    const inherited = (reader: unknown) => {
+      const { read } = frames;
+      const found = plainly(reader);
+      if (!drawing || typeof found !== 'function') return found;
+      if (found !== own && reader !== current) return found;
+      // Read as own itself was, in a draw around this one.
+      frames.read = { before: read };
+      return marked(found as gsap.Callback);
+    };
+    const accessor = {
+      configurable: true,
+      enumerable: was ? was.enumerable : isListed(above, name),
+      get(this: unknown) {
+        if (sealed) return sealed.value;
+        if (was && !drawing) frames.kept.set(accessor.get, restored);
+        if (this !== vars) return inherited(this);
+        // Still there: a callback froze them in the draw.
+        if (!drawing) return plainly(vars);
+        const found = held();
+        if (typeof found !== 'function') return found;
+        frames.read = { before: frames.read };
+        return marked(found as gsap.Callback);
+      },
+      set(given: unknown) {
+        // What the vars, or what they inherit from, are given is the graphic's.
+        const between = this === holder && holder !== vars;
+        const value = between || this === vars ? unmarked(given) : given;
+        const back = value !== given && this === vars;
+        if (!was || between) {
+          // One that they inherit is their own from here on, as without this,
+          // also in a draw around this one, and what throws there does here.
+          if (!Reflect.set(above!, name, value, between ? above : this)) {
+            throw new TypeError(`Cannot set ${name}`);
+          }
+          changed = true;
+          if (back) was = Object.getOwnPropertyDescriptor(vars, name);
+          // A setter may have made one that can't be defined again.
+          if (back && was?.configurable) {
+            const { enumerable } = was;
+            Object.defineProperty(vars, name, { ...accessor, enumerable });
+          }
+          return;
+        }
+        if (back && value === held()) {
+          sealed = undefined;
+          return;
+        }
+        const data = {
+          configurable: true,
+          enumerable: this !== vars || was.enumerable,
+          writable: true,
+        };
+        // With no other key, frozen ones look the same as sealed ones.
+        const frozen =
+          Object.isFrozen(vars) && Reflect.ownKeys(vars).length > 1;
+        if (this !== vars || frozen) {
+          Object.defineProperty(this, name, { ...data, value });
+        } else if (!Reflect.defineProperty(vars, name, { ...data, value })) {
+          sealed = { value };
+        }
+      },
+    };
+    // Frozen or sealed ones can't have it, nor ones whose callback isn't
+    // configurable, or is inherited when they aren't extensible. That runs
+    // without the note then, so in a few cases twice if it throws: when a
+    // callback skips the take and pauses it, for one.
+    if (
+      !Reflect.defineProperty(holder, name, accessor) ||
+      (!was && !Reflect.setPrototypeOf(vars, holder))
+    ) {
+      frames.read = read;
+      return draw();
+    }
+    try {
+      return draw();
+    } finally {
+      drawing = false;
+      for (const [callback, made] of marks) frames.noted.set(made, callback);
+      // Unless a callback has put another there. It may have taken it off and
+      // put back what it read, or given the timeline a copy that has that, or
+      // the accessor. Left there, each draw would wrap it once more. Nothing
+      // here throws if one froze them in the draw.
+      for (const object of new Set<object>([vars, Object(current)])) {
+        const now = Object.getOwnPropertyDescriptor(object, name);
+        const value = original(now?.value);
+        if (was && now?.get === accessor.get) {
+          Reflect.defineProperty(object, name, restored(now));
+        } else if (value !== now?.value) {
+          Reflect.defineProperty(object, name, { value });
+        }
+        if (holder !== vars && Object.getPrototypeOf(object) === holder) {
+          Reflect.setPrototypeOf(object, above);
+        }
+      }
+      // It stays if a callback closed them in the draw: with nothing in it.
+      if (holder !== vars) {
+        Reflect.deleteProperty(holder, name);
+        frames.noted.set(holder, above);
+      }
+      frames.read = read;
+    }
+  };
+  const { render: plain } = inner;
+  /**
+   * GSAP has ended it as it calls its own onComplete, also if that throws and
+   * GSAP doesn't get to those that wait. One that is held there is ended too,
+   * though GSAP leaves it active. Not one that runs backwards, which a seek
+   * took to where it began: that is active, and not held.
+   */
+  const render: Inner['render'] = function (this: Inner, ...args) {
+    const note = () => {
+      if (!inner._act || !inner._ts) over = true;
+    };
+    return noting('onComplete', note, () => plain.apply(this, args));
+  };
+  /** closeAsked() draws it at its end now. */
+  let closing = false;
+  /**
+   * In closeAsked()'s draw its own onReverseComplete has run. Drawn at 0 exactly
+   * it stays active: an error of that one's looks like a tween's, after which it
+   * is drawn once more.
+   */
+  let told = false;
+  frames.finish.set(timeline, () => {
+    const { skipped } = frames;
+    const back = timeline.reversed();
+    if (inDraw) {
+      const total = timeline.totalDuration();
+      const length = timeline.duration();
+      const round = timeline.repeat();
+      const at = timeline.yoyo() && round % 2 ? 0 : length;
+      const place = length ? { round, at } : undefined;
+      frames.asked.set(timeline, { back, total, place });
+    }
+    // It is on its way there. With repeatRefresh, GSAP would end it in this
+    // seek, and again in the draw around it.
+    if (closing) return;
+    frames.skipped = timeline;
+    try {
+      timeline.totalProgress(back ? 0 : 1);
+    } catch (error) {
+      // The caller has the error: drawn there again, it would be told twice.
+      frames.asked.delete(timeline);
+      throw error;
+    } finally {
+      frames.skipped = skipped;
+    }
+  });
 
   /**
    * To be called before a draw. What it returns says after the draw whether
@@ -361,12 +759,158 @@ const guardFrame = (timeline: Timeline) => {
     };
   };
   /** As if it weren't drawn at its end (or start) yet: GSAP draws it again. */
-  const stepOff = () => {
+  const stepOff = (animation: gsap.core.Animation = timeline) => {
+    const it = animation as unknown as Inner;
     // Left set by a repeat that GSAP didn't finish, with repeatRefresh.
-    inner._lock = 0;
+    if (animation === timeline) it._lock = 0;
     // Less than GSAP's precision (1e-7) off, or it wouldn't be drawn.
-    inner._tTime += inner._tTime ? -1e-8 : 1e-8;
-    if (timeline.duration()) inner._time += inner._time ? -1e-8 : 1e-8;
+    it._tTime += it._tTime ? -1e-8 : 1e-8;
+    if (animation.duration()) it._time += it._time ? -1e-8 : 1e-8;
+  };
+
+  /**
+   * What is in it, at any depth, and isn't where the one around it has it: GSAP
+   * went on with a draw of it after the finish() that had moved both (item 395).
+   * Also what is in a tween with a stagger or keyframes. Not one that is paused
+   * or held at timeScale(0), nor what is in that: GSAP doesn't move those.
+   */
+  const strayed = (inside = insideOf(timeline)): gsap.core.Animation[] =>
+    (inside?.getChildren(false) ?? []).flatMap((child) => {
+      const speed = child.timeScale();
+      if (child.paused() || !speed) return [];
+      const total = child.totalDuration();
+      const at =
+        (inside!.time() - child.startTime()) * speed + (speed < 0 ? total : 0);
+      const there = Math.max(0, Math.min(at, total));
+      const astray = Math.abs(child.totalTime() - there) > 1e-6;
+      const deeper = insideOf(child);
+      return [...(astray ? [child] : []), ...(deeper ? strayed(deeper) : [])];
+    });
+
+  /**
+   * The total time at which it is at `at` in that round, and at which that
+   * round starts, as long as it is now and as often as it repeats now: in its
+   * last round, if it has fewer.
+   */
+  const placeOf = ({ round, at }: { round: number; at: number }) => {
+    const length = timeline.duration();
+    const cycle = length + timeline.repeatDelay();
+    const repeats = timeline.repeat();
+    // Below 0, it repeats for ever.
+    const nth = repeats < 0 ? round : Math.min(round, repeats);
+    const into = Math.min(at, length);
+    const within = timeline.yoyo() && nth % 2 ? length - into : into;
+    // Where a round starts, GSAP draws the end of the one before. It rounds a
+    // time, and how many rounds that is, to 1e-7.
+    const start = nth * cycle;
+    const end = start + (within || (nth && 2e-7 * Math.max(1, cycle)));
+    return { start, end };
+  };
+
+  /**
+   * Calls what waits with then(), at an end that GSAP drew without callbacks,
+   * for those that began to wait after it had ended. Those from before that
+   * aren't called again. An error of one's goes to the page, as in a frame.
+   */
+  const tellLate = () => {
+    const found = pageState();
+    try {
+      if (inner._prom) inner._prom();
+    } catch (error) {
+      // Called here, though not by GSAP when its own onComplete threw.
+      called = thenBack(timeline) || called;
+      putBackTo(found);
+      report(error);
+      // Unless one of them has played it again.
+      if (!isThere()) return;
+      settleAll();
+    }
+  };
+
+  /**
+   * As its outermost draw returns, and the one that watchEnd() asks for after
+   * it: what a finish() called in it asked for. If GSAP hasn't ended it, it is
+   * drawn at its end with callbacks, which can take more than one draw, as they
+   * may call finish() again. Once it has ended, it is drawn there without them,
+   * if GSAP moved it on or something in it has strayed; at most once, after the
+   * last draw with callbacks too. Not otherwise: backwards, that would write
+   * its start values over what the callback did after the call. Nor one that a
+   * callback has killed or turned round since. Forward, one that a callback
+   * made longer plays what was added. It is drawn at the place in a round where
+   * it ended, if something in it has strayed or the next frame would play that
+   * round up to there again. One that a callback paused is ended, as finish()
+   * and then pause() end it outside a draw, unless it was made longer too.
+   * What began to wait for its end after it had ended is told, if it stays at
+   * its end now: no later frame ends it.
+   * `drawAt` returns false for a draw that threw. Returns whether it has ended,
+   * or threw; if not, or if it plays again, it is as if not asked.
+   */
+  const closeAsked = (drawAt: (at: number, silent: boolean) => boolean) => {
+    const { _forcing } = inner;
+    let swept = false;
+    try {
+      for (let i = 0; i < 4; i++) {
+        const asked = frames.asked.get(timeline);
+        if (!asked || timeline.reversed() !== asked.back) break;
+        const { back, total, place } = asked;
+        const longer = !back && timeline.totalDuration() > total + 1e-6;
+        const ended = over;
+        if (!ended && (longer || !timeline.parent)) break;
+        const astray = ended && !swept ? strayed() : [];
+        let drawn = true;
+        // Longer now, it may be part way through a round where its end was.
+        const { start, end } =
+          longer && place ? placeOf(place) : { start: 0, end: total };
+        // Its end was in that round, before that place: the next frame would play
+        // what is between them. Held, it isn't played (`_ts` is 0).
+        const early = total > start + 1e-6 && end > total + 1e-6;
+        const moves =
+          ended && early && !!inner._ts && !!timeline.parent?.smoothChildTiming;
+        if (
+          !ended ||
+          !(longer || isThere(back)) ||
+          astray.length ||
+          (moves && !swept)
+        ) {
+          stepOff();
+          // Those between it and one of these may be at their ends already.
+          for (const child of astray) {
+            let up: gsap.core.Animation | null = child.parent;
+            for (; up && up !== timeline; up = up.parent) stepOff(up);
+          }
+          closing = true;
+          // As a seek: past the markers of addPause().
+          inner._forcing = 1;
+          const tell = () => {
+            told = true;
+          };
+          drawn = noting('onReverseComplete', tell, () =>
+            drawAt(back ? 0 : end, ended)
+          );
+          // No test needs it: without it, this ends after four.
+          swept = ended;
+          // Drawn there, it plays on from there, or else from where its end was,
+          // with the rounds that are left, as if it hadn't been drawn again.
+          if (moves) timeline.totalTime(timeline.totalTime(), true);
+          else if (longer && place) inner._tTime = total;
+          if (drawn) continue;
+        }
+        // Played again since, by its own onComplete, and left at its end at a
+        // repeat: GSAP hasn't ended it again, so watchEnd() sees to it.
+        if (!back && inner._act) break;
+        // Of a finish() at a repeat.
+        due = false;
+        if (inner._prom === heard || !isThere()) return true;
+        // It may play it again, or call finish() again.
+        tellLate();
+      }
+      return false;
+    } finally {
+      frames.asked.delete(timeline);
+      closing = false;
+      // No test needs it: every seek of GSAP's clears it.
+      inner._forcing = _forcing;
+    }
   };
 
   /** Whether a frame draws it: not a caller, nor GSAP as a caller moves it. */
@@ -387,27 +931,77 @@ const guardFrame = (timeline: Timeline) => {
     const found = pageState();
     if (!inFrame(muted)) {
       const inside = inDraw;
+      if (frames.moved === timeline) {
+        frames.moved = undefined;
+        // A callback's seek or restart(), after a finish() of its own. Not the
+        // seek to where it is that GSAP makes as something is added to it.
+        const asked = frames.asked.get(timeline);
+        const now = timeline.totalDuration();
+        const end = asked && !asked.back ? Math.min(asked.total, now) : 0;
+        if (Math.abs(Math.max(0, Math.min(time, now)) - end) > 1e-6) {
+          frames.asked.delete(timeline);
+        }
+      }
       // In a handle's finish(), also one in it. Not when a callback called that
       // as this one is drawn: GSAP may be at a repeat, and goes on with it after
       // this. Ended here, it would stay at the next round's first frame. The
-      // draw around this one ends it, or, when that is a seek of the graphic's
-      // own, the next frame.
+      // draw around this one ends it.
       const finishing = !!frames.skipped && frames.skipped === frames.sought;
       const left = !inside && finishing && watchEnd(time, false);
       if (!inside) due = false;
       else if (finishing) due = true;
+      // No test needs it: the next frame does the same. It takes a restart()
+      // and a seek over a repeat before that one to tell.
+      if (!inside && !isThere()) over = false;
+      /** closeAsked(), as finish() outside a draw does it. */
+      const close = () => {
+        const { sought, skipped, drawn, ending } = frames;
+        Object.assign(frames, { sought: timeline, skipped: timeline });
+        try {
+          return closeAsked((at, silent) => {
+            if (!silent) {
+              render.call(this, at, silent, force);
+              return true;
+            }
+            // It has ended, so nobody waits for this draw: an error in it goes
+            // to the page, as in a frame. The caller may be one of GSAP's too,
+            // with this timeline in one of the host's.
+            Object.assign(frames, { drawn: timeline, ending: true });
+            try {
+              render.call(this, at, silent, force);
+              return true;
+            } catch (error) {
+              thenBack(timeline);
+              putBackTo(found);
+              report(error);
+              return false;
+            }
+          });
+        } finally {
+          Object.assign(frames, { sought, skipped, drawn, ending });
+        }
+      };
       inDraw = true;
       try {
         render.call(this, time, muted, force);
-        const again = left ? left() : undefined;
+        const closed = !inside && close();
+        const again = left && !closed ? left() : undefined;
         if (again !== undefined) {
           stepOff();
           render.call(this, again, muted, force);
+          close();
         }
         return this;
       } catch (error) {
         thenBack(timeline);
         putBackTo(found);
+        try {
+          if (!inside) close();
+        } catch (another) {
+          thenBack(timeline);
+          putBackTo(found);
+          report(another);
+        }
         throw error;
       } finally {
         inDraw = inside;
@@ -432,7 +1026,8 @@ const guardFrame = (timeline: Timeline) => {
     }
     const outer = frames.drawn;
     frames.drawn = timeline;
-    failed = called = false;
+    failed = called = told = false;
+    frames.killed.delete(timeline);
     const back = timeline.reversed();
     /** Drawn to its end in this frame, or back to its start, to stay there. */
     const atEnd = () => {
@@ -444,15 +1039,41 @@ const guardFrame = (timeline: Timeline) => {
     };
     const left = watchEnd(time, true);
     const inside = inDraw;
+    if (!inside && !isThere()) over = false;
     inDraw = true;
     try {
       draw(muted);
-      const again = failed ? undefined : left();
+      const closeAt = (at: number, silent: boolean) => {
+        time = at;
+        failed = false;
+        const { ending } = frames;
+        frames.ending = silent;
+        try {
+          return draw(silent);
+        } finally {
+          frames.ending = ending;
+          // It has ended already: there is nothing left to settle, but for the
+          // handles after a function that waited and threw as GSAP ended it.
+          if (silent) failed = called;
+        }
+      };
+      const closed = !inside && closeAsked(closeAt);
+      const again = failed || closed ? undefined : left();
       if (again !== undefined) {
         stepOff();
         draw(muted, again);
+        if (!inside) closeAsked(closeAt);
       }
-      if (!failed) return this;
+      if (!failed) {
+        // An older copy's guard in this one catches what throws, and settles
+        // its own handles only. Off its parent, no later frame ends it: GSAP
+        // has ended it, or taken it off as a callback paused and played it. A
+        // kill() takes it off too, and settles nothing.
+        const off = !timeline.parent && !frames.killed.has(timeline);
+        const ended = over || off;
+        if (olderInside && ended && isThere()) settleAll();
+        return this;
+      }
       if (!atEnd()) {
         // An onRepeat that throws leaves `_time` where the iteration before
         // ended: at 0, for one that goes back. Were its start next, GSAP would
@@ -468,7 +1089,7 @@ const guardFrame = (timeline: Timeline) => {
       // draws every tween again, so one that always throws would hide those
       // before it. Not when its own onComplete threw: it has ended.
       for (const silent of [muted, true]) {
-        if (!inner._act || !atEnd()) break;
+        if (!inner._act || told || !atEnd()) break;
         stepOff();
         const { ending } = frames;
         frames.ending = silent;
@@ -484,6 +1105,7 @@ const guardFrame = (timeline: Timeline) => {
       if (!back && !timeline.totalTime() && timeline.totalDuration()) {
         return this;
       }
+      over = true;
       const { parent } = timeline;
       // One that a callback paused stays on it, as without the error.
       if (parent && 'autoRemoveChildren' in parent && !timeline.paused()) {
@@ -497,12 +1119,13 @@ const guardFrame = (timeline: Timeline) => {
         ).catch(report);
         thenBack(timeline);
       }
-      for (const settle of waiting) settle();
-      waiting.clear();
+      settleAll();
       return this;
     } finally {
       frames.drawn = outer;
       inDraw = inside;
+      // Of a finish() in the draws after an error. No test needs it.
+      if (!inside) frames.asked.delete(timeline);
     }
   };
 };
@@ -617,15 +1240,7 @@ function handleOf(
     finished,
     // The whole timeline, repeats included, not only this iteration; a
     // reversed one to its start, where it ends.
-    finish: () => {
-      const { skipped } = frames;
-      frames.skipped = timeline;
-      try {
-        timeline.totalProgress(timeline.reversed() ? 0 : 1);
-      } finally {
-        frames.skipped = skipped;
-      }
-    },
+    finish: () => frames.finish.get(timeline)!(),
     cancel: () => kept(() => void timeline.kill()),
     // Unless it, or a tween or timeline in it, repeats for ever (repeat:
     // -1). Not its total duration: a repeating child sped up makes it
@@ -811,6 +1426,9 @@ const interrupted = (animation: gsap.core.Timeline | gsap.core.Tween) => {
     this: Timeline,
     ...args: unknown[]
   ) {
+    // It isn't drawn at the end that a finish() before it asked for.
+    frames.asked.delete(this);
+    frames.killed.add(this);
     // A nested timeline taken off by an earlier kill in this pass: noted
     // once, but GSAP's kill of a timeline calls onInterrupt at every call
     // while it has not ended, parent or none, so this one does too. One the

@@ -383,7 +383,6 @@ describe('one that a callback changes in the stalled frame', () => {
       (it) => it.startTime(it.startTime() - 0.2),
     ],
     ['a seek to its end', { repeatDelay: 0.1 }, (it) => it.totalProgress(1)],
-    ['a finish()', { repeatDelay: 0.1 }, (_, finish) => finish()],
     ['fewer repeats', { repeat: 3 }, (it) => it.repeat(1)],
     [
       'fewer repeats, with repeatRefresh',
@@ -410,6 +409,22 @@ describe('one that a callback changes in the stalled frame', () => {
       }
     }
   );
+
+  // Core calls it for an action by the callback, and what that action draws
+  // comes before the next frame (item 398).
+  test('a finish(): it ends as the draw returns, before what ends later in this frame, so that no later frame draws it', async () => {
+    const act: Act = (_, finish) => finish();
+    for (const stall of [1100, 1200, 1400]) {
+      const { timeline, log, x } = pair(true, { repeatDelay: 0.1 }, act);
+      await frames(5);
+      await frames(1, stall);
+      expect(log).toEqual(['repeat', 'end', 'other']);
+      expect(timeline.parent).toBeNull();
+      await frames(100);
+      expect(log).toEqual(['repeat', 'end', 'other']);
+      expect(x.v).toBe(2);
+    }
+  });
 
   test('a later start without a repeatDelay: GSAP leaves it there, and it ends in this one', async () => {
     const [alone, handed] = [pair(false, {}, later), pair(true, {}, later)];
@@ -1201,16 +1216,16 @@ describe('finish() by a callback of the same timeline', () => {
     expect(timeline.parent).toBeNull();
   });
 
-  test('in a seek of the graphic: the next frame ends it', async () => {
+  // The next frame would draw it over what came after the seek (item 398).
+  test('in a seek of the graphic: it ends as that returns, so that no later frame draws it', async () => {
     const { timeline, log, x, state } = acting((it) => it.finish());
     await frames(3);
     timeline.totalTime(0.3);
     expect(timeline.totalProgress()).toBe(1);
-    expect(log).toEqual(['repeat']);
-    await frames(1);
-    expect(state.ended).toBe(true);
     expect(log).toEqual(['repeat', 'complete']);
     expect(timeline.parent).toBeNull();
+    await flush();
+    expect(state.ended).toBe(true);
     expect(x.v).toBe(1);
     await frames(20);
     expect(log).toEqual(['repeat', 'complete']);

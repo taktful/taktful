@@ -395,6 +395,24 @@
         >What the adapter does to the page's GSAP</a
       >).
     </li>
+    <li>
+      With the GSAP adapter, live, an action that a callback of a playing
+      timeline calls (<code>onComplete</code>, <code>onRepeat</code>,
+      <code>.call()</code>) ends that timeline before the action goes on.
+      Before, a stop with <code>skipAnimation</code> from a take with a
+      <code>repeat</code> could answer 200, and the next frame drew the take at
+      its end: the graphic was on air again. Without <code>skipAnimation</code>,
+      <code>takeout()</code> could be called with a picture from the middle of
+      the take. From the last frame of a timeline without a <code>repeat</code>,
+      its own <code>onComplete</code> could be left out, and from a repeating
+      timeline inside a returned one, an update could leave the first frame of
+      the next round. A callback that paused the timeline after the action held
+      it: the action waited until the timeline was resumed. Now the timeline has
+      ended then, its <code>onComplete</code> has run, and it stays paused at
+      its end. (<a href="#/gsap/page-gsap"
+        >What the adapter does to the page's GSAP</a
+      >).
+    </li>
   </ul>
 
   <h3>Non-real-time export</h3>
