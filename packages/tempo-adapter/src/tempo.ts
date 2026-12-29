@@ -409,11 +409,27 @@ export function tempoAnimator<D extends GraphicDescriptor>(
     }
     const rest = exp().user(() => hooks().rest?.());
     if (!rest) return;
-    const program = createProgram();
+    // A draw error of the rest animation doesn't fail the load, as live. A
+    // target left failed once its values are put back does: export's own
+    // program doesn't know of it, so its seeks would answer 200 over what the
+    // failed draw left.
+    const program = createProgram({
+      onDrawError(error) {
+        console.error(
+          `tempo: a target of "${graphic.descriptor.id}" failed to draw in its rest animation at the load:`,
+          error
+        );
+        return true;
+      },
+    });
     const p = exp().user(() => program.place(rest, { at: 0 }));
     exp().refuseMediaAtRest(program.targetsOf(p));
     program.write(0);
-    restAtLoad = () => program.restore();
+    restAtLoad = () => {
+      program.restore();
+      const undrawn = program.leftFailed();
+      if (undrawn) throw undrawn;
+    };
   };
 
   return {

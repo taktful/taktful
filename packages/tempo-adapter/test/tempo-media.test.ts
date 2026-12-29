@@ -668,7 +668,8 @@ describe('a refused placement leaves the program (item 370)', () => {
 
   // The search for a media target passes over a target it can't read, here a
   // proxy whose prototype throws once it is animated. An error there would
-  // replace the draw error of the placement, and cut the takeout.
+  // replace the refusal, or cut the takeout. A target that fails to draw as
+  // the takeout is placed changes neither: export plays on (item 367).
   describe.each([
     ['default', {}],
     ['whole', { v_tempoPlanning: 'whole' }],
@@ -678,6 +679,8 @@ describe('a refused placement leaves the program (item 370)', () => {
       { clip: true, drawFails: false },
       { clip: false, drawFails: true },
       { clip: false, drawFails: false },
+      { clip: true, drawFails: 'always' },
+      { clip: false, drawFails: 'always' },
     ])(
       'with a clip: $clip, another target fails to draw: $drawFails',
       async ({ clip, drawFails }) => {
@@ -692,14 +695,17 @@ describe('a refused placement leaves the program (item 370)', () => {
             },
           }
         );
-        // Fails the one draw place() makes before it binds.
+        // Fails the one draw place() makes before it binds, or each from then.
         let armed = false;
         const other = {
           x: 0,
           [drawEachWrite]: true as const,
           [drawTarget](info: DrawInfo) {
-            if (!armed || info.time !== 500) return;
-            armed = false;
+            if (!armed) return;
+            if (drawFails !== 'always') {
+              if (info.time !== 500) return;
+              armed = false;
+            }
             throw new Error('no context');
           },
         };
@@ -715,7 +721,7 @@ describe('a refused placement leaves the program (item 370)', () => {
             render() {},
             take: () => fromTo(other, { x: 0 }, { x: 1, duration: 100 }),
             takeout: () => {
-              armed = drawFails;
+              armed = drawFails !== false;
               return out;
             },
           };
@@ -734,15 +740,26 @@ describe('a refused placement leaves the program (item 370)', () => {
             await graphic.goToTime({ timestamp } as never),
             `${timestamp}`
           ).toEqual(
-            timestamp < 500 || (!clip && !drawFails)
-              ? { statusCode: 200 }
-              : clip
-                ? refused(500)
-                : {
+            clip && timestamp >= 500
+              ? refused(500)
+              : drawFails === 'always'
+                ? {
                     statusCode: 500,
                     statusMessage: expect.stringContaining('draw: no context'),
                   }
+                : { statusCode: 200 }
           );
+        }
+        // A failure drawn past is logged, once.
+        if (!clip && drawFails === true) {
+          const { calls } = vi.mocked(console.error).mock;
+          expect(
+            calls.filter(
+              ([message, error]) =>
+                String(message).includes('failed to draw') &&
+                String(error).includes('no context')
+            )
+          ).toHaveLength(1);
         }
         expect(draws).toEqual([]);
         expect(errors.map(String).join()).not.toContain('could not start');
