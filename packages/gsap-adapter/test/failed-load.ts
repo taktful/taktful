@@ -28,6 +28,19 @@ export const scored = (message: string) => {
   return it;
 };
 
+/**
+ * For export's guards on their own: takes the repair of a revert() that throws
+ * (item 381) off this file's GSAP, so that a setter that throws in one leaves
+ * the reverting flag set. The repair is in live-page-state.test.ts.
+ */
+export const withoutRepair = () => {
+  const { prototype } = gsap.core.Animation;
+  const { [Symbol.for('@taktful/gsap-adapter:revert')]: original } =
+    prototype.revert as unknown as Record<symbol, typeof prototype.revert>;
+  expect(original).toBeTypeOf('function');
+  prototype.revert = original!;
+};
+
 let count = 0;
 /** An element of a graphic with these hooks, in the document; `some` of its descriptor. */
 export function element(

@@ -2,7 +2,9 @@ import { gsap } from 'gsap';
 import { UnsupportedError, type OgrafGraphic } from '@taktful/core';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { timelineParts, type GsapHooks } from '../src/gsap.ts';
-import { element, loadExport, scored } from './failed-load.ts';
+import { element, loadExport, scored, withoutRepair } from './failed-load.ts';
+
+withoutRepair();
 
 /**
  * Export, when a hook or a setter in its timeline catches an error GSAP threw
@@ -32,7 +34,7 @@ const listeners = () =>
   (ticker as unknown as { _listeners: unknown[] })._listeners.length;
 /** What of GSAP's page state is set: `R`everting, a `C`ontext. */
 const state = () => `${reverting() ? 'R' : '-'}${gsap.context() ? 'C' : '-'}`;
-/** Clears what a real-time graphic left. An export clears it as it loads. */
+/** Clears what is left. An export clears it as it loads. */
 const clear = () => timelineParts.around!(() => {});
 
 beforeEach(() => {
@@ -81,13 +83,16 @@ const ways = {
 };
 type Way = keyof typeof ways;
 const names = Object.keys(ways) as Way[];
-test.each(names)('%s leaves GSAP broken, at every call', (way) => {
-  for (let i = 0; i < 2; i++) {
-    ways[way].act();
-    expect(state()).toBe(ways[way].leaves);
-    clear();
+test.each(names)(
+  'without the repair of revert(), %s leaves GSAP broken, at every call',
+  (way) => {
+    for (let i = 0; i < 2; i++) {
+      ways[way].act();
+      expect(state()).toBe(ways[way].leaves);
+      clear();
+    }
   }
-});
+);
 
 const play = (timestamp: number) => ({
   timestamp,
@@ -608,21 +613,6 @@ test("a getter of the graphic's reset, after a setter of the takeout caught", as
   expect(drawn.direct.slice(1)).toEqual([0.2, 0.2]);
 });
 
-// What the docs tell: only the end of the hook puts GSAP back.
-test('the same hook, after its own catch, writes nothing', async () => {
-  const setup = (): GsapHooks<any, any> => ({
-    render() {},
-    rest: () => [['.box', { opacity: 0.2 }]],
-    take: () => {
-      ways['a setter'].act();
-      write(0.7);
-      return still();
-    },
-    takeout: still,
-  });
-  expect(await drawnBy(setup, [play(0)], [500])).toEqual(same([0.2]));
-});
-
 test.each(names)('rest() catches at load: %s', async (way) => {
   const box = makeBox();
   const graphic = element(() => ({
@@ -827,22 +817,4 @@ describe('GSAP runs no frame for it', () => {
       }).toEqual({ added: 0, woken: 0, requested: 0, frames: 0, listeners: 0 });
     });
   });
-});
-
-// Item 381: real time has no repair. Its hooks are called as they are.
-test('real time: a hook finds what the one before left', async () => {
-  makeBox();
-  const seen: string[] = [];
-  const graphic = element(() => ({
-    render() {
-      seen.push(`render ${state()}`);
-      ways['a setter'].act();
-    },
-    reset: () => void seen.push(`reset ${state()}`),
-    takeout: still,
-  }));
-  await graphic.load({ renderType: 'realtime', renderCharacteristics: {} });
-  expect(seen).toEqual(['reset --', 'render --', 'reset R-']);
-  await graphic.dispose({});
-  clear();
 });

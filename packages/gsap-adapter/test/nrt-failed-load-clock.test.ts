@@ -1,6 +1,8 @@
 import { gsap } from 'gsap';
 import { afterEach, expect, test, vi } from 'vitest';
-import { failing, load, works } from './failed-load.ts';
+import { failing, load, withoutRepair, works } from './failed-load.ts';
+
+withoutRepair();
 
 /**
  * A load() that fails on a host that runs GSAP on a clock of its own, with

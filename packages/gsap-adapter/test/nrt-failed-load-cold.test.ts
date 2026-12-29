@@ -1,6 +1,8 @@
 import { gsap } from 'gsap';
 import { expect, test, vi } from 'vitest';
-import { failing, load, works } from './failed-load.ts';
+import { failing, load, withoutRepair, works } from './failed-load.ts';
+
+withoutRepair();
 
 /**
  * A load() that fails before GSAP has rendered its first frame, in which it

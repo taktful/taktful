@@ -2,7 +2,16 @@ import { gsap } from 'gsap';
 import { UnsupportedError, type OgrafGraphic } from '@taktful/core';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { gsapAnimator, timelineParts, type GsapHooks } from '../src/gsap.ts';
-import { element, failing, loadExport, scored, works } from './failed-load.ts';
+import {
+  element,
+  failing,
+  loadExport,
+  scored,
+  withoutRepair,
+  works,
+} from './failed-load.ts';
+
+withoutRepair();
 
 /**
  * Export, when a hook the controller itself calls draws with GSAP and throws:
@@ -293,7 +302,7 @@ describe("after an await, in a frame GSAP hasn't drawn its root in", () => {
     await works(targets, frames);
   });
 
-  test('and one that throws leaves GSAP broken until the next load', async () => {
+  test('and one that throws, without the repair of revert(), leaves GSAP broken until the next load', async () => {
     const { answered, targets } = await after(1);
     expect(answered).toBe('500 second');
     expect(() => {

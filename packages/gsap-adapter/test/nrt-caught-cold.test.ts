@@ -1,7 +1,9 @@
 import { gsap } from 'gsap';
 import { expect, test, vi } from 'vitest';
 import { timelineParts } from '../src/gsap.ts';
-import { scored } from './failed-load.ts';
+import { scored, withoutRepair } from './failed-load.ts';
+
+withoutRepair();
 
 /**
  * How often GSAP is put back after a hook that catches its error (item 377).
@@ -13,7 +15,7 @@ vi.hoisted(() => vi.stubGlobal('requestAnimationFrame', () => 0));
 const flag = () =>
   (gsap.core as unknown as { reverting(): unknown }).reverting();
 
-test('only the hook that left GSAP broken is repaired', () => {
+test('without the repair of revert(), GSAP is put back only after the hook that left it broken', () => {
   const { around, hook } = timelineParts;
   expect(flag()).toBeUndefined();
   around!(() => {

@@ -1,7 +1,9 @@
 import { gsap } from 'gsap';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { timelineParts, type GsapRestState } from '../src/gsap.ts';
-import { failing, load, scored, works } from './failed-load.ts';
+import { failing, load, scored, withoutRepair, works } from './failed-load.ts';
+
+withoutRepair();
 
 /**
  * Export with GSAP's ticker asleep, as GSAP leaves it when nothing runs. The

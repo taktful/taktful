@@ -1,6 +1,14 @@
 import { gsap } from 'gsap';
 import { expect, test, vi } from 'vitest';
-import { element, failing, loadExport, works } from './failed-load.ts';
+import {
+  element,
+  failing,
+  loadExport,
+  withoutRepair,
+  works,
+} from './failed-load.ts';
+
+withoutRepair();
 
 /**
  * Hooks that fail before GSAP has rendered its first frame, in which it puts
