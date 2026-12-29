@@ -29,8 +29,11 @@ export const scored = (message: string) => {
 };
 
 let count = 0;
-/** An element of a graphic with these hooks, in the document. */
-export function element(setup: () => GsapHooks<any, any>) {
+/** An element of a graphic with these hooks, in the document; `some` of its descriptor. */
+export function element(
+  setup: () => GsapHooks<any, any>,
+  some: Partial<Parameters<typeof defineGraphic>[0]> = {}
+) {
   const Element = gsapElement(
     defineGraphic({
       id: 'failed-load',
@@ -38,6 +41,7 @@ export function element(setup: () => GsapHooks<any, any>) {
       schema: gdd.object({ text: gdd.singleLine({ default: 'A' }) }),
       stepCount: 1,
       supportsNonRealTime: true,
+      ...some,
     }),
     { url: 'https://x/failed-load.mjs', setup: setup as never }
   );
