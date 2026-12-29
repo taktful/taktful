@@ -25,7 +25,7 @@ import { captureCut } from '../src/evaluate.ts';
 import { morph } from '../src/morph.ts';
 import type { Placement } from '../src/model.ts';
 import { formatValue } from '../src/values.ts';
-import { cpuClock, cpuMs } from './support/cpu-clock.ts';
+import { cpuMs } from './support/cpu-clock.ts';
 import {
   genAnim,
   genTween,
@@ -692,25 +692,44 @@ describe('binding n to() tweens of one property in one placement', () => {
     });
   }
 
-  // On the CPU clock: 500 tweens took about 0.2 s, 2000 about 3 s. Each
-  // round binds both counts in turn, and the least of each is taken.
+  // The steps above count the evaluator's work only; this sees the rest of
+  // place() too, once quadratic work there adds about three times the linear
+  // cost at 4000 tweens. 4000 tweens are bound as 16 placements of 250 and
+  // as one: the same tweens either way, so linear work gives a ratio of 1 and
+  // quadratic work 16. Two sizes bound once each gave 8.42 in CI where linear
+  // is 4 (item 383); the times weren't logged, and the cause isn't known. On
+  // a loaded machine this gave about 2.5 at most, and 9 to 14 without the
+  // cut.
   test('grows about linearly in CPU time', () => {
-    const bind = (n: number) => {
-      const box = { x: 0 };
-      const program = createProgram();
-      const kids = many(n, (i) => to(box, { x: i + 1, duration: 10, ...lin }));
+    const bind = (count: number, n: number) => {
+      const made = many(count, () => {
+        const box = { x: 0 };
+        const kids = many(n, (i) =>
+          to(box, { x: i + 1, duration: 10, ...lin })
+        );
+        return { program: createProgram(), anim: par(...kids) };
+      });
       const t0 = cpuMs();
-      program.place(par(...kids), { at: 0 });
+      for (const { program, anim } of made) program.place(anim, { at: 0 });
       return cpuMs() - t0;
     };
-    bind(100);
-    const best = [Infinity, Infinity];
+    bind(1, 100);
+    // The least of each over up to three rounds. A ratio over 8 ends them:
+    // it is far over the noise, and without the cut a round takes about 10 s.
+    let split = Infinity;
+    let whole = Infinity;
+    let ratio = Infinity;
     for (let round = 0; round < 3; round++) {
-      for (const j of round % 2 ? [1, 0] : [0, 1])
-        best[j] = Math.min(best[j]!, bind(j ? 2000 : 500));
-      if (round >= 1 && best[1]! / best[0]! < 8) break;
+      if (round % 2) whole = Math.min(whole, bind(1, 4000));
+      split = Math.min(split, bind(16, 250));
+      if (round % 2 === 0) whole = Math.min(whole, bind(1, 4000));
+      ratio = whole / split;
+      if (ratio < 4 || ratio > 8) break;
     }
-    expect(best[1]! / Math.max(best[0]!, cpuClock ? 4 : 1)).toBeLessThan(8);
+    expect(
+      ratio,
+      `4000 tweens: ${whole.toFixed(1)} ms in one placement, ${split.toFixed(1)} ms in 16`
+    ).toBeLessThan(4);
   });
 });
 
