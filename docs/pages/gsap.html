@@ -87,13 +87,17 @@
       animations during the call. If one of them throws, the call answers 500.
       <code>setActionsSchedule()</code> rejects with the error instead, and
       keeps the schedule it had. A load that fails this way before
-      <code>setup()</code> ran can be tried again on the same element. If the
-      ticker is put to sleep during the call, a hook that makes or moves an
-      animation wakes it again. When a listener throws in that frame, don't
-      catch the error in the graphic: if a setter then throws, a first draw that
-      GSAP had put off can still run at the page's next
-      <code>gsap.updateRoot()</code>, or <code>resume()</code> of GSAP's root.
-      It can write its values, or throw.
+      <code>setup()</code> ran can be tried again on the same element. An error
+      in a timeline that a hook returned live goes to the page, and the call
+      goes on. One in a first draw that GSAP had put off fails the call when
+      GSAP draws it at the end of the frame. When GSAP draws it before a
+      callback of a returned timeline, the error goes to the page and the call
+      goes on, whichever animation the tween is in. If the ticker is put to
+      sleep during the call, a hook that makes or moves an animation wakes it
+      again. When a listener throws in that frame, don't catch the error in the
+      graphic: if a setter then throws, a first draw that GSAP had put off can
+      still run at the page's next <code>gsap.updateRoot()</code>, or
+      <code>resume()</code> of GSAP's root. It can write its values, or throw.
     </li>
     <li>
       When a hook throws in export, three things it did up to its first
@@ -139,24 +143,56 @@
       what is on air.
     </li>
     <li>
-      Live, an error thrown in a frame of GSAP's own goes to the page, not to
-      the action. If a callback throws at the end of the action's timeline, or a
-      setter throws every time, the action can stay unanswered until another
-      action is queued for that graphic, or its <code>dispose()</code>. An
-      update that changes the data, in a graphic without <code>update()</code>,
-      or whose <code>update()</code> returns nothing, plays the same timeline
-      again: it answers the first play, and can stay unanswered itself (with
-      <code>skipAnimation</code> it answers 500).
+      Live, each timeline a hook returns gets its own <code>render()</code> and
+      <code>totalTime()</code>, and so do the timelines in it. What such a
+      timeline throws in a frame of GSAP's goes to the page, as an
+      <code>error</code> event, or to the console where there is no
+      <code>reportError()</code>. The animations after it are drawn, those of
+      other graphics included. The timeline plays on, and when it ends its
+      action answers 200: the answer doesn't say that a callback or a setter
+      threw. To know that, listen for the event. What throws in the last frame
+      is drawn there once or twice more, so an error that comes back is reported
+      again, and then <code>onComplete</code> doesn't run.
     </li>
     <li>
-      Live, an animation that throws in every frame also holds up the animations
-      GSAP draws after it, those of other graphics included. While it keeps
-      throwing, they stand still. When it is the graphic's
-      <code>whileOnAir()</code>, that graphic's own next stop, update or play
-      can wait in the same way, and the throwing goes on. A stop with
-      <code>skipAnimation</code>, a second stop or <code>dispose()</code> ends
-      it. So does an update that returns <code>whileOnAir: 'stop'</code> and no
-      <code>out()</code>.
+      An error in a seek goes to the code that seeks: with
+      <code>skipAnimation</code> the action answers 500. Two things send it to
+      the page, unless they suppress events: a direct call of
+      <code>timeline.render()</code>, and moving GSAP's root itself
+      (<code>gsap.globalTimeline.time()</code>, <code>gsap.updateRoot()</code>).
+    </li>
+    <li>
+      Live, an animation that no hook returned, of a graphic or of the page,
+      still throws out of GSAP's frame. While it throws, the animations GSAP
+      draws after it stand still, those of other graphics included, and their
+      actions wait. So does the action of a timeline that throws at its end
+      inside one that no hook returned. Return the outermost timeline from the
+      hook. A timeline added to it later is covered the next time a hook returns
+      it.
+    </li>
+    <li>
+      In one timeline, a tween that throws in every frame holds up what GSAP
+      draws after it, until the timeline ends.
+    </li>
+    <li>
+      GSAP puts off the first draw of a tween, unless the tween has
+      <code>lazy: false</code> or no duration. It draws what it put off at the
+      end of the frame, or earlier in it, before a timeline's
+      <code>onUpdate</code> or before an <code>onComplete</code>,
+      <code>onReverseComplete</code> or <code>.call()</code>. One that throws at
+      the end of the frame is an uncaught error, once for each tween, and again
+      after each repeat with <code>repeatRefresh</code>. The others put off with
+      it are drawn in a later frame, if their timeline still plays. A timeline
+      as short as one frame can end without being drawn, and its action answers
+      200.
+    </li>
+    <li>
+      A first draw that throws before a callback of a returned timeline goes to
+      the page like that timeline's own errors, also when the tween is in
+      another animation. That callback can then be left out, and what the
+      timeline had left to draw in its last frame too. So a graphic can miss a
+      callback or a write because of another graphic's error, and still answer
+      200.
     </li>
     <li>
       In export, after an <code>await</code>, don't catch an error that left a

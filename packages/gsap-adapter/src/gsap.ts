@@ -173,6 +173,244 @@ interface Handover {
 }
 const handedOver = new WeakMap<AnimationHandle, Handover>();
 
+/** An error with no caller to throw to: to the page, as an uncaught one. */
+const report = (error: unknown) => {
+  const page = globalThis as { reportError?: (error: unknown) => void };
+  if (page.reportError) page.reportError(error);
+  else console.error(error);
+};
+
+/** What guardFrame() uses of a timeline that GSAP's types leave out. */
+interface Inner {
+  render(time: number, muted?: boolean, force?: boolean): unknown;
+  totalTime(...args: unknown[]): unknown;
+  /** Where it was last drawn: in this iteration, and in all. */
+  _time: number;
+  _tTime: number;
+  /** 0 once GSAP has ended it. */
+  _act: unknown;
+}
+
+/** What guardFrames() keeps: one for all copies of this module. */
+interface Frames {
+  /** Per guarded timeline: the handles that wait for its end. */
+  waiting: WeakMap<object, Set<() => void>>;
+  /** What has a totalTime() of guardSeek()'s. */
+  seeks: WeakSet<object>;
+  /** The guarded timeline that a frame of GSAP's draws now, the innermost. */
+  drawn?: object;
+  /** What a caller seeks now, the innermost. */
+  sought?: object;
+  /** A timeline is drawn for the last time, without callbacks. */
+  ending?: boolean;
+}
+// Once for each GSAP, as revert() below: copies of this module that share one
+// guard a timeline once, and their handles all settle. A later copy that keeps
+// something else here takes a key of its own.
+const frames = ((key: symbol) =>
+  ((gsap.core.Animation as unknown as Record<symbol, Frames>)[key] ??= {
+    waiting: new WeakMap(),
+    seeks: new WeakSet(),
+  }))(Symbol.for('@taktful/gsap-adapter:frames'));
+
+/**
+ * then() back on it, where GSAP leaves null when a function that waits throws:
+ * it calls them one in the other, so those after that one still wait.
+ */
+const thenBack = (animation: gsap.core.Animation): boolean => {
+  if (animation.then as unknown) return false;
+  animation.then = gsap.core.Animation.prototype.then;
+  return true;
+};
+
+/**
+ * GSAP's root draws what is on it in a loop without a `catch`. What throws
+ * there keeps everything after it on the page from being drawn, in every frame
+ * it throws in, and a timeline that throws in its last frame never ends: its
+ * time is at the end already, so GSAP doesn't draw it again. So a timeline a
+ * hook returned catches what it throws in a frame, the error goes to the page,
+ * and the timeline still ends. Each timeline in it does the same (also the one
+ * GSAP makes in a tween with a stagger or keyframes), so that what comes after
+ * it in the one around it is drawn.
+ * An error in a seek goes to its caller: every seek goes through totalTime(),
+ * which a frame doesn't call. Nor is one caught in a timeline that isn't
+ * guarded: its caller may be seeking that one. A seek of the root is a frame.
+ */
+const guardFrames = (timeline: Timeline) => {
+  guardSeek(timeline);
+  guardFrame(timeline);
+  // Untyped code may return a tween, which has none.
+  for (const child of timeline.getChildren?.(false) ?? []) {
+    // One with a stagger or keyframes draws the timeline in it.
+    if (!frames.seeks.has(child) && child instanceof gsap.core.Tween) {
+      guardTween(child);
+    }
+    guardSeek(child);
+    const inside = insideOf(child);
+    if (inside) guardFrames(inside);
+  }
+};
+/**
+ * What a tween throws goes to the timeline around it, which draws nothing after
+ * it in that frame. In the last draw of the timeline there is no later frame
+ * for the rest, so there it goes to the page at once.
+ */
+const guardTween = (tween: gsap.core.Animation) => {
+  const inner = tween as unknown as Inner;
+  const { render } = inner;
+  inner.render = function (this: Inner, time, muted, force) {
+    try {
+      return render.call(this, time, muted, force);
+    } catch (error) {
+      thenBack(tween);
+      // Only the timeline in its last draw sends it to the page: a seek of
+      // another one, such as a host's that was never handed over, still throws.
+      if (!frames.ending || frames.drawn !== tween.parent) throw error;
+      report(error);
+      return this;
+    }
+  };
+};
+const guardSeek = (animation: gsap.core.Animation) => {
+  if (frames.seeks.has(animation)) return;
+  frames.seeks.add(animation);
+  const inner = animation as unknown as Inner;
+  const { totalTime } = inner;
+  inner.totalTime = function (this: Inner, ...args) {
+    if (args.length === 0) return totalTime.call(this);
+    const { drawn, sought, ending } = frames;
+    Object.assign(frames, {
+      drawn: undefined,
+      sought: animation,
+      ending: false,
+    });
+    try {
+      return totalTime.apply(this, args);
+    } finally {
+      Object.assign(frames, { drawn, sought, ending });
+    }
+  };
+};
+const guardFrame = (timeline: Timeline) => {
+  if (frames.waiting.has(timeline)) return;
+  const waiting = new Set<() => void>();
+  frames.waiting.set(timeline, waiting);
+  const inner = timeline as unknown as Inner;
+  const { render } = inner;
+  /** Something was caught since the frame began to draw it. */
+  let failed = false;
+  /** By a function that waits with then(): GSAP has called them. */
+  let called = false;
+
+  /** Whether a frame draws it: not a caller, nor GSAP as a caller moves it. */
+  const inFrame = (muted: boolean | undefined) => {
+    const { drawn, sought } = frames;
+    if (sought === timeline) return false;
+    const { parent } = timeline;
+    if (parent === gsap.globalTimeline && !muted) return true;
+    if (!drawn) return false;
+    // By itself, as it repeats, or by the one around it.
+    return (
+      drawn === timeline ||
+      drawn === (parent instanceof gsap.core.Tween ? parent.parent : parent)
+    );
+  };
+
+  inner.render = function (this: Inner, time, muted, force) {
+    if (!inFrame(muted)) {
+      try {
+        return render.call(this, time, muted, force);
+      } catch (error) {
+        thenBack(timeline);
+        throw error;
+      }
+    }
+    const draw = (silent: boolean | undefined) => {
+      try {
+        render.call(this, time, silent, force);
+        return true;
+      } catch (error) {
+        failed = true;
+        called = thenBack(timeline) || called;
+        report(error);
+        return false;
+      }
+    };
+    // Caught here too, GSAP goes on with the repeat.
+    if (frames.drawn === timeline) {
+      draw(muted);
+      return this;
+    }
+    const outer = frames.drawn;
+    frames.drawn = timeline;
+    failed = called = false;
+    const back = timeline.reversed();
+    /** Drawn to its end in this frame, or back to its start, to stay there. */
+    const atEnd = () => {
+      if (timeline.reversed() !== back) return false;
+      const now = timeline.totalTime();
+      const end = timeline.totalDuration();
+      if (now > 0) return now >= end;
+      return !end || time < 1e-6;
+    };
+    try {
+      draw(muted);
+      if (!failed) return this;
+      if (!atEnd()) {
+        // An onRepeat that throws leaves `_time` where the iteration before
+        // ended: at 0, for one that goes back. Were its start next, GSAP would
+        // take it for drawn there already, and never end it.
+        if (inner._tTime && !inner._time && timeline.duration()) {
+          inner._time = 1e-8;
+        }
+        return this;
+      }
+      // Drawn there again: what is there already does nothing, what the error
+      // skipped is drawn, and GSAP ends it. When that throws too, once more
+      // without callbacks, and past each tween that throws: at its start GSAP
+      // draws every tween again, so one that always throws would hide those
+      // before it. Not when its own onComplete threw: it has ended.
+      for (const silent of [muted, true]) {
+        if (!inner._act || !atEnd()) break;
+        // Less than GSAP's precision (1e-7) off, or it wouldn't be drawn.
+        inner._tTime += inner._tTime ? -1e-8 : 1e-8;
+        if (timeline.duration()) inner._time += inner._time ? -1e-8 : 1e-8;
+        const { ending } = frames;
+        frames.ending = silent;
+        try {
+          if (draw(silent) && !silent && !inner._act) return this;
+        } finally {
+          frames.ending = ending;
+        }
+      }
+      if (!atEnd()) return this;
+      // Back at its start, GSAP ends only one that runs backwards itself: not
+      // one that a new delay or start puts there, nor the one around it.
+      if (!back && !timeline.totalTime() && timeline.totalDuration()) {
+        return this;
+      }
+      const { parent } = timeline;
+      // One that a callback paused stays on it, as without the error.
+      if (parent && 'autoRemoveChildren' in parent && !timeline.paused()) {
+        if (parent.autoRemoveChildren) parent.remove(timeline);
+      }
+      if (!called) {
+        // then() of a timeline at its end calls those that wait.
+        const { then } = gsap.core.Animation.prototype;
+        (then.call(timeline, () => undefined) as Promise<unknown>).catch(
+          report
+        );
+        thenBack(timeline);
+      }
+      for (const settle of waiting) settle();
+      waiting.clear();
+      return this;
+    } finally {
+      frames.drawn = outer;
+    }
+  };
+};
+
 /**
  * timelineHandle(), and `start`: for a loop, the take's handle, made just
  * before it in the same task; for an in-place update's loop and in(), the
@@ -187,6 +425,8 @@ function handleOf(
   timeline: Timeline,
   start?: AnimationHandle
 ): AnimationHandle {
+  // One that is done too: a restart() plays it without a new handle.
+  guardFrames(timeline);
   // Killed, or completed (GSAP takes a completed timeline off its parent):
   // done, it would never complete again. Still killed with what plays on
   // air, as a later hook may restart it.
@@ -268,9 +508,17 @@ function handleOf(
       )
     );
   }
-  const finished = timeline.then(() => undefined) as Promise<unknown>;
+  const waiting = frames.waiting.get(timeline)!;
+  const finished = new Promise<void>((resolve, reject) => {
+    waiting.add(resolve);
+    const done = () => {
+      waiting.delete(resolve);
+      resolve();
+    };
+    (timeline.then(done) as Promise<unknown>).catch(reject);
+  });
   const handle: AnimationHandle = {
-    finished: finished as Promise<void>,
+    finished,
     // The whole timeline, repeats included, not only this iteration; a
     // reversed one to its start, where it ends.
     finish: () => void timeline.totalProgress(timeline.reversed() ? 0 : 1),

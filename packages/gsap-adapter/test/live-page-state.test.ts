@@ -8,7 +8,8 @@ import { element, failing, loadExport, scored } from './failed-load.ts';
 /**
  * When a setter throws in GSAP (item 381): the reverting flag, which GSAP
  * keeps for the whole page, is put back as revert() throws, so the other
- * graphics on the page, and the host, go on drawing. In real time a current
+ * graphics on the page, and the host, go on drawing. So they do when an
+ * animation throws in a frame (items 384 and 388). In real time a current
  * gsap.context() that an error left stays (item 387): see "what stays". The
  * nrt-* files have export's guards, tested without the repair of revert().
  */
@@ -25,6 +26,8 @@ const { tick } = vi.hoisted(() => {
   return { tick };
 });
 const { ticker } = gsap;
+/** What a frame gave the page, as reportError() has it. */
+let reported: string[] = [];
 const flag = () =>
   (gsap.core as unknown as { reverting(): unknown }).reverting();
 const listeners = () =>
@@ -35,6 +38,8 @@ const clear = () => timelineParts.around!(() => {});
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
+  reported = [];
+  vi.stubGlobal('reportError', (error: Error) => reported.push(error.message));
   ticker.wake();
   tick();
 });
@@ -46,7 +51,7 @@ afterEach(() => {
 });
 
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-/** `count` frames of GSAP's, and what they threw. */
+/** `count` frames of GSAP's, and what they threw: not what went to the page. */
 const frames = async (count: number) => {
   const thrown: string[] = [];
   for (let i = 0; i < count; i++) {
@@ -193,7 +198,7 @@ const flags: Record<string, Fault> = {
             .to({}, { duration: 0.02 })
             .from(scored('frame'), { score: 10, duration: 0.2 }),
       }),
-    // Its timeline never ends: see below.
+    // Its timeline is still playing.
     answers: [200, 'pending'],
   },
   "a frame of GSAP's, caught by a setter in it": {
@@ -851,15 +856,17 @@ describe('what stays', () => {
     host.revert();
     expect(shown(box)[0]).toBe(0.5);
   });
+});
 
-  // Item 388: what settles it is the graphic's next action, or its dispose().
+// Items 384 and 388: more in frame-errors.test.ts.
+describe('an animation that throws in a frame', () => {
   const ends: Record<string, (graphic: OgrafGraphic<any>) => unknown> = {
     'a stop': (graphic) => graphic.stopAction({}),
     'an update': (graphic) => graphic.updateAction({ data: { text: 'B' } }),
     'dispose()': (graphic) => graphic.dispose({}),
   };
   test.each(Object.keys(ends))(
-    'a play whose timeline ends in a callback that throws, until %s',
+    'a play whose timeline ends in a callback that throws answers, and then %s',
     async (name) => {
       const graphic = element(() =>
         hooks({
@@ -869,17 +876,13 @@ describe('what stays', () => {
         })
       );
       await live(graphic);
-      let played: unknown = 'pending';
-      void Promise.resolve(graphic.playAction({})).then(
-        (got) => void (played = got?.statusCode ?? 200)
-      );
-      expect(await frames(50)).toEqual(['callback']);
-      expect(played).toBe('pending');
+      expect(await answer(graphic.playAction({}), 4)).toBe(200);
+      expect(reported).toEqual(['callback']);
       expect(await answer(ends[name]!(graphic) as Promise<unknown>, 4)).toBe(
         200
       );
-      expect(played).toBe(200);
       expect(await frames(10)).toEqual([]);
+      expect(reported).toEqual(['callback']);
     }
   );
 
@@ -887,9 +890,10 @@ describe('what stays', () => {
     ['without update()', undefined],
     ['whose update() returns nothing', () => undefined],
   ])(
-    'an update of a graphic %s answers that play, and throws in turn',
+    'an update of a graphic %s plays that again, and answers too',
     async (_name, update) => {
       for (const skipAnimation of [false, true]) {
+        reported = [];
         const take = vi.fn(() =>
           gsap.timeline().to({}, { duration: 0.05 }).call(thrower)
         );
@@ -897,32 +901,21 @@ describe('what stays', () => {
           hooks({ take, ...(update && { update }) })
         );
         await live(graphic);
-        const played = vi.fn();
-        void Promise.resolve(graphic.playAction({})).then(played);
-        expect(await frames(50)).toEqual(['callback']);
-        expect(played).not.toHaveBeenCalled();
-        const updated = vi.fn();
+        expect(await answer(graphic.playAction({}), 4)).toBe(200);
         const data = { text: 'B' };
-        void Promise.resolve(
-          graphic.updateAction({ data, skipAnimation })
-        ).then(updated);
-        expect(await frames(50)).toEqual(skipAnimation ? [] : ['callback']);
+        const updated = graphic.updateAction({ data, skipAnimation });
+        // Skipped, the error goes to the one who seeks: the action.
+        expect(await answer(updated, 4)).toBe(
+          skipAnimation ? '500 callback' : 200
+        );
         expect(take).toHaveBeenCalledTimes(2);
-        expect(played).toHaveBeenCalledOnce();
-        if (skipAnimation) {
-          expect(updated.mock.calls[0]![0]).toMatchObject({ statusCode: 500 });
-        } else {
-          expect(updated).not.toHaveBeenCalled();
-          expect(await answer(graphic.stopAction({}), 4)).toBe(200);
-          expect(updated).toHaveBeenCalledOnce();
-        }
+        expect(reported).toEqual(Array(skipAnimation ? 1 : 2).fill('callback'));
       }
     }
   );
 
-  // Item 384, and the play of such a timeline.
   test.each(Object.keys(ends))(
-    'a tween that throws in every frame holds up those after it, and its play, until %s',
+    'in every frame: those after it are drawn, and it plays on until %s',
     async (name) => {
       const failed = element(() =>
         hooks({
@@ -938,101 +931,74 @@ describe('what stays', () => {
       await frames(2);
       const { graphic, shown } = graphicOf('box');
       expect(await answer(live(graphic))).toBe(200);
-      const played = vi.fn();
-      void Promise.resolve(graphic.playAction({})).then(played);
-      expect(await frames(50)).toEqual(Array(50).fill('callback'));
-      expect(shown()).toEqual([0.2, 2, 0]);
+      reported = [];
+      expect(await answer(graphic.playAction({}), 8)).toBe(200);
+      expect(shown()).toEqual([0.7, 7, 1]);
+      expect(reported).toEqual(Array(8).fill('callback'));
+      // As an endless take() without the error.
       expect(pending).not.toHaveBeenCalled();
-      expect(played).not.toHaveBeenCalled();
       expect(await answer(ends[name]!(failed) as Promise<unknown>)).toBe(200);
       expect(pending).toHaveBeenCalledOnce();
+      reported = [];
       expect(await frames(8)).toEqual([]);
-      expect(played).toHaveBeenCalledOnce();
-      expect(shown()).toEqual([0.7, 7, 1]);
+      expect(reported).toEqual([]);
     }
   );
 
-  // Item 384: the graphic's own takeout, or out(), comes after its loop.
+  // The graphic's own takeout, or out(), comes after its loop.
   const loopEnds: Record<
     string,
     {
       end(graphic: OgrafGraphic<any>): unknown;
       update?: GsapHooks<any, any>['update'];
-      /** Ends it without a stop that waits first. */
-      alone?: true;
     }
   > = {
+    'a stop': { end: (graphic) => graphic.stopAction({}) },
     'a stop with skipAnimation': {
       end: (graphic) => graphic.stopAction({ skipAnimation: true }),
     },
-    'a second stop': { end: (graphic) => graphic.stopAction({}) },
     'dispose()': { end: (graphic) => graphic.dispose({}) },
     "an update with whileOnAir: 'stop'": {
       end: (graphic) => graphic.updateAction({ data: { text: 'B' } }),
       update: () => ({ whileOnAir: 'stop', in: still }),
-      alone: true,
+    },
+    "an update with whileOnAir: 'stop' and an out()": {
+      end: (graphic) => graphic.updateAction({ data: { text: 'B' } }),
+      update: () => ({
+        whileOnAir: 'stop',
+        out: () => gsap.timeline().to({}, { duration: 0.1 }),
+        in: still,
+      }),
     },
   };
-  /** On air with a loop that throws, and another graphic's play behind it. */
-  const looping = async (update?: GsapHooks<any, any>['update']) => {
-    const failed = element(
-      () =>
-        hooks({
-          take: still,
-          whileOnAir: () =>
-            gsap
-              .timeline({ onUpdate: thrower })
-              .to({ v: 0 }, { v: 1, repeat: -1 }),
-          takeout: () => gsap.timeline().to({}, { duration: 0.1 }),
-          ...(update && { update }),
-        }),
-      { supportsNonRealTime: false }
-    );
-    expect(await answer(live(failed))).toBe(200);
-    expect(await answer(failed.playAction({}), 2)).toBe(200);
-    const { graphic, shown } = graphicOf('box');
-    expect(await answer(live(graphic))).toBe(200);
-    const played = vi.fn();
-    void Promise.resolve(graphic.playAction({})).then(played);
-    const waits = async () => {
-      expect(await frames(50)).toEqual(Array(50).fill('callback'));
-      expect(shown()).toEqual([0.2, 2, 0]);
-      expect(played).not.toHaveBeenCalled();
-    };
-    return { failed, shown, played, waits };
-  };
   test.each(Object.keys(loopEnds))(
-    'a whileOnAir() that throws in every frame holds up its own stop too, until %s',
+    'a whileOnAir() that throws in every frame, until %s',
     async (name) => {
-      const { end, update, alone } = loopEnds[name]!;
-      const { failed, shown, played, waits } = await looping(update);
-      const stopped = vi.fn();
-      if (!alone) void Promise.resolve(failed.stopAction({})).then(stopped);
-      await waits();
-      expect(stopped).not.toHaveBeenCalled();
-      const ended = vi.fn();
-      void Promise.resolve(end(failed)).then(ended);
-      // At most the frame it is let go of in.
-      expect((await frames(12)).length).toBeLessThan(2);
-      expect(ended).toHaveBeenCalledOnce();
-      expect(stopped).toHaveBeenCalledTimes(alone ? 0 : 1);
-      expect(played).toHaveBeenCalledOnce();
+      const { end, update } = loopEnds[name]!;
+      const failed = element(
+        () =>
+          hooks({
+            take: still,
+            whileOnAir: () =>
+              gsap
+                .timeline({ onUpdate: thrower })
+                .to({ v: 0 }, { v: 1, repeat: -1 }),
+            takeout: () => gsap.timeline().to({}, { duration: 0.1 }),
+            ...(update && { update }),
+          }),
+        { supportsNonRealTime: false }
+      );
+      expect(await answer(live(failed))).toBe(200);
+      expect(await answer(failed.playAction({}), 2)).toBe(200);
+      const { graphic, shown } = graphicOf('box');
+      expect(await answer(live(graphic))).toBe(200);
+      expect(await answer(graphic.playAction({}), 8)).toBe(200);
       expect(shown()).toEqual([0.7, 7, 1]);
+      expect(reported.length).toBeGreaterThan(8);
+      expect(await answer(end(failed) as Promise<unknown>, 8)).toBe(200);
+      reported = [];
       expect(await frames(10)).toEqual([]);
+      expect(reported).toEqual([]);
     }
   );
-
-  test("but not until an update with whileOnAir: 'stop' whose out() waits", async () => {
-    const { failed, waits } = await looping(() => ({
-      whileOnAir: 'stop',
-      out: () => gsap.timeline().to({}, { duration: 0.1 }),
-      in: still,
-    }));
-    const updated = vi.fn();
-    const data = { text: 'B' };
-    void Promise.resolve(failed.updateAction({ data })).then(updated);
-    await waits();
-    expect(updated).not.toHaveBeenCalled();
-    await answer(failed.dispose({}));
-  });
 });
