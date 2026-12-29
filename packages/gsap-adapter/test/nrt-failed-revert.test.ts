@@ -17,6 +17,9 @@ import {
   type GsapHooks,
   type GsapRestState,
 } from '../src/gsap.ts';
+import { withoutRepair } from './failed-load.ts';
+
+withoutRepair();
 
 /**
  * What export leaves on GSAP when a setter of the graphic's throws: nothing
@@ -1518,7 +1521,7 @@ test("a tween that an onInterrupt kills as a timeline's handover fails is back f
 // fails after a GSAP upgrade, look at which half: when a failed revert()
 // leaves the flag clear, guarded() can go; when the second call leaves
 // it set, guarded() needs another way.
-describe('GSAP', () => {
+describe('GSAP, without the repair of revert()', () => {
   const failing = () => {
     const target = scored();
     const timeline = gsap

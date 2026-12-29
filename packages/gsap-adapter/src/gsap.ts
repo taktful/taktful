@@ -797,7 +797,8 @@ const reverting = () =>
  * `run` with GSAP's reverting flag at `flag`. revert() sets the flag to the
  * config it is given before it reads anything of the animation, and puts it
  * back last: this is one of nothing, that runs `run` as it is read. When
- * `run` throws, the flag stays at `flag`.
+ * `run` throws, the flag stays at `flag`: the wrapper of revert() below only
+ * repairs an animation's.
  */
 const revertingWith = (flag: unknown, run: () => void) =>
   gsap.core.Animation.prototype.revert.call(
@@ -903,6 +904,41 @@ const putBackTo = ({ flag, context }: PageState) => {
   if ((gsap.context() || null) !== (context || null)) setContext(context);
 };
 
+/**
+ * revert() with GSAP's page state put back as it was found when it throws, in
+ * real time too: GSAP has no `finally` there, and only revert() sets the
+ * reverting flag. Left set, it breaks every graphic on the page (see
+ * guarded()). GSAP reverts a from() or fromTo() tween's start itself the first
+ * time it draws it past that, also on its own ticker, where no hook is on the
+ * stack. As found, not cleared: the host may be in a revert() of its own.
+ * Only for animations: revertingWith() needs the flag left, also that of
+ * another copy of this module. Once for each GSAP: the first copy marks it
+ * with the original, and serves the copies after it. The key has no version: a
+ * later wrapper that does something else takes a key of its own, and then goes
+ * around this one. In real time a context left by anything but a revert()
+ * stays (issue 148, item 387).
+ */
+{
+  const wrapped = Symbol.for('@taktful/gsap-adapter:revert');
+  const { prototype } = gsap.core.Animation;
+  const { revert } = prototype;
+  if (!(wrapped in revert)) {
+    const kept = function (this: gsap.core.Animation, ...args: [object?]) {
+      if (!(this instanceof gsap.core.Animation)) {
+        return revert.apply(this, args);
+      }
+      const found = pageState();
+      try {
+        return revert.apply(this, args);
+      } catch (error) {
+        putBackTo(found);
+        throw error;
+      }
+    };
+    prototype.revert = Object.assign(kept, { [wrapped]: revert });
+  }
+}
+
 /** The calls of guarded() that are running, one inside the other. */
 let guards = 0;
 
@@ -914,9 +950,9 @@ let guards = 0;
  * state (load() resets outside both, and it may move a timeline), the handover
  * of a timeline, and each step of a revert. It sees to:
  * - the reverting flag. Left set, every graphic's CSS set() on the page
- *   writes nothing, attr tweens draw their start and callbacks don't run. A
- *   from() or fromTo() tween reverts its start too, the first time it is
- *   drawn past it.
+ *   writes nothing, attr tweens draw their start and some callbacks don't
+ *   run. A from() or fromTo() tween reverts its start too, the first time it
+ *   is drawn past it.
  * - the queue of first draws (see drawAtOnce()).
  * - the current gsap.context(). Left at the one of an animation whose
  *   callback threw, it takes in every animation made on the page after, and
