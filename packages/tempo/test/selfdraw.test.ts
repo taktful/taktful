@@ -4,11 +4,13 @@ import {
   createPlayer,
   createProgram,
   discreteProps,
+  drawEachWrite,
   drawFailure,
   drawTarget,
   fromTo,
   set,
   TempoError,
+  timeline,
   to,
   type TweenVars,
 } from '../src/index.ts';
@@ -524,6 +526,525 @@ describe('draw errors (§5.7)', () => {
     expect(e.code).toBe('draw');
     expect(e.cause).toBe(boom);
     expect(e.message).toContain('canvas');
+  });
+
+  describe('onDrawError (internal)', () => {
+    const gpu = new Error('gpu');
+    /** A program whose handler keeps each error's cause and answers `takes`. */
+    const playingOn = (takes: () => boolean = () => true) => {
+      const errors: unknown[] = [];
+      const program = createProgram({
+        onDrawError(e) {
+          expect(e.code).toBe('draw');
+          errors.push(e.cause);
+          return takes();
+        },
+      });
+      const left = () => program.leftFailed()?.cause;
+      return { program, errors, left };
+    };
+    const x10 = (a: Drawer) => to(a, { x: 10, duration: 100, ...lin });
+    /** Fails the next `n` draws of `a`, after `skip` that don't. */
+    const failNext = (a: Drawer, n = 1, skip = 0) => {
+      const draw = a[drawTarget];
+      let nth = 0;
+      a[drawTarget] = () => {
+        a.fail = nth >= skip && nth < skip + n ? gpu : null;
+        nth++;
+        draw();
+      };
+    };
+
+    test('true: every command finishes and returns, and nothing is reported', () => {
+      const a = drawer('a', []);
+      const { program, errors, left } = playingOn();
+      const empty = program.mark();
+      const p = program.place(x10(a), { at: 0 });
+      program.write(20);
+      a.fail = gpu;
+      program.write(50);
+      expect(errors.splice(0)).toEqual([gpu]);
+      // The write before it binds changes a's value.
+      expect(program.targetsOf(program.place(x10(a), { at: 60 }))).toEqual([a]);
+      expect(errors.splice(0)).toEqual([gpu]);
+      let rendered = 0;
+      program.update(70, () => void rendered++);
+      expect(rendered).toBe(1);
+      expect(errors.splice(0)).toEqual([gpu]);
+      expect(program.reset({ at: 80 })).toMatchObject({ kind: 'reset' });
+      expect(errors.splice(0)).toEqual([gpu]);
+      program.write(50);
+      program.restore();
+      expect(errors.splice(0)).toEqual([gpu, gpu]);
+      program.write(50);
+      program.rewind(empty);
+      expect(errors.splice(0)).toEqual([gpu, gpu]);
+      expect(program.targets()).toEqual([]);
+      expect(p).toBeDefined();
+      expect(reported).toEqual([]);
+      // Nothing binds it any more, and nothing drew it since.
+      expect(left()).toBe(gpu);
+    });
+
+    test('says whether a restore() put the value back', () => {
+      const a = drawer('a', []);
+      const seen: boolean[] = [];
+      const program = createProgram({
+        onDrawError: (_, target, putBack) => {
+          expect(target).toBe(a);
+          seen.push(putBack);
+          return true;
+        },
+      });
+      program.place(x10(a), { at: 0 });
+      a.fail = gpu;
+      program.write(50);
+      program.restore();
+      expect(seen).toEqual([false, true]);
+    });
+
+    describe('a pass in which a draw threw', () => {
+      const three = () => {
+        const log: string[] = [];
+        const all = ['a', 'b', 'c'].map((n) => drawer(n, log));
+        return { log, all: all as [Drawer, Drawer, Drawer] };
+      };
+
+      test('is drawn once more, in its order, and every target of it', () => {
+        const { log, all } = three();
+        const [a, b, c] = all;
+        const { program, errors, left } = playingOn();
+        for (const t of [c, a, b]) program.place(x10(t), { at: 0 });
+        failNext(a);
+        log.length = 0;
+        program.write(50);
+        expect(log.splice(0)).toEqual([
+          ...['c 5 0', 'a 5 0', 'b 5 0'],
+          ...['c 5 0', 'a 5 0', 'b 5 0'],
+        ]);
+        // Reported, also when the second draw succeeds.
+        expect(errors).toEqual([gpu]);
+        expect(left()).toBeUndefined();
+        program.write(50);
+        expect(log).toEqual([]);
+        program.write(60);
+        expect(log).toEqual(['c 6 0', 'a 6 0', 'b 6 0']);
+      });
+
+      test('those drawn at every write too, at the same time', () => {
+        const times: string[] = [];
+        const { program, left } = playingOn();
+        const make = (name: string, fails: number) => ({
+          x: 0,
+          [drawEachWrite]: true,
+          [drawTarget]({ time }: { time: number }) {
+            times.push(`${name} ${time}`);
+            if (time === 80 && fails-- > 0) throw gpu;
+          },
+        });
+        const a = make('a', 0);
+        const b = make('b', 1);
+        for (const t of [a, b]) {
+          program.place(fromTo(t, { x: 0 }, { x: 1, duration: 10 }), { at: 0 });
+        }
+        program.write(70);
+        times.length = 0;
+        program.write(80);
+        expect(times).toEqual(['a 80', 'b 80', 'a 80', 'b 80']);
+        expect(left()).toBeUndefined();
+      });
+
+      test('one that throws in both is reported once, and left failed', () => {
+        const { log, all } = three();
+        const [a, b] = all;
+        const { program, errors, left } = playingOn();
+        program.place(x10(a), { at: 0 });
+        program.place(x10(b), { at: 0 });
+        a.fail = gpu;
+        log.length = 0;
+        program.write(50);
+        expect(log).toEqual(['a 5 0', 'b 5 0', 'a 5 0', 'b 5 0']);
+        expect(errors).toEqual([gpu]);
+        expect(left()).toBe(gpu);
+      });
+
+      test('one that throws only the second time is reported, and left failed', () => {
+        const { all } = three();
+        const [a, b] = all;
+        const { program, errors, left } = playingOn();
+        program.place(x10(a), { at: 0 });
+        program.place(x10(b), { at: 0 });
+        failNext(a);
+        const second = new Error('second');
+        const draw = b[drawTarget];
+        let nth = 0;
+        b[drawTarget] = () => {
+          b.fail = ++nth === 2 ? second : null;
+          draw();
+        };
+        program.write(50);
+        expect(errors).toEqual([gpu, second]);
+        expect(left()).toBe(second);
+        program.write(60);
+        expect(left()).toBeUndefined();
+      });
+
+      test("the host's draw(time) runs once, after it", () => {
+        const { log, all } = three();
+        const [a] = all;
+        const program = createProgram({
+          draw: (time) => log.push(`host ${time}`),
+          onDrawError: () => true,
+        });
+        program.place(x10(a), { at: 0 });
+        failNext(a);
+        log.length = 0;
+        program.write(50);
+        expect(log).toEqual(['a 5 0', 'a 5 0', 'host 50']);
+      });
+
+      test('the picture is the one it leaves when none throws', () => {
+        // Two that share an output, of which each draw covers the other.
+        for (const failing of ['under', 'over']) {
+          let picture = '';
+          const make = (name: string, fails: number) => ({
+            x: 0,
+            [drawTarget]() {
+              picture = fails-- > 0 ? 'half' : `${name} ${this.x}`;
+              if (picture === 'half') throw gpu;
+            },
+          });
+          const { program, left } = playingOn();
+          for (const name of ['under', 'over']) {
+            const t = make(name, name === failing ? 1 : 0);
+            program.place(to(t, { x: 10, duration: 100, ...lin }), { at: 0 });
+          }
+          program.write(50);
+          expect(picture).toBe('over 5');
+          expect(left()).toBeUndefined();
+        }
+      });
+    });
+
+    describe('a target left failed', () => {
+      test('is not drawn for that, but in its turn, which ends it', () => {
+        const log: string[] = [];
+        const a = drawer('a', log);
+        const { program, errors, left } = playingOn();
+        program.place(x10(a), { at: 0 });
+        a.fail = gpu;
+        program.write(50);
+        a.fail = null;
+        log.length = errors.length = 0;
+        program.write(50);
+        program.check();
+        expect(log).toEqual([]);
+        expect(left()).toBe(gpu);
+        program.write(60);
+        expect(log).toEqual(['a 6 0']);
+        expect(errors).toEqual([]);
+        expect(left()).toBeUndefined();
+      });
+
+      test('a draw of another does not end it, whatever they share', () => {
+        const a = drawer('a', []);
+        const b = drawer('b', []);
+        const { program, left } = playingOn();
+        const empty = program.mark();
+        program.place(x10(a), { at: 0 });
+        program.write(50);
+        a.fail = gpu;
+        program.rewind(empty);
+        a.fail = null;
+        // As a hook that makes a new drawer each time it runs.
+        program.place(x10(b), { at: 0 });
+        program.write(50);
+        program.write(60);
+        expect(left()).toBe(gpu);
+        // Bound again, and drawn.
+        program.place(x10(a), { at: 60 });
+        program.write(70);
+        expect(left()).toBeUndefined();
+      });
+
+      test('also one drawn at every write, by the next write that shows it', () => {
+        const a = Object.assign(drawer('a', []), { [drawEachWrite]: true });
+        const { program, left } = playingOn();
+        const empty = program.mark();
+        program.place(x10(a), { at: 0 });
+        program.write(100);
+        a.fail = gpu;
+        program.write(100);
+        a.fail = null;
+        expect(left()).toBe(gpu);
+        program.write(100);
+        expect(left()).toBeUndefined();
+        a.fail = gpu;
+        program.rewind(empty);
+        a.fail = null;
+        program.write(100);
+        expect(left()).toBe(gpu);
+      });
+
+      test('the first of several is given, until it is drawn', () => {
+        const a = drawer('a', []);
+        const b = drawer('b', []);
+        const { program, left } = playingOn();
+        program.place(x10(a), { at: 0 });
+        program.place(x10(b), { at: 0 });
+        a.fail = gpu;
+        b.fail = new Error('b');
+        program.write(50);
+        expect(left()).toBe(gpu);
+        a.fail = null;
+        program.write(60);
+        expect(left()).toBe(b.fail);
+        b.fail = null;
+        program.write(70);
+        expect(left()).toBeUndefined();
+      });
+    });
+
+    describe('a drawFailure', () => {
+      // `under` failed, and `over` was drawn after it. A graphic whose draws
+      // succeed draws `under` again only as it changes, with `over` after it.
+      test('its draw at a write that changes nothing does not end the failure', () => {
+        const log: string[] = [];
+        const under = drawer('under', log, { records: true });
+        const over = drawer('over', log);
+        const { program, left } = playingOn();
+        program.place(x10(under), { at: 0 });
+        program.place(x10(over), { at: 0 });
+        under.fail = gpu;
+        program.write(50);
+        under.fail = null;
+        log.length = 0;
+        program.write(50);
+        expect(log).toEqual(['under 5 0']);
+        expect(under.failure).toBeUndefined();
+        expect(left()).toBe(gpu);
+        program.write(60);
+        expect(log.slice(1)).toEqual(['under 6 0', 'over 6 0']);
+        expect(left()).toBeUndefined();
+      });
+
+      test('nor such a draw that fails and is drawn once more', () => {
+        const under = drawer('under', [], { records: true });
+        const { program, left } = playingOn();
+        program.place(x10(under), { at: 0 });
+        under.fail = gpu;
+        program.write(50);
+        failNext(under);
+        program.write(50);
+        expect(under.failure).toBeUndefined();
+        expect(left()).toBe(gpu);
+      });
+
+      test('with drawEachWrite, every draw is in its turn', () => {
+        const a = Object.assign(drawer('a', []), { failure: gpu });
+        Object.assign(a, { [drawEachWrite]: true });
+        const { program, left } = playingOn();
+        program.place(x10(a), { at: 0 });
+        a.fail = gpu;
+        program.write(50);
+        a.fail = null;
+        program.write(50);
+        expect(left()).toBeUndefined();
+      });
+
+      const failing = (gives: () => unknown) => {
+        const log: string[] = [];
+        const a = drawer('a', log);
+        Object.defineProperty(a, drawFailure, { get: () => gives() });
+        const { program, left } = playingOn();
+        program.place(x10(a), { at: 0 });
+        a.fail = gpu;
+        program.write(50);
+        a.fail = null;
+        log.length = 0;
+        return { a, program, log, left };
+      };
+
+      test('that ends with no draw: repaired by its author', () => {
+        let failure: unknown = gpu;
+        const { a, program, log, left } = failing(() => failure);
+        expect(left()).toBe(gpu);
+        failure = null;
+        program.write(50);
+        expect(log).toEqual([]);
+        expect(left()).toBeUndefined();
+        // For good, until a draw fails again.
+        failure = gpu;
+        expect(left()).toBeUndefined();
+        a.fail = gpu;
+        program.write(60);
+        expect(left()).toBe(gpu);
+      });
+
+      test('that ends after such a draw failed too: repaired as well', () => {
+        let failure: unknown = gpu;
+        const { a, program, log, left } = failing(() => failure);
+        a.fail = gpu;
+        program.write(50);
+        expect(log).toEqual(['a 5 0', 'a 5 0']);
+        expect(left()).toBe(gpu);
+        failure = null;
+        expect(left()).toBeUndefined();
+      });
+
+      // Its canvas is repaired, not what was drawn after it: the draw that
+      // succeeded may have painted over that.
+      test('that ends after such a draw succeeded and the next failed: not repaired', () => {
+        let failure: unknown = gpu;
+        const { a, program, log, left } = failing(() => failure);
+        program.write(50);
+        a.fail = gpu;
+        program.write(50);
+        expect(log).toEqual(['a 5 0', 'a 5 0', 'a 5 0']);
+        failure = null;
+        expect(left()).toBe(gpu);
+      });
+
+      test('that never gave an error, or throws, says nothing', () => {
+        expect(failing(() => null).left()).toBe(gpu);
+        let read = () => gpu as unknown;
+        const throwing = () => {
+          throw new Error('broken');
+        };
+        const broken = failing(() => read());
+        read = throwing;
+        expect(broken.left()).toBe(gpu);
+        const before = failing(() => read());
+        read = () => null;
+        expect(before.left()).toBe(gpu);
+      });
+    });
+
+    describe('a write run from a draw', () => {
+      const writes = (a: Drawer, write: () => void, skip = 0) => {
+        const draw = a[drawTarget];
+        a[drawTarget] = () => {
+          draw();
+          if (skip-- > 0) return;
+          a[drawTarget] = draw;
+          write();
+        };
+      };
+      const setUp = () => {
+        const log: string[] = [];
+        const [a, b, c] = ['a', 'b', 'c'].map((n) => drawer(n, log)) as [
+          Drawer,
+          Drawer,
+          Drawer,
+        ];
+        const program = createProgram({
+          draw: (time) => log.push(`host ${time}`),
+          onDrawError: () => true,
+        });
+        for (const t of [a, b, c]) program.place(x10(t), { at: 0 });
+        log.length = 0;
+        const left = () => program.leftFailed()?.cause;
+        return { log, a, b, c, program, left };
+      };
+
+      test('in the pass: it is not drawn once more', () => {
+        const { log, a, b, program, left } = setUp();
+        failNext(a);
+        writes(b, () => program.write(50));
+        program.write(50);
+        // c is still the pass's own.
+        expect(log).toEqual(['a 5 0', 'b 5 0', 'host 50', 'c 5 0']);
+        expect(left()).toBe(gpu);
+        program.write(60);
+        expect(left()).toBeUndefined();
+      });
+
+      test('as it is drawn once more: the rest is not, and what failed stays failed', () => {
+        const { log, a, b, program, left } = setUp();
+        failNext(a);
+        writes(b, () => program.write(80), 1);
+        program.write(50);
+        expect(log).toEqual([
+          ...['a 5 0', 'b 5 0', 'c 5 0', 'a 5 0', 'b 5 0'],
+          ...['a 8 0', 'b 8 0', 'c 8 0', 'host 80'],
+        ]);
+        expect(left()).toBe(gpu);
+        program.write(60);
+        expect(left()).toBeUndefined();
+      });
+    });
+
+    test("false: thrown out of the command, with the command's result", () => {
+      const a = drawer('a', []);
+      const { program, errors, left } = playingOn(() => false);
+      program.place(x10(a), { at: 0 });
+      program.write(50);
+      a.fail = gpu;
+      const e = thrown(() => program.reset({ at: 60 })) as TempoError;
+      expect(e.cause).toBe(gpu);
+      expect(e.reset).toBeDefined();
+      expect(errors).toEqual([gpu]);
+      expect(reported).toEqual([]);
+      // It is the error leftFailed() gives.
+      expect(left()).toBe(gpu);
+      expect(program.leftFailed()).toBe(e);
+      program.write(70);
+    });
+
+    // A canvas's drawers can share its drawFailure: one that never failed is
+    // drawn too, after the ones that changed, and paints over them.
+    test('a target drawn only for its drawFailure is left failed with the one that threw, until a write draws it in its turn', () => {
+      const log: string[] = [];
+      const a = drawer('a', log);
+      const b = drawer('b', log);
+      Object.defineProperty(b, drawFailure, { get: () => a.failure });
+      const { program, left } = playingOn();
+      program.place(x10(b), { at: 0 });
+      program.place(to(a, { x: 10, duration: 1000, ...lin }), { at: 0 });
+      program.write(100);
+      // Its next draw fails, and the one after that succeeds.
+      const draw = a[drawTarget];
+      a[drawTarget] = () => {
+        a[drawTarget] = draw;
+        draw();
+        a.failure = gpu;
+        throw gpu;
+      };
+      log.length = 0;
+      program.write(200);
+      expect(log.splice(0)).toEqual(['a 2 0', 'b 10 0', 'a 2 0', 'b 10 0']);
+      a.failure = undefined;
+      expect(left()).toBe(gpu);
+      program.write(300);
+      expect(left()).toBe(gpu);
+      program.write(50);
+      expect(left()).toBeUndefined();
+    });
+
+    test("the host's draw(time) too, which is no target", () => {
+      const errors: unknown[] = [];
+      const program = createProgram({
+        draw: () => {
+          throw gpu;
+        },
+        onDrawError: (e, target) => (errors.push(e.cause, target), true),
+      });
+      program.write(0);
+      expect(errors).toEqual([gpu, undefined]);
+      expect(program.leftFailed()).toBeUndefined();
+    });
+
+    test('without it, a pass is drawn once, and nothing is kept', () => {
+      const log: string[] = [];
+      const a = drawer('a', log);
+      const program = createProgram();
+      program.place(x10(a), { at: 0 });
+      a.fail = gpu;
+      thrown(() => program.write(50));
+      program.write(50);
+      expect(log).toEqual(['a 5 0']);
+      expect(program.leftFailed()).toBeUndefined();
+    });
   });
 
   test("live, the error goes to 'error' once while the same target keeps throwing the same error, no player command throws 'draw', and the entries equal a manual program's", async () => {

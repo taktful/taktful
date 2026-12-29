@@ -6,6 +6,7 @@ import {
   createPlayer,
   createProgram,
   drawEachWrite,
+  drawFailure,
   drawTarget,
   fromTo,
   type DrawInfo,
@@ -229,6 +230,154 @@ describe('deferDraws', () => {
     taken();
     expect(() => p.drawPending()).toThrow('radius');
     expect(taken()).toEqual(['a=15@50']);
+  });
+
+  test('retry draws a failed drawer without a turn before the one that should show', () => {
+    const p = createProgram({ deferDraws: LOAD, onDrawError: () => true });
+    let lost = false;
+    let shown = 0;
+    const make = () => ({
+      v: 0,
+      get [drawFailure]() {
+        return lost ? new Error('lost') : undefined;
+      },
+      [drawTarget]() {
+        if (lost) throw new Error('lost');
+        shown = this.v;
+      },
+    });
+    p.place(lin(make(), 10, 20), { at: 0 });
+    p.place(lin(make(), 30, 40), { at: 100 });
+    p.write(100);
+    p.drawPending();
+    expect(shown).toBe(30);
+    // At 150 only the second target changes. The first draws after it
+    // solely because both report the same lost output.
+    lost = true;
+    p.write(150);
+    p.drawPending();
+    lost = false;
+    expect(p.retryDraws()).toBe(true);
+    p.drawPending();
+    expect(p.leftFailed()).toBeUndefined();
+    expect(shown).toBe(35);
+  });
+
+  test('a drawer that first reports drawFailure during a retry gets a retry too', () => {
+    const p = createProgram({ deferDraws: LOAD, onDrawError: () => true });
+    const log: number[] = [];
+    let broken = false;
+    let dirty = false;
+    const a = {
+      v: 0,
+      [drawTarget]() {
+        if (broken) throw new Error('radius');
+        log.push(this.v);
+      },
+    };
+    const b = {
+      v: 0,
+      get [drawFailure]() {
+        return dirty ? new Error('repaint') : undefined;
+      },
+      [drawTarget]() {
+        dirty = false;
+        log.push(this.v);
+      },
+    };
+    p.place(lin(b, 30, 40), { at: 0 });
+    p.place(lin(a, 10, 20), { at: 100 });
+    p.write(100);
+    p.drawPending();
+    log.length = 0;
+    broken = true;
+    p.write(150);
+    p.drawPending();
+    expect(p.leftFailed()?.message).toBe('draw: radius');
+
+    // Both draws succeed, but b painted over a outside its turn.
+    broken = false;
+    dirty = true;
+    expect(p.retryDraws()).toBe(true);
+    p.drawPending();
+    expect(log.splice(0)).toEqual([15, 40]);
+    expect(p.leftFailed()?.message).toBe('draw: radius');
+    expect(p.retryDraws()).toBe(true);
+    p.drawPending();
+    expect(log).toEqual([40, 15]);
+    expect(p.leftFailed()).toBeUndefined();
+  });
+
+  test('a failed pass replays each target at its own time, including a reset', () => {
+    const { make, taken } = drawers();
+    const a = make('a');
+    const b = make('b', 0, true);
+    const p = createProgram({ deferDraws: LOAD, onDrawError: () => true });
+    const draw = a[drawTarget];
+    let armed = false;
+    a[drawTarget] = function (info) {
+      draw.call(this, info);
+      if (armed) {
+        armed = false;
+        throw Error('once');
+      }
+    };
+    p.place(lin(a, 1, 5), { at: 0 });
+    p.place(lin(b, 1, 5), { at: 0 });
+    p.write(50);
+    p.drawPending();
+    taken();
+    p.write(100);
+    p.write(130);
+    armed = true;
+    p.drawPending();
+    expect(taken()).toEqual(['a=5@100', 'b=5@130', 'a=5@100', 'b=5@130']);
+    p.reset({ at: 200 });
+    p.write(240);
+    armed = true;
+    p.drawPending();
+    expect(taken()).toEqual(['a=0@200', 'b=0@200', 'a=0@200', 'b=0@200']);
+  });
+
+  test('onDrawError says the write that last changed the target, and whether it put it back', () => {
+    const { make } = drawers();
+    const bad = {
+      v: 7,
+      [drawTarget]() {
+        throw new RangeError('radius');
+      },
+    };
+    const seen: [boolean, number][] = [];
+    const p = createProgram({
+      deferDraws: LOAD,
+      onDrawError: (_, target, putBack, at) => {
+        if (target === bad) seen.push([putBack, at]);
+        return true;
+      },
+    });
+    p.place(lin(bad, 10, 20), { at: 100 });
+    p.place(lin(make('a'), 10, 20), { at: 300 });
+    p.write(50);
+    p.drawPending();
+    seen.length = 0;
+    const drawn = () => {
+      p.drawPending();
+      // The second draw of a pass that failed adds nothing.
+      return seen.splice(0);
+    };
+    // Changed at 200, not since.
+    p.write(200);
+    p.write(400);
+    expect(drawn()).toEqual([[false, 200]]);
+    // Back to a value of its animation, and to before it.
+    p.write(150);
+    expect(drawn()).toEqual([[false, 150]]);
+    p.write(50);
+    expect(drawn()).toEqual([[true, 50]]);
+    p.write(200);
+    expect(drawn()).toEqual([[false, 200]]);
+    p.restore();
+    expect(drawn()).toEqual([[true, 200]]);
   });
 });
 
