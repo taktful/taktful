@@ -26,7 +26,8 @@ gsap.ticker.lagSmoothing(0);
  * an update off air, among others, with a copy of the vars each time,
  * since GSAP writes into the vars it is given. In export they are written
  * at once: a `delay` or another timing var doesn't put them off, and
- * `keyframes` are left out.
+ * `keyframes` are left out. Live, GSAP times them, but a stopped root holds
+ * back only those with timing or a parent of their own (see setLive()).
  */
 export type GsapRestState = ReadonlyArray<
   readonly [targets: gsap.TweenTarget, vars: gsap.TweenVars]
@@ -83,6 +84,41 @@ const setNow = (targets: unknown[], vars: gsap.TweenVars) => {
   } finally {
     parent.clear();
   }
+};
+
+/**
+ * `gsap.set()` live, on GSAP's root. A stopped root (paused, or at
+ * `timeScale(0)`) would hold it back and write it when it runs again, over
+ * what a skipped play has drawn since: the graphic would be on air and blank.
+ * So it is written at once then, as a running root does. One with a `delay`,
+ * `keyframes`, `paused` or an `immediateRender`, of its own or inherited from
+ * gsap.defaults(), keeps GSAP's timing. So does one in another `parent`,
+ * which has defaults and a clock of its own. A `stagger` doesn't: all its
+ * targets are written at once.
+ */
+const setLive = (targets: unknown[], vars: gsap.TweenVars) => {
+  const values = { ...vars };
+  const root = gsap.globalTimeline;
+  if (root.paused() || !root.timeScale()) {
+    const {
+      parent = root,
+      delay,
+      keyframes,
+      paused,
+      immediateRender,
+    } = values.inherit === false ? values : { ...gsap.defaults(), ...values };
+    if (
+      // GSAP reads a `parent` of null as the root.
+      (parent ?? root) === root &&
+      !delay &&
+      !keyframes &&
+      !paused &&
+      immediateRender === undefined
+    ) {
+      values.immediateRender = true;
+    }
+  }
+  gsap.set(targets, values);
 };
 
 const applyRest = (
@@ -335,7 +371,7 @@ export function gsapAnimator<D extends GraphicDescriptor>(
               )
             )
           )
-        : applyRest(rest(), (targets, vars) => gsap.set(targets, { ...vars })),
+        : applyRest(rest(), setLive),
     render: whole,
     userHook: whole,
     guardHook,
