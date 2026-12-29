@@ -261,6 +261,15 @@
       <code>guardHook()</code> (<a href="#/adapters/animator">An animator</a>).
     </li>
     <li>
+      <code>ReplayParts</code> has an optional <code>hook()</code>, called
+      around each hook of a replay but <code>render()</code> and
+      <code>reset()</code>, and around <code>hold()</code> and
+      <code>stepCount()</code> while a pass measures the plan (<a
+        href="#/adapters/replay"
+        >Non-real time by replay</a
+      >).
+    </li>
+    <li>
       With the GSAP adapter, export writes the values of <code>rest()</code> at
       once. A <code>delay</code>, <code>stagger</code>,
       <code>immediateRender: false</code> or another timing var in its vars no
@@ -360,6 +369,16 @@
       after the first throw, so one that a hook played again is stopped. So is a
       returned timeline with a negative <code>delay</code> when a setter throws
       as export takes it over.
+    </li>
+    <li>
+      With the GSAP adapter, what a hook writes in export no longer depends on
+      the order of the seeks when an earlier hook, or a setter in its animation,
+      caught an error that GSAP threw: the next hook starts with GSAP's
+      reverting state and current context put back. Before, a hook after it in
+      the same seek could write nothing with <code>gsap.set()</code>, and in a
+      later seek it did, both with no error (<a href="#/gsap/page-gsap"
+        >What the adapter does to the page's GSAP</a
+      >).
     </li>
     <li>
       With the GSAP adapter, GSAP works as before after a setter throws in
