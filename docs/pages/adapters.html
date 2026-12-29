@@ -69,6 +69,12 @@
       hooks have no <code>seek()</code>.
     </li>
     <li>
+      <code>render(render, data)</code> and <code>userHook(run)</code>,
+      optional: called around the graphic's own <code>render()</code> and
+      <code>reset()</code>, in real time and in non-real time. Call the function
+      given once, at once, and return what it returns.
+    </li>
+    <li>
       <code>guardHook(run, failed)</code>, optional: called in non-real time
       around these hooks when core calls them outside the animator's
       <code>seek()</code>: <code>setup()</code>, <code>build()</code>,
@@ -123,7 +129,29 @@
     </li>
     <li>
       <code>revert(part)</code>: undo what it drew, newest first, so the next
-      frame can start over.
+      frame can start over;
+    </li>
+    <li>
+      <code>around(run)</code>, optional: around all of a pass that measures the
+      plan, and all of a frame;
+    </li>
+    <li>
+      <code>hook(run)</code>, optional: inside <code>around()</code>, around
+      each call of <code>take()</code>, <code>takeout()</code>,
+      <code>step()</code>, a custom action, <code>update()</code> and its
+      halves, and of <code>hold()</code> and <code>stepCount()</code> while a
+      pass measures the plan. It is also called where the graphic has no such
+      hook, and for <code>update()</code> inside the call for the half that asks
+      for it, so don't count hooks with it. Call <code>run</code> once, at once,
+      and return what it returns, without calling its <code>then()</code>. It is
+      for a library with state for the whole page, which a hook that catches an
+      error can leave broken for the next one: the GSAP adapter restores GSAP's
+      reverting state and current context there. <code>render()</code> and the
+      graphic's own <code>reset()</code> go through the animator's
+      <code>render()</code> and <code>userHook()</code> instead (<a
+        href="#/adapters/animator"
+        >An animator</a
+      >).
     </li>
   </ul>
   <p>

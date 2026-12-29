@@ -1167,6 +1167,44 @@ test('the GSAP page says what a paused root holds back, and what writes at once 
   );
 });
 
+test('the GSAP, adapter and Changes pages say what is put back before the next hook in export (issue 148, item 377)', () => {
+  const [gsap, adapters, changes] = ['gsap', 'adapters', 'changes'].map(
+    (page) =>
+      unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(
+        /\s+/g,
+        ' '
+      )
+  );
+  expect(gsap).toContain(
+    "In export, when a hook, or a setter in its animation, catches an error that GSAP threw, the next hook the replay calls starts with two things put back: GSAP's reverting state and the current gsap.context(). This goes for render(), reset(), rest() and each value it returns, and each hook that returns an animation, update() included. So what a later hook writes doesn't depend on the order of the seeks. hold() and stepCount() start the same way while a seek measures the plan."
+  );
+  expect(gsap).toContain(
+    'The same goes for what a timeline draws after one of its own setters caught such an error: it can be missing, or be there in one order of the seeks and not in another.'
+  );
+  expect(gsap).toContain(
+    'Code later in the same hook, after the catch, still runs with GSAP broken: its gsap.set() can write nothing.'
+  );
+  expect(gsap).toContain(
+    'A later hook that starts from what is on screen, such as a to(), then differs too.'
+  );
+  expect(gsap).toContain(
+    'This holds for hooks the replay calls one after the other.'
+  );
+  expect(gsap).toContain("Real time doesn't repair GSAP between hooks");
+  expect(adapters).toContain(
+    'hook(run), optional: inside around(), around each call of take(), takeout(), step(), a custom action, update() and its halves, and of hold() and stepCount() while a pass measures the plan.'
+  );
+  expect(adapters).toContain(
+    "render(render, data) and userHook(run), optional: called around the graphic's own render() and reset()"
+  );
+  expect(changes).toContain(
+    "With the GSAP adapter, what a hook writes in export no longer depends on the order of the seeks when an earlier hook, or a setter in its animation, caught an error that GSAP threw: the next hook starts with GSAP's reverting state and current context put back."
+  );
+  expect(changes).toContain(
+    'ReplayParts has an optional hook(), called around each hook of a replay but render() and reset(), and around hold() and stepCount() while a pass measures the plan'
+  );
+});
+
 test("the GSAP page says that export wakes GSAP's ticker, and what follows (issue 148, item 358)", () => {
   const text = unescapeHtml(pageSource('gsap').replace(/<[^>]+>/g, '')).replace(
     /\s+/g,
