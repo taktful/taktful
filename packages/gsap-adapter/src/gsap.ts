@@ -187,8 +187,12 @@ interface Inner {
   /** Where it was last drawn: in this iteration, and in all. */
   _time: number;
   _tTime: number;
+  /** Below 0 when GSAP is to draw it again, also at the time it is at. */
+  _zTime: number;
   /** 0 once GSAP has ended it. */
   _act: unknown;
+  /** Set while GSAP draws a repeat; it ends nothing while it is. */
+  _lock: number;
 }
 
 /** What guardFrames() keeps: one for all copies of this module. */
@@ -203,6 +207,8 @@ interface Frames {
   sought?: object;
   /** A timeline is drawn for the last time, without callbacks. */
   ending?: boolean;
+  /** The timeline that a handle's finish() seeks to its end. */
+  skipped?: object;
 }
 // Once for each GSAP, as revert() below: copies of this module that share one
 // guard a timeline once, and their handles all settle. A later copy that keeps
@@ -236,6 +242,11 @@ const thenBack = (animation: gsap.core.Animation): boolean => {
  * An error in a seek goes to its caller: every seek goes through totalTime(),
  * which a frame doesn't call. Nor is one caught in a timeline that isn't
  * guarded: its caller may be seeking that one. A seek of the root is a frame.
+ *
+ * GSAP doesn't end every timeline that repeats either, without an error: one
+ * that a single draw takes from before its last repeat to its end is left there
+ * (item 391). A stalled frame does that, and so does a handle's finish(). Such
+ * a one is drawn there once more, and GSAP ends it.
  */
 const guardFrames = (timeline: Timeline) => {
   guardSeek(timeline);
@@ -312,6 +323,85 @@ const guardFrame = (timeline: Timeline) => {
   let failed = false;
   /** By a function that waits with then(): GSAP has called them. */
   let called = false;
+  /** It is being drawn: a draw from here on is made inside that one. */
+  let inDraw = false;
+  /**
+   * It is at its end, or was put there by a callback's finish(), and hasn't
+   * ended: the next frame ends it if it is there still, though that frame
+   * doesn't move it.
+   */
+  let due = false;
+
+  /**
+   * To be called before a draw. What it returns says after the draw whether
+   * that moved it to its end (its start, if it runs backwards itself) and GSAP
+   * left it there without ending it: then the time to draw it at once more.
+   * Not one that a callback paused, killed or turned round, nor one that GSAP
+   * plays on, as a callback gave it a later start, another speed or, running
+   * backwards, more repeats. Nor, in a frame, one that GSAP ends in the next
+   * frame: ended sooner, its onComplete would run before those of others that
+   * end in this one.
+   */
+  const watchEnd = (time: number, frame: boolean) => {
+    const before = timeline.totalTime();
+    const start = timeline.startTime();
+    const speed = timeline.timeScale();
+    const total = timeline.totalDuration();
+    const back = timeline.reversed();
+    return (): number | undefined => {
+      const { parent } = timeline;
+      const moved = due || timeline.totalTime() !== before;
+      due = false;
+      // One that doesn't repeat is left to GSAP. It ends it, unless a callback
+      // called finish() in its last frame.
+      if (!(timeline.repeat() > 0) || !parent || timeline.paused()) return;
+      const now = timeline.totalTime();
+      const end = timeline.totalDuration();
+      if (!moved || !end || (back ? now : now < end)) return;
+      if (
+        timeline.startTime() !== start ||
+        timeline.timeScale() !== speed ||
+        end !== total
+      ) {
+        // Changed by a callback, which may have called finish(): where the one
+        // around it has it now, also if it was turned round. GSAP rounds a start
+        // to 1e-7.
+        const at =
+          (parent.time() - timeline.startTime()) * timeline.timeScale();
+        if (back ? end + at > 1e-6 : at < end - 1e-6) {
+          // With less than a frame left, the next one finds it at its end too.
+          // Not when GSAP has ended it already.
+          due = !!(inner._act || inner._lock);
+          return;
+        }
+      }
+      // Drawn at 0 exactly, GSAP ends one that runs backwards but leaves it
+      // active: whether it called those that wait says it then.
+      if (back && time >= 0 ? !waiting.size : !inner._act && !inner._lock) {
+        return;
+      }
+      // GSAP draws it once more in the next frame, unless the one around it is
+      // at its own end: so too when a callback made it shorter.
+      const redrawn = now > end || (inner._zTime < 0 && !inner._lock);
+      if (frame && !back && redrawn) {
+        const root = parent === gsap.globalTimeline;
+        if (root || parent.totalTime() < parent.totalDuration()) {
+          due = true;
+          return;
+        }
+      }
+      // A finish() in the draw took it further than `time`.
+      return back ? Math.min(time, 0) : Math.max(time, end);
+    };
+  };
+  /** As if it weren't drawn at its end (or start) yet: GSAP draws it again. */
+  const stepOff = () => {
+    // Left set by a repeat that GSAP didn't finish, with repeatRefresh.
+    inner._lock = 0;
+    // Less than GSAP's precision (1e-7) off, or it wouldn't be drawn.
+    inner._tTime += inner._tTime ? -1e-8 : 1e-8;
+    if (timeline.duration()) inner._time += inner._time ? -1e-8 : 1e-8;
+  };
 
   /** Whether a frame draws it: not a caller, nor GSAP as a caller moves it. */
   const inFrame = (muted: boolean | undefined) => {
@@ -330,17 +420,36 @@ const guardFrame = (timeline: Timeline) => {
   inner.render = function (this: Inner, time, muted, force) {
     const found = pageState();
     if (!inFrame(muted)) {
+      const inside = inDraw;
+      // In a handle's finish(), also one in it. Not when a callback called that
+      // as this one is drawn: GSAP may be at a repeat, and goes on with it after
+      // this. Ended here, it would stay at the next round's first frame. The
+      // draw around this one ends it, or, when that is a seek of the graphic's
+      // own, the next frame.
+      const finishing = !!frames.skipped && frames.skipped === frames.sought;
+      const left = !inside && finishing && watchEnd(time, false);
+      if (!inside) due = false;
+      else if (finishing) due = true;
+      inDraw = true;
       try {
-        return render.call(this, time, muted, force);
+        render.call(this, time, muted, force);
+        const again = left ? left() : undefined;
+        if (again !== undefined) {
+          stepOff();
+          render.call(this, again, muted, force);
+        }
+        return this;
       } catch (error) {
         thenBack(timeline);
         putBackTo(found);
         throw error;
+      } finally {
+        inDraw = inside;
       }
     }
-    const draw = (silent: boolean | undefined) => {
+    const draw = (silent: boolean | undefined, at = time) => {
       try {
-        render.call(this, time, silent, force);
+        render.call(this, at, silent, force);
         return true;
       } catch (error) {
         failed = true;
@@ -367,8 +476,16 @@ const guardFrame = (timeline: Timeline) => {
       if (now > 0) return now >= end;
       return !end || time < 1e-6;
     };
+    const left = watchEnd(time, true);
+    const inside = inDraw;
+    inDraw = true;
     try {
       draw(muted);
+      const again = failed ? undefined : left();
+      if (again !== undefined) {
+        stepOff();
+        draw(muted, again);
+      }
       if (!failed) return this;
       if (!atEnd()) {
         // An onRepeat that throws leaves `_time` where the iteration before
@@ -386,9 +503,7 @@ const guardFrame = (timeline: Timeline) => {
       // before it. Not when its own onComplete threw: it has ended.
       for (const silent of [muted, true]) {
         if (!inner._act || !atEnd()) break;
-        // Less than GSAP's precision (1e-7) off, or it wouldn't be drawn.
-        inner._tTime += inner._tTime ? -1e-8 : 1e-8;
-        if (timeline.duration()) inner._time += inner._time ? -1e-8 : 1e-8;
+        stepOff();
         const { ending } = frames;
         frames.ending = silent;
         try {
@@ -421,6 +536,7 @@ const guardFrame = (timeline: Timeline) => {
       return this;
     } finally {
       frames.drawn = outer;
+      inDraw = inside;
     }
   };
 };
@@ -535,7 +651,15 @@ function handleOf(
     finished,
     // The whole timeline, repeats included, not only this iteration; a
     // reversed one to its start, where it ends.
-    finish: () => void timeline.totalProgress(timeline.reversed() ? 0 : 1),
+    finish: () => {
+      const { skipped } = frames;
+      frames.skipped = timeline;
+      try {
+        timeline.totalProgress(timeline.reversed() ? 0 : 1);
+      } finally {
+        frames.skipped = skipped;
+      }
+    },
     cancel: () => kept(() => void timeline.kill()),
     // Unless it, or a tween or timeline in it, repeats for ever (repeat:
     // -1). Not its total duration: a repeating child sped up makes it

@@ -363,9 +363,11 @@ export interface Animator<R> {
    * `load()`, after the load's render and its reset, so a hook the
    * controller calls itself (`hold()`, the planner's `update()`) goes
    * through what this returns, as one the animator calls does. Tempo's
-   * stage watch wraps them (packages/tempo-adapter/src/export.ts); it returns
-   * `hooks` otherwise. It may refuse the load by throwing: in non-real time
-   * tempo's does when the loaded stage holds a media target's element.
+   * stage watch wraps them (packages/tempo-adapter/src/export.ts), and in real
+   * time the GSAP adapter does, to put the current `gsap.context()` back after
+   * each (packages/gsap-adapter/src/gsap.ts); both return `hooks` otherwise.
+   * It may refuse the load by throwing: in non-real time tempo's does when the
+   * loaded stage holds a media target's element.
    */
   wrapHooks?<H extends object>(hooks: H): H;
 }

@@ -161,6 +161,23 @@
       again, and then <code>onComplete</code> doesn't run.
     </li>
     <li>
+      Live, a timeline that a hook returned, or one in it, ends also when one
+      frame takes it from before its last repeat to its end. GSAP alone draws
+      such a timeline at its end but may not end it. A stalled frame is enough,
+      since a stall counts in full. The adapter draws it there once more, so its
+      <code>onUpdate</code> runs once more, <code>onComplete</code> runs, and
+      the action answers. With <code>yoyo</code>, a tween at the timeline's
+      start can get one more <code>onUpdate</code> too. With
+      <code>repeatRefresh</code>, the whole last round can be drawn again: its
+      callbacks run again, and its values are read again. With
+      <code>skipAnimation</code> it is the same. Callbacks inside the repeats
+      that the frame passed over can still be left out, and so can the
+      <code>onReverseComplete</code> of a timeline that runs backwards inside a
+      returned one. When the graphic itself seeks a timeline to its end, such as
+      with <code>totalProgress(1)</code>, GSAP may still leave it there, and its
+      action waits.
+    </li>
+    <li>
       An error in a seek goes to the code that seeks: with
       <code>skipAnimation</code> the action answers 500. Two things send it to
       the page, unless they suppress events: a direct call of

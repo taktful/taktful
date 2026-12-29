@@ -83,8 +83,8 @@ export class ActionContext {
   async animate(handle: AnimationHandle | undefined): Promise<void> {
     if (!handle) return;
     // Once finish() has returned, the end state is there: the wait ends
-    // then, rather than on `finished`, which some animations never resolve
-    // when finished early (a GSAP timeline with `repeat`).
+    // then, rather than on `finished`, which an animation library may never
+    // resolve for one finished early.
     let done!: () => void;
     let fail!: (error: unknown) => void;
     const ended = new Promise<void>((resolve, reject) => {
