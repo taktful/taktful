@@ -1379,7 +1379,7 @@ test('non-real time says what a target that throws as it draws does to a seek (i
     'While any target is left failed, each seek answers 500 with its draw error.'
   );
   expect(text).toContain(
-    'On the next seek, export retries the failed pass in order. Retrying only the failed target could paint over what was drawn after it.'
+    'On the next seek, export draws the failed targets again, and every target drawn since, in the order they were last drawn. Retrying only the failed target could paint over what was drawn after it.'
   );
   expect(text).toContain(
     'export takes the target as repaired if no draw just for that error has succeeded since'
@@ -1409,7 +1409,7 @@ test('non-real time says what a target that throws as it draws does to a seek (i
   expect(text).toContain('It omits the error the seek returns.');
   expect(text).toContain('the log names the seek that started over');
   expect(text).toContain(
-    'even if it never threw. On a retry, export draws it first so the objects with a turn can paint over it. A successful retry or a successful draw in its own turn clears the failure.'
+    "even if it never threw. A retry then also draws again what was drawn after that drawer's own last turn, so those objects can paint over it. A successful retry or a successful draw in its own turn clears the failure."
   );
   expect(text).toContain(
     'A draw error that a hook or render() itself throws fails the action'

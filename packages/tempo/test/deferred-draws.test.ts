@@ -1,6 +1,8 @@
 // `deferDraws` (§5.7, items 385 and 389 of taktful#148): a program whose
 // writes draw nothing until `drawPending()`; and the order of the targets
 // drawn after every write, in every program and player.
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, test } from 'vitest';
 import {
   createPlayer,
@@ -306,6 +308,407 @@ describe('deferDraws', () => {
     p.drawPending();
     expect(log).toEqual([40, 15]);
     expect(p.leftFailed()).toBeUndefined();
+  });
+
+  describe('a target left failed that a later pass doesn’t draw is still retried (item 404)', () => {
+    /** Drawers that throw while `bad` holds their name, and log the rest. */
+    const failing = () => {
+      const { make, taken } = drawers();
+      const bad = new Set<string>();
+      const drawer = (name: string) => {
+        const t = make(name);
+        const draw = t[drawTarget];
+        t[drawTarget] = function (info) {
+          if (bad.has(name)) throw new Error(name);
+          draw.call(this, info);
+        };
+        return t;
+      };
+      /** One that is drawn once more, for its `drawFailure`, when `dirty`. */
+      const dirty = new Set<string>();
+      const repainted = (name: string) => {
+        const t = drawer(name);
+        const draw = t[drawTarget];
+        t[drawTarget] = function (info) {
+          dirty.delete(name);
+          draw.call(this, info);
+        };
+        return Object.defineProperty(t, drawFailure, {
+          get: () => (dirty.has(name) ? new Error('repaint') : undefined),
+        });
+      };
+      const p = createProgram({ deferDraws: LOAD, onDrawError: () => true });
+      return {
+        p,
+        bad,
+        dirty,
+        taken,
+        drawer,
+        repainted,
+        /** Writes and draws `T`; what was drawn. */
+        at: (T: number) => {
+          p.write(T);
+          p.drawPending();
+          return taken();
+        },
+        /** Retries; what was drawn, or false when there was no retry. */
+        retry: () => {
+          if (!p.retryDraws()) return false;
+          p.drawPending();
+          return taken();
+        },
+        left: () => p.leftFailed()?.message,
+      };
+    };
+
+    /** a ends at 100 and fails there; b moves on, and fails at 150. */
+    const bothFailed = () => {
+      const f = failing();
+      const [a, b] = [f.drawer('a'), f.drawer('b')];
+      f.p.place(lin(a, 10, 20), { at: 0 });
+      f.p.place(lin(b, 10, 20), { at: 100 });
+      f.at(50);
+      f.bad.add('a');
+      f.at(100);
+      f.bad.add('b');
+      expect(f.at(150)).toEqual([]);
+      expect(f.left()).toBe('draw: a');
+      return f;
+    };
+
+    test('both repaired: each is drawn once, at the time it was drawn for', () => {
+      const { bad, retry, left } = bothFailed();
+      bad.clear();
+      expect(retry()).toEqual(['a=20@100', 'b=15@150']);
+      expect(left()).toBeUndefined();
+      expect(retry()).toBe(false);
+    });
+
+    test('the later one repaired first: the other stays queued', () => {
+      const { bad, retry, left } = bothFailed();
+      bad.delete('b');
+      // The pass is drawn once more, as a throws.
+      expect(retry()).toEqual(['b=15@150', 'b=15@150']);
+      expect(left()).toBe('draw: a');
+      bad.clear();
+      expect(retry()).toEqual(['a=20@100', 'b=15@150']);
+      expect(left()).toBeUndefined();
+      expect(retry()).toBe(false);
+    });
+
+    test('a pass in which one is newly left failed though nothing threw keeps it', () => {
+      const f = failing();
+      const [a, b, c] = [f.drawer('a'), f.drawer('b'), f.repainted('c')];
+      f.p.place(lin(c, 30, 40), { at: -50 });
+      f.p.place(lin(a, 10, 20), { at: 0 });
+      f.p.place(lin(b, 10, 20), { at: 100 });
+      f.at(50);
+      f.bad.add('a');
+      f.at(100);
+      f.bad.clear();
+      f.dirty.add('c');
+      expect(f.at(150)).toEqual(['b=15@150', 'c=40@150']);
+      expect(f.left()).toBe('draw: a');
+      expect(f.at(180)).toEqual(['b=18@180']);
+      // c's last turn came first, so the others paint over it.
+      expect(f.retry()).toEqual(['c=40@100', 'a=20@100', 'b=18@180']);
+      expect(f.left()).toBeUndefined();
+      expect(f.retry()).toBe(false);
+    });
+
+    // c shares a's canvas and paints over it; b has its own.
+    test.each([
+      ['in the pass a failed in', 0, 'c=40@100'],
+      ['in a later pass, in which nothing threw', 110, 'c=40@210'],
+      ['in the pass b failed in', 220, 'c=33@250'],
+    ])('one that painted over it %s does so again', (_, start, c) => {
+      const f = failing();
+      f.p.place(lin(f.drawer('a'), 10, 20), { at: 0 });
+      f.p.place(lin(f.drawer('c'), 30, 40), { at: start });
+      f.p.place(lin(f.drawer('b'), 10, 20), { at: 230 });
+      f.at(50);
+      f.bad.add('a');
+      f.at(100);
+      f.at(210);
+      f.bad.add('b');
+      f.at(250);
+      f.bad.clear();
+      expect(f.retry()).toEqual(['a=20@100', c, 'b=12@250']);
+      expect(f.left()).toBeUndefined();
+      expect(f.retry()).toBe(false);
+    });
+
+    test('one drawn again without a turn keeps its place and its write', () => {
+      const f = failing();
+      const [a, b, c] = [f.drawer('a'), f.drawer('b'), f.repainted('c')];
+      f.p.place(lin(a, 10, 20), { at: 0 });
+      f.p.place(lin(c, 30, 40), { at: 0 });
+      f.p.place(lin(b, 10, 20), { at: 100 });
+      f.at(50);
+      f.bad.add('a');
+      f.at(100);
+      f.dirty.add('c');
+      f.at(150);
+      f.bad.clear();
+      expect(f.retry()).toEqual(['a=20@100', 'c=40@100', 'b=15@150']);
+    });
+
+    test('one that later has a turn moves to it', () => {
+      const f = failing();
+      const c = f.drawer('c');
+      f.p.place(
+        fromTo(c, { v: 30 }, { v: 50, duration: 200, ease: 'linear' }),
+        { at: 0 }
+      );
+      f.p.place(lin(f.drawer('a'), 10, 20), { at: 0 });
+      f.at(50);
+      f.bad.add('a');
+      // Drawn in the order bound, c and then a; at 150 c paints over a.
+      f.at(100);
+      f.at(150);
+      f.bad.clear();
+      expect(f.retry()).toEqual(['a=20@100', 'c=45@150']);
+    });
+
+    test('ones drawn again without a turn in different passes keep the order of their last turns', () => {
+      const f = failing();
+      f.p.place(lin(f.repainted('d'), 30, 40), { at: 0 });
+      f.p.place(lin(f.repainted('c'), 30, 40), { at: 50 });
+      f.p.place(lin(f.drawer('a'), 10, 20), { at: 200 });
+      f.at(100);
+      f.at(150);
+      f.at(200);
+      f.bad.add('a');
+      f.at(250);
+      f.dirty.add('d');
+      f.at(260);
+      f.dirty.add('c');
+      f.at(270);
+      f.bad.clear();
+      // On a canvas they share, c was over d before a failed.
+      expect(f.retry()).toEqual(['d=40@200', 'c=40@150', 'a=17@270']);
+      expect(f.left()).toBeUndefined();
+    });
+
+    test('one drawn again without a turn is followed by all drawn since its last turn', () => {
+      const f = failing();
+      f.p.place(lin(f.repainted('d'), 30, 40), { at: 0 });
+      f.p.place(lin(f.drawer('c'), 30, 40), { at: 50 });
+      f.p.place(lin(f.drawer('a'), 10, 20), { at: 200 });
+      f.at(100);
+      f.at(150);
+      f.at(200);
+      f.bad.add('a');
+      f.at(250);
+      // d paints over c, which was drawn before the failure and not since.
+      f.dirty.add('d');
+      f.at(260);
+      f.bad.clear();
+      expect(f.retry()).toEqual(['d=40@200', 'c=40@150', 'a=16@260']);
+    });
+
+    test('one drawn again that never had a turn goes first', () => {
+      const f = failing();
+      f.p.place(lin(f.drawer('a'), 10, 20), { at: 0 });
+      f.p.place(lin(f.repainted('c'), 30, 40), { at: 500 });
+      f.at(50);
+      f.bad.add('a');
+      f.dirty.add('c');
+      // The pass is drawn once more, as a throws.
+      expect(f.at(100)).toEqual(['c=0@100', 'c=0@100']);
+      f.bad.clear();
+      expect(f.retry()).toEqual(['c=0@100', 'a=20@100']);
+      expect(f.left()).toBeUndefined();
+    });
+
+    test('one drawn again that never had a turn is followed by all that had one, also as the only one left failed', () => {
+      const f = failing();
+      f.p.place(lin(f.drawer('a'), 0, 100), { at: 0 });
+      f.p.place(lin(f.repainted('c'), 0, 100), { at: 500 });
+      f.at(25);
+      f.bad.add('a');
+      f.at(50);
+      f.bad.clear();
+      f.dirty.add('c');
+      // a succeeds in its turn; then c paints over it on a canvas they share.
+      expect(f.at(75)).toEqual(['a=75@75', 'c=0@75']);
+      expect(f.left()).toBe('draw: a');
+      expect(f.retry()).toEqual(['c=0@75', 'a=75@75']);
+      expect(f.left()).toBeUndefined();
+      expect(f.retry()).toBe(false);
+    });
+
+    /** Seeks to 25, 50, 200 and back to 150, which doesn't change c. */
+    const back = (bad: string, from: number) => {
+      const f = failing();
+      const to = (name: string, v: number, duration: number, at: number) =>
+        f.p.place(
+          fromTo(f.drawer(name), { v: 0 }, { v, duration, ease: 'linear' }),
+          { at }
+        );
+      to('a', 50, 50, 0);
+      to('b', 500, 500, 0);
+      to('c', 100, 40, 100);
+      for (const T of [25, 50, 200, 150]) {
+        if (T === from) f.bad.add(bad);
+        f.at(T);
+      }
+      f.bad.clear();
+      return f;
+    };
+
+    test('after a seek back, one drawn successfully is told the time it was drawn at', () => {
+      const f = back('a', 50);
+      // c's picture can show the time, and was right.
+      expect(f.retry()).toEqual(['a=50@50', 'c=100@200', 'b=150@150']);
+      expect(f.left()).toBeUndefined();
+    });
+
+    test('after a seek back, one that failed is told the time sought', () => {
+      // It may have failed because of the time.
+      const f = back('c', 200);
+      expect(f.retry()).toEqual(['c=100@150', 'b=150@150']);
+      expect(f.left()).toBeUndefined();
+    });
+
+    test('one whose first draw threw and whose second succeeded is told that time', () => {
+      const f = failing();
+      const c = f.drawer('c');
+      f.p.place(lin(f.drawer('a'), 10, 20), { at: 0 });
+      f.p.place(lin(c, 30, 40), { at: 100 });
+      f.p.place(lin(f.drawer('b'), 10, 110), { at: 100 });
+      f.at(50);
+      f.bad.add('a');
+      f.at(100);
+      f.at(150);
+      const draw = c[drawTarget];
+      c[drawTarget] = () => {
+        c[drawTarget] = draw;
+        throw new Error('once');
+      };
+      f.at(300);
+      f.at(250);
+      f.bad.clear();
+      expect(f.retry()).toEqual(['a=20@100', 'c=40@300', 'b=110@300']);
+    });
+
+    test('one dropped, put back and then closed by its author is not drawn again', () => {
+      const f = failing();
+      const [a, x] = [f.repainted('a'), f.drawer('x')];
+      f.p.place(lin(a, 0, 2), { at: 0 });
+      f.p.place(lin(x, 0, 2), { at: 0 });
+      f.at(50);
+      f.p.restore();
+      f.p.truncate();
+      f.p.drawPending();
+      expect(f.taken()).toEqual(['a=0@50', 'x=0@50']);
+      f.bad.add('x');
+      // Bound again, and not started when it fails.
+      f.p.place(lin(a, 0, 2), { at: 100 });
+      expect(f.at(20)).toEqual([]);
+      f.bad.add('a');
+      f.dirty.add('a');
+      f.at(30);
+      expect(f.left()).toBe('draw: a');
+      f.bad.delete('a');
+      expect(f.retry()).toEqual(['a=0@30']);
+      expect(f.left()).toBeUndefined();
+      expect(f.retry()).toBe(false);
+    });
+
+    test('one dropped while another is left failed is drawn again over it', () => {
+      const f = failing();
+      f.p.place(lin(f.drawer('a'), 10, 20), { at: 0 });
+      const mark = f.p.mark();
+      f.p.place(lin(f.drawer('x'), 30, 40), { at: 0 });
+      f.at(50);
+      f.bad.add('a');
+      f.p.rewind(mark);
+      f.p.drawPending();
+      f.taken();
+      f.bad.clear();
+      expect(f.retry()).toEqual(['a=0@50', 'x=0@50']);
+      expect(f.left()).toBeUndefined();
+    });
+
+    test('a drop keeps the turns of those still bound', () => {
+      const f = failing();
+      f.p.place(lin(f.repainted('c'), 30, 40), { at: 0 });
+      f.p.place(lin(f.drawer('a'), 10, 20), { at: 0 });
+      f.p.place(lin(f.drawer('b'), 10, 110), { at: 0 });
+      f.at(100);
+      const mark = f.p.mark();
+      f.p.place(lin(f.drawer('x'), 30, 40), { at: 100 });
+      f.p.rewind(mark);
+      expect(f.at(100)).toEqual(['c=40@100', 'a=20@100', 'b=110@100']);
+      f.p.place(lin(f.drawer('d'), 10, 20), { at: 100 });
+      f.at(110);
+      f.bad.add('d');
+      f.dirty.add('c');
+      f.at(150);
+      f.bad.clear();
+      expect(f.retry()).toEqual([
+        'c=40@100',
+        'a=20@100',
+        'b=110@100',
+        'd=15@150',
+      ]);
+      expect(f.left()).toBeUndefined();
+    });
+
+    test('one repaired, by a draw in its turn or by its drawFailure, is not kept', () => {
+      const f = failing();
+      const [a, b] = [f.drawer('a'), f.drawer('b')];
+      const lost = f.drawer('lost');
+      let error: Error | undefined;
+      Object.defineProperty(lost, drawFailure, { get: () => error });
+      f.p.place(lin(a, 10, 20), { at: 0 });
+      f.p.place(lin(lost, 10, 20), { at: 0 });
+      f.p.place(lin(b, 10, 20), { at: 150 });
+      f.at(50);
+      f.bad.add('a').add('lost');
+      error = new Error('lost');
+      f.at(90);
+      // a succeeds in its turn; what was lost is repaired by its author.
+      f.bad.delete('a');
+      f.at(100);
+      expect(f.left()).toBe('draw: lost');
+      f.bad.clear();
+      error = undefined;
+      f.bad.add('b');
+      f.at(200);
+      expect(f.left()).toBe('draw: b');
+      f.bad.clear();
+      expect(f.retry()).toEqual(['b=15@200']);
+      expect(f.left()).toBeUndefined();
+    });
+  });
+
+  test('targets placed and dropped again are not kept for a retry', async () => {
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+    const { make } = drawers();
+    const p = createProgram({ deferDraws: LOAD, onDrawError: () => true });
+    p.place(lin(make('a'), 10, 20), { at: 0 });
+    const mark = p.mark();
+    const place = () => {
+      const t = make('new');
+      p.place(lin(t, 10, 20), { at: 50 });
+      p.write(100);
+      p.drawPending();
+      return new WeakRef(t);
+    };
+    const refs = Array.from({ length: 5 }, () => {
+      const ref = place();
+      p.rewind(mark);
+      p.write(20);
+      p.drawPending();
+      return ref;
+    });
+    await new Promise((resolve) => setTimeout(resolve));
+    gc();
+    expect(refs.map((r) => r.deref())).toEqual(refs.map(() => undefined));
+    expect(p.targets()).toHaveLength(1);
   });
 
   test('a failed pass replays each target at its own time, including a reset', () => {

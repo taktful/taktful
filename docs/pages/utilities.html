@@ -235,12 +235,12 @@
     identical write after a passing fault draws again. It is read at every
     write. In a graphic's export, such a draw doesn't end the 500s after a
     failed draw, since it can paint over what was drawn after it. They end when
-    the object draws successfully in its turn, on a retry of the pass, with a
-    changed value or while bound with <code>drawEachWrite</code>. They also end
-    when the getter gave an error after the failed draw, no such draw has
-    succeeded since, and it now gives <code>undefined</code>: export then takes
-    the canvas as repaired. So give <code>undefined</code> only when the canvas
-    shows the current properties. Export stops the seek before a hook or
+    the object draws successfully in its turn, on a retry, with a changed value
+    or while bound with <code>drawEachWrite</code>. They also end when the
+    getter gave an error after the failed draw, no such draw has succeeded
+    since, and it now gives <code>undefined</code>: export then takes the canvas
+    as repaired. So give <code>undefined</code> only when the canvas shows the
+    current properties. Export stops the seek before a hook or
     <code>render()</code> can read a canvas with a target still left failed (<a
       href="#/non-real-time/how"
       >How each engine draws a frame</a

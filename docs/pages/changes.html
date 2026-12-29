@@ -583,7 +583,7 @@
       or the start of an animation can read a failed draw, even when planning
       ahead of the frame. A seek back can also answer 500, and
       <code>setActionsSchedule()</code> can reject with the draw error. The next
-      seek retries the failed pass, even for an object no longer bound. It can
+      seek retries the failed draws, even for an object no longer bound. It can
       still fail if the object can't draw its original values, for example when
       <code>render()</code> has closed its bitmap. A target with nothing to draw
       should return from its draw instead of throwing.
