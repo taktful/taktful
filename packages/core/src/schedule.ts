@@ -68,7 +68,9 @@ const planningStopped = (at: number, error: UnsupportedError) => {
  * at. With `reachChanges` (false by default), `reach` is also called right
  * after each update that changed the data off air, for an animator that
  * renders there as live does: a later update can replace the data before the
- * planner asks anything.
+ * planner asks anything. `ask` goes around each call of `hold()`,
+ * `stepCount()` and `update()` the planner makes in this pass; it calls `run`
+ * once, at once, and returns what it returns.
  */
 export type PlanningPass<T> = (
   initial: T,
@@ -76,7 +78,8 @@ export type PlanningPass<T> = (
     measure: Measure<T>,
     superseded?: Superseded<T>,
     reach?: Reach<T>,
-    reachChanges?: boolean
+    reachChanges?: boolean,
+    ask?: <A>(run: () => A) => A
   ) => Plan<T>
 ) => Plan<T>;
 
@@ -546,10 +549,11 @@ export class Schedule<T> {
     duration: Measure<T>,
     superseded?: Superseded<T>,
     reach?: Reach<T>,
-    reachChanges = false
+    reachChanges = false,
+    ask?: <A>(run: () => A) => A
   ): Plan<T> {
     return planSchedule({
-      ...this.#options(duration, superseded, reach),
+      ...this.#options(duration, superseded, reach, ask),
       changed: reachChanges ? reach : undefined,
     });
   }
@@ -557,15 +561,16 @@ export class Schedule<T> {
   #options(
     duration: Measure<T>,
     superseded?: Superseded<T>,
-    reach?: Reach<T>
+    reach?: Reach<T>,
+    ask: <A>(run: () => A) => A = (run) => run()
   ): PlanOptions<T> & { waits?: boolean } {
     const host = this.#host;
     /** The error behind the last refusal answered (PlanOptions.refusal). */
     let refusal: unknown;
-    /** `ask()`, or null when it refuses (an UnsupportedError, noted). */
-    const unlessRefused = <A>(ask: () => A): A | null => {
+    /** `run()`, or null when it refuses (an UnsupportedError, noted). */
+    const unlessRefused = <A>(run: () => A): A | null => {
       try {
-        return ask();
+        return ask(run);
       } catch (error) {
         if (!isErrorOf(error, UnsupportedError)) throw error;
         refusal = error;
@@ -748,7 +753,7 @@ export class Schedule<T> {
       };
       let plan: Plan<T>;
       try {
-        plan = pass(initial, (measure, superseded, reach, reachChanges) => {
+        plan = pass(initial, (measure, superseded, reach, changes, ask) => {
           try {
             return this.#plan(
               (segment, plan) => {
@@ -801,7 +806,8 @@ export class Schedule<T> {
                   }
                   asking = { at, plan };
                 }),
-              reachChanges
+              changes,
+              ask
             );
           } catch (error) {
             if (!asking || !fails(error)) throw error;
