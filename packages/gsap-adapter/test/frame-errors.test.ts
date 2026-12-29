@@ -1,4 +1,6 @@
 import { gsap } from 'gsap';
+import { GraphicController, type OgrafGraphic } from '@taktful/core';
+import { defineGraphic, gdd } from '@taktful/schema';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { gsapAnimator, timelineHandle, type GsapHooks } from '../src/gsap.ts';
 import { element, loadExport, scored } from './failed-load.ts';
@@ -6,7 +8,8 @@ import { element, loadExport, scored } from './failed-load.ts';
 /**
  * What a graphic's animation throws in a frame of GSAP's, live (items 384 and
  * 388): the error goes to the page, what is behind it is drawn, and its
- * timeline ends. What it means for a whole page is in live-page-state.test.ts.
+ * timeline ends. And the current gsap.context() after it, and after a hook
+ * (item 387). What it means for a whole page is in live-page-state.test.ts.
  */
 
 /** GSAP's clock, moved on by hand: its own frames never come. */
@@ -823,12 +826,20 @@ describe('an error in a seek goes to its caller', () => {
       .timeline({ onUpdate: () => void (armed && boom()) })
       .to({}, { duration: 9 });
     watched(sought);
+    const scope = document.createElement('div');
+    let current: unknown = 'none';
     await inAFrame(() => {
-      armed = true;
-      expect(() => seeks[name]!(sought)).toThrow('boom');
-      armed = false;
+      const host = gsap.context(() => {
+        armed = true;
+        expect(() => seeks[name]!(sought)).toThrow('boom');
+        armed = false;
+        current = gsap.context();
+      }, scope);
+      current = current === host || current;
     }, returned);
+    expect(current).toBe(true);
     expect(page).toEqual([]);
+    expect(gsap.context()).toBeFalsy();
   });
 
   test('also of a timeline around it, that no hook returned', async () => {
@@ -1197,6 +1208,503 @@ describe('what the guard needs of GSAP', () => {
     void gsap.core.Animation.prototype.then.call(next, () => {});
     await settle();
     expect(waits).toHaveBeenCalledOnce();
+  });
+});
+
+// Item 387.
+describe('the current gsap.context() after it', () => {
+  const leave = () => {
+    try {
+      gsap.context(boom);
+    } catch {
+      // Left current.
+    }
+  };
+  /** Takes one that was left away again. */
+  const clear = () => {
+    const left = gsap.context() as gsap.Context | undefined;
+    if (!left) return;
+    try {
+      left.ignore(boom);
+    } catch {
+      // None is current now.
+    }
+  };
+
+  /** A class with a private field, which a hook reached through a proxy needs. */
+  class Hooks {
+    #bad: string;
+    #called: (name: string) => void;
+    constructor(bad: string, called: (name: string) => void) {
+      this.#bad = bad;
+      this.#called = called;
+    }
+    at(name: string) {
+      this.#called(name);
+      if (name === this.#bad) leave();
+      return gsap.timeline();
+    }
+    build() {
+      this.at('build');
+    }
+    // The controller calls it on its own.
+    prepare = () => {
+      this.at('prepare');
+      return 1;
+    };
+    render() {
+      this.at('render');
+    }
+    reset() {
+      this.at('reset');
+    }
+    rest() {
+      this.at('rest');
+      return [];
+    }
+    take() {
+      return this.at('take');
+    }
+    step() {
+      return this.at('step');
+    }
+    whileOnAir() {
+      return this.at('whileOnAir');
+    }
+    update() {
+      this.at('update');
+      return {
+        whileOnAir: 'stop',
+        out: () => this.at('out'),
+        in: () => this.at('in'),
+        onAir: () => this.at('onAir'),
+      };
+    }
+    actions = { go: () => this.at('action') };
+    takeout() {
+      return this.at('takeout');
+    }
+    teardown() {
+      this.at('teardown');
+    }
+  }
+  /** Whether each call of the graphic's left a context current. */
+  const leaves = async (bad: string) => {
+    clear();
+    const called = vi.fn();
+    const graphic = element(
+      () => {
+        if (bad === 'setup') called(bad, leave());
+        const hooks = new Hooks(bad, called);
+        // Called when there is no reset().
+        if (bad === 'rest') Object.assign(hooks, { reset: undefined });
+        return hooks as unknown as GsapHooks<any, any>;
+      },
+      {
+        supportsNonRealTime: false,
+        stepCount: 2,
+        customActions: [{ id: 'go', name: 'Go' }],
+      }
+    );
+    let left = false;
+    const calls: ((each: OgrafGraphic<any>) => unknown)[] = [
+      (each) =>
+        each.load({ renderType: 'realtime', renderCharacteristics: {} }),
+      (each) => each.playAction({}),
+      (each) => each.playAction({}),
+      (each) => each.updateAction({ data: { text: 'B' } }),
+      (each) => each.customAction({ id: 'go', payload: {} }),
+      (each) => each.stopAction({}),
+      (each) => each.dispose({}),
+    ];
+    for (const call of calls) {
+      const got = answer(call(graphic));
+      await frames(4);
+      expect(got.code).toBe(200);
+      left ||= !!gsap.context();
+    }
+    expect(called.mock.calls.map(([name]) => name)).toContain(bad);
+    clear();
+    return left;
+  };
+  test.each([
+    'render',
+    'reset',
+    'rest',
+    'take',
+    'step',
+    'whileOnAir',
+    'update',
+    'out',
+    'in',
+    'onAir',
+    'action',
+    'takeout',
+    'teardown',
+  ])('left by %s(), it is put back', async (bad) => {
+    expect(await leaves(bad)).toBe(false);
+  });
+  // They run before the controller hands the hooks over.
+  test.each(['setup', 'build', 'prepare'])(
+    'left by %s(), it stays',
+    async (bad) => {
+      expect(await leaves(bad)).toBe(true);
+    }
+  );
+
+  // They get the graphic's own hooks: the controller hasn't handed them over.
+  test.each<[string, number, GsapHooks<any, any>]>([
+    ['build() threw', 500, { build: boom }],
+    ['prepare() threw', 500, { prepare: boom }],
+    ['render() threw', 500, { render: boom }],
+    ['dispose() cut short', 409, { build: settle }],
+  ])(
+    'left by teardown(), it stays after a load that %s',
+    async (_name, code, some) => {
+      const teardown = vi.fn(leave);
+      const graphic = element(
+        () => ({ render() {}, takeout: still, ...some, teardown }),
+        { supportsNonRealTime: false }
+      );
+      const loading = graphic.load({
+        renderType: 'realtime',
+        renderCharacteristics: {},
+      });
+      if (code === 409) void graphic.dispose({});
+      expect(await loading).toMatchObject({ statusCode: code });
+      expect((await graphic.dispose({}))?.statusCode ?? 200).toBe(200);
+      expect(teardown).toHaveBeenCalledOnce();
+      expect(gsap.context()).toBeTruthy();
+      clear();
+    }
+  );
+
+  /** A live or exported graphic, and the hooks its animator gets. */
+  const composed = async (hooks: GsapHooks<any, any>, live = true) => {
+    let host!: { hooks: GsapHooks<any, any> };
+    const graphic = new GraphicController(
+      document.body.appendChild(document.createElement('div')),
+      defineGraphic({
+        id: 'composed',
+        name: 'Composed',
+        schema: gdd.object({}),
+        supportsNonRealTime: true,
+        customActions: [{ id: 'go', name: 'Go' }],
+      }),
+      {
+        url: 'https://x/composed.mjs',
+        setup: () => hooks,
+        animator(controller) {
+          host = controller;
+          return gsapAnimator(controller);
+        },
+      }
+    );
+    const loaded = await graphic.load({
+      renderType: live ? 'realtime' : 'non-realtime',
+      renderCharacteristics: {},
+    });
+    expect(loaded?.statusCode ?? 200).toBe(200);
+    const does = async (call: Promise<unknown>) => {
+      const got = answer(call);
+      await frames(3);
+      return got.code;
+    };
+    return { graphic, host, does };
+  };
+
+  test('frozen hooks and frozen actions are called', async () => {
+    const take = vi.fn(still);
+    const go = vi.fn(() => (leave(), still()));
+    const { graphic, does } = await composed(
+      Object.freeze({
+        render() {},
+        take,
+        takeout: still,
+        actions: Object.freeze({ go }),
+      })
+    );
+    expect(await does(graphic.playAction({}))).toBe(200);
+    const action = graphic.customAction({ id: 'go', payload: {} });
+    expect(await does(action)).toBe(200);
+    expect(take).toHaveBeenCalledOnce();
+    expect(go).toHaveBeenCalledOnce();
+    expect(gsap.context()).toBeFalsy();
+  });
+
+  test('a hook replaced after the load is called, by the graphic or by an animator', async () => {
+    const [first, second, third] = [vi.fn(still), vi.fn(still), vi.fn(still)];
+    const hooks: GsapHooks<any, any> = {
+      render() {},
+      take: first,
+      takeout: still,
+      actions: { go: still },
+    };
+    const { graphic, host, does } = await composed(hooks);
+    const replace = [
+      () => {},
+      () => void (hooks.take = second),
+      () => void (host.hooks.take = third),
+    ];
+    for (const each of replace) {
+      each();
+      expect(await does(graphic.playAction({}))).toBe(200);
+      expect(await does(graphic.stopAction({}))).toBe(200);
+    }
+    for (const take of [first, second, third]) {
+      expect(take).toHaveBeenCalledOnce();
+    }
+    expect(hooks.take).toBe(third);
+  });
+
+  test("export calls the graphic's own hooks", async () => {
+    const hooks = {
+      render() {},
+      take: still,
+      takeout: still,
+      actions: { go: still },
+    };
+    const { host } = await composed(hooks, false);
+    expect(host.hooks).toBe(hooks);
+    expect((await composed(hooks)).host.hooks).not.toBe(hooks);
+  });
+
+  test("a context of the host's is current again after a render() that throws in it", async () => {
+    let host!: gsap.Context;
+    let after: unknown;
+    const graphic = new GraphicController(
+      document.body.appendChild(document.createElement('div')),
+      defineGraphic({
+        id: 'composed',
+        name: 'Composed',
+        schema: gdd.object({}),
+      }),
+      {
+        url: 'https://x/composed.mjs',
+        setup: () => ({
+          render: () => void gsap.context(boom),
+          takeout: still,
+        }),
+        animator(controller) {
+          const own = gsapAnimator(controller);
+          return {
+            ...own,
+            render(render, data) {
+              gsap.context((self) => {
+                host = self;
+                try {
+                  own.render!(render, data);
+                } catch {
+                  after = gsap.context();
+                }
+              });
+            },
+          };
+        },
+      }
+    );
+    await graphic.load({ renderType: 'realtime', renderCharacteristics: {} });
+    expect(after).toBe(host);
+    expect(gsap.context()).toBeFalsy();
+  });
+
+  test.each([
+    ['in a frame', false],
+    ['in a frame that a caller seeks in', true],
+  ])('a callback made in a context that throws, %s', async (_name, sought) => {
+    let timeline!: gsap.core.Timeline;
+    gsap.context(() => {
+      timeline = gsap
+        .timeline()
+        .to({}, { ...short })
+        .call(boom, [], 0.05);
+    });
+    watched(timeline);
+    if (sought) expect(() => timeline.time(0.08, false)).toThrow('boom');
+    else await frames(4);
+    expect(page).toEqual(sought ? [] : ['boom']);
+    expect(gsap.context()).toBeFalsy();
+  });
+
+  test('a render() of the timeline by a caller, that throws', () => {
+    let timeline!: gsap.core.Timeline;
+    gsap.context(() => {
+      timeline = gsap
+        .timeline()
+        .to({}, { ...short })
+        .add(gsap.timeline({ onStart: boom }).to({}, { ...short }), 0);
+    });
+    watched(timeline);
+    // Without callbacks it is no frame, and the error goes to the caller.
+    const nested = timeline.getChildren(false, false, true)[0]!;
+    const { render } = inner(nested);
+    inner(nested).render = function (time, _muted, force) {
+      return render.call(this, time, false, force);
+    };
+    expect(() => inner(timeline).render(0.05, true)).toThrow('boom');
+    expect(page).toEqual([]);
+    expect(gsap.context()).toBeFalsy();
+  });
+
+  test("a seek that draws another animation's put-off first draw, which throws", async () => {
+    gsap.context(() => {
+      gsap.to({ v: 0 }, { v: 1, duration: 9, onUpdate: boom });
+    });
+    const timeline = gsap.timeline({ paused: true }).to({}, { ...short });
+    watched(timeline);
+    const seen: unknown[] = [];
+    // In the frame that puts it off, from a callback that doesn't draw it.
+    const seek = () => {
+      if (seen.length > 0) return;
+      try {
+        timeline.progress(0.5);
+      } catch (error) {
+        seen.push((error as Error).message, gsap.context() || 'none');
+      }
+    };
+    gsap.to({}, { duration: 0.1, lazy: false, onUpdate: seek });
+    await frames(1);
+    expect(seen).toEqual(['boom', 'none']);
+  });
+
+  // Its last draw goes on past the setter that throws.
+  test('in the last draw: none is current for the tweens drawn after it', async () => {
+    let armed = false;
+    const seen: unknown[] = [];
+    const bad = {
+      get v() {
+        return 0;
+      },
+      set v(_: number) {
+        if (armed) gsap.context(boom);
+      },
+    };
+    const next = {
+      get v() {
+        return 0;
+      },
+      set v(_: number) {
+        if (armed) seen.push(gsap.context());
+      },
+    };
+    const timeline = gsap
+      .timeline({
+        repeat: 1,
+        yoyo: true,
+        onRepeat: () => void (armed = true),
+      })
+      .to(next, { v: 1, ...short }, 0)
+      .to(bad, { v: 1, ...short }, 0);
+    const state = watched(timeline);
+    await frames(12);
+    expect(state.ended).toBe(true);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const each of seen) expect(each).toBeFalsy();
+  });
+
+  test.each<[string, gsap.TweenVars]>([
+    ['onUpdate', { onUpdate: boom }],
+    ['onComplete', { onComplete: boom }],
+    ['onUpdate, with a stagger', { stagger: { each: 0, onUpdate: boom } }],
+  ])(
+    'a first draw put off in a context throws out of the frame: %s',
+    async (_name, vars) => {
+      let timeline!: gsap.core.Timeline;
+      const scope = document.createElement('div');
+      gsap.context(() => {
+        timeline = gsap.timeline().to([{ v: 0 }], {
+          v: 1,
+          duration: 0.01,
+          ...vars,
+        });
+      }, scope);
+      const state = watched(timeline);
+      expect(await frames(4)).toBe(1);
+      expect([state.ended, page]).toEqual([true, []]);
+      expect(gsap.context()).toBeFalsy();
+      // A selector looks in the whole page.
+      const other = document.body.appendChild(document.createElement('div'));
+      other.className = 'other';
+      gsap.set('.other', { opacity: 0.2 });
+      other.remove();
+      expect(other.style.opacity).toBe('0.2');
+    }
+  );
+
+  test("a then() of the graphic's that leaves one, after its own onComplete threw", async () => {
+    const timeline = gsap.timeline({ onComplete: boom }).to({}, { ...short });
+    const waits = vi.fn(leave);
+    void timeline.then(waits);
+    const state = watched(timeline);
+    await frames(8);
+    expect(waits).toHaveBeenCalledOnce();
+    expect(state.ended).toBe(true);
+    expect(gsap.context()).toBeFalsy();
+  });
+
+  test.each([true, false])(
+    'an onInterrupt that throws as it is cancelled, on the page: %s',
+    async (playing) => {
+      let timeline!: gsap.core.Timeline;
+      gsap.context(() => {
+        timeline = gsap.timeline({ onInterrupt: boom }).to({}, { duration: 9 });
+      });
+      if (!playing) gsap.globalTimeline.remove(timeline);
+      const handle = timelineHandle(timeline);
+      expect(() => handle.cancel!()).toThrow('boom');
+      expect(gsap.context()).toBeFalsy();
+    }
+  );
+
+  // Only update() of the hooks answers an object with hooks in it.
+  test.each(['go', 'update', 'actions'])(
+    'a custom action called %s: its timeline ends as another does',
+    async (id) => {
+      const x = { v: 0 };
+      const done = vi.fn();
+      const graphic = await made(
+        {
+          take: still,
+          actions: {
+            [id]: () =>
+              gsap.timeline().add(
+                gsap
+                  .timeline({ onComplete: done })
+                  .to({}, { ...short, onComplete: boom }, 0)
+                  .to(x, { v: 1, ...short }, 0)
+              ),
+          },
+        },
+        { customActions: [{ id, name: 'Custom' }] }
+      );
+      const played = answer(graphic.playAction({}));
+      await frames(3);
+      const acted = answer(graphic.customAction({ id, payload: {} }));
+      await frames(10);
+      expect([played.code, acted.code, x.v, page]).toEqual([
+        200,
+        200,
+        1,
+        ['boom'],
+      ]);
+      expect(done).toHaveBeenCalledOnce();
+    }
+  );
+
+  test.each<[string, () => Promise<unknown>]>([
+    ['resolves', async () => ({ in: still })],
+    ['rejects', async () => boom()],
+  ])('an async update() that %s is refused', async (_name, update) => {
+    const graphic = await made({ take: still, update } as never);
+    const played = answer(graphic.playAction({}));
+    await frames(3);
+    expect(played.code).toBe(200);
+    const updating = graphic.updateAction({ data: { text: 'B' } });
+    await frames(3);
+    expect(await updating).toMatchObject({
+      statusCode: 500,
+      statusMessage: expect.stringContaining('returned a Promise'),
+    });
   });
 });
 

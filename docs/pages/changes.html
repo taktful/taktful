@@ -345,6 +345,16 @@
         >What the adapter does to the page's GSAP</a
       >).
     </li>
+    <li>
+      With the GSAP adapter, live, a <code>gsap.context()</code> that an error
+      left current in a hook, or in a frame of a returned timeline, is put back
+      to the one before it. Before, it stayed current for the whole page:
+      selectors found nothing in other graphics, and their animations were
+      reverted with it. One left in <code>setup()</code>,
+      <code>build()</code> or the <code>prepare()</code> of a load, in the
+      <code>teardown()</code> of a graphic whose load failed or was cut short,
+      or after an <code>await</code>, still stays.
+    </li>
   </ul>
 
   <h3>Non-real-time export</h3>

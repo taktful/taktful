@@ -232,6 +232,7 @@ const thenBack = (animation: gsap.core.Animation): boolean => {
  * and the timeline still ends. Each timeline in it does the same (also the one
  * GSAP makes in a tween with a stagger or keyframes), so that what comes after
  * it in the one around it is drawn.
+ * GSAP's page state is put back as it was found, for what is drawn next.
  * An error in a seek goes to its caller: every seek goes through totalTime(),
  * which a frame doesn't call. Nor is one caught in a timeline that isn't
  * guarded: its caller may be seeking that one. A seek of the root is a frame.
@@ -253,16 +254,22 @@ const guardFrames = (timeline: Timeline) => {
 /**
  * What a tween throws goes to the timeline around it, which draws nothing after
  * it in that frame. In the last draw of the timeline there is no later frame
- * for the rest, so there it goes to the page at once.
+ * for the rest, so there it goes to the page at once. A first draw GSAP puts
+ * off isn't caught here: drawn at the end of the frame it is uncaught, and
+ * drawn early, inside a returned timeline's render (before one of its
+ * callbacks, or as another tween of the same target starts), it goes to that
+ * timeline (item 393). In all of these the page state is put back as found.
  */
 const guardTween = (tween: gsap.core.Animation) => {
   const inner = tween as unknown as Inner;
   const { render } = inner;
   inner.render = function (this: Inner, time, muted, force) {
+    const found = pageState();
     try {
       return render.call(this, time, muted, force);
     } catch (error) {
       thenBack(tween);
+      putBackTo(found);
       // Only the timeline in its last draw sends it to the page: a seek of
       // another one, such as a host's that was never handed over, still throws.
       if (!frames.ending || frames.drawn !== tween.parent) throw error;
@@ -279,6 +286,7 @@ const guardSeek = (animation: gsap.core.Animation) => {
   inner.totalTime = function (this: Inner, ...args) {
     if (args.length === 0) return totalTime.call(this);
     const { drawn, sought, ending } = frames;
+    const found = pageState();
     Object.assign(frames, {
       drawn: undefined,
       sought: animation,
@@ -286,6 +294,9 @@ const guardSeek = (animation: gsap.core.Animation) => {
     });
     try {
       return totalTime.apply(this, args);
+    } catch (error) {
+      putBackTo(found);
+      throw error;
     } finally {
       Object.assign(frames, { drawn, sought, ending });
     }
@@ -317,11 +328,13 @@ const guardFrame = (timeline: Timeline) => {
   };
 
   inner.render = function (this: Inner, time, muted, force) {
+    const found = pageState();
     if (!inFrame(muted)) {
       try {
         return render.call(this, time, muted, force);
       } catch (error) {
         thenBack(timeline);
+        putBackTo(found);
         throw error;
       }
     }
@@ -332,6 +345,7 @@ const guardFrame = (timeline: Timeline) => {
       } catch (error) {
         failed = true;
         called = thenBack(timeline) || called;
+        putBackTo(found);
         report(error);
         return false;
       }
@@ -397,9 +411,9 @@ const guardFrame = (timeline: Timeline) => {
       if (!called) {
         // then() of a timeline at its end calls those that wait.
         const { then } = gsap.core.Animation.prototype;
-        (then.call(timeline, () => undefined) as Promise<unknown>).catch(
-          report
-        );
+        (
+          kept(() => then.call(timeline, () => undefined)) as Promise<unknown>
+        ).catch(report);
         thenBack(timeline);
       }
       for (const settle of waiting) settle();
@@ -434,7 +448,7 @@ function handleOf(
     return {
       finished: Promise.resolve(),
       finish() {},
-      cancel: () => void timeline.kill(),
+      cancel: () => kept(() => void timeline.kill()),
     };
   }
   // A paused one would wait for whoever paused it.
@@ -522,7 +536,7 @@ function handleOf(
     // The whole timeline, repeats included, not only this iteration; a
     // reversed one to its start, where it ends.
     finish: () => void timeline.totalProgress(timeline.reversed() ? 0 : 1),
-    cancel: () => void timeline.kill(),
+    cancel: () => kept(() => void timeline.kill()),
     // Unless it, or a tween or timeline in it, repeats for ever (repeat:
     // -1). Not its total duration: a repeating child sped up makes it
     // shorter than GSAP's 1e10 s for one that never ends (issue 1, item
@@ -568,7 +582,7 @@ export function gsapAnimator<D extends GraphicDescriptor>(
   const replayed = timelinePartsOf();
   // The hooks the controller calls in a pass or a frame, as the replay's own.
   const whole = <T>(run: () => T): T =>
-    graphic.renderType === 'non-realtime' ? replayed.hook!(run) : run();
+    graphic.renderType === 'non-realtime' ? replayed.hook!(run) : kept(run);
   // The replay undoes a frame in a job of its own too. Undoing it may wake
   // GSAP and run a frame of the host's, so what an error left goes first.
   const undo = (run: () => void) => {
@@ -619,10 +633,12 @@ export function gsapAnimator<D extends GraphicDescriptor>(
               )
             )
           )
-        : applyRest(rest(), setLive),
+        : kept(() => applyRest(rest(), setLive)),
     render: whole,
     userHook: whole,
     guardHook,
+    wrapHooks: (hooks) =>
+      graphic.renderType === 'non-realtime' ? hooks : keeping(hooks),
     ...replay(graphic, {
       ...replayed,
       revert: (part) => undo(() => replayed.revert(part)),
@@ -1189,6 +1205,62 @@ const putBackTo = ({ flag, context }: PageState) => {
 };
 
 /**
+ * `run`, with GSAP's page state after it as it was before, live: a context the
+ * graphic left current, by an error it caught or not, would take in what the
+ * page draws after. As found, not cleared: the host may have one current. What
+ * runs after an `await` is outside it.
+ */
+const kept = <T>(run: () => T): T => {
+  const found = pageState();
+  try {
+    return run();
+  } finally {
+    putBackTo(found);
+  }
+};
+/**
+ * `source` with each function in it in kept(). In the hooks themselves also
+ * those in `actions` and in what update() answers.
+ */
+const keeping = <O extends object>(source: O, hooks = true): O => {
+  const made = new Map<PropertyKey, { from: unknown; to: unknown }>();
+  const proxy: O = new Proxy(Object.create(null) as O, {
+    has: (_, key) => Reflect.has(source, key),
+    ownKeys: () => Reflect.ownKeys(source),
+    getOwnPropertyDescriptor: (_, key) => {
+      const own = Reflect.getOwnPropertyDescriptor(source, key);
+      return own && { ...own, configurable: true };
+    },
+    set: (_, key, value) => Reflect.set(source, key, value, source),
+    get(_, key) {
+      const from: unknown = Reflect.get(source, key, source);
+      const known = made.get(key);
+      if (known && known.from === from) return known.to;
+      let to = from;
+      if (typeof from === 'function') {
+        to = function (this: unknown, ...args: unknown[]) {
+          const self = this === proxy ? source : this;
+          const got: unknown = kept(() => from.apply(self, args));
+          // A Promise as it is: the controller refuses it.
+          return hooks &&
+            key === 'update' &&
+            got &&
+            typeof got === 'object' &&
+            !(got instanceof Promise)
+            ? keeping(got, false)
+            : got;
+        };
+      } else if (key === 'actions' && from && typeof from === 'object') {
+        to = keeping(from, false);
+      }
+      made.set(key, { from, to });
+      return to;
+    },
+  });
+  return proxy;
+};
+
+/**
  * revert() with GSAP's page state put back as it was found when it throws, in
  * real time too: GSAP has no `finally` there, and only revert() sets the
  * reverting flag. Left set, it breaks every graphic on the page (see
@@ -1199,8 +1271,8 @@ const putBackTo = ({ flag, context }: PageState) => {
  * another copy of this module. Once for each GSAP: the first copy marks it
  * with the original, and serves the copies after it. The key has no version: a
  * later wrapper that does something else takes a key of its own, and then goes
- * around this one. In real time a context left by anything but a revert()
- * stays (issue 148, item 387).
+ * around this one. In real time kept() and guardFrame() put back a context that
+ * anything else left.
  */
 {
   const wrapped = Symbol.for('@taktful/gsap-adapter:revert');

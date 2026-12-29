@@ -131,16 +131,22 @@
       and no context is left.
     </li>
     <li>
-      Live, the adapter doesn't end a context left like that, not even in
-      <code>dispose()</code> of the graphic that left it. It stays current for
-      the whole page until export clears it: at a load, seek or
-      <code>dispose()</code> of a GSAP graphic, at a
-      <code>setActionsSchedule()</code> that runs <code>prepare()</code> or
-      draws the frame again, or when an asynchronous hook settles. While it is
-      current, selectors in any graphic can find nothing, and animations made
-      later, also those of other graphics, are reverted with that context.
-      Export puts the context back between hooks, so its frames can differ from
-      what is on air.
+      Live, the adapter puts the current context back as it was after each hook,
+      up to its first <code>await</code>, and after an error that a returned
+      timeline throws. A context the page has current stays. The adapter doesn't
+      do this after <code>setup()</code>, <code>build()</code> and the
+      <code>prepare()</code> of a load, after the <code>teardown()</code> of a
+      graphic whose load failed or was cut short, after an <code>await</code>,
+      in a timeline's <code>then()</code>, or in the graphic's own timers and
+      event handlers. A context left there isn't ended by
+      <code>dispose()</code> either. It stays current for the whole page until
+      export clears it: at a load, seek or <code>dispose()</code> of a GSAP
+      graphic, at a <code>setActionsSchedule()</code> that runs
+      <code>prepare()</code> or draws the frame again, or when an asynchronous
+      hook settles. While it is current, selectors in any graphic can find
+      nothing, and animations made later, also those of other graphics, are
+      reverted with that context. Export puts the context back between hooks, so
+      its frames can differ from what is on air.
     </li>
     <li>
       Live, each timeline a hook returns gets its own <code>render()</code> and
