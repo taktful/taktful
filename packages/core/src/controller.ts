@@ -293,9 +293,10 @@ export interface Animator<R> {
    */
   readPlan?(note: () => boolean): void;
   /**
-   * Non-real time: runs a hook the controller calls itself while the
-   * animator builds (`reset()`) as user code, inside the animator's read
-   * window (§7, a read of the plan).
+   * The graphic's own `reset()` goes through this, in real time too: it
+   * calls `run` once, at once, and returns what it returns. In non-real time
+   * tempo runs it as user code, inside its read window (§7, a read of the
+   * plan), and GSAP with its state for the page put back.
    */
   userHook?<T>(run: () => T): T;
   /**

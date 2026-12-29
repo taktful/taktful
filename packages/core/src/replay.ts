@@ -36,6 +36,16 @@ export interface ReplayParts<R, P> {
   revertUnbuilt?(): void;
   /** Around every synchronous step of a pass or a frame. */
   around?<T>(run: () => T): T;
+  /**
+   * Inside around(): around the hook of each segment, `update()` (inside that
+   * of the half that asks for it), and what the planner asks in a pass:
+   * `hold()`, `stepCount()` and `update()`. Also for a segment with no hook to
+   * call, such as a cut. For a library with state for the whole page, which a
+   * hook that catches an error can leave broken.
+   * The graphic's render() and reset() go through `Animator.render` and
+   * `Animator.userHook`. Call `run` once, at once, and return what it returns.
+   */
+  hook?<T>(run: () => T): T;
 }
 
 /**
@@ -90,6 +100,7 @@ export function replay<D extends GraphicDescriptor, R, P>(
   const hooks = () => graphic.hooks as GraphicHooks<D, R>;
   const around = <T>(run: () => T): T =>
     parts.around ? parts.around(run) : run();
+  const call = <T>(run: () => T): T => (parts.hook ? parts.hook(run) : run());
 
   /** The segment's part; undefined for none, null if refused. */
   const build = (segment: Segment<DataOf<D>>): P | undefined | null => {
@@ -134,8 +145,8 @@ export function replay<D extends GraphicDescriptor, R, P>(
         }
       });
     const returned = firstHalf
-      ? graphic.withData(segment.update!.next, hook)
-      : hook();
+      ? graphic.withData(segment.update!.next, () => call(hook))
+      : call(hook);
     if (returned === null) return null;
     assertNotPromise(
       returned,
@@ -158,7 +169,10 @@ export function replay<D extends GraphicDescriptor, R, P>(
     // First asked when the first half is built, with `graphic.data` the
     // new data then (see build()), as in real time.
     if (!updates.has(update)) {
-      updates.set(update, hooks().update?.(update.prev, update.next));
+      updates.set(
+        update,
+        call(() => hooks().update?.(update.prev, update.next))
+      );
     }
     return updates.get(update);
   };
@@ -376,7 +390,10 @@ export function replay<D extends GraphicDescriptor, R, P>(
             graphic.setFrameState(state.onAir, state.step);
             show(data);
           },
-          true
+          true,
+          // A setter drawn by toEnd(), or the query before, may have left the
+          // library's state broken, and a wrong answer stays in the plan.
+          call
         );
       });
     } finally {
