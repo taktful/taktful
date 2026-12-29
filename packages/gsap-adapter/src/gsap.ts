@@ -85,7 +85,10 @@ const setNow = (targets: unknown[], vars: gsap.TweenVars) => {
   }
 };
 
-const applyRest = (rest: GsapRestState, exporting: boolean) => {
+const applyRest = (
+  rest: GsapRestState,
+  write: (targets: unknown[], vars: gsap.TweenVars) => void
+) => {
   for (const [targets, vars] of rest) {
     // What render() has not made yet (rest() first runs before it) is
     // skipped, as Web Animations' does: GSAP warns at a null target, an
@@ -94,8 +97,7 @@ const applyRest = (rest: GsapRestState, exporting: boolean) => {
       (target) => target != null
     );
     if (list.length === 0) continue;
-    if (exporting) setNow(list, vars);
-    else gsap.set(list, { ...vars });
+    write(list, vars);
   }
 };
 
@@ -280,6 +282,9 @@ export function gsapAnimator<D extends GraphicDescriptor>(
   // Read when needed: the hooks exist once setup() has run, in load().
   const rest = () => (graphic.hooks as GsapHooks<D>).rest?.() ?? [];
   const replayed = timelinePartsOf();
+  // The hooks the controller calls in a pass or a frame, as the replay's own.
+  const whole = <T>(run: () => T): T =>
+    graphic.renderType === 'non-realtime' ? replayed.hook!(run) : run();
   // The replay undoes a frame in a job of its own too. Undoing it may wake
   // GSAP and run a frame of the host's, so what an error left goes first.
   const undo = (run: () => void) => {
@@ -322,8 +327,17 @@ export function gsapAnimator<D extends GraphicDescriptor>(
     // replay's around() call it, so it is never the outermost.
     reset: () =>
       graphic.renderType === 'non-realtime'
-        ? guarded(() => applyRest(rest(), true))
-        : applyRest(rest(), false),
+        ? // Each value too: a setter it moves may catch an error.
+          whole(() =>
+            guarded(() =>
+              applyRest(whole(rest), (targets, vars) =>
+                whole(() => setNow(targets, vars))
+              )
+            )
+          )
+        : applyRest(rest(), (targets, vars) => gsap.set(targets, { ...vars })),
+    render: whole,
+    userHook: whole,
     guardHook,
     ...replay(graphic, {
       ...replayed,
@@ -871,6 +885,24 @@ const setContext = (context: gsap.Context | null | undefined) => {
   (context as { last?: unknown }).last = last;
 };
 
+/** The state GSAP keeps for the whole page while it renders. */
+interface PageState {
+  flag: unknown;
+  context: gsap.Context | null | undefined;
+}
+const pageState = (): PageState => ({
+  flag: reverting(),
+  context: gsap.context() as gsap.Context | null | undefined,
+});
+const putBackTo = ({ flag, context }: PageState) => {
+  // 0 for undefined, which revert() reads as its default config. The same
+  // here: GSAP starts at undefined, and what is put back once is 0 from then.
+  if ((reverting() || 0) !== (flag || 0)) {
+    upToThrow((stop) => revertingWith(flag || 0, stop));
+  }
+  if ((gsap.context() || null) !== (context || null)) setContext(context);
+};
+
 /** The calls of guarded() that are running, one inside the other. */
 let guards = 0;
 
@@ -896,8 +928,7 @@ let guards = 0;
  * with all of the above.
  */
 const guarded = <T>(run: () => T, failed?: (error: unknown) => void): T => {
-  const flag = reverting();
-  const context = gsap.context();
+  const found = pageState();
   // A new frame can run during `run`: when a listener of the host's or the
   // graphic calls ticker.tick(), or puts the ticker to sleep and the next
   // animation wakes it. Each call has a listener of its own: ticker.add() first
@@ -905,13 +936,6 @@ const guarded = <T>(run: () => T, failed?: (error: unknown) => void): T => {
   // at the end, as in drawAtOnce().
   const markNew = () => {
     if (gsap.ticker.frame !== eagerIn) markFrame();
-  };
-  const putBack = () => {
-    // 0 for undefined, which revert() reads as its default config.
-    if (reverting() !== flag) {
-      upToThrow((stop) => revertingWith(flag || 0, stop));
-    }
-    if ((gsap.context() || null) !== (context || null)) setContext(context);
   };
   guards++;
   try {
@@ -928,7 +952,7 @@ const guarded = <T>(run: () => T, failed?: (error: unknown) => void): T => {
       // short: the listener (GSAP adds it before it wakes a ticker the host
       // has put to sleep again, so it is on also if that throws) and the mark
       // of this frame, and once more what those left, before `run`.
-      putBack();
+      putBackTo(found);
       for (const step of [() => gsap.ticker.add(markNew), markNew]) {
         try {
           step();
@@ -936,13 +960,13 @@ const guarded = <T>(run: () => T, failed?: (error: unknown) => void): T => {
           // The first one is told.
         }
       }
-      putBack();
+      putBackTo(found);
     }
     return run();
   } finally {
     guards--;
     gsap.ticker.remove(markNew);
-    putBack();
+    putBackTo(found);
   }
 };
 
@@ -1306,8 +1330,36 @@ const drawing: Pick<
  */
 const timelinePartsOf = (): ReplayParts<Timeline, Timeline> => {
   const kills: Kills = { tweens: new Map(), timelines: new Map() };
+  /**
+   * What the pass or the frame that runs started with. Nothing of GSAP's is
+   * on the stack when the replay calls a hook, so any other state then was
+   * left there by an error the graphic caught.
+   */
+  let base: PageState | undefined;
+  /**
+   * One call into the graphic, with that state before and after it: a hook
+   * that catches an error of GSAP's then leaves the same frame, whether the
+   * next hook runs in this pass or in a later one. Before it too, for a setter
+   * that caught one while place() or toEnd() drew it: a call or the end of the
+   * pass comes after those. Outside a pass (the rest state at load), what it
+   * finds is put back.
+   */
+  const whole = <T>(run: () => T): T => {
+    const state = base ?? pageState();
+    putBackTo(state);
+    try {
+      return run();
+    } finally {
+      putBackTo(state);
+    }
+  };
   return {
     ...drawing,
+    hook: whole,
+    // After it the replay leaves the timeline and resets: a setter that caught
+    // while it drew must not reach the reset, nor a getter of the graphic's
+    // reset that core reads before userHook().
+    toEnd: (part) => whole(() => drawing.toEnd(part)),
     // Handing a timeline over resumes it, which draws one with a negative
     // delay part way: a setter may throw there. The replay hasn't got the
     // part then, so it is undone here, or it would run on GSAP's clock. An
@@ -1343,7 +1395,15 @@ const timelinePartsOf = (): ReplayParts<Timeline, Timeline> => {
         const wasHooking = hooking;
         hooking = kills;
         try {
-          return guardedAfresh(run);
+          return guardedAfresh(() => {
+            const wasBase = base;
+            base = pageState();
+            try {
+              return run();
+            } finally {
+              base = wasBase;
+            }
+          });
         } finally {
           hooking = wasHooking;
         }
