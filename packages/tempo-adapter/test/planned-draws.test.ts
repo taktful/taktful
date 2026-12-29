@@ -293,7 +293,9 @@ describe.each(plannings)('%s planning', (planning, characteristics) => {
       const make = closing('throws', 'whileOnAir');
       const [live] = await liveAt(make, updates, [300]);
       const [got] = await seeks(make, updates, characteristics, [300]);
-      expect(got).toEqual([300, 200, live]);
+      // Whole planning has closed it, and builds from the load.
+      if (whole) expect(got![1]).toBe(500);
+      else expect(got).toEqual([300, 200, live]);
     });
 
     test.each(['cut', 'takeout', 'stop without an animation'])(
@@ -326,8 +328,8 @@ describe.each(plannings)('%s planning', (planning, characteristics) => {
       });
       const [live] = await liveAt(make, held, [4100]);
       const [got] = await seeks(make, held, characteristics, [4100]);
-      // The test mode builds from the load.
-      if (planning !== 'check') expect(got).toEqual([4100, 200, live]);
+      // The other modes build from the load.
+      if (planning === 'default') expect(got).toEqual([4100, 200, live]);
       else expect(got![1]).toBe(500);
     });
 
@@ -610,14 +612,19 @@ describe.each(plannings)('%s planning', (planning, characteristics) => {
       }
     });
 
-    test('a frame before the hook answers 200 when the draw for it fails', async () => {
+    test('a frame before the hook fails only when planning reaches the failed draw', async () => {
       const got = await seeks(
         measuring('faulty'),
         steps,
         characteristics,
         [500]
       );
-      expect(got).toEqual([[500, 200, '35, box 0, read undefined']]);
+      // Whole planning stops before the hook. Otherwise it isn't due yet.
+      expect(got).toEqual([
+        whole
+          ? [500, 500, '10, box 0, read undefined']
+          : [500, 200, '35, box 0, read undefined'],
+      ]);
     });
 
     test('and one after it 500, whether the draw painted or not', async () => {

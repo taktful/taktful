@@ -437,17 +437,18 @@ describe.each([
   });
 
   // What fails to draw as the takeout is placed is the loop's own target:
-  // the takeout started, and is in the program.
-  test('a target that fails to draw: seeks fail', async () => {
+  // the takeout started, and plays (item 367, draw-errors.test.ts).
+  test.each([
+    ['fails once: the takeout plays', 1],
+    ['fails at every draw from there: seeks fail', Infinity],
+  ])('a target that fails to draw %s', async (_, times) => {
     const cause = new Error('paint');
-    let armed = false;
+    let failures = 0;
     const target = {
       x: 0,
       [drawEachWrite]: true as const,
       [drawTarget]() {
-        if (!armed) return;
-        armed = false;
-        throw cause;
+        if (failures-- > 0) throw cause;
       },
     };
     const x = await exported(
@@ -461,19 +462,28 @@ describe.each([
               { x: 1, duration: 500, iterations: Infinity }
             ),
           takeout() {
-            armed = true;
-            return to(box, { opacity: 0, duration: 400 });
+            failures = times;
+            return to(box, { opacity: 0, duration: 400, ease: 'linear' });
           },
         }),
       },
       stop
     );
-    const failed = await x.seek(1000);
-    expect(failed.statusCode).toBe(500);
-    expect(failed.statusMessage).toContain('paint');
-    expect(reports()).toEqual([]);
-    expect(seekErrors()).toMatchObject([{ code: 'draw', cause }]);
-    expect((seekErrors()[0] as { placed?: unknown }).placed).toBeDefined();
+    const answer = await x.seek(1200);
+    if (times === 1) {
+      expect(answer).toEqual(ok);
+      expect(x.styles()).toContain('opacity: 0.5');
+      expect(seekErrors()).toEqual([]);
+    } else {
+      expect(answer.statusCode).toBe(500);
+      expect(answer.statusMessage).toContain('paint');
+      expect(seekErrors()).toMatchObject([{ code: 'draw', cause }]);
+    }
+    // Logged once unless the seek answers with it, and not as a cut (NaN: the
+    // line isn't a takeout's).
+    expect(reports()).toEqual(
+      times === 1 ? [[NaN, expect.objectContaining({ cause })]] : []
+    );
   });
 
   // The check for a promise reads the prototype, which can refuse too.
@@ -585,9 +595,9 @@ describe.each([
     ]);
   });
 
-  // The error holds a placement, of the author's program. The walk's own has
-  // none to look at, and the error is the seek's as it is: as with a time
-  // error, export can't tell it from one of the walk's draws.
+  // The walk plays on past the draw errors of its own program (item 367), so
+  // one a function value throws is of another program. It fails the action,
+  // and the seeks from there, as it is.
   describe("a draw error of the author's own program", () => {
     const inner = new Error('inner draw error');
     const drawing = (box: Box) =>

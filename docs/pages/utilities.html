@@ -124,6 +124,27 @@
       A throw is a <a href="#/utilities/errors">draw error</a>, never a bind
       error. Every changed target still draws when one throws.
     </li>
+    <li>
+      It can draw every value the object has, also the ones from before and
+      after its animations. With nothing to draw, it returns instead of
+      throwing. In a graphic's export, a target that throws makes seeks answer
+      500 until it has been drawn (<a href="#/non-real-time/how"
+        >How each engine draws a frame</a
+      >).
+    </li>
+    <li>
+      It draws from the object's properties and the <code>DrawInfo</code> alone,
+      and each draw that succeeds leaves the object's whole output. Drawing
+      twice with the same properties and time leaves the same picture as drawing
+      once. When a target throws in a graphic's export, everything that write
+      drew is drawn once more.
+    </li>
+    <li>
+      One object draws one output for as long as it is in use. Make it once, in
+      the graphic's setup, instead of in a hook. If one of a hook's objects is
+      left failed in export and the hook picks another, the seeks answer 500,
+      also when the other has the same canvas.
+    </li>
   </ul>
   <p>
     The method is called with the write's <code>DrawInfo</code>:
@@ -212,8 +233,23 @@
     <code>undefined</code>. While it gives an error, every write of a program
     that binds the object draws it, whether or not the write changed it, so an
     identical write after a passing fault draws again. It is read at every
-    write. The object may define the same getter on its canvas, so a host that
-    sees only the page can read it.
+    write. In a graphic's export, such a draw doesn't end the 500s after a
+    failed draw, since it can paint over what was drawn after it. They end when
+    the object draws successfully in its turn, on a retry of the pass, with a
+    changed value or while bound with <code>drawEachWrite</code>. They also end
+    when the getter gave an error after the failed draw, no such draw has
+    succeeded since, and it now gives <code>undefined</code>: export then takes
+    the canvas as repaired. So give <code>undefined</code> only when the canvas
+    shows the current properties. Export stops the seek before a hook or
+    <code>render()</code> can read a canvas with a target still left failed (<a
+      href="#/non-real-time/how"
+      >How each engine draws a frame</a
+    >). Objects that draw on one canvas can share its error. One drawn only for
+    the other's error can paint over what showed. Export then treats it as
+    failed too, even if it never threw. It gives <code>undefined</code> only
+    once it has itself been drawn or repainted since the failure. The object may
+    define the same getter on its canvas, so a host that sees only the page can
+    read it.
   </p>
   <pre><code>import { drawFailure, drawTarget } from '@taktful/tempo';
 

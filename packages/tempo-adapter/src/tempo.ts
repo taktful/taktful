@@ -387,11 +387,11 @@ export function tempoAnimator<D extends GraphicDescriptor>(
    * any other reset does; so the rest animation at load leaves no trace in
    * the program, live or in export.
    */
-  let restAtLoad: (() => void) | undefined;
-  const leaveRestAtLoad = () => {
+  let restAtLoad: ((teardown: boolean) => void) | undefined;
+  const leaveRestAtLoad = (teardown = false) => {
     const putBack = restAtLoad;
     restAtLoad = undefined;
-    putBack?.();
+    putBack?.(teardown);
   };
   /**
    * The rest animation for build() and prepare() at load: on the player in
@@ -409,11 +409,33 @@ export function tempoAnimator<D extends GraphicDescriptor>(
     }
     const rest = exp().user(() => hooks().rest?.());
     if (!rest) return;
-    const program = createProgram();
+    // Only build() and prepare() see the rest animation. Its values are
+    // put back before render(), even on teardown after a failed load. The
+    // export program can't see failures left by this separate program.
+    const program = createProgram({
+      onDrawError(error) {
+        console.error(
+          `tempo: a target of "${graphic.descriptor.id}" failed to draw in its rest animation at the load:`,
+          error
+        );
+        return true;
+      },
+    });
     const p = exp().user(() => program.place(rest, { at: 0 }));
     exp().refuseMediaAtRest(program.targetsOf(p));
     program.write(0);
-    restAtLoad = () => program.restore();
+    restAtLoad = (teardown) => {
+      program.restore();
+      // At teardown there is no frame to refuse. onDrawError already
+      // logged any draw error, just as the export walk does at teardown.
+      if (teardown) return;
+      const undrawn = program.leftFailed();
+      if (undrawn) throw undrawn;
+    };
+    // Even looking up a missing hook can run code that reads the page.
+    // Stop before the controller looks up build() or prepare().
+    const failed = program.leftFailed();
+    if (failed) throw failed;
   };
 
   return {
@@ -534,12 +556,14 @@ export function tempoAnimator<D extends GraphicDescriptor>(
     seek: (ms) => exp().seek(ms),
     drawnPlan: () => nrt?.drawnPlan(),
     teardown() {
-      // A load that failed before its render (build() threw) left the
-      // rest animation placed: put back first.
-      leaveRestAtLoad();
-      player?.dispose();
-      // A walk made already; none is made here.
-      nrt?.teardown();
+      // A load that failed before its render left the rest animation
+      // placed. Finish teardown even if a setter throws on restoration.
+      try {
+        leaveRestAtLoad(true);
+      } finally {
+        player?.dispose();
+        nrt?.teardown();
+      }
     },
   };
 }

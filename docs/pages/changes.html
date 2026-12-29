@@ -566,6 +566,28 @@
       stops at the time sought. A forward export can then call the hooks and
       <code>render()</code> fewer times.
     </li>
+    <li>
+      With the tempo adapter, a target that draws itself (a shader or your own)
+      and throws as it draws no longer fails the action in export. Export logs
+      the error with
+      <code>console.error</code> once per message per schedule, except for the
+      error the seek returns. Seeks answer 500 while the target is left failed
+      (<a href="#/non-real-time/how">How each engine draws a frame</a>). Before,
+      a draw error during an action made every seek from there on answer 500,
+      and a single draw error in <code>rest()</code> made the load answer 500. A
+      target that failed while export put its values back could also keep an old
+      picture while seeks answered 200. Export now retries the failed
+      <code>rest()</code> draw and refuses the load if the retry fails. A
+      graphic can now answer 500 where it answered 200 before. Export stops
+      before a hook, a <code>render()</code>
+      or the start of an animation can read a failed draw, even when planning
+      ahead of the frame. A seek back can also answer 500, and
+      <code>setActionsSchedule()</code> can reject with the draw error. The next
+      seek retries the failed pass, even for an object no longer bound. It can
+      still fail if the object can't draw its original values, for example when
+      <code>render()</code> has closed its bitmap. A target with nothing to draw
+      should return from its draw instead of throwing.
+    </li>
   </ul>
 
   <h3>Video and audio targets</h3>

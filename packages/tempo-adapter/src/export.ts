@@ -117,11 +117,23 @@ const planningModeOf = (
     ? 'whole'
     : undefined;
 
+/** Abort the seek even inside a tentative walk, an action or a rewind. */
+class SeekError extends Error {}
+
+/** Stop before the graphic can act on an incomplete picture (item 367). */
+class UndrawnError extends SeekError {
+  readonly draw: Error;
+  constructor(draw: Error) {
+    super(draw.message);
+    this.draw = draw;
+  }
+}
+
 /**
  * What the stage watch throws: an Error, not an UnsupportedError (the
  * planner would take that for a refusal), and never a drop.
  */
-class StageWatchError extends Error {
+class StageWatchError extends SeekError {
   override name = 'StageWatchError';
 }
 
@@ -828,6 +840,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
      * takes its own along. `nth` is which one at that time, from 0.
      */
     unbound: { at: number; nth: number; error: unknown }[];
+    /**
+     * The draw errors played on past and not logged yet, by message, the
+     * earliest of each. `left`: as the seek to `at` put back what an earlier
+     * seek or walk left.
+     */
+    undrawn: Map<string, { at: number; error: Error; left: boolean }>;
     /** This stretch plans on from a candidate: what it finds is tentative. */
     resumed: boolean;
     /** Where this stretch began. */
@@ -954,9 +972,58 @@ export function nonRealTime<D extends GraphicDescriptor>(
   };
 
   let program: Program | undefined;
+  /** The time sought, while a seek runs. */
+  let soughtAt: number | undefined;
+  /** While teardown() puts the values back. */
+  let tearingDown = false;
+  /** The draw errors logged for the schedule `version`, by message. */
+  let undrawnLogged = { version: -1, keys: new Set<string>() };
+  const loggedFor = (version: number) => {
+    if (undrawnLogged.version !== version) {
+      undrawnLogged = { version, keys: new Set() };
+    }
+    return undrawnLogged.keys;
+  };
+  /**
+   * A draw error of the program's (item 367): as live, the command and its
+   * animation stand. A target left failed stops the seek before the next
+   * reader or at the frame (`Program.leftFailed`), wherever it failed. `at` is the time of
+   * the write live drew it for, earlier than the event it is drawn before.
+   * At teardown the error is logged, as live reports it.
+   */
+  const playsOn = (error: Error, putBack: boolean, at: number): boolean => {
+    if (tearingDown) {
+      console.error(
+        `tempo: a target of "${graphic.descriptor.id}" failed to draw at teardown:`,
+        error
+      );
+      return true;
+    }
+    if (phase === undefined) return false;
+    const w = phase === 'plan' ? active : current?.walk;
+    if (!w) return true;
+    // Put back as a seek starts over: of no step of the walk. Noted at the
+    // time sought, unless this walk has the same error at a step.
+    if (!putBack) {
+      noteUndrawn(w, at, error);
+    } else if (soughtAt !== undefined && !w.undrawn.has(error.message)) {
+      noteUndrawn(w, soughtAt, error, true);
+    }
+    return true;
+  };
+  const noteUndrawn = (w: Walk, at: number, error: Error, left = false) => {
+    const { message } = error;
+    if (loggedFor(graphic.scheduleVersion).has(message)) return;
+    const known = w.undrawn.get(message);
+    if (!known || at < known.at) w.undrawn.set(message, { at, error, left });
+  };
   const programOf = () => {
     if (program) return program;
-    program = createProgram({ deferDraws: LOAD_TIME });
+    program = createProgram({
+      deferDraws: LOAD_TIME,
+      beforeBind: checkDraws,
+      onDrawError: (error, _target, putBack, at) => playsOn(error, putBack, at),
+    });
     probeOf(graphic.renderCharacteristics)?.({ program });
     return program;
   };
@@ -1029,8 +1096,24 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * back to build again, are no writes of live's.
    */
   const user = <R>(run: () => R): R => {
-    if (depth === 0) program?.drawPending();
+    if (depth === 0) drawBefore();
     return asUser(run);
+  };
+  const drawBefore = () => {
+    program?.drawPending();
+    // Starting over can itself leave a put-back failed. Retry that pass
+    // before the load's reset or render gets a chance to read it.
+    if (time === LOAD_TIME && program?.retryDraws()) program.drawPending();
+    checkDraws();
+  };
+  /**
+   * Even an event after the frame can bind a target whose baseline will
+   * paint over setup when the walk puts it back. Stop before the reader,
+   * including after place() writes again just before capture.
+   */
+  const checkDraws = () => {
+    const error = program?.leftFailed();
+    if (error) throw new UndrawnError(error);
   };
   /** User code live has no event for: a checking render. */
   const asUser = <R>(run: () => R): R => {
@@ -1069,30 +1152,15 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * Its placement is taken out of the program first. Planning runs ahead of
    * the seek's time, so the program outlives the failed step: the next
    * restore() would draw every target still bound, and seek the clip in a
-   * frame before the step.
+   * frame before the step. A draw error that survives replay stops the
+   * seek before binding, so no placement needs removing in that case.
    */
   const placeNow = (anim: Animation, ofRest = false): Placed => {
     const program = programOf();
     const mark = program.mark();
-    let p: Placed;
-    let failed: { error: unknown } | undefined;
-    try {
-      // A bind's function values, its pre-write and a capture's ease are
-      // user code too (§7, a read of the plan).
-      p = user(() => program.place(anim, { at: now() }));
-    } catch (error) {
-      // Another target's draw failed: the placement is in the program. A
-      // draw error of a program of the author's own, which a function value
-      // runs as the animation binds, holds that program's placement, and
-      // nothing was placed here.
-      const made =
-        isTempoError(error, 'draw') && program.mark().entries > mark.entries
-          ? error.placed
-          : undefined;
-      if (!made) throw error;
-      p = made;
-      failed = { error };
-    }
+    // A bind's function values, its pre-write and a capture's ease are user
+    // code too (§7, a read of the plan).
+    const p = user(() => program.place(anim, { at: now() }));
     const media = mediaIn(program.targetsOf(p));
     if (media) {
       // First: the message reads the element, which is the page's.
@@ -1111,7 +1179,6 @@ export function nonRealTime<D extends GraphicDescriptor>(
         )
       );
     }
-    if (failed) throw failed.error;
     placedSinceReset = true;
     return p;
   };
@@ -1128,8 +1195,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
       else program.rewind(mark);
     } catch {
       // Both drop the entries before they write, and neither refuses the
-      // mark, taken just before the placement. So a draw or a setter of a
-      // target that stays bound failed; the step fails for its media.
+      // mark, taken just before the placement. So a setter of a target that
+      // stays bound failed (a draw error goes to playsOn()); the step fails
+      // for its media.
     }
   };
   /** Place `anim` now; null when tempo refuses to bind it. */
@@ -1565,7 +1633,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     if (!rewound) return place(anim);
     try {
       return place(anim);
-    } catch {
+    } catch (error) {
+      if (isErrorOf(error, SeekError)) throw error;
       throw new RewindMiss('refused');
     }
   };
@@ -1604,7 +1673,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * - the walk's own errors;
    * - a media target's refusal (item 370), which is export's own: live plays
    *   the takeout, so a cut would be a frame live never shows;
-   * - a tempo draw error, thrown once the placement is in the program;
+   * - a tempo draw error: of a program of the author's own, as those of
+   *   export's go to playsOn(). It fails its action;
    * - a tempo time error: place() checks the walk's own time before it binds,
    *   and a wrong one is a bug here, not in the takeout. A function value
    *   that uses a program of its own can throw one too, and fails the seeks
@@ -1663,7 +1733,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     try {
       fresh();
       // Drawn while the graphic's data is still the event's before, as live.
-      programOf().drawPending();
+      drawBefore();
       const anim = withDataOf(segment, call);
       try {
         assertNotPromise(
@@ -1789,8 +1859,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
       }
       anim = hookOf(segment);
     } catch (error) {
-      // The stage watch's error fails the seek (§7): never a miss.
-      if (isErrorOf(error, RewindMiss) || isErrorOf(error, StageWatchError)) {
+      // A seek error is never a miss (§7).
+      if (isErrorOf(error, RewindMiss) || isErrorOf(error, SeekError)) {
         throw error;
       }
       if (rewound && movedSoFar(segment)) throw new RewindMiss('refused');
@@ -2358,10 +2428,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
     startOver();
     time = LOAD_TIME;
     graphic.setFrameState(false, undefined);
-    if (resetAtSetup)
+    if (resetAtSetup) {
+      // The render's update normally supplies the load time. A reset
+      // reads first, so a retry must already draw for this seek.
+      if (program?.leftFailed()) program.write(LOAD_TIME);
       graphic.withData(initial, () =>
         user(() => resetAtSetup.call(setupHooks))
       );
+    }
     show(initial);
     graphic.reset();
   };
@@ -2721,7 +2795,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         }
         fresh();
         // Core calls the hook directly as soon as reach returns.
-        programOf().drawPending();
+        drawBefore();
       },
       (data, index, drained) => {
         if (!drained) {
@@ -2764,6 +2838,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       fresh: true,
       failed: undefined,
       unbound: [],
+      undrawn: new Map(),
       resumed: false,
       from: { iteration: 0, segments: 0, changes: 0, steps: 0 },
       refusals: [],
@@ -2939,13 +3014,13 @@ export function nonRealTime<D extends GraphicDescriptor>(
   let stepping = false;
   /**
    * What the walk throws that is not a step failing as live fails its
-   * action: its own restarts, the stage watch's error (an adapter bug's
-   * too), and the checks of the export contract.
+   * action: its own restarts, errors that abort the seek,
+   * and the checks of the export contract.
    */
   const walkOwns = (error: unknown): boolean =>
     error === restart ||
     error === unprepared ||
-    isErrorOf(error, StageWatchError) ||
+    isErrorOf(error, SeekError) ||
     isErrorOf(error, KeyedHookError) ||
     isErrorOf(error, FlagError) ||
     isErrorOf(error, RewindMiss);
@@ -3144,7 +3219,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           w = undefined;
           continue;
         }
-        if (resumed && !isErrorOf(error, StageWatchError)) {
+        if (resumed && !isErrorOf(error, SeekError)) {
           return fallback(plan, w, seek, { error });
         }
         if (resumed) planning.journal.rollback();
@@ -3203,7 +3278,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       try {
         refused = await settle(w);
       } catch (error) {
-        if (resumed && !isErrorOf(error, StageWatchError)) {
+        if (resumed && !isErrorOf(error, SeekError)) {
           w.where = {
             kind: 'check',
             iteration: w.planner.iterations,
@@ -3308,7 +3383,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         };
       }
     }
-    if (firstThrew && isErrorOf(firstError, StageWatchError)) {
+    if (firstThrew && isErrorOf(firstError, SeekError)) {
       dropPlan();
       throw firstError;
     }
@@ -3558,6 +3633,36 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
   };
 
+  /**
+   * Logs each draw error at or before `ms`, as live reports it: when a seek
+   * first reaches it, since planning runs ahead. Once per schedule for each
+   * message, as a target that can't be drawn fails at every write. Not the
+   * error the seek itself answers with, whose message is `answered`. Only the
+   * message is kept then: an error holds what its stack and cause hold.
+   */
+  const reportUndrawn = (
+    { version, walk }: Current,
+    ms: number,
+    answered: string | undefined
+  ) => {
+    const logged = loggedFor(version);
+    for (const [message, { at, error, left }] of walk?.undrawn ?? []) {
+      if (at > ms || message === answered) continue;
+      walk!.undrawn.delete(message);
+      if (logged.has(message)) continue;
+      logged.add(message);
+      const where = left
+        ? `as the seek to ${at} ms started over`
+        : at === LOAD_TIME
+          ? 'at the load'
+          : `at ${at} ms`;
+      console.error(
+        `tempo: a target of "${graphic.descriptor.id}" failed to draw ${where}; export plays on, as real time does:`,
+        error
+      );
+    }
+  };
+
   /** The step built; for a segment, segmentStart's answer. */
   const perform = (step: Step, entered: boolean) => {
     time = step.at;
@@ -3800,10 +3905,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
             try {
               answer = perform(s, true);
             } catch (error) {
-              if (
-                isErrorOf(error, RewindMiss) ||
-                isErrorOf(error, StageWatchError)
-              ) {
+              if (isErrorOf(error, RewindMiss) || isErrorOf(error, SeekError)) {
                 throw error;
               }
               throw refusedAtK(error ?? 'undefined');
@@ -4209,9 +4311,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
             reportDrop(ms, drop.error, true);
             throw error;
           }
-          // A build from the load throws as before, and the watch's error
-          // fails the seek: neither is a drop.
-          if (plan.start < 0 || isErrorOf(error, StageWatchError)) {
+          // A build from the load throws as before, and a seek error
+          // always ends the seek: neither is a drop.
+          if (plan.start < 0 || isErrorOf(error, SeekError)) {
             throw error;
           }
           // A drop: the same seek builds from the load, and the plan's
@@ -4308,8 +4410,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
       let failed = true;
       try {
         // The render body is user code; the writes around it are tempo's.
-        if (time === undefined) asUser(render);
-        else {
+        if (time === undefined) {
+          // A checking render has no event time, but can read the page too.
+          if (seeking) checkDraws();
+          asUser(render);
+        } else {
           const inPage = entering;
           entering = undefined;
           programOf().update(
@@ -4409,6 +4514,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     async seek(ms = LOAD_TIME, repeats?: ReadonlyMap<number, string>) {
       checkingUpdates = repeats;
       seeking = true;
+      soughtAt = repeats ? undefined : ms;
+      let answered: string | undefined;
       let keyed: Verdicts | undefined;
       try {
         // A write that landed between calls into the graphic: checked, or
@@ -4416,6 +4523,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         if (stageWatchModeOf(graphic.renderCharacteristics)) watch?.drain();
         else watch?.check();
         if (!repeats) programOf().seekTo(ms);
+        program?.retryDraws();
         for (;;) {
           try {
             await planTo(ms);
@@ -4446,11 +4554,16 @@ export function nonRealTime<D extends GraphicDescriptor>(
             throw failed.error;
           }
           if (build(plan, ms) === 'again') continue;
-          // 3. Draw. A throw here is a host bug, not part of a build.
+          // 3. Draw. What throws here is the frame's own failure: the plan
+          // and the build stand.
           phase = 'draw';
           plan.previousFrame = builtAt = ms;
           programOf().write(ms);
           programOf().drawPending();
+          // A target that failed, here or on the way, and wasn't drawn since:
+          // the frame may show part of its picture, or an old one.
+          const undrawn = programOf().leftFailed();
+          if (undrawn) throw undrawn;
           const state = plan.walk!.planner.stateAt(ms);
           graphic.setFrameState(state.onAir, state.step);
           phase = undefined;
@@ -4468,18 +4581,29 @@ export function nonRealTime<D extends GraphicDescriptor>(
         // Built again, from a start-over, by the next seek.
         if (current) current.cursor = undefined;
         buildRead = undefined;
+        if (isErrorOf(error, UndrawnError)) {
+          // The next seek must start over, even if a build was interrupted.
+          dropPlan();
+          answered = error.draw.message;
+          throw error.draw;
+        }
+        if (isErrorOf(error, Error)) answered = error.message;
         throw error;
       } finally {
         // The seek ends here, before any wait on a verdict (§7, step 2).
         checkingUpdates = undefined;
         seeking = false;
+        soughtAt = undefined;
         phase = undefined;
         time = undefined;
         const plan = sought;
         sought = undefined;
         watch?.drain();
         // Not for set()'s check of its updates, which is no seek.
-        if (plan && !repeats) reportUnbound(plan, ms);
+        if (plan && !repeats) {
+          reportUnbound(plan, ms);
+          reportUndrawn(plan, ms, answered);
+        }
       }
       if (!keyed) return;
       // Step 3: only with a keyed canvas, after the seek has ended.
@@ -4495,8 +4619,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     /** Runs `run` as user code, inside the read window (§7). */
     user,
     /**
-     * What this walk throws out of a hook call, not the hook: the stage
-     * watch's error (an adapter bug's too), 'check''s error for a key a
+     * What this walk throws out of a hook call, not the hook: a seek
+     * error (including a draw that blocks a reader), 'check''s error for a key a
      * hook added and its flag check's for a `checkpoints` that isn't
      * false, a rewind's miss, and the walk's own restarts. Never passed
      * over as a hook's own error is (Animator.ownsError).
@@ -4684,12 +4808,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
     teardown() {
       watch?.disconnect();
       watch = undefined;
+      tearingDown = true;
       try {
         // Throws what a setter of the graphic's throws.
         program?.restore();
         program?.drawPending();
         program?.truncate();
       } finally {
+        tearingDown = false;
         current = undefined;
         // The last failed bind's. The refusal holds the whole walk, with
         // every error in it: V8 keeps the functions of an error's stack until

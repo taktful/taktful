@@ -668,87 +668,110 @@ describe('a refused placement leaves the program (item 370)', () => {
 
   // The search for a media target passes over a target it can't read, here a
   // proxy whose prototype throws once it is animated. An error there would
-  // replace the draw error of the placement, and cut the takeout.
+  // replace the refusal, or cut the takeout. A failed pre-bind draw that survives
+  // replay stops the seek before the media check (item 367).
   describe.each([
     ['default', {}],
     ['whole', { v_tempoPlanning: 'whole' }],
-  ])('a takeout of a target that breaks instanceof, %s planning', (_, more) => {
-    test.each([
-      { clip: true, drawFails: true },
-      { clip: true, drawFails: false },
-      { clip: false, drawFails: true },
-      { clip: false, drawFails: false },
-    ])(
-      'with a clip: $clip, another target fails to draw: $drawFails',
-      async ({ clip, drawFails }) => {
-        const draws: DrawInfo[] = [];
-        let built = false;
-        const odd = new Proxy(
-          { x: 0 },
-          {
-            getPrototypeOf(t) {
-              if (built) throw new Error('prototype');
-              return Reflect.getPrototypeOf(t);
-            },
-          }
-        );
-        // Fails the one draw place() makes before it binds.
-        let armed = false;
-        const other = {
-          x: 0,
-          [drawEachWrite]: true as const,
-          [drawTarget](info: DrawInfo) {
-            if (!armed || info.time !== 500) return;
-            armed = false;
-            throw new Error('no context');
-          },
-        };
-        const graphic = graphicOf(() => {
-          const out = timeline().to(odd, { x: 1, duration: 200 }, 0);
-          if (clip) {
-            const media = clipOf(video());
-            spyDraws(media, draws);
-            out.add(mediaTime(media), 0);
-          }
-          built = true;
-          return {
-            render() {},
-            take: () => fromTo(other, { x: 0 }, { x: 1, duration: 100 }),
-            takeout: () => {
-              armed = drawFails;
-              return out;
+  ])(
+    'a takeout of a target that breaks instanceof, %s planning',
+    (planning, more) => {
+      test.each([
+        { clip: true, drawFails: true },
+        { clip: true, drawFails: false },
+        { clip: false, drawFails: true },
+        { clip: false, drawFails: false },
+        { clip: true, drawFails: 'always' },
+        { clip: false, drawFails: 'always' },
+      ])(
+        'with a clip: $clip, another target fails to draw: $drawFails',
+        async ({ clip, drawFails }) => {
+          const draws: DrawInfo[] = [];
+          let built = false;
+          const odd = new Proxy(
+            { x: 0 },
+            {
+              getPrototypeOf(t) {
+                if (built) throw new Error('prototype');
+                return Reflect.getPrototypeOf(t);
+              },
+            }
+          );
+          // Fails the one draw place() makes before it binds, or each from then.
+          let armed = false;
+          const other = {
+            x: 0,
+            [drawEachWrite]: true as const,
+            [drawTarget](info: DrawInfo) {
+              if (!armed) return;
+              if (drawFails !== 'always') {
+                if (info.time !== 500) return;
+                armed = false;
+              }
+              throw new Error('no context');
             },
           };
-        });
-        expect(
-          await graphic.load({
-            renderType: 'non-realtime',
-            renderCharacteristics: more,
-          } as never)
-        ).toEqual({ statusCode: 200 });
-        await graphic.setActionsSchedule(
-          schedule([200, 'playAction'], [500, 'stopAction'])
-        );
-        for (const timestamp of [300, 500, 550, 300, 800]) {
+          const graphic = graphicOf(() => {
+            const out = timeline().to(odd, { x: 1, duration: 200 }, 0);
+            if (clip) {
+              const media = clipOf(video());
+              spyDraws(media, draws);
+              out.add(mediaTime(media), 0);
+            }
+            built = true;
+            return {
+              render() {},
+              take: () => fromTo(other, { x: 0 }, { x: 1, duration: 100 }),
+              takeout: () => {
+                armed = drawFails !== false;
+                return out;
+              },
+            };
+          });
           expect(
-            await graphic.goToTime({ timestamp } as never),
-            `${timestamp}`
-          ).toEqual(
-            timestamp < 500 || (!clip && !drawFails)
-              ? { statusCode: 200 }
-              : clip
-                ? refused(500)
-                : {
+            await graphic.load({
+              renderType: 'non-realtime',
+              renderCharacteristics: more,
+            } as never)
+          ).toEqual({ statusCode: 200 });
+          await graphic.setActionsSchedule(
+            schedule([200, 'playAction'], [500, 'stopAction'])
+          );
+          // By default a seek plans no further: nothing is armed yet.
+          let sought = planning === 'whole';
+          for (const timestamp of [300, 500, 550, 300, 800]) {
+            expect(
+              await graphic.goToTime({ timestamp } as never),
+              `${timestamp}`
+            ).toEqual(
+              drawFails === 'always' && (sought || timestamp >= 500)
+                ? {
                     statusCode: 500,
                     statusMessage: expect.stringContaining('draw: no context'),
                   }
-          );
+                : clip && timestamp >= 500
+                  ? refused(500)
+                  : { statusCode: 200 }
+            );
+            sought = true;
+          }
+          // A failure drawn past is logged, once.
+          if (!clip && drawFails === true) {
+            const { calls } = vi.mocked(console.error).mock;
+            expect(
+              calls.filter(
+                ([message, error]) =>
+                  String(message).includes('failed to draw') &&
+                  String(error).includes('no context')
+              )
+            ).toHaveLength(1);
+          }
+          expect(draws).toEqual([]);
+          expect(errors.map(String).join()).not.toContain('could not start');
         }
-        expect(draws).toEqual([]);
-        expect(errors.map(String).join()).not.toContain('could not start');
-      }
-    );
-  });
+      );
+    }
+  );
 
   // The message reads the element, whose properties may be getters of the
   // page's.

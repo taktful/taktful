@@ -53,7 +53,9 @@
     <li>
       <code>goToTime({ timestamp })</code>: draw the frame at that time. A frame
       depends only on the schedule and the time, not on the frames drawn before
-      it. At or after an action the graphic refused (a hook threw an
+      it (one exception: a tempo target that can't be drawn, see
+      <a href="#/non-real-time/how">How each engine draws a frame</a>). At or
+      after an action the graphic refused (a hook threw an
       <code>UnsupportedError</code>), the seek draws the frame, which leaves the
       action out, and answers that refusal as real time answers the action: its
       status code, message and result. With several, the first. The refusal's
@@ -90,7 +92,11 @@
       as it starts, the takeout is refused instead, as in real time: the graphic
       stays on air and nothing is logged. Seeks answer the refusal if an action
       started the takeout. After a refused automatic takeout they still answer
-      200, since no action asked for it. A
+      200, since no action asked for it. With tempo, a target that draws itself
+      (a shader or your own) and throws as it draws doesn't fail the action
+      either, as in real time. Instead, seeks answer 500 until the target has
+      been drawn (see
+      <a href="#/non-real-time/how">How each engine draws a frame</a>). A
       <code>prepare</code> that throws for data that appears only after a
       refused update (a later update merged with it, data no action gives) fails
       from the time of the update that shows it: where real time would fail an
@@ -233,6 +239,74 @@
         showed before. Until its first binding, even a
         <code>drawEachWrite</code> target keeps that last paint on an unchanged
         seek.
+      </p>
+      <p>
+        When a
+        <a href="#/utilities/draw-target">target that draws itself</a> throws
+        while export plans or builds a frame, the write finishes as in live
+        playback. Export repeats the draw pass in the same order, giving each
+        target the same time it got on the first pass. A target that throws
+        again is left failed. A later write can draw it successfully when its
+        values change, or at every write while bound with
+        <a href="#/utilities/draw-target"><code>drawEachWrite</code></a
+        >. While any target is left failed, each seek answers 500 with its draw
+        error. On the next seek, export retries the failed pass in order.
+        Retrying only the failed target could paint over what was drawn after
+        it. If the target's
+        <a href="#/utilities/draw-target"><code>drawFailure</code></a> gave an
+        error after the failed draw and later gives <code>undefined</code>,
+        export takes the target as repaired if no draw just for that error has
+        succeeded since. If several objects share the error, a draw just for
+        that error can paint over another object. Export then treats that drawer
+        as failed too, even if it never threw. On a retry, export draws it first
+        so the objects with a turn can paint over it. A successful retry or a
+        successful draw in its own turn clears the failure.
+      </p>
+      <p>
+        A hook, a <code>render()</code> or the start of an animation can read
+        the picture. If a target is still left failed, export stops before that
+        code runs and the seek answers 500 with the draw error. This includes a
+        draw just before an animation takes its starting values. Even a hook
+        planned after the frame can change which objects export draws and puts
+        back, so the same rule applies there. Export can't tell whether the code
+        would read the canvas or even repair it. The next seek plans again from
+        the load. If the retry succeeds, the code can run again. A repair that
+        needs the blocked code itself to run can still require reloading the
+        graphic.
+      </p>
+      <p>
+        A seek back puts the values from before an animation back. Export
+        retries a failed draw of those values when it starts over, even if the
+        target is no longer bound. If the target still can't draw them, the seek
+        answers 500. A new <code>setActionsSchedule</code> can also reject with
+        the draw error, leaving the previous schedule in place. This can happen
+        even with one object made once in setup. Making a new object in a hook
+        or <code>render()</code> doesn't help, because export can't tell whether
+        it covers what the failed one left.
+      </p>
+      <p>
+        So a target must be able to draw the values it has outside its
+        animations too: a seek to a time before or after its animation puts
+        those values back. A target with nothing to draw, such as one whose
+        bitmap is closed or whose canvas is gone, should return from its draw
+        instead of throwing. Then nothing has failed, and the seeks answer 200.
+      </p>
+      <p>
+        When a seek puts an object back before its animation, the log names the
+        seek that started over. Otherwise it names the write that changed the
+        object. Export logs a draw error at an earlier time with
+        <code>console.error</code>, once in a schedule for each message, when a
+        seek first reaches that time. It omits the error the seek returns. A
+        draw error in the <code>rest()</code> animation at the load is logged,
+        and the load answers 500 if the drawing still fails on replay. Even
+        looking up <code>build()</code> or <code>prepare()</code> can read the
+        picture. Export can't tell whether that happened, so it refuses the load
+        even when neither hook is present. The load also answers 500 if export
+        can't draw the values it puts back after <code>rest()</code>. If the
+        load has already failed, <code>dispose()</code>
+        still puts the values back and logs any draw error without failing. A
+        draw error that a hook or
+        <code>render()</code> itself throws fails the action, as any error does.
       </p>
     </li>
     <li>

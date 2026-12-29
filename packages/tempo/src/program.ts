@@ -43,7 +43,7 @@ import {
   steadySpan,
   type WarnReason,
 } from './evaluate.ts';
-import { DeferredDraws } from './deferred.ts';
+import { DeferredDraws, type DrawnFor } from './deferred.ts';
 import { warpForward, warpInverse } from './ease.ts';
 import { Heap } from './heap.ts';
 import { placementMarkers, sortReports, type MarkerReport } from './markers.ts';
@@ -155,8 +155,28 @@ export interface ProgramOptions {
    * told the time sought (`seekTo`).
    */
   deferDraws?: number;
+  /** @internal After the pre-bind write and its draws, before any capture. */
+  beforeBind?: () => void;
   /** Warnings (§5.3.3): a capture that stopped fitting its track. Default: `console.warn`. */
   onWarning?: (message: string) => void;
+  /**
+   * @internal For a host that plays on past a draw error, as a player does
+   * (§5.7): asked with each error of this program's own draws. True: the
+   * host has it, and the command that drew returns as if nothing failed.
+   * False: thrown out of the command, as without it. `target` is what failed
+   * (none for the program's own `draw`). `putBack`: as a `restore()` put its
+   * values back, not as the program played. `at`: the time of the write the
+   * draw is for, which with `deferDraws` can be before the last one.
+   *
+   * With it, a pass in which a draw threw is drawn once more (`#doDraw`), and
+   * `leftFailed()` says whether the picture can be trusted.
+   */
+  onDrawError?: (
+    error: TempoError,
+    target: object | undefined,
+    putBack: boolean,
+    at: number
+  ) => boolean;
 }
 
 function unstoredHeap(): Heap<Unstored> {
@@ -1460,7 +1480,9 @@ export class Core {
    * window's redraw at the painted frame's time comes after a reset from
    * the window, whose period starts later. Each is told `info`. Every one
    * runs, until `stop` says to (a draw, or a read of a `drawFailure`,
-   * disposed the player); `result` hears each outcome, an error included.
+   * disposed the player); `result` hears each outcome, an error included, and
+   * whether it was the target's turn: false for one drawn only because of its
+   * `drawFailure`, which a graphic whose draws all succeed wouldn't draw.
    *
    * A write run from user code in the pass (a draw, a read of a drawer's
    * `drawEachWrite` or `drawFailure`, `before`; a reset's write included)
@@ -1483,7 +1505,13 @@ export class Core {
    */
   drawTargets(
     info: DrawInfo,
-    result: (source: object, error: unknown, failed: boolean) => void,
+    result: (
+      source: object,
+      error: unknown,
+      failed: boolean,
+      turn: boolean,
+      drawn: DrawInfo
+    ) => void,
     before?: (target: DrawTarget) => void,
     stop?: () => boolean,
     player = false
@@ -1504,7 +1532,7 @@ export class Core {
     let drawers = false;
     /** The changed targets with a turn among the drawers. */
     const late = new Set<DrawTarget>();
-    const draw = (t: DrawTarget) => {
+    const draw = (t: DrawTarget, turn = true) => {
       if (stop?.()) return;
       before?.(t);
       // User code ran since the pass last looked: `before`, which reads the
@@ -1526,10 +1554,10 @@ export class Core {
       try {
         t[drawTarget](own);
       } catch (e) {
-        result(t, e, true);
+        result(t, e, true, turn, own);
         return;
       }
-      result(t, undefined, false);
+      result(t, undefined, false, turn, own);
     };
     /** The drawers, until a write or a reset from user code ends them. */
     const drawDrawers = (): void => {
@@ -1544,16 +1572,18 @@ export class Core {
       for (const t of bound) {
         if (stop?.() || moved()) return;
         if (drawn.has(t)) continue;
-        let wanted: unknown = late.has(t as DrawTarget);
+        let turn = late.has(t as DrawTarget);
+        let wanted: unknown = turn;
         try {
-          wanted ||=
-            (drawsEachWrite(t) &&
-              (player || startedAt(period, t, info.time))) ||
-            (t as DrawTarget)[drawFailure];
+          if (!turn) {
+            turn =
+              drawsEachWrite(t) && (player || startedAt(period, t, info.time));
+            wanted = turn || (t as DrawTarget)[drawFailure];
+          }
         } catch (e) {
           wanted = e;
         }
-        if (wanted) draw(t as DrawTarget);
+        if (wanted) draw(t as DrawTarget, turn);
       }
       // Read here: a reset from a draw before this pass began may have
       // added to it.
@@ -2266,6 +2296,22 @@ export class Core {
   }
 }
 
+/** A target whose last draw in its turn threw (`Program.leftFailed`). */
+interface LeftFailed {
+  error: TempoError;
+  /** Whether its `drawFailure` gave an error once the draw had thrown. */
+  signalled: boolean;
+}
+
+/** Whether the target's `drawFailure` gives an error; `threw` if it throws. */
+function signalsFailure(target: object, threw: boolean): boolean {
+  try {
+    return Boolean((target as Partial<DrawTarget>)[drawFailure]);
+  } catch {
+    return threw;
+  }
+}
+
 /**
  * A manual program, for non-real time (§5.7): entries are appended with an
  * explicit `at`, and `write(T)` draws any time in any order.
@@ -2275,6 +2321,14 @@ export class Program {
   readonly #draw: ((time: number) => void) | undefined;
   /** The draw errors of the command running, or null outside one (§5.7). */
   #drawErrors: TempoError[] | null = null;
+  readonly #beforeBind: ProgramOptions['beforeBind'];
+  readonly #onDrawError: ProgramOptions['onDrawError'];
+  /** With `onDrawError`: the targets left failed (`leftFailed`), in order. */
+  readonly #left = new Map<object, LeftFailed>();
+  /** Targets to retry after a failed pass, in the order to draw them. */
+  #lastPass: { target: DrawTarget; by: DrawnFor | undefined }[] | undefined;
+  /** Counts the draw passes, for a replay to see a write run from a draw. */
+  #draws = 0;
 
   readonly #loadTime: number | undefined;
 
@@ -2284,6 +2338,8 @@ export class Program {
     this.#loadTime = options.deferDraws;
     if (this.#loadTime !== undefined)
       this.#core.writer.deferred = new DeferredDraws(this.#loadTime);
+    this.#onDrawError = options.onDrawError;
+    this.#beforeBind = options.beforeBind;
     this.#core.onWarning =
       options.onWarning ?? ((message) => console.warn(message));
   }
@@ -2304,27 +2360,149 @@ export class Program {
   /**
    * Targets that draw themselves, then the host's `draw(time)`: every one
    * runs, and each error is kept for the command (§5.7).
+   *
+   * With `onDrawError`, a pass in which a draw threw is drawn once more, in
+   * the same order at the same time. A draw that throws may have painted
+   * part of its picture or none, and others may share its output. If every
+   * draw of the second pass succeeds, the picture is the one the pass leaves
+   * when none throws. That holds for targets whose draw depends only on
+   * their values and the time. A target that throws again is left failed.
    */
-  #doDraw(time: number): void {
+  #doDraw(time: number, putBack = false): void {
     this.#undrawn = false;
-    const failed = (e: unknown) => {
-      const error = drawError(e);
+    const playsOn = this.#onDrawError;
+    const held = this.#left.values().next().value?.error;
+    const failed = (error: TempoError, target?: object) => {
+      // Deferred, the write that last changed the target is the one live
+      // drew it for.
+      const by = target && this.#core.writer.deferred?.writeOf(target);
+      // A write back in time to before the target started puts it back too.
+      const back = by
+        ? by.kind === 'restore' ||
+          (by.kind === 'back' && !this.#core.started(target, by.time))
+        : putBack;
+      if (playsOn?.(error, target, back, by?.time ?? time)) return;
       if (this.#drawErrors) this.#drawErrors.push(error);
       else report(error);
     };
-    const nested = this.#core.drawTargets(
-      { time, realTime: false },
-      (_, e, isError) => {
-        if (isError) failed(e);
+    const info: DrawInfo = { time, realTime: false };
+    this.#draws++;
+    const pass: { target: DrawTarget; turn: boolean; drawn: DrawInfo }[] = [];
+    // The errors of the pass, by target: each reported as it is thrown.
+    const threw = new Map<object, TempoError>();
+    let nested = this.#core.drawTargets(info, (t, e, isError, turn, drawn) => {
+      const error = isError ? drawError(e) : undefined;
+      if (playsOn) {
+        pass.push({ target: t as DrawTarget, turn, drawn });
+        this.#drew(t, error, turn);
       }
-    );
+      if (!error) return;
+      threw.set(t, error);
+      failed(error, t);
+    });
+    // Not after a write run from the pass: that drew later targets at its own
+    // time, and what failed here stays failed.
+    if (playsOn && threw.size > 0 && !nested) {
+      const draws = this.#draws;
+      for (const { target, turn, drawn } of pass) {
+        let error: TempoError | undefined;
+        try {
+          target[drawTarget](drawn);
+        } catch (e) {
+          // As reported, if it threw in the pass too.
+          error = threw.get(target) ?? drawError(e);
+        }
+        this.#drew(target, error, turn);
+        if (error && !threw.has(target)) failed(error, target);
+        if (this.#draws === draws) continue;
+        // This draw ran a write: the rest isn't drawn over what it drew, so
+        // what failed in the pass counts as failed, drawn since or not.
+        for (const [t, e] of threw) this.#drew(t, e, false);
+        nested = true;
+        break;
+      }
+    }
+    // Targets drawn for a `drawFailure` they share with one that failed:
+    // their own draws succeed, but painted over what the pass drew before.
+    const cause = threw.values().next().value ?? held;
+    let retry = threw.size > 0;
+    if (cause) {
+      for (const { target, turn } of pass) {
+        if (turn || this.#left.has(target)) continue;
+        this.#left.set(target, { error: cause, signalled: false });
+        // A retry can leave another drawer failed even when nothing threw.
+        retry = true;
+      }
+    }
+    if (this.#left.size === 0 || nested) this.#lastPass = undefined;
+    else if (retry && this.#core.writer.deferred)
+      // A target drawn only for its `drawFailure` may never get a turn.
+      // Retry it first so the targets with a turn paint over it.
+      this.#lastPass = [
+        ...pass.filter((p) => !p.turn && this.#left.has(p.target)),
+        ...pass.filter((p) => p.turn),
+      ].map(({ target }) => ({
+        target,
+        by: this.#core.writer.deferred?.writeOf(target),
+      }));
     // A write run from the pass called it at its own time (item 227).
     if (!this.#draw || nested) return;
     try {
       this.#draw(time);
     } catch (e) {
-      failed(e);
+      failed(drawError(e));
     }
+  }
+
+  /**
+   * Notes how a draw of `target` ended. Only one in its turn ends its
+   * failure: one drawn for its `drawFailure` paints over targets that a
+   * graphic whose draws all succeed draws after it. Such a draw clears the
+   * `drawFailure` too, so from then on that isn't the author's repair.
+   */
+  #drew(target: object, error: TempoError | undefined, turn: boolean): void {
+    const left = this.#left.get(target);
+    if (error) {
+      const signalled =
+        (turn || left?.signalled === true) && signalsFailure(target, false);
+      this.#left.set(target, { error, signalled });
+    } else if (turn) {
+      this.#left.delete(target);
+    } else if (left) {
+      left.signalled = false;
+    }
+  }
+
+  /**
+   * @internal With `onDrawError`: the error of the first target left failed,
+   * or undefined if the picture is the one the program leaves when no draw
+   * throws. A target is left failed when its draw threw again as the pass was
+   * drawn once more. That ends when it is drawn in its turn, as a change of
+   * its values, `drawEachWrite` or a retry of the pass asks, and succeeds.
+   * It also ends when its `drawFailure`, which reported
+   * the failure, reports none: its author's word that it is repaired.
+   */
+  leftFailed(): TempoError | undefined {
+    for (const [target, { error, signalled }] of this.#left) {
+      if (!signalled || signalsFailure(target, true)) return error;
+      this.#left.delete(target);
+    }
+    this.#lastPass = undefined;
+    return undefined;
+  }
+
+  /**
+   * @internal The host stopped at a failed pass. Queue its targets in
+   * order, including those that painted over a failed target. A later
+   * write may still change them before the next draw.
+   */
+  retryDraws(): boolean {
+    const deferred = this.#core.writer.deferred;
+    if (!deferred || !this.#lastPass?.length || !this.leftFailed())
+      return false;
+    for (const { target, by } of this.#lastPass) deferred.again(target, by);
+    this.#undrawn = true;
+    return true;
   }
 
   /**
@@ -2372,6 +2550,7 @@ export class Program {
         this.#core.place(anim, at, (t) => {
           this.#write(t);
           this.#drawPending();
+          this.#beforeBind?.();
         }),
       (e, placed) => (e.placed = placed)
     );
@@ -2621,9 +2800,9 @@ export class Program {
   #lastWritten = -Infinity;
 
   /** A write's draws, or with `deferDraws` left for `drawPending()`. */
-  #afterWrite(time: number): void {
+  #afterWrite(time: number, putBack = false): void {
     if (this.#core.writer.deferred) this.#undrawn = true;
-    else this.#doDraw(time);
+    else this.#doDraw(time, putBack);
   }
 
   /** With `deferDraws`: a write or a put-back came since the last draw. */
@@ -2677,7 +2856,7 @@ export class Program {
     );
     const failed = this.#core.writer.restoreAll();
     this.#core.wake(null);
-    this.#afterWrite(this.#lastWritten);
+    this.#afterWrite(this.#lastWritten, true);
     throwFirst(failed);
   }
 

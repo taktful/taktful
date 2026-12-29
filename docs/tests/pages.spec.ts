@@ -1364,6 +1364,94 @@ test('export draws a target that draws itself for the frame and before code that
   );
 });
 
+test('non-real time says what a target that throws as it draws does to a seek (issue 148, item 367)', () => {
+  const text = unescapeHtml(
+    pageSource('non-real-time').replace(/<[^>]+>/g, '')
+  ).replace(/\s+/g, ' ');
+  expect(text).toContain("doesn't fail the action either, as in real time");
+  expect(text).toContain(
+    'Export repeats the draw pass in the same order, giving each target the same time it got on the first pass.'
+  );
+  expect(text).toContain(
+    'A target that throws again is left failed. A later write can draw it successfully when its values change, or at every write while bound with drawEachWrite.'
+  );
+  expect(text).toContain(
+    'While any target is left failed, each seek answers 500 with its draw error.'
+  );
+  expect(text).toContain(
+    'On the next seek, export retries the failed pass in order. Retrying only the failed target could paint over what was drawn after it.'
+  );
+  expect(text).toContain(
+    'export takes the target as repaired if no draw just for that error has succeeded since'
+  );
+  expect(text).toContain(
+    'If a target is still left failed, export stops before that code runs and the seek answers 500 with the draw error. This includes a draw just before an animation takes its starting values.'
+  );
+  expect(text).toContain(
+    'Even a hook planned after the frame can change which objects export draws and puts back, so the same rule applies there.'
+  );
+  expect(text).toContain(
+    'Export retries a failed draw of those values when it starts over, even if the target is no longer bound.'
+  );
+  expect(text).toContain(
+    'A new setActionsSchedule can also reject with the draw error, leaving the previous schedule in place.'
+  );
+  expect(text).toContain(
+    'The next seek plans again from the load. If the retry succeeds, the code can run again.'
+  );
+  expect(text).toContain(
+    "the load answers 500 if the drawing still fails on replay. Even looking up build() or prepare() can read the picture. Export can't tell whether that happened, so it refuses the load even when neither hook is present."
+  );
+  expect(text).toContain(
+    'If the load has already failed, dispose() still puts the values back and logs any draw error without failing.'
+  );
+  expect(text).toContain('once in a schedule for each message');
+  expect(text).toContain('It omits the error the seek returns.');
+  expect(text).toContain('the log names the seek that started over');
+  expect(text).toContain(
+    'even if it never threw. On a retry, export draws it first so the objects with a turn can paint over it. A successful retry or a successful draw in its own turn clears the failure.'
+  );
+  expect(text).toContain(
+    'A draw error that a hook or render() itself throws fails the action'
+  );
+  expect(text).toContain(
+    'So a target must be able to draw the values it has outside its animations too'
+  );
+  expect(text).toContain(
+    'should return from its draw instead of throwing. Then nothing has failed, and the seeks answer 200.'
+  );
+  const utilities = unescapeHtml(
+    pageSource('utilities').replace(/<[^>]+>/g, '')
+  ).replace(/\s+/g, ' ');
+  expect(utilities).toContain(
+    'With nothing to draw, it returns instead of throwing.'
+  );
+  expect(utilities).toContain(
+    'Drawing twice with the same properties and time leaves the same picture as drawing once.'
+  );
+  expect(utilities).toContain(
+    "each draw that succeeds leaves the object's whole output"
+  );
+  expect(utilities).toContain(
+    'the seeks answer 500, also when the other has the same canvas'
+  );
+  expect(utilities).toContain(
+    "such a draw doesn't end the 500s after a failed draw"
+  );
+  expect(utilities).toContain(
+    'give undefined only when the canvas shows the current properties'
+  );
+  expect(utilities).toContain(
+    'gives undefined only once it has itself been drawn or repainted since the failure'
+  );
+  const changes = unescapeHtml(
+    pageSource('changes').replace(/<[^>]+>/g, '')
+  ).replace(/\s+/g, ' ');
+  expect(changes).toContain(
+    'Export stops before a hook, a render() or the start of an animation can read a failed draw, even when planning ahead of the frame. A seek back can also answer 500, and setActionsSchedule() can reject with the draw error.'
+  );
+});
+
 test('the Video section says what to do when loadMedia() resolves false, and its example makes its target only once the clip has loaded (issue 1, item 226)', () => {
   const text = unescapeHtml(pageSource('loading').replace(/<[^>]+>/g, ''))
     .replace(/\s+/g, ' ')

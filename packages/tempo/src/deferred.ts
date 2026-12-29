@@ -132,6 +132,11 @@ export class DeferredDraws {
     this.#drawn.add(target);
   }
 
+  /** Draw `target` again, for the write it was last drawn for. */
+  again(target: DrawTarget, by: DrawnFor | undefined): void {
+    if (!this.#waiting.has(target)) this.#wait(target).by = by ?? this.#by;
+  }
+
   /**
    * The write that last changed a target of the pass running, or undefined
    * for one the pass draws unchanged.
