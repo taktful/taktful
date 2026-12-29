@@ -911,6 +911,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     version: number;
     walk: Walk | undefined;
     cursor: number | undefined;
+    /** Last frame built with this schedule, including before a restart. */
+    previousFrame: number;
     /** Where the build started: a candidate's position, or -1 the load. */
     start: number;
     /**
@@ -954,7 +956,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
   let program: Program | undefined;
   const programOf = () => {
     if (program) return program;
-    program = createProgram();
+    program = createProgram({ deferDraws: LOAD_TIME });
     probeOf(graphic.renderCharacteristics)?.({ program });
     return program;
   };
@@ -1019,7 +1021,19 @@ export function nonRealTime<D extends GraphicDescriptor>(
   /** This adapter's seek is running (§7: reads are noted only then). */
   let seeking = false;
 
+  /**
+   * User code that live runs at an event: a hook, a render, a bind. What
+   * the writes up to it changed is drawn first, so it finds the page, a
+   * canvas included, as live's is there (item 385). Nothing else but the
+   * end of a seek draws: planning ahead of the frame, and putting targets
+   * back to build again, are no writes of live's.
+   */
   const user = <R>(run: () => R): R => {
+    if (depth === 0) program?.drawPending();
+    return asUser(run);
+  };
+  /** User code live has no event for: a checking render. */
+  const asUser = <R>(run: () => R): R => {
     depth++;
     try {
       return run();
@@ -1216,6 +1230,55 @@ export function nonRealTime<D extends GraphicDescriptor>(
       else high = mid;
     }
     return low > 0 ? list[low - 1]! : -1;
+  };
+  /**
+   * Every build starts from the load: in 'check', and with a target drawn
+   * after every write. Which of those a reset closed last, and what was
+   * drawn over it since, only the steps from the load tell.
+   */
+  const fromLoad = () => mode() === 'check' || programOf().hasEachWrite;
+  /**
+   * The last frame built on this graphic, across plans. A refusal before
+   * the build leaves it alone: it didn't build a later frame whose draws
+   * a seek back would have to undo.
+   */
+  let builtAt = -Infinity;
+  /**
+   * A seek back to a time after a reset, with a target drawn after every
+   * write: writing the values back would draw the targets in the order of
+   * the steps after `ms`, or leave out one the reset closed (item 389).
+   */
+  const reorders = (w: Walk, ms: number) =>
+    ms < builtAt &&
+    programOf().hasEachWrite &&
+    w.resetSteps.length > 0 &&
+    w.steps[w.resetSteps[0]!]!.at <= ms;
+  /**
+   * A takeout can hold a take whose drawer a later render has closed.
+   * After the reset, writing back or entering at an update would put the
+   * next take back over it. Replay the take before that render instead.
+   * A cut can leave the same picture until the next take. With no
+   * in-place update there is no intervening render to close the drawer.
+   */
+  const held = (w: Walk, ms: number) => {
+    if (ms >= builtAt || !programOf().hasDrawers || w.onAir.size === 0)
+      return false;
+    let low = 0;
+    let high = w.steps.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (w.steps[mid]!.at <= ms) low = mid + 1;
+      else high = mid;
+    }
+    const last = w.steps[low - 1];
+    const next = w.steps[low];
+    return (
+      !!next &&
+      next.at <= builtAt &&
+      ((next.kind === 'leave' && next.segment.start <= ms) ||
+        last?.kind === 'leave' ||
+        (last?.kind === 'segment' && last.segment.kind === 'cut'))
+    );
   };
   /** The latest start-over candidate at or before `ms` that counts; -1. */
   const resetAt = (plan: Current, w: Walk, ms: number) => {
@@ -1599,6 +1662,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     };
     try {
       fresh();
+      // Drawn while the graphic's data is still the event's before, as live.
+      programOf().drawPending();
       const anim = withDataOf(segment, call);
       try {
         assertNotPromise(
@@ -1789,7 +1854,19 @@ export function nonRealTime<D extends GraphicDescriptor>(
    */
   const leave = (takeout: Planned) => {
     graphic.setFrameState(takeout.onAirBefore, takeout.stepBefore);
+    const released = loop || onAirs.length;
     stopLoop();
+    // Live writes as it lets go of the loop before the reset, so a
+    // drawer the release put back gets its extra draw after the others.
+    // When rebuilding across a takeout a previous frame already showed,
+    // its drawers must also be put back, even if the build skipped it.
+    const previousFrame = current?.previousFrame ?? -Infinity;
+    if (
+      programOf().hasEachWrite &&
+      ((released && !placed.has(takeout)) ||
+        (takeout.start <= previousFrame && previousFrame < now()))
+    )
+      fresh();
     graphic.reset();
   };
 
@@ -2604,7 +2681,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         time = at;
         finish(segment);
       },
-      // Before the planner asks update() or hold(): the page at `at`, as
+      // Before the planner asks update(), hold() or stepCount(): the page at `at`, as
       // the forward build has it there (the takeout's rest state first, a
       // data change with no segment rendered), as live, where the hook runs
       // after a write at its time. A render() that refuses is recorded,
@@ -2643,6 +2720,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
           throw restart;
         }
         fresh();
+        // Core calls the hook directly as soon as reach returns.
+        programOf().drawPending();
       },
       (data, index, drained) => {
         if (!drained) {
@@ -2893,6 +2972,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       }
       while (!w.planner.done) {
         if (bound !== undefined && w.planner.iterations >= bound) return;
+        if (bound === undefined && enough(plan, w, until)) return;
         stepping = true;
         w.planner.step();
         stepping = false;
@@ -2962,6 +3042,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
 
   /** A checking render ran (#prepareFor), since `settle` began. */
   let checkRendered = false;
+  /** One ran since `planTo` began: the page is not the walk's any more. */
+  let pageChecked = false;
   /** #prepareFor over the states a stretch added, then noteHooks. */
   const settle = async (w: Walk, all = false) => {
     phase = 'plan';
@@ -2996,6 +3078,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       // test mode throws on it; elsewhere it changes nothing: a rewind from the
       // page it leaves is exact, and a miss there is an ordinary miss.
       held = checkRendered && !!current && current.marks.length > 0;
+      if (checkRendered) pageChecked = true;
       if (held) {
         checkTaint++;
         probe()?.({ checkTaint });
@@ -3154,7 +3237,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
       if (
         !w.planner.done &&
         !w.failed &&
-        (plan.whole || !candidateAfter(plan, w, until))
+        (plan.whole ||
+          (!candidateAfter(plan, w, until) && !enough(plan, w, until)))
       ) {
         plan.whole = true;
         w = undefined;
@@ -3291,6 +3375,19 @@ export function nonRealTime<D extends GraphicDescriptor>(
   };
 
   /**
+   * The walk can stop short of a candidate, once every step at or before
+   * `ms` is final: hooks after it would see, and draw, the page ahead of
+   * the frame (item 385). Only with a target that draws itself: elsewhere
+   * planning on costs nothing that shows, and finds the candidates that
+   * later seeks go back to.
+   */
+  const enough = (plan: Current, w: Walk, ms: number) =>
+    !plan.whole &&
+    ms !== Infinity &&
+    programOf().hasDrawers &&
+    w.planner.covers(ms);
+
+  /**
    * Planning in stretches (§7): a seek to a time the plan does not cover
    * plans on, a stretch at a time.
    */
@@ -3300,6 +3397,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         version: graphic.scheduleVersion,
         walk: undefined,
         cursor: undefined,
+        previousFrame: -Infinity,
         start: -1,
         base: -1,
         marks: [],
@@ -3324,6 +3422,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     sought = plan;
     if (plannedFor(plan, ms)) return;
     walkSeek = ms;
+    pageChecked = false;
     let w = plan.walk;
     let resumed = false;
     if (w) {
@@ -3355,6 +3454,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     if (current !== plan) return;
     // 5. A takeout whose rest state is a step: the build performs it.
+    const { pending } = w;
     if (w.pending && w.planner.segments.lastIndexOf(w.pending) < w.tails) {
       w.pending = undefined;
     }
@@ -3365,6 +3465,28 @@ export function nonRealTime<D extends GraphicDescriptor>(
       p({ planned: () => plannedSoFar(plan, walk) });
     }
     plan.cursor = undefined;
+    // A walk that stopped at `ms` (`enough`) leaves the page a build to `ms`
+    // would: the build goes on from it. Built from the load again, a
+    // forward export would replay the graphic for every stretch.
+    const last = w.steps.at(-1);
+    // The rest state just taken off the walk is the build's to perform.
+    const rests = pending && last?.kind === 'leave' && last.segment === pending;
+    const performed = rests ? w.steps.at(-2) : last;
+    if (
+      mode() !== 'check' &&
+      enough(plan, w, ms) &&
+      !w.pending &&
+      (!pending || rests) &&
+      !w.failed &&
+      !pageChecked &&
+      w.unprepared.length === 0 &&
+      w.tails === w.segments &&
+      (performed?.at ?? -Infinity) <= ms
+    ) {
+      plan.cursor = w.steps.length - (rests ? 1 : 0);
+      plan.start = -1;
+      plan.base = fromLoad() ? -1 : resetAt(plan, w, ms);
+    }
   };
 
   /** See PlannedSoFar. */
@@ -3905,11 +4027,20 @@ export function nonRealTime<D extends GraphicDescriptor>(
         // builds from the load, and checks the candidates it passes.
         // The latest start-over candidate at or before ms (-1, the load),
         // and the latest on-air one after it that has a mark.
-        const s = check ? -1 : resetAt(plan, w, ms);
+        const replay = held(w, ms);
+        const load = replay || fromLoad();
+        const s = load ? -1 : resetAt(plan, w, ms);
         let entered = -1;
         try {
-          if (plan.cursor === undefined || renderedAt > ms || s !== plan.base) {
-            const r = check ? undefined : markAt(plan, w, ms, s);
+          if (
+            plan.cursor === undefined ||
+            renderedAt > ms ||
+            s !== plan.base ||
+            replay ||
+            reorders(w, ms)
+          ) {
+            builtAt = -Infinity;
+            const r = load ? undefined : markAt(plan, w, ms, s);
             plan.cursor = undefined;
             if (r) {
               // A rewind: the program as it was before the candidate.
@@ -3942,6 +4073,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
             }
           }
           // 2. Build forward.
+          const rebuilding =
+            check && plan.cursor === 0 && programOf().hasDrawers;
           let performedAny = false;
           while (
             plan.cursor < w.steps.length &&
@@ -3949,6 +4082,16 @@ export function nonRealTime<D extends GraphicDescriptor>(
           ) {
             const i: number = plan.cursor++;
             const step = w.steps[i]!;
+            // When the test mode rebuilds a forward seek, include the last
+            // frame between events. Otherwise a loop back at the same value
+            // can lose the change (and its draw time) at the next event.
+            if (
+              rebuilding &&
+              i > 0 &&
+              w.steps[i - 1]!.at < plan.previousFrame &&
+              plan.previousFrame < step.at
+            )
+              programOf().write(plan.previousFrame);
             performing = step;
             performedAny = true;
             if (check) {
@@ -4165,7 +4308,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       let failed = true;
       try {
         // The render body is user code; the writes around it are tempo's.
-        if (time === undefined) user(render);
+        if (time === undefined) asUser(render);
         else {
           const inPage = entering;
           entering = undefined;
@@ -4227,6 +4370,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
         keptOut = [];
         updates = new Map();
         periodStart = 0;
+        // A build that goes on from the walk starts over to seek back past it.
+        renderedAt = Math.max(renderedAt, time);
       }
     },
     /** The rest animation, after a reset. */
@@ -4270,6 +4415,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         // with the watch kept to the hooks, dropped.
         if (stageWatchModeOf(graphic.renderCharacteristics)) watch?.drain();
         else watch?.check();
+        if (!repeats) programOf().seekTo(ms);
         for (;;) {
           try {
             await planTo(ms);
@@ -4302,7 +4448,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
           if (build(plan, ms) === 'again') continue;
           // 3. Draw. A throw here is a host bug, not part of a build.
           phase = 'draw';
+          plan.previousFrame = builtAt = ms;
           programOf().write(ms);
+          programOf().drawPending();
           const state = plan.walk!.planner.stateAt(ms);
           graphic.setFrameState(state.onAir, state.step);
           phase = undefined;
@@ -4539,6 +4687,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       try {
         // Throws what a setter of the graphic's throws.
         program?.restore();
+        program?.drawPending();
         program?.truncate();
       } finally {
         current = undefined;

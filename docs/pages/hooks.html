@@ -221,8 +221,11 @@
           plans on at later frames; a graphic with no checkpoints
           (<code>rest()</code>, <code>reset()</code> or
           <code>checkpoints: false</code>), or one that reads its plan, has all
-          of it planned at the first frame. Planning runs the hooks of the
-          actions it plans, asks <code>update</code>, <code>stepCount</code> and
+          of it planned at the first frame. Once a
+          <a href="#/utilities/draw-target">target that draws itself</a> has
+          been animated, planning stops at the frame instead, except in a
+          graphic that reads its plan. Planning runs the hooks of the actions it
+          plans, asks <code>update</code>, <code>stepCount</code> and
           <code>hold</code>, renders the data it reaches to check it, and
           prepares data no entry gives directly. In tempo this happens on the
           page, so the <code>reset()</code> of a later takeout can run and the

@@ -100,6 +100,17 @@
       the two times is now refused with the usual time error. A
       <code>rewind()</code> brings back the last time the mark had.
     </li>
+    <li>
+      Objects with
+      <a href="#/utilities/draw-target"><code>drawEachWrite</code></a> are drawn
+      last in every write, in the order they were first bound, live and in
+      export. Before, one that the write changed was drawn in its turn among the
+      changed objects, so which object showed on a shared canvas could change
+      from frame to frame. A canvas that such an object shares with one bound
+      after it can look different live. Seeks back in export build such a
+      graphic from the load. In a manual program, an unchanged write before the
+      object's first placement no longer draws it.
+    </li>
   </ul>
 
   <h3>Video and audio targets</h3>
@@ -540,6 +551,20 @@
       export draws the load data again, as live does. Before, it could find what
       the hook wrote for later data, while planning or at an earlier seek, so
       the same frame could depend on the order of the seeks.
+    </li>
+    <li>
+      With the tempo adapter, export draws a target that draws itself (a shader
+      or your own) for the frame and before code that can read the canvas. It
+      skips intermediate writes. A hook, a <code>render()</code> or the start of
+      an animation can still cause a draw ahead of the frame (<a
+        href="#/non-real-time/how"
+        >How each engine draws a frame</a
+      >). Before, a frame could show a target whose animation starts later
+      instead of what the setup painted, a shared canvas could show another
+      target than live, and a target that can't be drawn at some time could fail
+      seeks to earlier times. Once such a target is bound, planning usually
+      stops at the time sought. A forward export can then call the hooks and
+      <code>render()</code> fewer times.
     </li>
   </ul>
 

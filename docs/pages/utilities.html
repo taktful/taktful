@@ -172,6 +172,21 @@
     than <code>true</code> opts nothing in.
   </p>
   <p>
+    In a manual program, a write before the object's first placement draws it if
+    the write puts its values back. An unchanged write there skips it. For
+    example, if a seek to 900 ms put it back, a seek to 800 ms can still show
+    the time 900 it painted then.
+  </p>
+  <p>
+    Each write draws these objects last: first the other objects it changed, in
+    the order it changed them, then these in the order they were first bound,
+    changed or not. So where several objects draw on one canvas, the ones with
+    <code>drawEachWrite</code> stay on top, in a fixed order. The others have no
+    fixed order: the one changed last draws last, so which of them shows can
+    depend on which frames were drawn. When the order of the layers matters,
+    draw the canvas with one object that has a property for each layer.
+  </p>
+  <p>
     A player's reset draws such an object once more, with
     <code>unbound: true</code>, at the next draw pass, when it was bound in the
     period the reset closed, that pass doesn't draw it anyway (a changed object
