@@ -34,13 +34,22 @@
     >).
   </p>
   <p>
-    While the page has GSAP's root paused, a <code>gsap.set()</code> in the
-    graphic's own <code>reset()</code> writes nothing until the root resumes,
-    live and in export. Live, the values of <code>rest()</code> wait too; in
-    export they don't. What waited is written when the root resumes, over what a
-    seek or a skipped play has drawn since. For a value that must be there at
-    once in both, add <code>immediateRender: true</code> or write the style
-    directly.
+    While the page has GSAP's root paused, or its <code>timeScale()</code> at 0,
+    the values of <code>rest()</code> are still written at once, live and in
+    export. A <code>stagger</code> is then written for all its targets at once.
+    Live, those with a <code>delay</code> (also a function that returns 0),
+    <code>keyframes</code> or <code>immediateRender: false</code> wait until the
+    root runs again, and those with <code>paused: true</code> stay unwritten.
+    Those with a <code>parent</code> timeline of their own follow it live, and
+    it stands still with the root.
+  </p>
+  <p>
+    A <code>gsap.set()</code> in the graphic's own <code>reset()</code> writes
+    nothing until the root runs again, live and in export. What waited is
+    written then, over what a seek or a skipped play has drawn since, and can
+    leave a graphic on air and blank. For a value that must be there at once,
+    use <code>rest()</code>, add <code>immediateRender: true</code> or write the
+    style directly.
   </p>
 </section>
 
