@@ -487,6 +487,24 @@
       the hook wrote for later data, while planning or at an earlier seek, so
       the same frame could depend on the order of the seeks.
     </li>
+    <li>
+      With the tempo adapter, a target that draws itself (a shader or your own)
+      and throws as it draws no longer fails the action in export: its
+      animations play on, as live, and the error is logged with
+      <code>console.error</code>, once in a schedule for each message. Seeks
+      answer 500 until the target has been drawn (<a href="#/non-real-time/how"
+        >How each engine draws a frame</a
+      >). Before, a draw error during an action made every seek from there on
+      answer 500, and one in <code>rest()</code> at the load made the load
+      answer 500. A target that failed while export put its values back could
+      also keep an old picture while seeks answered 200. A graphic can now
+      answer 500 where it answered 200 before, also at times before the failure,
+      and <code>setActionsSchedule()</code> can reject with the draw error. This
+      happens when nothing draws the failed target again, such as a target that
+      <code>render()</code> makes anew each time after closing the bitmap of the
+      old one. A target with nothing to draw should return from its draw instead
+      of throwing.
+    </li>
   </ul>
 
   <h3>Video and audio targets</h3>

@@ -53,7 +53,9 @@
     <li>
       <code>goToTime({ timestamp })</code>: draw the frame at that time. A frame
       depends only on the schedule and the time, not on the frames drawn before
-      it. At or after an action the graphic refused (a hook threw an
+      it (one exception: a tempo target that can't be drawn, see
+      <a href="#/non-real-time/how">How each engine draws a frame</a>). At or
+      after an action the graphic refused (a hook threw an
       <code>UnsupportedError</code>), the seek draws the frame, which leaves the
       action out, and answers that refusal as real time answers the action: its
       status code, message and result. With several, the first. The refusal's
@@ -90,7 +92,11 @@
       as it starts, the takeout is refused instead, as in real time: the graphic
       stays on air and nothing is logged. Seeks answer the refusal if an action
       started the takeout. After a refused automatic takeout they still answer
-      200, since no action asked for it. A
+      200, since no action asked for it. With tempo, a target that draws itself
+      (a shader or your own) and throws as it draws doesn't fail the action
+      either, as in real time. Instead, seeks answer 500 until the target has
+      been drawn (see
+      <a href="#/non-real-time/how">How each engine draws a frame</a>). A
       <code>prepare</code> that throws for data that appears only after a
       refused update (a later update merged with it, data no action gives) fails
       from the time of the update that shows it: where real time would fail an
@@ -196,6 +202,50 @@
         the cut, live and in export. When the data is prepared again before a
         take or custom action and refuses, the page stays as it is and the hook
         runs over it.
+      </p>
+      <p>
+        When a
+        <a href="#/utilities/draw-target">target that draws itself</a> throws
+        while export plans or builds a frame, the animations play on, as live.
+        Export draws everything that write drew once more, in the same order and
+        at the same time. A target that throws again is left failed until a
+        write that changes its values draws it, or every write with
+        <a href="#/utilities/draw-target"><code>drawEachWrite</code></a
+        >. While any target is left failed, each seek answers 500 with its draw
+        error. Export doesn't draw a target again because it failed, since it
+        could then paint over what was drawn after it. If the target's
+        <a href="#/utilities/draw-target"><code>drawFailure</code></a> gave an
+        error after the failed draw and later gives <code>undefined</code>,
+        export takes the target as repaired and it is no longer left failed.
+      </p>
+      <p>
+        Export plans the animations ahead of the frame it is asked for and draws
+        as it does. So one target that can't be drawn at some time can make the
+        first seek answer 500, also a seek to an earlier time. If nothing draws
+        that target again, every seek answers 500 until the graphic is loaded
+        again, and <code>setActionsSchedule</code> can reject with the draw
+        error, which leaves the schedule before it. This happens when a hook or
+        <code>render()</code> makes a new object each time it runs and the old
+        one failed, and when a hook picks one of several objects. The new object
+        being drawn doesn't help, because export can't tell whether it covers
+        what the failed one left.
+      </p>
+      <p>
+        So a target must be able to draw the values it has outside its
+        animations too: a seek to a time before or after its animation puts
+        those values back. A target with nothing to draw, such as one whose
+        bitmap is closed or whose canvas is gone, should return from its draw
+        instead of throwing. Then nothing has failed, and the seeks answer 200.
+      </p>
+      <p>
+        Export logs a draw error at an earlier time with
+        <code>console.error</code>, once in a schedule for each message, when a
+        seek first reaches that time. A draw error in the
+        <code>rest()</code> animation at the load is logged, and the load
+        answers 200. If the target can't be drawn when export then puts back the
+        values from before <code>rest()</code>, the load answers 500. A draw
+        error that a hook or <code>render()</code> itself throws fails the
+        action, as any error does.
       </p>
     </li>
     <li>

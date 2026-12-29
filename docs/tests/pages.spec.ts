@@ -1247,6 +1247,72 @@ test("the GSAP page says that export wakes GSAP's ticker, and what follows (issu
   );
 });
 
+test('non-real time says what a target that throws as it draws does to a seek (issue 148, item 367)', () => {
+  const text = unescapeHtml(
+    pageSource('non-real-time').replace(/<[^>]+>/g, '')
+  ).replace(/\s+/g, ' ');
+  expect(text).toContain("doesn't fail the action either, as in real time");
+  expect(text).toContain(
+    'Export draws everything that write drew once more, in the same order and at the same time.'
+  );
+  expect(text).toContain(
+    'A target that throws again is left failed until a write that changes its values draws it, or every write with drawEachWrite.'
+  );
+  expect(text).toContain(
+    'While any target is left failed, each seek answers 500 with its draw error.'
+  );
+  expect(text).toContain(
+    "Export doesn't draw a target again because it failed, since it could then paint over what was drawn after it."
+  );
+  expect(text).toContain(
+    'export takes the target as repaired and it is no longer left failed'
+  );
+  expect(text).toContain(
+    "one target that can't be drawn at some time can make the first seek answer 500, also a seek to an earlier time"
+  );
+  expect(text).toContain(
+    'If nothing draws that target again, every seek answers 500 until the graphic is loaded again, and setActionsSchedule can reject with the draw error'
+  );
+  expect(text).toContain('and when a hook picks one of several objects');
+  expect(text).toContain('once in a schedule for each message');
+  expect(text).toContain(
+    'A draw error that a hook or render() itself throws fails the action'
+  );
+  expect(text).toContain(
+    'So a target must be able to draw the values it has outside its animations too'
+  );
+  expect(text).toContain(
+    'should return from its draw instead of throwing. Then nothing has failed, and the seeks answer 200.'
+  );
+  const utilities = unescapeHtml(
+    pageSource('utilities').replace(/<[^>]+>/g, '')
+  ).replace(/\s+/g, ' ');
+  expect(utilities).toContain(
+    'With nothing to draw, it returns instead of throwing.'
+  );
+  expect(utilities).toContain(
+    'Drawing twice with the same properties and time leaves the same picture as drawing once.'
+  );
+  expect(utilities).toContain(
+    "each draw that succeeds leaves the object's whole output"
+  );
+  expect(utilities).toContain(
+    'the seeks answer 500, also when the other has the same canvas'
+  );
+  expect(utilities).toContain(
+    "such a draw doesn't end the 500s after a failed draw"
+  );
+  expect(utilities).toContain(
+    'give undefined only when the canvas shows the current properties'
+  );
+  const changes = unescapeHtml(
+    pageSource('changes').replace(/<[^>]+>/g, '')
+  ).replace(/\s+/g, ' ');
+  expect(changes).toContain(
+    'A graphic can now answer 500 where it answered 200 before, also at times before the failure, and setActionsSchedule() can reject with the draw error.'
+  );
+});
+
 test('the Video section says what to do when loadMedia() resolves false, and its example makes its target only once the clip has loaded (issue 1, item 226)', () => {
   const text = unescapeHtml(pageSource('loading').replace(/<[^>]+>/g, ''))
     .replace(/\s+/g, ' ')
