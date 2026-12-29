@@ -1207,7 +1207,7 @@ test('the GSAP, adapter and Changes pages say what is put back before the next h
   );
 });
 
-test("the GSAP and Changes pages say that GSAP's reverting state is put back when a setter throws, and what stays (issue 148, items 381, 384, 387 and 388)", () => {
+test("the GSAP and Changes pages say that GSAP's reverting state is put back when a setter throws, and what stays (issue 148, items 381 and 387)", () => {
   const [gsap, changes] = ['gsap', 'changes'].map((page) =>
     unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ')
   );
@@ -1218,10 +1218,6 @@ test("the GSAP and Changes pages say that GSAP's reverting state is put back whe
     'A gsap.context() can also still be current: one whose function threw, or one whose animation had a callback that threw.',
     "Live, the adapter doesn't end a context left like that, not even in dispose() of the graphic that left it. It stays current for the whole page until export clears it: at a load, seek or dispose() of a GSAP graphic, at a setActionsSchedule() that runs prepare() or draws the frame again, or when an asynchronous hook settles. While it is current, selectors in any graphic can find nothing, and animations made later, also those of other graphics, are reverted with that context.",
     'Export puts the context back between hooks, so its frames can differ from what is on air.',
-    "If a callback throws at the end of the action's timeline, or a setter throws every time, the action can stay unanswered until another action is queued for that graphic, or its dispose().",
-    'An update that changes the data, in a graphic without update(), or whose update() returns nothing, plays the same timeline again: it answers the first play, and can stay unanswered itself (with skipAnimation it answers 500).',
-    'Live, an animation that throws in every frame also holds up the animations GSAP draws after it, those of other graphics included. While it keeps throwing, they stand still.',
-    "When it is the graphic's whileOnAir(), that graphic's own next stop, update or play can wait in the same way, and the throwing goes on. A stop with skipAnimation, a second stop or dispose() ends it. So does an update that returns whileOnAir: 'stop' and no out().",
   ]) {
     expect(gsap).toContain(said);
   }
@@ -1231,6 +1227,34 @@ test("the GSAP and Changes pages say that GSAP's reverting state is put back whe
   ]) {
     expect(changes).toContain(said);
   }
+});
+
+test('the GSAP and Changes pages say what an animation that throws in a frame does, live, and what stays (issue 148, items 384 and 388)', () => {
+  const [gsap, changes] = ['gsap', 'changes'].map((page) =>
+    unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ')
+  );
+  for (const said of [
+    "What such a timeline throws in a frame of GSAP's goes to the page, as an error event, or to the console where there is no reportError(). The animations after it are drawn, those of other graphics included.",
+    "The timeline plays on, and when it ends its action answers 200: the answer doesn't say that a callback or a setter threw. To know that, listen for the event.",
+    'An error in a seek goes to the code that seeks: with skipAnimation the action answers 500.',
+    "Live, an animation that no hook returned, of a graphic or of the page, still throws out of GSAP's frame. While it throws, the animations GSAP draws after it stand still, those of other graphics included, and their actions wait.",
+    'So does the action of a timeline that throws at its end inside one that no hook returned. Return the outermost timeline from the hook.',
+    "Two things send it to the page, unless they suppress events: a direct call of timeline.render(), and moving GSAP's root itself (gsap.globalTimeline.time(), gsap.updateRoot()).",
+    "What throws in the last frame is drawn there once or twice more, so an error that comes back is reported again, and then onComplete doesn't run.",
+    'In one timeline, a tween that throws in every frame holds up what GSAP draws after it, until the timeline ends.',
+    "GSAP puts off the first draw of a tween, unless the tween has lazy: false or no duration. It draws what it put off at the end of the frame, or earlier in it, before a timeline's onUpdate or before an onComplete, onReverseComplete or .call(). One that throws at the end of the frame is an uncaught error, once for each tween, and again after each repeat with repeatRefresh.",
+    "A first draw that throws before a callback of a returned timeline goes to the page like that timeline's own errors, also when the tween is in another animation. That callback can then be left out, and what the timeline had left to draw in its last frame too. So a graphic can miss a callback or a write because of another graphic's error, and still answer 200.",
+    'The others put off with it are drawn in a later frame, if their timeline still plays. A timeline as short as one frame can end without being drawn, and its action answers 200.',
+    'An error in a timeline that a hook returned live goes to the page, and the call goes on. One in a first draw that GSAP had put off fails the call when GSAP draws it at the end of the frame. When GSAP draws it before a callback of a returned timeline, the error goes to the page and the call goes on, whichever animation the tween is in.',
+  ]) {
+    expect(gsap).toContain(said);
+  }
+  expect(changes).toContain(
+    'With the GSAP adapter, live, an error that a returned timeline throws in a frame no longer stops the other animations on the page, and no longer leaves its own action unanswered.'
+  );
+  expect(changes).toContain(
+    'An animation that no hook returned still does this, and an error in a first draw that GSAP puts off can still leave the frame, or cost another graphic a callback'
+  );
 });
 
 test("the GSAP page says that export wakes GSAP's ticker, and what follows (issue 148, item 358)", () => {

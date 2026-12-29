@@ -140,14 +140,21 @@ describe("GSAP's then()", () => {
   test("a builder's then() callback that throws stops the adapter's", async () => {
     // As a throwing onComplete does: the error leaves through the render,
     // here finish(), and the waiters after it stay pending. GSAP also
-    // leaves the timeline's then() unset.
-    const tl = timeline(10);
-    tl.then(() => {
-      throw new Error('builder');
-    });
+    // leaves the timeline's then() unset; the adapter puts it back.
+    const throwing = () => {
+      const tl = timeline(10);
+      tl.then(() => {
+        throw new Error('builder');
+      });
+      return tl;
+    };
+    const alone = throwing();
+    expect(() => alone.totalProgress(1)).toThrow('builder');
+    expect(alone.then).toBeNull();
+    const tl = throwing();
     const handle = timelineHandle(tl);
     expect(() => handle.finish()).toThrow('builder');
     expect(await settled(handle.finished)).toBe(false);
-    expect(tl.then).toBeNull();
+    expect(tl.then).toBeTypeOf('function');
   });
 });

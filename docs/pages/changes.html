@@ -330,6 +330,21 @@
       <code>gsap.set()</code> in the graphic's own <code>reset()</code> still
       waits (<a href="#/gsap/element">The element</a>).
     </li>
+    <li>
+      With the GSAP adapter, live, an error that a returned timeline throws in a
+      frame no longer stops the other animations on the page, and no longer
+      leaves its own action unanswered. The error goes to the page as an
+      <code>error</code> event, the animations after it are drawn, and the
+      action answers 200 when its timeline ends. Before, a
+      <code>whileOnAir()</code> that threw in every frame kept other graphics'
+      plays, and its own stop, waiting, and a callback that threw at the end of
+      a <code>takeout()</code> kept the graphic from being reset. An animation
+      that no hook returned still does this, and an error in a first draw that
+      GSAP puts off can still leave the frame, or cost another graphic a
+      callback (<a href="#/gsap/page-gsap"
+        >What the adapter does to the page's GSAP</a
+      >).
+    </li>
   </ul>
 
   <h3>Non-real-time export</h3>
