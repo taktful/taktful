@@ -26,22 +26,21 @@
     In <code>rest()</code>, a target that is <code>null</code>, or a list with
     nothing in it, is skipped. <code>rest()</code> first runs right after
     <code>setup()</code>, before any render: name the elements
-    <code>setup()</code> made. In export the values are written at once, also
-    with a <code>delay</code>, <code>paused: true</code> or another timing var,
-    and <code>keyframes</code> are left out: put the rest value there directly,
-    and a timed effect in an action (<a href="#/non-real-time/how"
-      >How each engine draws a frame</a
-    >).
+    <code>setup()</code> made.
   </p>
   <p>
-    While the page has GSAP's root paused, or its <code>timeScale()</code> at 0,
-    the values of <code>rest()</code> are still written at once, live and in
-    export. A <code>stagger</code> is then written for all its targets at once.
-    Live, those with a <code>delay</code> (also a function that returns 0),
-    <code>keyframes</code> or <code>immediateRender: false</code> wait until the
-    root runs again, and those with <code>paused: true</code> stay unwritten.
-    Those with a <code>parent</code> timeline of their own follow it live, and
-    it stands still with the root.
+    The values of <code>rest()</code> are written at once, live and in export,
+    also with a <code>delay</code>, a <code>stagger</code>,
+    <code>paused: true</code> or another timing var, and while the page has
+    GSAP's root paused, or its <code>timeScale()</code> at 0. A
+    <code>parent</code> timeline in the vars is not used, and
+    <code>keyframes</code> are left out: put the rest value there directly, and
+    a timed effect in an action. Don't count on callbacks in the vars either.
+    <code>onStart</code> doesn't run, and with a <code>stagger</code>, a
+    <code>repeatDelay</code> or a <code>delay</code> that a function gives,
+    <code>onComplete</code> may not run either (<a href="#/non-real-time/how"
+      >How each engine draws a frame</a
+    >).
   </p>
   <p>
     A <code>gsap.set()</code> in the graphic's own <code>reset()</code> writes
