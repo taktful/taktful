@@ -276,10 +276,8 @@
       longer puts them off, and values with <code>paused: true</code> are
       written too. <code>keyframes</code> are left out: put the rest value there
       directly, and a timed effect in an action. Before, GSAP ran these vars on
-      its own clock, after the seek had answered. Live is as before (<a
-        href="#/non-real-time/how"
-        >How each engine draws a frame</a
-      >).
+      its own clock, after the seek had answered. Live, these vars work as
+      before (<a href="#/non-real-time/how">How each engine draws a frame</a>).
     </li>
   </ul>
 </section>
@@ -319,6 +317,18 @@
       still leaves is on the GSAP page (<a href="#/gsap/page-gsap"
         >What the adapter does to the page's GSAP</a
       >).
+    </li>
+    <li>
+      With the GSAP adapter, the values of <code>rest()</code> are written at
+      once live too while the page has GSAP's root paused, or its
+      <code>timeScale()</code> at 0, unless they have a <code>delay</code>,
+      <code>keyframes</code>, <code>paused: true</code>, an
+      <code>immediateRender</code> or a <code>parent</code> timeline of their
+      own. Before, they waited for the root: a play with
+      <code>skipAnimation</code> answered 200, and when the root ran again the
+      rest values were written over it, so the graphic was on air and blank. A
+      <code>gsap.set()</code> in the graphic's own <code>reset()</code> still
+      waits (<a href="#/gsap/element">The element</a>).
     </li>
   </ul>
 

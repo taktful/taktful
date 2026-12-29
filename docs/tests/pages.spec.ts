@@ -1160,7 +1160,22 @@ test('the GSAP page says what a paused root holds back, and what writes at once 
     ' '
   );
   expect(text).toContain(
-    "While the page has GSAP's root paused, a gsap.set() in the graphic's own reset() writes nothing until the root resumes, live and in export. Live, the values of rest() wait too; in export they don't. What waited is written when the root resumes, over what a seek or a skipped play has drawn since. For a value that must be there at once in both, add immediateRender: true or write the style directly."
+    "A gsap.set() in the graphic's own reset() writes nothing until the root runs again, live and in export. What waited is written then, over what a seek or a skipped play has drawn since, and can leave a graphic on air and blank. For a value that must be there at once, use rest(), add immediateRender: true or write the style directly."
+  );
+});
+
+test("the GSAP and Changes pages say that rest() is written at once live too while GSAP's root is stopped (issue 148, item 382)", () => {
+  const [gsap, changes] = ['gsap', 'changes'].map((page) =>
+    unescapeHtml(pageSource(page).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ')
+  );
+  expect(gsap).toContain(
+    "While the page has GSAP's root paused, or its timeScale() at 0, the values of rest() are still written at once, live and in export. A stagger is then written for all its targets at once. Live, those with a delay (also a function that returns 0), keyframes or immediateRender: false wait until the root runs again, and those with paused: true stay unwritten. Those with a parent timeline of their own follow it live, and it stands still with the root."
+  );
+  expect(changes).toContain(
+    "With the GSAP adapter, the values of rest() are written at once live too while the page has GSAP's root paused, or its timeScale() at 0, unless they have a delay, keyframes, paused: true, an immediateRender or a parent timeline of their own."
+  );
+  expect(changes).toContain(
+    "A gsap.set() in the graphic's own reset() still waits"
   );
 });
 
