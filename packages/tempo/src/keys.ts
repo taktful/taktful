@@ -28,9 +28,10 @@ export const acceptsValue: unique symbol = Symbol.for('tempo.accepts');
  * `true` on a target that draws itself after every write, changed or not,
  * while it is bound in the current period (§5.7): a target that follows
  * the writes themselves, such as a media target, which tells a hold from
- * the values it is given. A player's reset draws it once more, at the next
- * draw pass, with `DrawInfo.unbound`, when it was bound in the period the
- * reset closed, that pass draws it no other way and it isn't bound again.
+ * the values it is given. A write draws these last, in the order first
+ * bound. A player's reset draws it once more, at the next draw pass, with
+ * `DrawInfo.unbound`, when it was bound in the period the reset closed,
+ * that pass draws it no other way and it isn't bound again.
  * Each reset draws it once, a reset from inside a draw included. If the
  * player has written anything, dispose draws it once, unbound, at the last
  * time written if still bound or waiting for that extra draw.

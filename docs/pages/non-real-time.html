@@ -197,6 +197,43 @@
         take or custom action and refuses, the page stays as it is and the hook
         runs over it.
       </p>
+      <p>
+        A <a href="#/utilities/draw-target">target that draws itself</a> (a
+        shader or your own canvas object) is drawn for the frame, and before a
+        hook, a <code>render()</code> or the start of an animation runs. The
+        first time that code runs, it can read or measure a canvas as live shows
+        it at that time. Export can run the code again after a seek back, after
+        a seek that answered 500, or even at the first frame if planning ran
+        ahead. It can then read what a later write painted, or what export drew
+        when it put values back. Export skips the draws between these events: a
+        target whose first animation starts after the frame keeps the picture
+        the graphic's setup gave it. The number of draws differs from live, so a
+        target that adds to its picture at each draw looks different in export.
+      </p>
+      <p>
+        When export combines writes, an ordinary target gets the time of the
+        write that last changed it. A reset at 2000 ms can therefore leave a
+        canvas showing 2000 at the 2200 ms frame. Export can skip frames that
+        live drew. For example, a loop can come back to the same value between
+        two writes, so a target that paints its last change can show an earlier
+        time than live. A <code>drawEachWrite</code> target gets the time of
+        every frame while bound. Its last draw at a reset gets the reset's time.
+      </p>
+      <p>
+        Export can still draw such a target before it is due in three cases:
+        when the length of an animation decides when a waiting action starts,
+        export runs that action's hook first; an update's
+        <code>in()</code> can run together with an <code>out()</code> that
+        starts before the frame; and a graphic that reads its plan (<a
+          href="#/hooks/calls"
+          ><code>goToTime</code></a
+        >) has the hooks of the whole schedule run at the first frame. After a
+        seek back to a time before a target's first animation, putting its
+        values back can draw them, since a canvas can't be put back to what it
+        showed before. Until its first binding, even a
+        <code>drawEachWrite</code> target keeps that last paint on an unchanged
+        seek.
+      </p>
     </li>
     <li>
       GSAP and Web Animations replay one action at a time. Each hook runs after

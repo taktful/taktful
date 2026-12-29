@@ -5,6 +5,7 @@ import {
   type Channel,
   type Decl,
 } from './channels.ts';
+import type { DeferredDraws } from './deferred.ts';
 import { drawsItself, type DrawTarget } from './keys.ts';
 import { BASELINE, type Sampled } from './model.ts';
 import {
@@ -201,6 +202,8 @@ export class Writer {
    * back since `takeChanged()` last ran, in the order first changed (§5.7).
    */
   #changed = new Set<DrawTarget>();
+  /** With `deferDraws`: they wait here instead, across writes. */
+  deferred: DeferredDraws | null = null;
   /**
    * Changes when the record stops matching the last write (a restore, a
    * put-back, an invalidation), so the same sample must be written again.
@@ -233,6 +236,9 @@ export class Writer {
     write: () => void
   ): WriteFailure | undefined {
     const { target, key } = decl;
+    const deferred = decl.restore.kind === 'prop' ? this.deferred : null;
+    const first = deferred !== null && !deferred.has(decl);
+    const before = first ? this.expected(decl) : undefined;
     let cause: WriteFailure | undefined;
     try {
       write();
@@ -244,7 +250,10 @@ export class Writer {
       // Reading drawTarget can itself throw, after the setter's error.
       if (decl.restore.kind === 'prop') {
         try {
-          if (drawsItself(target)) this.#changed.add(target);
+          if (drawsItself(target)) {
+            if (deferred) deferred.changed(target, decl, before, first);
+            else this.#changed.add(target);
+          }
         } catch (e) {
           cause ??= 'getter';
           failed.errors.push(e);
@@ -307,6 +316,8 @@ export class Writer {
    * order first changed, and forgets them: the caller draws them (§5.7).
    */
   takeChanged(): DrawTarget[] {
+    if (this.deferred)
+      return this.deferred.take(this.#invalid, (decl) => this.expected(decl));
     if (this.#changed.size === 0) return [];
     const changed = [...this.#changed];
     this.#changed.clear();
@@ -469,8 +480,11 @@ export class Writer {
         // Recorded before, so a restore reaches a value a setter that
         // throws may have assigned, and again after, whether it throws or
         // not, over what a write or a restore run from the setter recorded.
-        const counted = this.#count(decl, value);
-        this.#writing(failed, decl, () => this.#apply(decl, value));
+        let counted: Written | undefined;
+        this.#writing(failed, decl, () => {
+          counted = this.#count(decl, value);
+          this.#apply(decl, value);
+        });
         // If a command from the setter replaced or forgot this record,
         // the page may still show its value. Retry even at the same time
         // (item 228). A nested write that skipped this key leaves it alone.

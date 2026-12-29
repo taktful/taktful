@@ -1318,6 +1318,52 @@ test("the GSAP page says that export wakes GSAP's ticker, and what follows (issu
   );
 });
 
+test('export draws a target that draws itself for the frame and before code that can read it; those drawn after every write come last (issue 148, items 385 and 389)', () => {
+  const textOf = (slug: string) =>
+    unescapeHtml(pageSource(slug).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ');
+  const nrt = textOf('non-real-time');
+  expect(nrt).toContain(
+    'is drawn for the frame, and before a hook, a render() or the start of an animation runs. The first time that code runs, it can read or measure a canvas as live shows it at that time. Export can run the code again after a seek back, after a seek that answered 500, or even at the first frame if planning ran ahead. It can then read what a later write painted, or what export drew when it put values back.'
+  );
+  expect(nrt).toContain(
+    "a target whose first animation starts after the frame keeps the picture the graphic's setup gave it"
+  );
+  expect(nrt).toContain(
+    'Export can still draw such a target before it is due in three cases'
+  );
+  expect(nrt).toContain(
+    'When export combines writes, an ordinary target gets the time of the write that last changed it.'
+  );
+  expect(nrt).toContain(
+    'a target that paints its last change can show an earlier time than live'
+  );
+  expect(nrt).toContain(
+    'even a drawEachWrite target keeps that last paint on an unchanged seek'
+  );
+  expect(textOf('utilities')).toContain(
+    "before the object's first placement draws it if the write puts its values back. An unchanged write there skips it."
+  );
+  expect(nrt).toContain(
+    "A drawEachWrite target gets the time of every frame while bound. Its last draw at a reset gets the reset's time."
+  );
+  expect(textOf('hooks')).toContain(
+    'planning stops at the frame instead, except in a graphic that reads its plan'
+  );
+  expect(textOf('tempo-graphics')).toContain(
+    'So does animating an object with drawEachWrite: which object shows on a canvas it shares can depend on every action before.'
+  );
+  expect(textOf('utilities')).toContain(
+    'first the other objects it changed, in the order it changed them, then these in the order they were first bound, changed or not'
+  );
+  const changes = textOf('changes');
+  expect(changes).toContain(
+    'A canvas that such an object shares with one bound after it can look different live.'
+  );
+  expect(changes).toContain(
+    'the start of an animation can still cause a draw ahead of the frame'
+  );
+});
+
 test('the Video section says what to do when loadMedia() resolves false, and its example makes its target only once the clip has loaded (issue 1, item 226)', () => {
   const text = unescapeHtml(pageSource('loading').replace(/<[^>]+>/g, ''))
     .replace(/\s+/g, ' ')

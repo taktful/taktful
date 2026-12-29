@@ -19,6 +19,7 @@ import {
   throwFirst,
 } from './errors.ts';
 import {
+  drawEachWrite,
   drawFailure,
   drawTarget,
   drawsEachWrite,
@@ -42,6 +43,7 @@ import {
   steadySpan,
   type WarnReason,
 } from './evaluate.ts';
+import { DeferredDraws } from './deferred.ts';
 import { warpForward, warpInverse } from './ease.ts';
 import { Heap } from './heap.ts';
 import { placementMarkers, sortReports, type MarkerReport } from './markers.ts';
@@ -146,6 +148,13 @@ export interface ProgramOptions {
   strict?: boolean;
   /** Called after every write of targets, for canvas graphics (§5.7). */
   draw?: (time: number) => void;
+  /**
+   * @internal Writes draw nothing: `drawPending()` draws what they changed,
+   * and `place()` does before it binds, which runs user code (§5.7). The
+   * value is the time of the writes before the timeline: a draw then is
+   * told the time sought (`seekTo`).
+   */
+  deferDraws?: number;
   /** Warnings (§5.3.3): a capture that stopped fitting its track. Default: `console.warn`. */
   onWarning?: (message: string) => void;
 }
@@ -432,6 +441,13 @@ function targetsOf(P: Placement): Set<object> {
   return out;
 }
 
+/** Whether a placement at or before `T` binds `target` in `period`. */
+function startedAt(period: Period, target: object, T: number): boolean {
+  return (period.byTarget.get(target) ?? []).some(
+    (chan) => period.firstAt.get(chan)! <= T
+  );
+}
+
 /** A reset or disposal needs an explicit opt-in for its extra draw. */
 function wantsUnboundDraw(t: object): boolean {
   try {
@@ -657,6 +673,12 @@ export class Core {
       if (p.at <= T) return p;
     }
     return null;
+  }
+
+  /** Whether a placement at or before `T`, of the period there, binds it. */
+  started(target: object, T: number): boolean {
+    const period = this.periodAt(T);
+    return period !== null && startedAt(period, target, T);
   }
 
   checkAt(at: unknown, what: string): number {
@@ -926,6 +948,20 @@ export class Core {
     this.entries.push(P);
     period.placements.push(P);
     index(P, drawers);
+    if (drawers.size > 0) this.hasDrawers = true;
+    if (this.writer.deferred && !this.hasEachWrite) {
+      // No getter here: only a draw asks for the key's value. A proxy
+      // that won't say whether the key exists gets the safe replay too.
+      for (const t of drawers) {
+        try {
+          if (!(drawEachWrite in t)) continue;
+        } catch {
+          // It may be present.
+        }
+        this.hasEachWrite = true;
+        break;
+      }
+    }
     try {
       this.#checkCaptures(P, ctx.parts);
     } catch (e) {
@@ -1412,8 +1448,13 @@ export class Core {
    * The draws that end a write (§5.7): each target that draws itself whose
    * properties the write changed, in the order first changed, then each one
    * bound in the written period that asks to be drawn after every write
-   * (`drawEachWrite`) or whose `drawFailure` gives an error, in the order
-   * first bound. For a program the written period is the one in force at
+   * (`drawEachWrite`), changed or not, or whose `drawFailure` gives an
+   * error, in the order first bound. So the targets drawn after every write
+   * keep one order on a canvas they share, over the others, whichever of
+   * them a write changes (item 389). After a seek back a program can write
+   * before the first placement of one of them, where live has not bound it:
+   * it is drawn only when the write changed it, before the others. For a
+   * program the written period is the one in force at
    * `info.time`, which can be earlier than the last period (item 221). For
    * a player it is the last period: its writes are in it, and its frame
    * window's redraw at the painted frame's time comes after a reset from
@@ -1461,6 +1502,8 @@ export class Core {
     // Set once the changed targets are drawn: a write from user code then
     // ends the pass.
     let drawers = false;
+    /** The changed targets with a turn among the drawers. */
+    const late = new Set<DrawTarget>();
     const draw = (t: DrawTarget) => {
       if (stop?.()) return;
       before?.(t);
@@ -1472,44 +1515,41 @@ export class Core {
       // Drawn in this write: its extra draw, if a reset closed it, is done.
       if (player) this.closedDrawers?.delete(t);
       for (const set of this.#passes) set.add(t);
+      const deferred = this.writer.deferred;
+      deferred?.drew(t);
+      // Started each-write targets follow the pass itself. The others
+      // draw for the write that changed them, even after a reset.
+      let own = info;
+      if (deferred && !drawers) own = deferred.infoFor(t, info);
+      else if (player && !this.period.drawers.has(t))
+        own = unboundInfo ??= { ...info, unbound: true };
       try {
-        t[drawTarget](
-          !player || this.period.drawers.has(t)
-            ? info
-            : (unboundInfo ??= { ...info, unbound: true })
-        );
+        t[drawTarget](own);
       } catch (e) {
         result(t, e, true);
         return;
       }
       result(t, undefined, false);
     };
-    try {
-      // Reserve the changed targets for this pass so a nested reset
-      // doesn't draw them twice. If disposal cuts the pass short, leave
-      // the ones still waiting for the final draw.
-      const waiting = player && this.closedDrawers;
-      const reserved = waiting && changed.filter((t) => waiting.delete(t));
-      for (const t of changed) if (!drawn.has(t)) draw(t);
-      if (reserved && stop?.())
-        for (const t of reserved)
-          if (!drawn.has(t)) (this.closedDrawers ??= new Set()).add(t);
-      // The drawer checks below stop the drawers if the last period changed.
-      if (nested()) return true;
+    /** The drawers, until a write or a reset from user code ends them. */
+    const drawDrawers = (): void => {
       // The written period's (item 221), read after the changed draws: one
       // of them may have bound. A program's write before the first period
       // it kept (`dropBefore`) has none, and nothing bound.
       const period = player ? this.period : this.periodAt(info.time);
-      if (!period) return false;
+      if (!period) return;
       const bound = period.drawers;
-      if (bound.size === 0 && !(player && this.closedDrawers)) return false;
+      if (bound.size === 0 && !(player && this.closedDrawers)) return;
       drawers = true;
       for (const t of bound) {
-        if (stop?.() || moved()) return nested();
+        if (stop?.() || moved()) return;
         if (drawn.has(t)) continue;
-        let wanted: unknown;
+        let wanted: unknown = late.has(t as DrawTarget);
         try {
-          wanted = drawsEachWrite(t) || (t as DrawTarget)[drawFailure];
+          wanted ||=
+            (drawsEachWrite(t) &&
+              (player || startedAt(period, t, info.time))) ||
+            (t as DrawTarget)[drawFailure];
         } catch (e) {
           wanted = e;
         }
@@ -1518,11 +1558,11 @@ export class Core {
       // Read here: a reset from a draw before this pass began may have
       // added to it.
       const closed = player ? this.closedDrawers : null;
-      if (!closed) return nested();
+      if (!closed) return;
       for (const t of closed) {
         // After a draw disposes the player, only dispose reads the
         // remaining drawers' keys (items 229, 220).
-        if (stop?.()) return nested();
+        if (stop?.()) return;
         // `drawers` is read again: a draw may have bound.
         if (this.period.drawers.has(t)) {
           closed.delete(t);
@@ -1535,11 +1575,49 @@ export class Core {
       }
       if (this.closedDrawers === closed && closed.size === 0)
         this.closedDrawers = null;
+    };
+    try {
+      // Reserve the changed targets for this pass so a nested reset
+      // doesn't draw them twice. If disposal cuts the pass short, leave
+      // the ones still waiting for the final draw.
+      const waiting = player && this.closedDrawers;
+      const reserved = waiting && changed.filter((t) => waiting.delete(t));
+      const period = player ? this.period : this.periodAt(info.time);
+      const early: DrawTarget[] = [];
+      for (const t of changed) {
+        if (stop?.() || moved()) break;
+        if (!period?.drawers.has(t)) continue;
+        let asks = true;
+        try {
+          asks = drawsEachWrite(t);
+        } catch {
+          // Drawn among the drawers, as any whose key throws.
+        }
+        if (!asks) continue;
+        if (player || startedAt(period, t, info.time)) late.add(t);
+        else early.push(t);
+      }
+      for (const t of early) if (!drawn.has(t)) draw(t);
+      for (const t of changed) if (!drawn.has(t) && !late.has(t)) draw(t);
+      if (!nested()) drawDrawers();
+      // A write from a draw, a reset or a disposal ended the drawers before
+      // the turn of a target this write changed: drawn as one whose turn
+      // came first.
+      drawers = false;
+      for (const t of changed) if (!drawn.has(t)) draw(t);
+      if (reserved && stop?.())
+        for (const t of reserved)
+          if (!drawn.has(t)) (this.closedDrawers ??= new Set()).add(t);
       return nested();
     } finally {
       this.#passes.pop();
     }
   }
+
+  /** A target that draws itself was bound, in any period. */
+  hasDrawers = false;
+  /** One with a `drawEachWrite` was. */
+  hasEachWrite = false;
 
   /** The targets drawn by each draw pass running, outermost first. */
   #passes: Set<object>[] = [];
@@ -2198,9 +2276,14 @@ export class Program {
   /** The draw errors of the command running, or null outside one (§5.7). */
   #drawErrors: TempoError[] | null = null;
 
+  readonly #loadTime: number | undefined;
+
   constructor(options: ProgramOptions = {}) {
     this.#core = new Core(checkFlag(options.strict, 'createProgram: strict'));
     this.#draw = options.draw;
+    this.#loadTime = options.deferDraws;
+    if (this.#loadTime !== undefined)
+      this.#core.writer.deferred = new DeferredDraws(this.#loadTime);
     this.#core.onWarning =
       options.onWarning ?? ((message) => console.warn(message));
   }
@@ -2223,6 +2306,7 @@ export class Program {
    * runs, and each error is kept for the command (§5.7).
    */
   #doDraw(time: number): void {
+    this.#undrawn = false;
     const failed = (e: unknown) => {
       const error = drawError(e);
       if (this.#drawErrors) this.#drawErrors.push(error);
@@ -2284,7 +2368,11 @@ export class Program {
     this.#core.notBinding('place');
     const at = this.#core.checkAt(options?.at, 'place');
     return this.#command(
-      () => this.#core.place(anim, at, (t) => this.#write(t)),
+      () =>
+        this.#core.place(anim, at, (t) => {
+          this.#write(t);
+          this.#drawPending();
+        }),
       (e, placed) => (e.placed = placed)
     );
   }
@@ -2355,8 +2443,10 @@ export class Program {
     const at = this.#core.checkAt(options?.at, 'reset');
     return this.#command(
       () => {
+        const closed = this.#core.period.drawers;
         const r = this.#core.reset(at);
         this.#write(at);
+        if (this.#core.hasEachWrite) this.#core.writer.deferred?.close(closed);
         return r;
       },
       (e, r) => (e.reset = r)
@@ -2505,7 +2595,14 @@ export class Program {
     // at T (item 207). Set again once they are written or a setter threw:
     // a write run from a setter sets its own time, and this write goes on
     // writing after it.
+    const kind = T < this.#lastWritten ? 'back' : 'on';
     this.#lastWritten = T;
+    this.#core.writer.deferred?.begin(
+      kind === 'back' ? (target) => this.#core.started(target, T) : undefined,
+      T,
+      kind,
+      this.#sought
+    );
     let failed: unknown[];
     try {
       failed = this.#core.writeTargets(T);
@@ -2513,7 +2610,7 @@ export class Program {
       this.#lastWritten = T;
     }
     try {
-      this.#doDraw(T);
+      this.#afterWrite(T);
     } finally {
       this.#core.deliverWarnings();
     }
@@ -2523,6 +2620,48 @@ export class Program {
 
   #lastWritten = -Infinity;
 
+  /** A write's draws, or with `deferDraws` left for `drawPending()`. */
+  #afterWrite(time: number): void {
+    if (this.#core.writer.deferred) this.#undrawn = true;
+    else this.#doDraw(time);
+  }
+
+  /** With `deferDraws`: a write or a put-back came since the last draw. */
+  #undrawn = false;
+  /** With `deferDraws`: the time sought, for a draw at the load. */
+  #sought = Infinity;
+
+  /**
+   * @internal With `deferDraws`, use the time sought for draws before the timeline.
+   */
+  seekTo(T: number): void {
+    this.#sought = T;
+  }
+
+  /**
+   * @internal Whether a target that draws itself was ever bound: with none,
+   * `deferDraws` changes nothing.
+   */
+  get hasDrawers(): boolean {
+    return this.#core.hasDrawers;
+  }
+
+  /** @internal Whether one with a `drawEachWrite` was ever bound. */
+  get hasEachWrite(): boolean {
+    return this.#core.hasEachWrite;
+  }
+
+  /** @internal With `deferDraws`: the draws of the writes since the last. */
+  drawPending(): void {
+    this.#command(() => this.#drawPending());
+  }
+
+  #drawPending(): void {
+    if (!this.#undrawn) return;
+    const last = this.#lastWritten;
+    this.#doDraw(last === this.#loadTime ? this.#sought : last);
+  }
+
   /** Puts back every written channel's baseline and forgets what was written. */
   restore(): void {
     this.#core.notBinding('restore');
@@ -2530,9 +2669,15 @@ export class Program {
   }
 
   #restore(): void {
+    this.#core.writer.deferred?.begin(
+      undefined,
+      this.#lastWritten,
+      'restore',
+      this.#sought
+    );
     const failed = this.#core.writer.restoreAll();
     this.#core.wake(null);
-    this.#doDraw(this.#lastWritten);
+    this.#afterWrite(this.#lastWritten);
     throwFirst(failed);
   }
 
