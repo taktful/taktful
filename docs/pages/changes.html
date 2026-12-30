@@ -409,7 +409,10 @@
       the next round. A callback that paused the timeline after the action held
       it: the action waited until the timeline was resumed. Now the timeline has
       ended then, its <code>onComplete</code> has run, and it stays paused at
-      its end. (<a href="#/gsap/page-gsap"
+      its end. A returned timeline that runs backwards had the same fault
+      without a callback: after a stop with <code>skipAnimation</code>, the next
+      frame wrote its start values over the rest state (<a
+        href="#/gsap/page-gsap"
         >What the adapter does to the page's GSAP</a
       >).
     </li>

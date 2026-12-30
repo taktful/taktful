@@ -829,7 +829,7 @@ describe('unchanged', () => {
     expect(made.timeline.parent).toBeNull();
   });
 
-  test('every one that GSAP ends itself; every other one ends', async () => {
+  test('every one that GSAP ends itself, but that one skipped back to its start leaves the root, as the next frame would write its start values; every other one ends', async () => {
     /** On the same clock: GSAP alone, handed over, and as short frames end it. */
     const make = (
       at: Record<'repeat' | 'duration' | 'repeatDelay', number> &
@@ -901,7 +901,12 @@ describe('unchanged', () => {
                   ).toHaveLength(1);
                   if (ended) {
                     counts.alone++;
-                    expect(see(handed), name).toEqual(see(alone));
+                    const gsaps = see(alone);
+                    if (how === 'finish' && back) {
+                      expect(gsaps.parent, name).toBe(true);
+                      gsaps.parent = false;
+                    }
+                    expect(see(handed), name).toEqual(gsaps);
                   } else {
                     counts.left++;
                     const { x, y, time } = see(handed);

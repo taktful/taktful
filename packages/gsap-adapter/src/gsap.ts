@@ -687,14 +687,38 @@ const guardFrame = (timeline: Timeline) => {
     frames.skipped = timeline;
     try {
       timeline.totalProgress(back ? 0 : 1);
+      // For one without a length that does nothing: it is at 0 already. So it
+      // is drawn before its start, as GSAP's next frame would.
+      if (back && !inDraw && !timeline.totalDuration()) {
+        timeline.totalTime(-1e-3);
+      }
     } catch (error) {
       // The caller has the error: drawn there again, it would be told twice.
       frames.asked.delete(timeline);
       throw error;
     } finally {
       frames.skipped = skipped;
+      if (!inDraw) leaveStart();
     }
   });
+  /** Takes it off the one around it, if that is the root or removes its own. */
+  const remove = () => {
+    const { parent } = timeline;
+    // One that a callback paused stays on it.
+    if (parent && 'autoRemoveChildren' in parent && !timeline.paused()) {
+      if (parent.autoRemoveChildren) parent.remove(timeline);
+    }
+  };
+  /**
+   * After a finish(): GSAP leaves one that ran backwards, and has ended at 0
+   * exactly, on its root. The next frame would draw it before its start, and
+   * write its start values over what has come after it (item 398). One without a
+   * length that has ended already is put back on the root by the seek.
+   */
+  const leaveStart = () => {
+    const ends = timeline.reversed() || !timeline.totalDuration();
+    if (over && ends && !timeline.totalTime()) remove();
+  };
 
   /**
    * To be called before a draw. What it returns says after the draw whether
@@ -898,8 +922,10 @@ const guardFrame = (timeline: Timeline) => {
         // Played again since, by its own onComplete, and left at its end at a
         // repeat: GSAP hasn't ended it again, so watchEnd() sees to it.
         if (!back && inner._act) break;
-        // Of a finish() at a repeat.
+        // Of a finish() at a repeat. No test needs it: with leaveStart() the
+        // next frame doesn't draw it.
         due = false;
+        leaveStart();
         if (inner._prom === heard || !isThere()) return true;
         // It may play it again, or call finish() again.
         tellLate();
@@ -1106,11 +1132,7 @@ const guardFrame = (timeline: Timeline) => {
         return this;
       }
       over = true;
-      const { parent } = timeline;
-      // One that a callback paused stays on it, as without the error.
-      if (parent && 'autoRemoveChildren' in parent && !timeline.paused()) {
-        if (parent.autoRemoveChildren) parent.remove(timeline);
-      }
+      remove();
       if (!called) {
         // then() of a timeline at its end calls those that wait.
         const { then } = gsap.core.Animation.prototype;
