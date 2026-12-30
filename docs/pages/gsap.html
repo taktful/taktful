@@ -203,6 +203,13 @@
       seeks after the call can be put back at its end.
     </li>
     <li>
+      Live, a returned timeline that runs backwards and is skipped to its start
+      is taken off GSAP's root, unless it is paused. GSAP alone leaves it there,
+      and its next frame writes the timeline's start values again. One without a
+      length, such as an empty one, is taken off too when its own
+      <code>onComplete</code> calls the action.
+    </li>
+    <li>
       An error in a seek goes to the code that seeks: with
       <code>skipAnimation</code> the action answers 500. Two things send it to
       the page, unless they suppress events: a direct call of

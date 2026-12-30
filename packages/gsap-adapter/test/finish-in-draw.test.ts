@@ -327,7 +327,7 @@ describe('an action by a callback of a nested timeline that repeats (item 395)',
   });
 
   /** `x` between 2 and 1, three times, `depth` timelines down. */
-  const deep = (depth: number, from: From) => {
+  const deep = (depth: number, back: boolean, from: From) => {
     const x = { v: 0 };
     let ends = 0;
     const act = (which: From) => () => {
@@ -347,30 +347,40 @@ describe('an action by a callback of a nested timeline that repeats (item 395)',
           ease: 'none',
           immediateRender: false,
           onComplete: act('child'),
+          onReverseComplete: act('child'),
         }
       );
     for (let i = 1; i < depth; i++) timeline = gsap.timeline().add(timeline);
-    timeline = gsap.timeline({ onComplete: () => void ends++ }).add(timeline);
+    const end = () => void ends++;
+    timeline = gsap
+      .timeline({ onComplete: end, onReverseComplete: end })
+      .add(timeline);
+    if (back) timeline.totalProgress(1, true).reverse();
     const handle = timelineHandle(timeline);
     return { x, ends: () => ends, finished: () => finished };
   };
 
-  test.each([1, 2, 3])('%i level(s) down', async (depth) => {
-    for (const [from, stall] of [
-      ['onRepeat', 20],
-      ['child', 350],
-    ] as const) {
-      const { x, ends, finished } = deep(depth, from);
-      await run(6);
-      await run(1, stall);
-      await run(6);
-      expect(finished()).toBe(true);
-      for (let i = 0; i < 10; i++) {
-        expect([x.v, ends(), onRoot()]).toEqual([1, 1, 0]);
-        await run(1);
+  test.each([1, 2, 3])(
+    '%i level(s) down, forward and backwards',
+    async (depth) => {
+      for (const back of [false, true]) {
+        for (const [from, stall] of [
+          ['onRepeat', 20],
+          ['child', 350],
+        ] as const) {
+          const { x, ends, finished } = deep(depth, back, from);
+          await run(6);
+          await run(1, stall);
+          await run(6);
+          expect(finished()).toBe(true);
+          for (let i = 0; i < 10; i++) {
+            expect([x.v, ends(), onRoot()]).toEqual([back ? 2 : 1, 1, 0]);
+            await run(1);
+          }
+        }
       }
     }
-  });
+  );
 
   // No timeline in it is short of its end: the place that the one around it has
   // for each tells which have strayed.
@@ -436,9 +446,36 @@ describe('an action by a callback of a nested timeline that repeats (item 395)',
     }
   });
 
+  test('a yoyo in one that repeats in another, backwards', async () => {
+    const x = { v: 0 };
+    let calls = 0;
+    let handle: ReturnType<typeof timelineHandle> | undefined;
+    const yoyo = gsap
+      .timeline({ repeat: 2, yoyo: true })
+      .fromTo(
+        x,
+        { v: 2 },
+        { v: 1, duration: 0.1, ease: 'none', immediateRender: false }
+      )
+      .call(() => void (handle && ++calls === 2 && handle.finish()));
+    const around = gsap.timeline({ repeat: 2 }).add(yoyo);
+    const timeline = gsap
+      .timeline()
+      .add(gsap.timeline({ repeat: 1 }).add(around));
+    timeline.totalProgress(1, true).reverse();
+    handle = timelineHandle(timeline);
+    await run(6, 31);
+    await run(1, 350);
+    expect(calls).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < 10; i++) {
+      expect([x.v, onRoot()]).toEqual([2, 0]);
+      await run(1);
+    }
+  });
+
   // GSAP keeps the tweens of a stagger, and of keyframes, in a timeline that
   // their tween has.
-  test.each([false])(
+  test.each([false, true])(
     'in the timeline of a tween with a stagger, backwards: %s',
     async (back) => {
       for (let nth = 1; nth <= 8; nth++) {
@@ -464,7 +501,8 @@ describe('an action by a callback of a nested timeline that repeats (item 395)',
         handle = timelineHandle(timeline);
         await run(15);
         expect(calls).toBeGreaterThanOrEqual(nth);
-        expect([x.v, y.v, onRoot()]).toEqual([1, 1, 0]);
+        // Backwards, y ends before its tween starts, at its value from then.
+        expect([x.v, y.v, onRoot()]).toEqual(back ? [2, 0, 0] : [1, 1, 0]);
       }
     }
   );
@@ -990,10 +1028,10 @@ describe('finish() of a handle, by a callback of its timeline', () => {
       await run(1, 700);
       expect(updates).toBeGreaterThanOrEqual(2);
       expect([log, settled]).toEqual([['end'], true]);
-      if (!back) expect(x.v).toBe(1);
+      expect([x.v, onRoot()]).toEqual([back ? 2 : 1, 0]);
       await run(10);
       expect(log).toEqual(['end']);
-      if (!back) expect(x.v).toBe(1);
+      expect(x.v).toBe(back ? 2 : 1);
     }
   );
 
@@ -1069,6 +1107,7 @@ describe('finish() of a handle, by a callback of its timeline', () => {
   // It has gone nowhere else, so it ends as asked.
   test.each<[string, boolean, (it: gsap.core.Timeline) => void]>([
     ['past its end', false, (it) => void it.totalTime(99)],
+    ['to before its start, backwards', true, (it) => void it.totalTime(-5)],
     [
       'to its end, one round shorter',
       false,
@@ -5016,6 +5055,523 @@ describe('beside an older copy of the adapter, with the same GSAP', () => {
       for (const each of settled) expect(each).toHaveBeenCalledOnce();
     });
   });
+
+  test("a handle of this one isn't one that the older one waits for: a take that runs backwards ends once", async () => {
+    await beside(true, async (older, handleOf) => {
+      const settled = [vi.fn(), vi.fn(), vi.fn()];
+      let ends = 0;
+      const timeline: gsap.core.Timeline = gsap
+        .timeline({
+          repeat: 1,
+          onRepeat() {
+            handle.finish();
+            timeline
+              .then(() => {
+                throw new Error('waiter');
+              })
+              .catch(() => undefined);
+            void handleOf(timeline).finished.then(settled[2], settled[2]);
+          },
+          onReverseComplete: () => void ends++,
+        })
+        .to({}, { duration: 0.4 })
+        .totalProgress(1, true)
+        .reverse();
+      void older(timeline).then(settled[0]);
+      const handle = handleOf(timeline);
+      void handle.finished.then(settled[1]);
+      await run(60);
+      expect([ends, onRoot()]).toEqual([1, 0]);
+      for (const each of settled) expect(each).toHaveBeenCalledOnce();
+    });
+  });
+});
+
+// GSAP ends one that is drawn at 0, but leaves it on its root, and the next
+// frame draws it before its start.
+describe('a take that runs backwards, skipped to its start (item 398)', () => {
+  /** Back from 1 to 2, on air, and the calls of its onReverseComplete. */
+  const back = async (vars: gsap.TimelineVars, immediateRender: boolean) => {
+    const x = { v: 0 };
+    const log: string[] = [];
+    let takes = 0;
+    const graphic = element(
+      () =>
+        ({
+          render() {},
+          take() {
+            // Only the first one: an update or a play leaves its picture.
+            if (takes++) return;
+            return gsap
+              .timeline({
+                ...vars,
+                onReverseComplete: () => void log.push(`end ${x.v}`),
+              })
+              .fromTo(
+                x,
+                { v: 2 },
+                { v: 1, duration: 0.3, ease: 'none', immediateRender }
+              )
+              .totalProgress(1, true)
+              .reverse();
+          },
+          takeout: () => void log.push(`takeout ${x.v}`),
+          rest: () => [[x, { v: 0 }]],
+        }) as unknown as GsapHooks<any, any>,
+      { supportsNonRealTime: false }
+    );
+    await graphic.load({ renderType: 'realtime', renderCharacteristics: {} });
+    const played = graphic.playAction({});
+    await settle();
+    await run(6);
+    expect(x.v).toBeCloseTo(1.4, 5);
+    log.length = 0;
+    return { graphic, x, log, played };
+  };
+  const skip = { skipAnimation: true };
+
+  test.each<[string, gsap.TimelineVars]>([
+    ['without a repeat', {}],
+    ['with a repeat', { repeat: 1 }],
+    ['with a yoyo', { repeat: 2, yoyo: true }],
+  ])('%s: a stop from outside a callback', async (_, vars) => {
+    for (const immediateRender of [true, false]) {
+      const { graphic, x, log, played } = await back(vars, immediateRender);
+      const stopped = await graphic.stopAction(skip);
+      expect([stopped?.statusCode, (await played)?.statusCode]).toEqual([
+        200, 200,
+      ]);
+      for (let i = 0; i < 10; i++) {
+        expect([x.v, onRoot()]).toEqual([0, 0]);
+        await run(1);
+      }
+      expect(log).toEqual(['end 2', 'takeout 2']);
+    }
+  });
+
+  test.each<[string, gsap.TimelineVars]>([
+    ['without a repeat', {}],
+    ['with a repeat', { repeat: 1 }],
+  ])('%s: an update keeps its end, and a stop after it', async (_, vars) => {
+    for (const immediateRender of [true, false]) {
+      const { graphic, x, log } = await back(vars, immediateRender);
+      const updated = await graphic.updateAction({ data: { a: 1 }, ...skip });
+      expect(updated?.statusCode).toBe(200);
+      for (let i = 0; i < 10; i++) {
+        expect([x.v, onRoot()]).toEqual([2, 0]);
+        await run(1);
+      }
+      expect((await graphic.stopAction(skip))?.statusCode).toBe(200);
+      for (let i = 0; i < 10; i++) {
+        expect([x.v, onRoot()]).toEqual([0, 0]);
+        await run(1);
+      }
+      expect(log).toEqual(['end 2', 'takeout 2']);
+    }
+  });
+
+  test('played again after a function that waits threw: a handle from then no longer waits, and it ends once', async () => {
+    let [ends, armed] = [0, true];
+    const timeline: gsap.core.Timeline = gsap
+      .timeline({
+        repeat: 1,
+        onReverseComplete() {
+          ends++;
+          if (armed) timelineHandle(timeline).finished.catch(() => undefined);
+        },
+      })
+      .to({}, { duration: 0.25 })
+      .totalProgress(1)
+      .reverse();
+    timeline
+      .then(() => {
+        if (armed) throw new Error('waiter');
+      })
+      .catch(() => undefined);
+    void timelineHandle(timeline);
+    // Drawn at 0 exactly.
+    await run(4, 250);
+    expect([page.includes('waiter'), onRoot()]).toEqual([true, 0]);
+    [ends, armed] = [0, false];
+    timeline.totalProgress(1, true);
+    if (!timeline.parent)
+      gsap.globalTimeline.add(timeline, gsap.globalTimeline.time());
+    timeline.reverse();
+    await run(4);
+    timelineHandle(timeline).finish();
+    await run(20);
+    expect([ends, onRoot()]).toEqual([1, 0]);
+  });
+
+  test('restarted after a finish(), or played forward, it is back on the root and ends', async () => {
+    for (const act of ['restart', 'play'] as const) {
+      const { timeline, x } = made();
+      await run(3);
+      timelineHandle(timeline).finish();
+      expect([x.v, onRoot()]).toEqual([0, 0]);
+      timeline[act]();
+      expect(timeline.reversed()).toBe(false);
+      await run(3);
+      expect(x.v).toBeCloseTo(0.2, 5);
+      await run(20);
+      expect([x.v, onRoot()]).toEqual([1, 0]);
+    }
+  });
+
+  test('paused in its onReverseComplete, it stays where it is', async () => {
+    const { timeline, x } = made({
+      onReverseComplete: () => void timeline.pause(),
+    });
+    await run(3);
+    timelineHandle(timeline).finish();
+    await run(5);
+    expect([x.v, timeline.totalTime(), onRoot()]).toEqual([0, 0, 1]);
+  });
+
+  test('past an addPause(), by a stop in its onRepeat: off air, and it ends once', async () => {
+    const x = { v: 0 };
+    const log: string[] = [];
+    let stopped: unknown;
+    const graphic = element(
+      () =>
+        ({
+          render() {},
+          take: () =>
+            gsap
+              .timeline({
+                repeat: 2,
+                onRepeat: () => void (stopped ??= graphic.stopAction(skip)),
+                onReverseComplete: () => void log.push(`end ${x.v}`),
+              })
+              .fromTo(x, { v: 2 }, { v: 1, duration: 0.3, ease: 'none' })
+              .addPause(0.07)
+              .totalProgress(1, true)
+              .reverse(),
+          takeout: () => void log.push(`takeout ${x.v}`),
+          rest: () => [[x, { v: 0 }]],
+        }) as unknown as GsapHooks<any, any>,
+      { supportsNonRealTime: false }
+    );
+    await graphic.load({ renderType: 'realtime', renderCharacteristics: {} });
+    void graphic.playAction({});
+    await settle();
+    await run(6);
+    await run(1, 350);
+    expect(((await stopped) as { statusCode: number }).statusCode).toBe(200);
+    for (let i = 0; i < 10; i++) {
+      expect([x.v, onRoot()]).toEqual([0, 0]);
+      await run(1);
+    }
+    expect(log).toEqual(['end 2', 'takeout 2']);
+  });
+
+  test('past more markers of addPause() than it is drawn times, by a finish() in its onRepeat', async () => {
+    const x = { v: 0 };
+    let ends = 0;
+    const timeline: gsap.core.Timeline = gsap
+      .timeline({
+        repeat: 2,
+        onRepeat: () => handle?.finish(),
+        onReverseComplete: () => void ends++,
+      })
+      .fromTo(x, { v: 2 }, { v: 1, duration: 0.4, ease: 'none' });
+    for (let i = 1; i < 8; i++) timeline.addPause(i * 0.05);
+    timeline.totalProgress(1, true).reverse();
+    const handle = timelineHandle(timeline);
+    await run(2);
+    await run(1, 500);
+    await run(10);
+    expect([x.v, ends, timeline.totalTime()]).toEqual([2, 1, 0]);
+  });
+
+  // It has ended then, but GSAP goes on with the repeat, off its start again.
+  test('with two repeats, by a finish() in its first onRepeat: it ends once', async () => {
+    const x = { v: 0 };
+    let [ends, repeats] = [0, 0];
+    const timeline: gsap.core.Timeline = gsap
+      .timeline({
+        repeat: 2,
+        onRepeat: () => void (repeats++ || handle.finish()),
+        onReverseComplete: () => void ends++,
+      })
+      .add(
+        gsap
+          .timeline()
+          .fromTo(
+            x,
+            { v: 2 },
+            { v: 1, duration: 0.2, ease: 'none', immediateRender: false },
+            0.05
+          )
+      );
+    timeline.totalProgress(1, true).reverse();
+    const handle = timelineHandle(timeline);
+    await run(40);
+    expect([ends, timeline.totalTime(), onRoot()]).toEqual([1, 0, 0]);
+  });
+
+  test.each<[string, From]>([
+    ['its onUpdate', 'onUpdate'],
+    ['its onRepeat', 'onRepeat'],
+    ["a tween's callback", 'child'],
+  ])(
+    'by %s, and its onReverseComplete throws: one error, and it is not called again',
+    async (_, from) => {
+      for (const always of [true, false]) {
+        page.length = 0;
+        const caught: string[] = [];
+        let [ends, asked] = [0, false];
+        const act = (which: From) => () => {
+          if (which !== from || asked || !handle) return;
+          asked = true;
+          try {
+            handle.finish();
+          } catch (error) {
+            caught.push((error as Error).message);
+          }
+        };
+        let handle: ReturnType<typeof timelineHandle> | undefined;
+        const { timeline, x } = made({
+          // With a repeat, GSAP goes on after a seek that failed, and ends it.
+          repeat: from === 'onUpdate' ? 0 : 1,
+          onUpdate: act('onUpdate'),
+          onRepeat: act('onRepeat'),
+          onReverseComplete() {
+            if (++ends === 1 || always) throw new Error(`end ${ends}`);
+          },
+        });
+        timeline.getChildren()[0]!.vars.onReverseComplete = act('child');
+        handle = timelineHandle(timeline);
+        await run(6);
+        await run(1, 350);
+        await run(30);
+        // In the finish() itself, or in the draw at its end after that.
+        const [told, other] =
+          from === 'onUpdate' ? [caught, page] : [page, caught];
+        expect([told, other, ends]).toEqual([['end 1'], [], 1]);
+      }
+    }
+  );
+
+  /** As the callback acts on its own timeline after its finish(). */
+  test.each<
+    [string, (it: gsap.core.Timeline, x: { v: number }) => void, number]
+  >([
+    ['writes', (_, x) => void (x.v = 9), 9],
+    ['calls gsap.set()', (_, x) => void gsap.set(x, { v: 9 }), 9],
+    ['kills it and writes', (it, x) => void (it.kill(), (x.v = 9)), 9],
+    ['reverts it', (it) => void it.revert(), 0],
+  ])(
+    'by its onReverseComplete, which then %s: that stays',
+    async (_, act, value) => {
+      for (const immediateRender of [true, false]) {
+        const x = { v: 0 };
+        const timeline: gsap.core.Timeline = gsap
+          .timeline({
+            onReverseComplete() {
+              handle.finish();
+              act(timeline, x);
+            },
+          })
+          .fromTo(
+            x,
+            { v: 2 },
+            { v: 1, duration: 0.3, ease: 'none', immediateRender }
+          );
+        timeline.totalProgress(1, true).reverse();
+        const handle = timelineHandle(timeline);
+        await run(20);
+        expect([x.v, onRoot()]).toEqual([value, 0]);
+      }
+    }
+  );
+
+  // GSAP doesn't draw a paused one, nor what is in it, nor move one at
+  // timeScale(0): that such a one isn't where the timeline around it has it is
+  // no reason to draw them all again.
+  test.each<[string, (y: { v: number }) => gsap.core.Animation]>([
+    [
+      'a paused tween',
+      (y) => {
+        const tween = gsap.to(y, { v: 1, duration: 0.3 });
+        return tween.totalProgress(1).pause();
+      },
+    ],
+    [
+      'a tween at timeScale(0)',
+      (y) => {
+        const tween = gsap.to(y, { v: 1, duration: 0.3 });
+        return tween.totalProgress(1).timeScale(0);
+      },
+    ],
+    [
+      'a timeline paused by its addPause()',
+      (y) =>
+        gsap
+          .timeline()
+          .fromTo(
+            y,
+            { v: 2 },
+            { v: 1, duration: 0.3, ease: 'none', lazy: false }
+          )
+          .addPause(0.07),
+    ],
+    [
+      'a timeline paused by its addPause(), two levels up,',
+      (y) =>
+        gsap
+          .timeline()
+          .add(
+            gsap
+              .timeline()
+              .fromTo(
+                y,
+                { v: 2 },
+                { v: 1, duration: 0.3, ease: 'none', lazy: false }
+              )
+          )
+          .addPause(0.07),
+    ],
+  ])(
+    'by its onReverseComplete, which then writes, with %s in it, which GSAP leaves: that stays',
+    async (_, paused) => {
+      for (const [act, value] of [
+        [(_, x) => void (x.v = 9), 9],
+        [(_, x) => void gsap.set(x, { v: 9 }), 9],
+        [(it) => void it.revert({ kill: false }), 0],
+      ] satisfies [
+        (it: gsap.core.Timeline, x: { v: number }) => void,
+        number,
+      ][]) {
+        const [x, y] = [{ v: 0 }, { v: 0 }];
+        let ends = 0;
+        const timeline: gsap.core.Timeline = gsap
+          .timeline({
+            onReverseComplete() {
+              ends++;
+              handle.finish();
+              act(timeline, x);
+            },
+          })
+          .fromTo(
+            x,
+            { v: 2 },
+            { v: 1, duration: 0.3, ease: 'none', lazy: false }
+          )
+          .add(paused(y), 0);
+        timeline.totalProgress(1, true).reverse();
+        const handle = timelineHandle(timeline);
+        await run(6);
+        await run(1, 350);
+        await run(10);
+        expect([x.v, ends]).toEqual([value, 1]);
+      }
+    }
+  );
+
+  test('by its onReverseComplete, which then seeks it to before its start: as without the finish(), and off the root', async () => {
+    for (const immediateRender of [true, false]) {
+      for (const ms of [20, 23]) {
+        const got: number[] = [];
+        for (const calls of [false, true]) {
+          const x = { v: 0 };
+          const timeline: gsap.core.Timeline = gsap
+            .timeline({
+              onReverseComplete() {
+                if (calls) handle.finish();
+                timeline.totalTime(-0.01, true);
+              },
+            })
+            .fromTo(
+              x,
+              { v: 2 },
+              { v: 1, duration: 0.3, ease: 'none', immediateRender }
+            );
+          timeline.totalProgress(1, true).reverse();
+          const handle = timelineHandle(timeline);
+          await run(20, ms);
+          expect(onRoot()).toBe(0);
+          got.push(x.v);
+        }
+        expect(got[1]).toBe(got[0]);
+      }
+    }
+  });
+
+  // Its start value isn't written: GSAP ends such a one at the value from
+  // before the tween, and a finish() that comes after its end changes nothing.
+  test('by its onReverseComplete as it ends by itself, with immediateRender: false: it keeps the value that GSAP left', async () => {
+    for (const calls of [false, true]) {
+      const x = { v: 0 };
+      const timeline = gsap
+        .timeline({ onReverseComplete: () => void (calls && handle.finish()) })
+        .fromTo(
+          x,
+          { v: 2 },
+          { v: 1, duration: 0.3, ease: 'none', immediateRender: false }
+        );
+      timeline.totalProgress(1, true).reverse();
+      const handle = timelineHandle(timeline);
+      await run(20, 23);
+      expect([x.v, onRoot()]).toEqual([0, 0]);
+    }
+  });
+
+  /** Runs back from 1 to 0. */
+  const made = (vars: gsap.TimelineVars = {}) => {
+    const x = { v: 0 };
+    const timeline: gsap.core.Timeline = gsap
+      .timeline(vars)
+      .to(x, { v: 1, duration: 0.3, ease: 'none' })
+      .totalProgress(1, true);
+    timeline.reverse();
+    return { timeline, x };
+  };
+});
+
+// GSAP puts such a one back on its root as finish() seeks it.
+describe('a take without a length, stopped by its onComplete (item 398)', () => {
+  test.each<[string, (it: gsap.core.Timeline, x: { v: number }) => void]>([
+    ['an empty one', () => {}],
+    ['.call()', (it) => void it.call(() => {})],
+    ['.set()', (it, x) => void it.set(x, { v: 1 })],
+  ])(
+    '%s: it ends once, off the root, and the graphic stays off air',
+    async (_, fill) => {
+      const x = { v: 0 };
+      let ends = 0;
+      let stopped: ReturnType<typeof graphic.stopAction> | undefined;
+      const graphic: ReturnType<typeof element> = element(
+        () =>
+          ({
+            render() {},
+            take() {
+              const timeline = gsap.timeline({
+                onComplete() {
+                  ends++;
+                  stopped ??= graphic.stopAction({ skipAnimation: true });
+                },
+              });
+              fill(timeline, x);
+              return timeline;
+            },
+            rest: () => [[x, { v: 0 }]],
+          }) as unknown as GsapHooks<any, any>,
+        { supportsNonRealTime: false }
+      );
+      await graphic.load({ renderType: 'realtime', renderCharacteristics: {} });
+      const played = graphic.playAction({});
+      await settle();
+      await run(1);
+      expect([(await played)?.statusCode, (await stopped)?.statusCode]).toEqual(
+        [200, 200]
+      );
+      for (let i = 0; i < 10; i++) {
+        expect([x.v, ends, onRoot()]).toEqual([0, 1, 0]);
+        await run(1);
+      }
+    }
+  );
 });
 
 // The draw that ends it once more, as finish() was called in a draw, is one
@@ -5326,6 +5882,19 @@ describe('what begins to wait for the end after a finish() by a callback (item 3
     expect([ends, page]).toEqual([1, []]);
   });
 
+  test('a handle of one that a seek has ended at its start: its finish() takes it off the root', async () => {
+    let backs = 0;
+    const timeline = gsap
+      .timeline({ onReverseComplete: () => void backs++ })
+      .to({}, { duration: 0.1 });
+    timeline.totalProgress(1).reverse().totalTime(0);
+    expect([backs, onRoot()]).toEqual([1, 1]);
+    timelineHandle(timeline).finish();
+    expect([backs, onRoot()]).toEqual([1, 0]);
+    await run(5);
+    expect([backs, onRoot(), page]).toEqual([1, 0, []]);
+  });
+
   test.each(['then', 'handle'])(
     'a new %s in the callback of a tween, after a stall: its own onComplete still runs, once',
     async (watch) => {
@@ -5390,6 +5959,70 @@ test('a take in a timeline without smoothChildTiming, made longer after a finish
   const handle = timelineHandle(take);
   await run(80);
   expect([added, y.v, page]).toEqual([2, 5, []]);
+});
+
+// It is at 0 already, so a seek to 0 doesn't draw it. The next frame would, but
+// finish() takes it off the root before that.
+describe('a take without a length, returned reversed by the takeout and skipped (item 398)', () => {
+  test.each<[string, (it: gsap.core.Timeline, x: { v: number }) => void]>([
+    ['.set()', (it, x) => void it.set(x, { v: 3 })],
+    ['.set().call()', (it, x) => void it.set(x, { v: 3 }).call(() => {})],
+    ['duration: 0', (it, x) => void it.to(x, { v: 3, duration: 0 })],
+  ])('%s: it is drawn back, ends once and is off the root', async (_, fill) => {
+    for (const rest of [true, false]) {
+      const [x, y] = [{ v: 0 }, { v: 0 }];
+      let [ends, backs] = [0, 0];
+      let timeline: gsap.core.Timeline;
+      const graphic: ReturnType<typeof element> = element(
+        () =>
+          ({
+            render() {},
+            take() {
+              timeline = gsap.timeline({
+                onComplete: () => void ends++,
+                onReverseComplete: () => void backs++,
+              });
+              fill(timeline.set(y, { v: 3 }), x);
+              return timeline;
+            },
+            takeout: () => timeline.reverse(),
+            // Not `y`: only the timeline puts that back.
+            ...(rest ? { rest: () => [[x, { v: 0 }]] } : {}),
+          }) as unknown as GsapHooks<any, any>,
+        { supportsNonRealTime: false }
+      );
+      await graphic.load({
+        renderType: 'realtime',
+        renderCharacteristics: {},
+      });
+      const played = graphic.playAction({});
+      await settle();
+      await run(3);
+      expect([(await played)?.statusCode, x.v, y.v, ends]).toEqual([
+        200, 3, 3, 1,
+      ]);
+      const stopped = graphic.stopAction({ skipAnimation: true });
+      await settle();
+      for (let i = 0; i < 5; i++) {
+        expect([x.v, y.v, backs, ends, onRoot()]).toEqual([0, 0, 1, 1, 0]);
+        await run(1);
+      }
+      expect([(await stopped)?.statusCode, page]).toEqual([200, []]);
+    }
+  });
+});
+
+test('a take without a length that runs backwards, by a finish() in its own draw: it is drawn once more, not twice', async () => {
+  let [ends, updates] = [0, 0];
+  let handle: ReturnType<typeof timelineHandle> | undefined;
+  const timeline = gsap
+    .timeline({ onUpdate: () => void updates++, onComplete: () => void ends++ })
+    .call(() => handle?.finish())
+    .reverse(0);
+  handle = timelineHandle(timeline);
+  await run(5);
+  // That of the frame, and that of finish().
+  expect([updates, ends, onRoot()]).toEqual([2, 1, 0]);
 });
 
 describe('as before', () => {
