@@ -19,8 +19,8 @@ interface Waiting {
   readonly before: Map<string, { readonly decl: Decl; readonly value: Shown }>;
   /** The number of the last write to change it. */
   write: number;
-  /** What the last write to change it was. */
-  by: DrawnFor;
+  /** What the last write to change it was. Without it, the last write. */
+  by: DrawnFor | undefined;
   /** The earliest change still due for a frame or a hook. */
   dueAt: number;
 }
@@ -135,11 +135,20 @@ export class DeferredDraws {
   }
 
   /**
-   * Draw `target` again, `by` the write it was last drawn for. One that never
-   * had a turn has none, and is drawn for the last write.
+   * Draw `targets` again, in their order, each `by` the write it was last
+   * drawn for. One that never had a turn has none, and is drawn for the last
+   * write before the draw. They repeat draws made before the writes that wait
+   * now, so they come first. One those writes changed keeps its place among
+   * them, and is drawn for its change (item 410).
    */
-  again(target: DrawTarget, by: DrawnFor = this.#by): void {
-    if (!this.#waiting.has(target)) this.#wait(target).by = by;
+  again(targets: ReadonlyMap<object, DrawnFor | undefined>): void {
+    const changed = this.#waiting;
+    this.#waiting = new Map();
+    for (const [t, by] of targets) {
+      const target = t as DrawTarget;
+      if (!changed.has(target)) this.#wait(target).by = by;
+    }
+    for (const [target, w] of changed) this.#waiting.set(target, w);
   }
 
   /**
@@ -196,7 +205,7 @@ export class DeferredDraws {
         [...w.before.values()].some((b) => !Object.is(shown(b.decl), b.value))
       ) {
         out.push(target);
-        this.#taken.set(target, w.by);
+        this.#taken.set(target, w.by ?? this.#by);
       }
     }
     this.#waiting.clear();

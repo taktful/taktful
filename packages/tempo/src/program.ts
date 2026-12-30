@@ -2517,22 +2517,22 @@ export class Program {
    * whose last turn came first, and every target that had a turn since, in
    * the order of those turns: the program can't tell which of them painted
    * over a failed one. A target left failed that never had a turn goes
-   * first, with every target that had one after it. A later write may still
-   * change them before the next draw.
+   * first, with every target that had one after it. They are queued before
+   * what writes not drawn yet changed (a target drawn after each write keeps
+   * its own group). A later write may still change them before the next draw.
    */
   retryDraws(): boolean {
     const deferred = this.#core.writer.deferred;
     if (!deferred || this.#cut || !this.leftFailed()) return false;
-    let since = false;
-    for (const target of this.#left.keys()) {
-      if (this.#turns.has(target)) continue;
-      deferred.again(target as DrawTarget);
-      since = true;
-    }
+    const again = new Map<object, DrawnFor | undefined>();
+    for (const target of this.#left.keys())
+      if (!this.#turns.has(target)) again.set(target, undefined);
+    let since = again.size > 0;
     for (const [target, by] of this.#turns) {
       since ||= this.#left.has(target);
-      if (since) deferred.again(target as DrawTarget, by);
+      if (since) again.set(target, by);
     }
+    deferred.again(again);
     this.#undrawn = true;
     return true;
   }
