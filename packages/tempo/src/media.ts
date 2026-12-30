@@ -229,8 +229,9 @@ const withFrames = new WeakSet<object>();
 /**
  * A registered brand every media target carries, `true`: a host tells a
  * media target from an object of the same shape by it, across copies of the
- * library (an export's checkpoints judge a media target by its element). It
- * is not one of `keys.ts`' drawing keys: no write or draw reads it.
+ * library (an export refuses an animation of a live one, and takes a
+ * disposed one as a target that draws nothing). It is not one of `keys.ts`'
+ * drawing keys: no write or draw reads it.
  */
 const mediaBrand: unique symbol = Symbol.for('tempo.media');
 
@@ -425,7 +426,8 @@ class MediaTarget implements Media {
   /**
    * The same function as the element's own key while this target owns the
    * element: a host tells the element's live target from a disposed one by
-   * `element[drawVerdict] === target[drawVerdict]` (an export's places).
+   * `element[drawVerdict] === target[drawVerdict]` (an export refuses the
+   * live one only).
    */
   get [drawVerdict](): () => Promise<TempoError | undefined> {
     return this.#verdictKey;
