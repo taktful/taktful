@@ -588,6 +588,31 @@
       <code>render()</code> has closed its bitmap. A target with nothing to draw
       should return from its draw instead of throwing.
     </li>
+    <li>
+      With the tempo adapter, a first seek past a stop, or past an update that
+      plays the takeout and a new take, shows a target that draws itself and
+      that <code>takeout()</code> animates at its reset values, as live does.
+      Before, the canvas kept the picture setup gave it when the takeout was the
+      first animation of that target. For such a target, a first seek to before
+      the takeout still shows setup's picture, as live does. After a later frame
+      has shown the target at its reset values, a seek back to before the
+      takeout shows them too, where live shows setup's picture. If the target
+      can't be drawn at the reset, the seek now answers 500, where it answered
+      200.
+    </li>
+    <li>
+      With the tempo adapter, a seek answers 500 when a hook that export runs
+      again returns something else than when export planned: an animation or
+      none, an object from <code>update()</code> or none, or another
+      <code>whileOnAir</code> in it. That can happen when a hook chooses from
+      what a canvas shows, or from something the graphic keeps between runs (<a
+        href="#/non-real-time/how"
+        >How each engine draws a frame</a
+      >). Before, the seek answered 200, often with a frame live never shows.
+      Now it answers 500 even when the frame would have matched live. Other
+      differences, such as an animation's length or values, are still not
+      reported.
+    </li>
   </ul>
 
   <h3>Video and audio targets</h3>
