@@ -1537,6 +1537,93 @@ const revertEach = (
   if (inside !== animation) attempt(() => animation.totalTime(-0.01, true));
 };
 
+/** `animation` and what is in it, at any depth (see insideOf()). */
+const allIn = (animation: gsap.core.Animation): gsap.core.Animation[] => [
+  animation,
+  ...(insideOf(animation)?.getChildren(false).flatMap(allIn) ?? []),
+];
+
+/**
+ * What GSAP keeps in private of a tween: whether it has initialised it, which
+ * targets and properties a kill has taken out of it, and the tween that draws
+ * its `startAt` or the first values of a from() or fromTo().
+ */
+type TweenState = { _initted?: unknown; _op?: unknown; _startAt?: unknown };
+
+/**
+ * The tweens in `animation` that no draw has initialised: GSAP records a
+ * tween's start values the first time it draws it. Not those with
+ * `immediateRender` (a from() or fromTo() has it by default): GSAP recorded
+ * what they start from as they were made, and goes by that in a revert too.
+ * None, if GSAP has renamed `_initted` or `_op` (see TweenState).
+ */
+const undrawnIn = (animation: gsap.core.Animation) =>
+  allIn(animation).filter((each): each is gsap.core.Tween => {
+    const { _initted: made, _op: killed } = each as TweenState;
+    return (
+      each instanceof gsap.core.Tween &&
+      made !== undefined &&
+      killed !== undefined &&
+      !made &&
+      !each.vars.immediateRender
+    );
+  });
+
+/**
+ * Has the tweens of `undrawn` (see undrawnIn()) that left nothing on the page
+ * draw nothing, until the function it returns is called. Not one with a step
+ * GSAP drew or recorded as it was made, or whose first draw stopped after its
+ * `startAt`: that has something to put back. Nor one that stands past its
+ * start: a hook invalidated it after it was drawn, which leaves its time, and
+ * the revert puts that back.
+ */
+const holdBack = (undrawn: gsap.core.Tween[]) => {
+  const all = new Set<gsap.core.Animation>(undrawn);
+  const held = undrawn.filter((tween) =>
+    allIn(tween).every(
+      (each) =>
+        !each.totalTime() &&
+        (each instanceof gsap.core.Timeline ||
+          (all.has(each) && !(each as TweenState)._startAt))
+    )
+  );
+  for (const tween of held) tween.render = () => tween;
+  return () => {
+    for (const tween of held) Reflect.deleteProperty(tween, 'render');
+  };
+};
+
+/**
+ * `tween` as before its first draw, so that it records its start anew at the
+ * next. invalidate() would also reach the steps and staggered tweens inside
+ * it, one with `immediateRender` too, so without its timeline: undrawnIn()
+ * has them on their own. And it forgets what the graphic killed of the
+ * tween, which would then move again: put back.
+ */
+const forgetStart = (tween: gsap.core.Tween) => {
+  const state = tween as unknown as TweenState & { timeline?: unknown };
+  const { timeline, _op } = state;
+  state.timeline = undefined;
+  tween.invalidate();
+  Object.assign(state, { timeline, _op });
+};
+
+/**
+ * Takes out of `animation` what a throwing `startAt` (or the first values of
+ * a fromTo()) left in it. GSAP draws those with a tween of its own, which it
+ * puts in the timeline and takes out once it is drawn: left there, it would
+ * draw them again at the timeline's end. The graphic's own can have the same
+ * `data`, but not also a `startAt` of null, which GSAP gives only these.
+ */
+const removeStarts = (animation: gsap.core.Animation) => {
+  for (const each of allIn(animation)) {
+    const { data, vars } = each as gsap.core.Tween;
+    if (data === 'isStart' && vars.startAt === null) {
+      each.parent?.remove(each);
+    }
+  }
+};
+
 // With overwrites off throughout: a revert first-renders the tweens a
 // seek never reached, and the restore below renders too. A step that throws
 // (a setter of the graphic's) doesn't stop the ones after it: a timeline a
@@ -1572,6 +1659,18 @@ const revert = (part: Timeline, kills: Kills) =>
     // reverted with it (see KilledTween).
     let moved: gsap.core.Animation[] = [];
     attempt(() => (moved = movedBy(part, kills)));
+    // The tweens no draw has reached. GSAP's revert draws them too, and they
+    // record their start from the page as it is then: a kept timeline would
+    // run from there in every later pass. And a setter that throws there would
+    // leave their first values on the page. So they are held back, and what
+    // the others of them record is forgotten again below. After a throw
+    // those are the ones after it. Without one they are what the pass drew
+    // nothing of: a yoyo timeline ends where it starts, and one that came
+    // reversed is drawn at its start, but a frame or a later hook can play
+    // both. Those a draw initialised keep what they recorded.
+    const drawn = [part, ...moved];
+    const undrawn = drawn.flatMap(undrawnIn);
+    const letGo = holdBack(undrawn);
     revertEach(part, attempt);
     // Its own kill, not the graphic's.
     killedTimelines.delete(part);
@@ -1611,6 +1710,9 @@ const revert = (part: Timeline, kills: Kills) =>
       part.reversed(reversed);
       asJustMade(part);
     });
+    letGo();
+    undrawn.forEach(forgetStart);
+    drawn.forEach(removeStarts);
     if (known) {
       Object.assign(known, { reverted: true, killed: false, parked: !!time });
     }
@@ -1847,6 +1949,8 @@ const timelinePartsOf = (): ReplayParts<Timeline, Timeline> => {
     // part then, so it is undone here, or it would run on GSAP's clock. An
     // error of the undoing goes before the one that led to it.
     build(part) {
+      // Those of a draw in the hook, which throws before this is a part.
+      removeStarts(part);
       try {
         return guarded(() => drawing.build(part));
       } catch (error) {

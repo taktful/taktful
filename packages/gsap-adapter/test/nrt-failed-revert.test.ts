@@ -972,8 +972,8 @@ describe('a kept timeline whose revert threw, mended', () => {
   });
 });
 
-// The second tween reads its start as GSAP undoes the first, whose write
-// threw: from the page as that left it.
+// The revert draws the second tween, which the draw that threw never reached:
+// it records its start then, from the page as the throw left it.
 describe('two tweens of a property, whose first draw threw, mended', () => {
   const drawn = async (keep: boolean) => {
     let v = 0;
@@ -1017,9 +1017,1016 @@ describe('two tweens of a property, whose first draw threw, mended', () => {
   test('kept: the seeks', async () => {
     expect((await drawn(true)).statuses).toEqual(statuses);
   });
-  // Issue 148, item 365: it draws 2 and 0.
-  test.fails('kept: the values', async () => {
+  test('kept: the values', async () => {
     expect((await drawn(true)).values).toEqual([7, 10]);
+  });
+});
+
+describe('a kept timeline whose first draw threw, mended', () => {
+  type Target = { v: number; w: number };
+  const e = { duration: 0.2, ease: 'none' };
+  const timeline = (vars?: gsap.TimelineVars) =>
+    gsap.timeline({ paused: true, ...vars });
+
+  /** An object whose write number n since arm(...) throws, if n is in them. */
+  const fused = () => {
+    let v = 0;
+    let writes = 0;
+    let fuses = (_n: number) => false;
+    return {
+      w: 0,
+      arm(...at: number[]) {
+        writes = 0;
+        fuses = (n) => at.includes(n);
+      },
+      breakAt(first: number) {
+        writes = 0;
+        fuses = (n) => n >= first;
+      },
+      get v() {
+        return v;
+      },
+      set v(value: number) {
+        if (fuses(++writes)) throw new Error('fuse');
+        v = value;
+      },
+    };
+  };
+
+  /** What a kept (or remade) timeline draws of `target` and `other`. */
+  const graphic = async (
+    make: (target: Target, other: Target) => gsap.core.Timeline,
+    keep = true
+  ) => {
+    const target = fused();
+    const other = { v: 0, w: 0 };
+    let kept: gsap.core.Timeline | undefined;
+    const seek = await exported({
+      rest: () => [[[target, other], { v: 0 }]],
+      take: () => (keep ? (kept ??= make(target, other)) : make(target, other)),
+    });
+    const drawnAt = async (timestamp: number) => {
+      expect(await seek(timestamp)).toEqual(ok);
+      return [target.v, other.v].map((v) => Number(v.toFixed(5)));
+    };
+    /** Forward, back, the same frame twice, and after the stop. */
+    const drawn = async () => {
+      const values: number[][] = [];
+      for (const timestamp of [
+        1050, 1100, 1150, 1250, 1300, 1350, 1450, 1300, 1300, 1100, 2500, 1250,
+      ]) {
+        values.push(await drawnAt(timestamp));
+      }
+      return values;
+    };
+    return { target, seek, drawnAt, drawn };
+  };
+
+  /** `made`, with `target` (or only `property` of it) killed in it. */
+  const killed = (
+    made: gsap.core.Timeline,
+    target: Target,
+    property?: string
+  ) => {
+    made.killTweensOf(target, property);
+    return made;
+  };
+  const tenth = { ...e, duration: 0.1 };
+  const yoyo = { repeat: 1, yoyo: true };
+
+  // Each with a frame, and what it draws there.
+  const shapes: [
+    string,
+    (target: Target, other: Target) => gsap.core.Timeline,
+    number,
+    [number, number],
+  ][] = [
+    [
+      'two to()',
+      (a) =>
+        timeline()
+          .to(a, { v: 4, ...e })
+          .to(a, { v: 10, ...e }),
+      1300,
+      [7, 0],
+    ],
+    [
+      'a fromTo() with immediateRender: false',
+      (a) =>
+        timeline().fromTo(
+          a,
+          { v: 2 },
+          { v: 10, duration: 0.4, ease: 'none', immediateRender: false }
+        ),
+      1200,
+      [6, 0],
+    ],
+    [
+      'a fromTo() with immediateRender: false between two to()',
+      (a) =>
+        timeline()
+          .to(a, { v: 5, ...e })
+          .fromTo(a, { v: 2 }, { v: 10, ...e, immediateRender: false })
+          .to(a, { v: 4, ...e }),
+      1500,
+      [7, 0],
+    ],
+    [
+      'a fromTo()',
+      (a) =>
+        timeline()
+          .to(a, { v: 5, ...e })
+          .fromTo(a, { v: 2 }, { v: 10, ...e }),
+      1300,
+      [6, 0],
+    ],
+    [
+      'a from()',
+      (a) =>
+        timeline()
+          .to(a, { v: 5, ...e })
+          .from(a, { v: 10, ...e }),
+      1300,
+      [5, 0],
+    ],
+    [
+      'a from() with immediateRender: false',
+      (a) =>
+        timeline()
+          .to(a, { v: 5, ...e })
+          .from(a, { v: 10, ...e, immediateRender: false }),
+      1300,
+      [7.5, 0],
+    ],
+    [
+      'startAt',
+      (a) =>
+        timeline()
+          .to(a, { v: 5, ...e })
+          .to(a, { startAt: { v: 4 }, v: 10, ...e }),
+      1300,
+      [7, 0],
+    ],
+    [
+      'a set()',
+      (a) =>
+        timeline()
+          .to(a, { v: 7, ...e })
+          .set(a, { v: 3 })
+          .to(a, { v: 4, ...e }),
+      1300,
+      [3.5, 0],
+    ],
+    [
+      'keyframes',
+      (a) =>
+        timeline().to(a, {
+          keyframes: [
+            { v: 10, ...e },
+            { v: 4, ...e },
+          ],
+        }),
+      1300,
+      [7, 0],
+    ],
+    [
+      'keyframes by percent, after a to()',
+      (a) =>
+        timeline()
+          .to(a, { v: 7, ...e })
+          .to(a, {
+            keyframes: { '0%': { v: 3 }, '50%': { v: 10 }, '100%': { v: 4 } },
+            duration: 0.2,
+          }),
+      1300,
+      [10, 0],
+    ],
+    [
+      'staggers',
+      (a, b) =>
+        timeline()
+          .to([a, b], { v: 6, ...e, stagger: 0.1 })
+          .to([a, b], { v: (i: number) => [10, 4][i]!, ...e, stagger: 0.1 }),
+      1400,
+      [8, 6],
+    ],
+    [
+      'a stagger of keyframes',
+      (a, b) =>
+        timeline().to([a, b], {
+          keyframes: [
+            { v: 10, ...e },
+            { v: 4, ...e },
+          ],
+          stagger: 0.1,
+        }),
+      1300,
+      [7, 10],
+    ],
+    [
+      'nested timelines',
+      (a, b) =>
+        timeline()
+          .add(
+            gsap
+              .timeline()
+              .to(a, { v: 10, ...e })
+              .to(b, { v: 2, ...e }, 0)
+          )
+          .add(
+            gsap
+              .timeline()
+              .to(a, { v: 4, ...e })
+              .to(b, { v: 8, ...e }, 0)
+          ),
+      1300,
+      [7, 5],
+    ],
+    [
+      'a timeline a tween moves',
+      (a) =>
+        timeline().to(
+          timeline()
+            .to(a, { v: 10, ...e })
+            .to(a, { v: 4, ...e }),
+          { totalTime: 0.4, duration: 0.4, ease: 'none' }
+        ),
+      1300,
+      [7, 0],
+    ],
+    [
+      'keyframes in a timeline a tween moves',
+      (a) =>
+        timeline().to(
+          timeline().to(a, {
+            keyframes: [
+              { v: 10, ...e },
+              { v: 4, ...e },
+            ],
+          }),
+          { totalTime: 0.4, duration: 0.4, ease: 'none' }
+        ),
+      1300,
+      [7, 0],
+    ],
+    [
+      'a startAt in a timeline a tween moves',
+      (a) =>
+        timeline().to(
+          timeline()
+            .to(a, { v: 5, ...e })
+            .to(a, { startAt: { v: 4 }, v: 10, ...e }),
+          { totalTime: 0.4, duration: 0.4, ease: 'none' }
+        ),
+      1500,
+      [10, 0],
+    ],
+    // Drawn 0.05 s in as it is built, and then past its first tween.
+    [
+      'a negative delay',
+      (a) =>
+        timeline({ delay: -0.05 })
+          .to(a, { v: 10, ...e })
+          .to(a, { v: 4, ...e }),
+      1250,
+      [7, 0],
+    ],
+    [
+      'a negative delay past the first tween',
+      (a) =>
+        timeline({ delay: -0.25 })
+          .to(a, { v: 10, ...e })
+          .to(a, { startAt: { v: 2 }, v: 4, ...e }),
+      1050,
+      [3, 0],
+    ],
+    // It ends where it starts, so planning's draw of its end reaches none of
+    // its tweens.
+    [
+      'a yoyo timeline',
+      (a) =>
+        timeline({ repeat: 1, yoyo: true })
+          .to(a, { v: 5, ...e, duration: 0.1 })
+          .to(a, { v: 9, ...e, duration: 0.1 }),
+      1150,
+      [7, 0],
+    ],
+    [
+      'a yoyo timeline in another',
+      (a, b) =>
+        timeline()
+          .add(
+            gsap
+              .timeline({ repeat: 1, yoyo: true })
+              .to(a, { v: 5, ...e, duration: 0.1 })
+              .to(a, { v: 9, ...e, duration: 0.1 })
+          )
+          .to(b, { v: 3, ...e }),
+      1150,
+      [7, 0],
+    ],
+    // What the graphic killed of a tween stays killed: `other` stays at 0.
+    ...[undefined, yoyo].flatMap((vars): typeof shapes => {
+      const name = vars ? 'a yoyo timeline' : 'a timeline';
+      return [
+        [
+          `${name}, one of two targets killed`,
+          (a, b) => {
+            const made = timeline(vars)
+              .to(a, { v: 5, ...tenth })
+              .to([a, b], { v: 9, ...tenth });
+            (made.getChildren()[1] as gsap.core.Tween).kill(b);
+            return made;
+          },
+          1150,
+          [7, 0],
+        ],
+        [
+          `${name}, a property killed`,
+          (a, b) =>
+            killed(
+              timeline(vars)
+                .to(a, { v: 5, ...tenth })
+                .to([a, b], { v: 9, w: 6, ...tenth }),
+              b,
+              'v'
+            ),
+          1150,
+          [7, 0],
+        ],
+        [
+          `${name}, a target of keyframes killed`,
+          (a, b) =>
+            killed(
+              timeline(vars)
+                .to(a, { v: 5, ...tenth })
+                .to([a, b], {
+                  keyframes: [
+                    { v: 9, ...tenth },
+                    { v: 4, ...tenth },
+                  ],
+                }),
+              b
+            ),
+          1150,
+          [7, 0],
+        ],
+        [
+          `${name}, a property of a stagger killed`,
+          (a, b) =>
+            killed(
+              timeline(vars)
+                .to(a, { v: 5, ...tenth })
+                .to([a, b], { v: 9, w: 6, ...tenth, stagger: 0.05 }),
+              b,
+              'v'
+            ),
+          1150,
+          [7, 0],
+        ],
+        // GSAP recorded the start of the step as it was made.
+        [
+          `${name}, a step of keyframes with immediateRender`,
+          (a) =>
+            timeline(vars)
+              .to(a, { v: 5, ...tenth })
+              .to(a, {
+                keyframes: [
+                  { v: 9, immediateRender: true, ...tenth },
+                  { v: 4, ...tenth },
+                ],
+              }),
+          1150,
+          [4.5, 0],
+        ],
+        [
+          `${name}, a property beside such keyframes`,
+          (a, b) =>
+            timeline(vars)
+              .to([a, b], { v: 5, ...tenth })
+              .to(b, {
+                v: 9,
+                keyframes: [
+                  { w: 9, immediateRender: true, ...tenth },
+                  { w: 4, ...tenth },
+                ],
+              }),
+          1200,
+          [5, 7],
+        ],
+      ];
+    }),
+    // The data GSAP gives the tween that draws a startAt.
+    [
+      "a nested timeline with data: 'isStart'",
+      (a) =>
+        timeline().add(
+          gsap
+            .timeline({ data: 'isStart' })
+            .to(a, { v: 4, ...e })
+            .to(a, { v: 10, ...e })
+        ),
+      1300,
+      [7, 0],
+    ],
+  ];
+
+  describe.each(shapes)('%s', (_name, make, time, value) => {
+    /** What a graphic draws whose timeline is made anew in each pass. */
+    const right = async () => (await graphic(make, false)).drawn();
+
+    test('drawn without a throw', async () => {
+      const kept = await graphic(make);
+      expect(await kept.drawnAt(time)).toEqual(value);
+      expect(await kept.drawn()).toEqual(await right());
+    });
+
+    // The writes of the first seek: the rest state's, the draw's, and those
+    // of the reverts after it, each of which can be the one that throws.
+    test.each([
+      ['one write', (n: number) => [n]],
+      ['two writes in a row', (n: number) => [n, n + 1]],
+    ])('%s of the first seek, whichever, threw', async (_which, at) => {
+      const expected = await right();
+      let n = 0;
+      for (;;) {
+        const kept = await graphic(make);
+        kept.target.arm(...at(++n));
+        const first = await kept.seek(1150);
+        kept.target.arm();
+        if (first!.statusCode === 200) break;
+        expect(first).toEqual(failed('fuse'));
+        expect([n, await kept.drawnAt(time)]).toEqual([n, value]);
+        expect([n, await kept.drawn()]).toEqual([n, expected]);
+      }
+      expect(n).toBeGreaterThan(4);
+    });
+
+    test('a setter that stays broken over two seeks', async () => {
+      const expected = await right();
+      for (const n of [1, 2, 3, 4]) {
+        const kept = await graphic(make);
+        kept.target.breakAt(n);
+        expect(await kept.seek(1150)).toEqual(failed('fuse'));
+        expect(await kept.seek(1150)).toEqual(failed('fuse'));
+        kept.target.arm();
+        expect([n, await kept.drawn()]).toEqual([n, expected]);
+      }
+    });
+
+    test('a second first draw that threw at another write', async () => {
+      const expected = await right();
+      for (const [first, second] of [
+        [2, 3],
+        [3, 2],
+        [2, 2],
+        [3, 3],
+      ] as const) {
+        const kept = await graphic(make);
+        for (const n of [first, second]) {
+          kept.target.arm(n);
+          expect(await kept.seek(1150)).toEqual(failed('fuse'));
+        }
+        kept.target.arm();
+        expect(await kept.drawn()).toEqual(expected);
+      }
+    });
+  });
+
+  // A draw at its start reaches none of its tweens. The revert draws none of
+  // them either: without a rest state, a setter that threw there would leave
+  // the value on the page, and later passes would start from it.
+  describe('one returned reversed, which draws nothing', () => {
+    const undrawn: [
+      string,
+      (target: Target, other: Target) => gsap.core.Timeline,
+    ][] = [
+      [
+        'a fromTo() with immediateRender: false',
+        (a) =>
+          timeline().fromTo(
+            a,
+            { v: 2 },
+            { v: 10, duration: 0.4, ease: 'none', immediateRender: false }
+          ),
+      ],
+      [
+        'keyframes',
+        (a) =>
+          timeline().to(a, {
+            keyframes: [
+              { v: 10, ...e },
+              { v: 4, ...e },
+            ],
+          }),
+      ],
+      [
+        'a target killed',
+        (a, b) =>
+          killed(
+            timeline()
+              .to(a, { v: 5, ...e })
+              .fromTo([a, b], { v: 2 }, { v: 9, ...e, immediateRender: false }),
+            b
+          ),
+      ],
+    ];
+    test.each(undrawn)('%s', async (_name, make) => {
+      for (const rest of [false, true]) {
+        const [target, other] = [fused(), fused()];
+        let kept: gsap.core.Timeline | undefined;
+        const seek = await exported({
+          ...(rest && { rest: () => [[[target, other], { v: 0 }]] }),
+          take: () => (kept ??= make(target, other)).reversed(true),
+        });
+        // Without a rest state nothing is written.
+        if (!rest) for (const each of [target, other]) each.breakAt(1);
+        for (const timestamp of [1150, 1000, 1150, 500, 1150]) {
+          expect(await seek(timestamp)).toEqual(ok);
+          expect([target.v, other.v]).toEqual([0, 0]);
+        }
+      }
+    });
+  });
+
+  // Not right without a rest state: a revert whose setter throws too leaves
+  // the value the draw got to, and nothing else puts it back.
+  describe('one whose revert threw too', () => {
+    /** The first seeks fail at `arm`; what the ones at `then` draw. */
+    const later = async (
+      make: (target: Target) => gsap.core.Timeline,
+      arm: (target: ReturnType<typeof fused>) => void,
+      seeks: number,
+      rest: boolean,
+      then = [1000, 1150, 1000, 1150]
+    ) => {
+      const target = fused();
+      let kept: gsap.core.Timeline | undefined;
+      const seek = await exported({
+        ...(rest && { rest: () => [[target, { v: 0 }]] }),
+        take: () => (kept ??= make(target)),
+      });
+      arm(target);
+      for (let n = 0; n < seeks; n++) {
+        expect(await seek(1150)).toEqual(failed('fuse'));
+      }
+      target.arm();
+      const values: number[] = [];
+      for (const timestamp of then) {
+        expect(await seek(timestamp)).toEqual(ok);
+        values.push(Number(target.v.toFixed(5)));
+      }
+      return values;
+    };
+
+    test('the next frame can show the value it left', async () => {
+      const drawn = (first: number, rest: boolean) =>
+        later(
+          (a) =>
+            timeline(yoyo)
+              .to(a, { v: 10, ...tenth })
+              .to(a, { v: 4, ...tenth }),
+          (target) => target.breakAt(first),
+          2,
+          rest
+        );
+      expect(await drawn(4, false)).toEqual([10, 7, 0, 7]);
+      for (const first of [1, 2, 3, 4, 5, 6]) {
+        expect(await drawn(first, true)).toEqual([0, 7, 0, 7]);
+      }
+    });
+
+    // Not right with a rest state either (#148): 5 for 2.5 at 1050, once.
+    test('a yoyo from() with immediateRender: false can draw one wrong frame', async () => {
+      const drawn = (first: number, seeks: number) =>
+        later(
+          (a) =>
+            timeline(yoyo)
+              .to(a, { v: 5, ...tenth })
+              .from(a, { v: 9, immediateRender: false, ...tenth }),
+          (target) => target.breakAt(first),
+          seeks,
+          true,
+          [1000, 1050, 1150, 1050]
+        );
+      for (const seeks of [1, 2]) {
+        expect(await drawn(11, seeks)).toEqual([0, 5, 7, 2.5]);
+        for (const first of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+          expect(await drawn(first, seeks)).toEqual([0, 2.5, 7, 2.5]);
+        }
+      }
+    });
+  });
+
+  // GSAP draws a startAt before it reads the tween's own values. A throw
+  // there leaves a tween that isn't initialised, but whose startAt is on the
+  // page. Without a rest state only the revert undoes it.
+  test('a startAt drawn before a value that threw is undone', async () => {
+    const target = fused();
+    let broken = true;
+    const value = () => {
+      if (broken) throw new Error('fuse');
+      return 10;
+    };
+    let kept: gsap.core.Timeline | undefined;
+    const seek = await exported({
+      take: () =>
+        (kept ??= timeline().to(target, {
+          startAt: { v: 2 },
+          v: value,
+          ...e,
+        })),
+    });
+    expect(await seek(1100)).toEqual(failed('fuse'));
+    broken = false;
+    expect(target.v).toBe(0);
+    for (const [timestamp, drawn] of [
+      [500, 0],
+      [1100, 6],
+      [500, 0],
+    ] as const) {
+      expect(await seek(timestamp)).toEqual(ok);
+      expect(target.v).toBeCloseTo(drawn);
+    }
+  });
+
+  // invalidate() has a tween record its start anew, but leaves it at the time
+  // it was drawn at. The next pass must not go on from that. No setter throws.
+  describe('one a hook invalidated after it was drawn', () => {
+    const drawn = async (
+      make: (target: Target, other: Target) => gsap.core.Timeline,
+      hooks: (kept: () => gsap.core.Timeline) => object,
+      schedule: ScheduledAction[],
+      seeks: number[],
+      keep: boolean
+    ) => {
+      const [target, other] = [fused(), fused()];
+      let kept: gsap.core.Timeline | undefined;
+      const seek = await exported(
+        {
+          rest: () => [[[target, other], { v: 0 }]],
+          take: () => (kept = (keep && kept) || make(target, other)),
+          ...hooks(() => kept!),
+        },
+        schedule
+      );
+      const values: number[][] = [];
+      for (const timestamp of seeks) {
+        expect(await seek(timestamp)).toEqual(ok);
+        values.push([target.v, other.v].map((v) => Number(v.toFixed(3))));
+      }
+      return values;
+    };
+
+    test.each([false, true])('in a takeout, kept: %s', async (keep) => {
+      expect(
+        await drawn(
+          (a) =>
+            timeline().to(a, {
+              v: 5,
+              duration: 0.2,
+              ease: 'power2.in',
+              easeReverse: 'power4.out',
+            }),
+          (kept) => ({
+            takeout: () => (kept().invalidate(), gsap.timeline()),
+          }),
+          [play, at(1500, 'stopAction')],
+          [1050, 1150, 1500, 1050, 1150, 1050],
+          keep
+        )
+      ).toEqual([
+        [0.078, 0],
+        [2.109, 0],
+        [0, 0],
+        [0.078, 0],
+        [2.109, 0],
+        [0.078, 0],
+      ]);
+    });
+
+    test.each([false, true])('in an update, kept: %s', async (keep) => {
+      const values = await drawn(
+        (a, b) =>
+          timeline()
+            .to(a, { v: 5, ...tenth })
+            .to([a, b], { v: 9, stagger: 0.05, ...tenth }),
+        (kept) => ({
+          update: () => ({ in: () => kept().invalidate().play() }),
+        }),
+        [play, at(1150, 'updateAction', { data: { text: 'B' } })],
+        [1250, 1050, 1250],
+        keep
+      );
+      expect(values).toEqual([
+        [9, 9],
+        [2.5, 0],
+        [9, 9],
+      ]);
+    });
+  });
+
+  // The rest state the first draw started from is another one later: a kept
+  // timeline goes on from what it recorded, also after a throw.
+  test('one drawn before the throw keeps its start values', async () => {
+    const target = fused();
+    let from = 0;
+    let kept: gsap.core.Timeline | undefined;
+    const seek = await exported({
+      rest: () => [[target, { v: from }]],
+      take: () =>
+        (kept ??= timeline()
+          .to(target, { v: 10, ...e })
+          .to(target, {
+            v: 4,
+            ...e,
+          })),
+    });
+    const drawnAt = async (timestamp: number) => {
+      expect(await seek(timestamp)).toEqual(ok);
+      return Number(target.v.toFixed(5));
+    };
+    expect(await drawnAt(1100)).toBe(5);
+    from = 6;
+    expect(await drawnAt(500)).toBe(6);
+    expect(await drawnAt(1100)).toBe(5);
+    expect(await drawnAt(500)).toBe(6);
+    target.arm(1);
+    expect(await seek(1100)).toEqual(failed('fuse'));
+    target.arm();
+    expect(await drawnAt(1100)).toBe(5);
+    expect(await drawnAt(1300)).toBe(7);
+  });
+
+  // Not in the shapes: GSAP draws a tween with this data its own way, also
+  // without a throw.
+  test("a tween of the graphic's with data: 'isStart' stays", async () => {
+    let n = 0;
+    for (;;) {
+      let kept!: gsap.core.Timeline;
+      const { target, seek, drawnAt } = await graphic(
+        (a) =>
+          (kept = timeline()
+            .to(a, { v: 4, ...e })
+            .to(a, { v: 10, ...e, data: 'isStart' }))
+      );
+      target.arm(++n);
+      const first = await seek(1450);
+      target.arm();
+      if (first!.statusCode === 200) break;
+      expect(first).toEqual(failed('fuse'));
+      expect([n, await drawnAt(1450)]).toEqual([n, [10, 0]]);
+      expect([n, kept.getChildren().length]).toEqual([n, 2]);
+    }
+    expect(n).toBeGreaterThan(4);
+  });
+
+  // The first schedule only draws it at its start, which reaches none of its
+  // tweens; nothing throws.
+  test('one returned reversed, played forwards in a later schedule', async () => {
+    const target = { v: 0 };
+    let kept: gsap.core.Timeline | undefined;
+    const { element } = await loaded({
+      rest: () => [[target, { v: 0 }]],
+      take: () =>
+        (kept ??= timeline()
+          .to(target, { v: 5, ...e, duration: 0.1 })
+          .to(target, { v: 6, ...e, duration: 0.1 })
+          .reversed(true)),
+      update: () => ({ in: () => kept!.play() }),
+    });
+    const drawnAt = async (timestamp: number) => {
+      expect(await element.goToTime!({ timestamp })).toEqual(ok);
+      return Number(target.v.toFixed(5));
+    };
+    await element.setActionsSchedule!({ schedule: [play] });
+    expect(await drawnAt(1050)).toBe(0);
+    const update = at(1100, 'updateAction', { data: { text: 'B' } });
+    await element.setActionsSchedule!({ schedule: [play, update] });
+    expect(await drawnAt(1050)).toBe(0);
+    expect(await drawnAt(1150)).toBe(2.5);
+    expect(await drawnAt(1250)).toBe(5.5);
+  });
+
+  test('one returned reversed, with a target killed, played forwards', async () => {
+    const [target, other] = [
+      { v: 0, w: 0 },
+      { v: 0, w: 0 },
+    ];
+    let kept: gsap.core.Timeline | undefined;
+    const { element } = await loaded({
+      rest: () => [[[target, other], { v: 0 }]],
+      take: () =>
+        (kept ??= killed(
+          timeline()
+            .to(target, { v: 5, ...tenth })
+            .to([target, other], { v: 6, ...tenth }),
+          other
+        ).reversed(true)),
+      update: () => ({ in: () => kept!.play() }),
+    });
+    const drawnAt = async (timestamp: number) => {
+      expect(await element.goToTime!({ timestamp })).toEqual(ok);
+      return [target.v, other.v].map((v) => Number(v.toFixed(5)));
+    };
+    await element.setActionsSchedule!({ schedule: [play] });
+    expect(await drawnAt(1050)).toEqual([0, 0]);
+    const update = at(1100, 'updateAction', { data: { text: 'B' } });
+    await element.setActionsSchedule!({ schedule: [play, update] });
+    expect(await drawnAt(1250)).toEqual([5.5, 0]);
+    expect(await drawnAt(1350)).toEqual([6, 0]);
+  });
+
+  // Made before any hook runs, as in setup(): in a hook of an export the
+  // adapter turns overwriting off.
+  test('one whose last tween overwrote a target of the one before', async () => {
+    const [target, other] = [
+      { v: 0, w: 0 },
+      { v: 0, w: 0 },
+    ];
+    const kept = timeline(yoyo)
+      .to(target, { v: 5, ...tenth })
+      .to([target, other], { v: 9, ...tenth })
+      .to(other, { v: 2, overwrite: true, ...tenth });
+    const seek = await exported({
+      rest: () => [[[target, other], { v: 0 }]],
+      take: () => kept,
+    });
+    const drawnAt = async (timestamp: number) => {
+      expect(await seek(timestamp)).toEqual(ok);
+      return [target.v, other.v].map((v) => Number(v.toFixed(5)));
+    };
+    expect(await drawnAt(1150)).toEqual([7, 0]);
+    expect(await drawnAt(1250)).toEqual([9, 1]);
+    expect(await drawnAt(1150)).toEqual([7, 0]);
+  });
+
+  // The hook's own draw throws, before the timeline is a part.
+  describe('one the hook draws', () => {
+    const draws: [string, (kept: gsap.core.Timeline) => gsap.core.Timeline][] =
+      [
+        ['with progress()', (kept) => kept.progress(0.75)],
+        [
+          'with restart() and a negative delay',
+          (kept) => kept.delay(-0.25).restart(true),
+        ],
+        [
+          'with restart() and a shorter negative delay',
+          (kept) => kept.delay(-0.05).restart(true),
+        ],
+      ];
+    const starts: [string, (target: Target) => gsap.core.Timeline][] = [
+      [
+        'startAt, made with a delay',
+        (target) =>
+          timeline({ delay: -0.25 })
+            .to(target, { v: 5, ...e })
+            .to(target, { startAt: { v: 2 }, v: 10, ...e }),
+      ],
+      [
+        'startAt',
+        (target) =>
+          timeline()
+            .to(target, { v: 5, ...e })
+            .to(target, { startAt: { v: 2 }, v: 10, ...e }),
+      ],
+      [
+        'a fromTo() with immediateRender: false',
+        (target) =>
+          timeline()
+            .to(target, { v: 5, ...e })
+            .fromTo(target, { v: 2 }, { v: 10, ...e, immediateRender: false }),
+      ],
+    ];
+    describe.each(draws)('%s', (_how, draw) => {
+      test.each(starts)('%s', async (_name, make) => {
+        const graphicOf = async () => {
+          const target = fused();
+          let kept: gsap.core.Timeline | undefined;
+          let out: gsap.core.Timeline | undefined;
+          const seek = await exported({
+            rest: () => [[target, { v: 0 }]],
+            take: () => draw((kept ??= make(target))),
+            // Starts from what planning has drawn of the one before.
+            takeout: () => (out ??= timeline().to(target, { v: 0, ...e })),
+          });
+          const drawn = async () => {
+            const values: number[] = [];
+            for (const timestamp of [1050, 1150, 1300, 1900, 2100, 1050]) {
+              expect(await seek(timestamp)).toEqual(ok);
+              values.push(Number(target.v.toFixed(5)));
+            }
+            return values;
+          };
+          return { target, seek, drawn };
+        };
+        const right = await (await graphicOf()).drawn();
+        expect(right.slice(3, 5)).toEqual([10, 5]);
+        let n = 0;
+        for (;;) {
+          const { target, seek, drawn } = await graphicOf();
+          target.arm(++n);
+          const first = await seek(1150);
+          target.arm();
+          if (first!.statusCode === 200) break;
+          expect(first).toEqual(failed('fuse'));
+          expect([n, await drawn()]).toEqual([n, right]);
+        }
+        expect(n).toBeGreaterThan(4);
+      });
+    });
+  });
+
+  // Planning draws a part to its end before a frame places it, unless a hook
+  // returns another timeline to the frame than to the plan.
+  test('one first drawn part way', () => {
+    const target = fused();
+    const kept = timeline()
+      .to(target, { v: 10, ...e })
+      .to(target, {
+        v: 4,
+        ...e,
+      });
+    target.arm(1);
+    const part = timelineParts.build(kept);
+    expect(() => timelineParts.place(part, 100)).toThrow('fuse');
+    target.arm();
+    timelineParts.revert(part);
+    expect(target.v).toBe(0);
+    timelineParts.place(timelineParts.build(kept), 300);
+    expect(target.v).toBeCloseTo(7);
+    timelineParts.revert(part);
+  });
+
+  // Of GSAP's own, which the revert goes by.
+  describe('what GSAP leaves of a draw that threw', () => {
+    const made = (animation: gsap.core.Animation) =>
+      !!(animation as unknown as { _initted: unknown })._initted;
+
+    test('_initted: whether a tween has recorded its start', () => {
+      const target = fused();
+      const drawn = timeline()
+        .to(target, { v: 10, ...e })
+        .to(target, {
+          v: 4,
+          ...e,
+        });
+      const tweens = drawn.getChildren();
+      expect(tweens.map(made)).toEqual([false, false]);
+      expect(tweens.every((tween) => '_initted' in tween)).toBe(true);
+      target.arm(1);
+      expect(() => drawn.totalTime(0.4, true)).toThrow('fuse');
+      target.arm();
+      expect(tweens.map(made)).toEqual([true, false]);
+      drawn.totalTime(0.3, true);
+      expect(tweens.map(made)).toEqual([true, true]);
+      tweens[1]!.invalidate();
+      expect(tweens.map(made)).toEqual([true, false]);
+      drawn.kill();
+    });
+
+    test('_op: what a kill took out of a tween not drawn yet', () => {
+      type State = { _op?: unknown };
+      const [target, other] = [
+        { v: 0, w: 0 },
+        { v: 0, w: 0 },
+      ];
+      const tween = gsap.to([target, other], {
+        v: 10,
+        w: 5,
+        ...e,
+        paused: true,
+      });
+      const state = tween as unknown as State;
+      expect('_op' in tween).toBe(true);
+      expect(state._op).toBeFalsy();
+      tween.kill(other, 'v');
+      const { _op } = state;
+      expect(_op).toBeTruthy();
+      tween.invalidate();
+      expect(state._op).toBeFalsy();
+      state._op = _op;
+      tween.totalTime(0.1, true);
+      expect([target.v, target.w, other.v, other.w]).toEqual([5, 2.5, 0, 2.5]);
+      tween.kill();
+    });
+
+    test('the tween that draws a startAt, in the timeline, by its data and startAt', () => {
+      const target = fused();
+      const drawn = timeline()
+        .to(target, { startAt: { v: 2 }, v: 10, ...e })
+        .to(target, { v: 4, ...e, data: 'isStart' });
+      target.arm(1);
+      expect(() => drawn.totalTime(0.1, true)).toThrow('fuse');
+      expect(
+        drawn.getChildren().map(({ data, vars }) => [data, vars.startAt])
+      ).toEqual([
+        [undefined, { v: 2 }],
+        ['isStart', undefined],
+        ['isStart', null],
+      ]);
+      drawn.kill();
+    });
   });
 });
 
