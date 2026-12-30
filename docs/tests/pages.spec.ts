@@ -1452,6 +1452,27 @@ test('non-real time says what a target that throws as it draws does to a seek (i
   );
 });
 
+test('non-real time says which answers of a hook run again fail a seek, and a takeout’s target is at rest after a stop (issue 148, items 386, 401 and 402)', () => {
+  const textOf = (slug: string) =>
+    unescapeHtml(pageSource(slug).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ');
+  const nonRealTime = textOf('non-real-time');
+  for (const part of [
+    "a target whose first animation starts after the frame keeps the picture the graphic's setup gave it. That holds until export has drawn the target for a later frame: after a seek back, the target shows its own values where live still shows setup's picture.",
+    "With the tempo adapter, export compares three things with what the hook returned when export planned: whether update() returned an object, that object's whileOnAir, and whether each hook returned an animation. If one differs, the seek answers 500 with a message that names the hook, its time and both answers. Later seeks answer 500 as long as the hook returns something else than planned. Export can't tell whether the difference would show, so such a seek answers 500 even when its frame would have matched live.",
+    'Nothing else is compared: when only the length, the targets or the values of an animation differ, the seek answers 200 and the frame can differ from live.',
+  ])
+    expect(nonRealTime).toContain(part);
+  expect(textOf('utilities')).toContain(
+    'When a hook makes a new object for the same output each time it runs, export can show another picture than live after a seek back.'
+  );
+  const changes = textOf('changes');
+  for (const part of [
+    "a first seek past a stop, or past an update that plays the takeout and a new take, shows a target that draws itself and that takeout() animates at its reset values, as live does. Before, the canvas kept the picture setup gave it when the takeout was the first animation of that target. For such a target, a first seek to before the takeout still shows setup's picture, as live does. After a later frame has shown the target at its reset values, a seek back to before the takeout shows them too, where live shows setup's picture. If the target can't be drawn at the reset, the seek now answers 500, where it answered 200.",
+    'a seek answers 500 when a hook that export runs again returns something else than when export planned: an animation or none, an object from update() or none, or another whileOnAir in it. That can happen when a hook chooses from what a canvas shows, or from something the graphic keeps between runs (How each engine draws a frame). Before, the seek answered 200, often with a frame live never shows. Now it answers 500 even when the frame would have matched live.',
+  ])
+    expect(changes).toContain(part);
+});
+
 test('the Video section says what to do when loadMedia() resolves false, and its example makes its target only once the clip has loaded (issue 1, item 226)', () => {
   const text = unescapeHtml(pageSource('loading').replace(/<[^>]+>/g, ''))
     .replace(/\s+/g, ' ')

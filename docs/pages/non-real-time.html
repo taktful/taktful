@@ -213,8 +213,26 @@
         ahead. It can then read what a later write painted, or what export drew
         when it put values back. Export skips the draws between these events: a
         target whose first animation starts after the frame keeps the picture
-        the graphic's setup gave it. The number of draws differs from live, so a
-        target that adds to its picture at each draw looks different in export.
+        the graphic's setup gave it. That holds until export has drawn the
+        target for a later frame: after a seek back, the target shows its own
+        values where live still shows setup's picture. The number of draws
+        differs from live, so a target that adds to its picture at each draw
+        looks different in export.
+      </p>
+      <p>
+        So a hook that chooses what to return from what a canvas shows, or at
+        random, can choose otherwise when export runs it again. With the tempo
+        adapter, export compares three things with what the hook returned when
+        export planned: whether <code>update()</code> returned an object, that
+        object's <code>whileOnAir</code>, and whether each hook returned an
+        animation. If one differs, the seek answers 500 with a message that
+        names the hook, its time and both answers. Later seeks answer 500 as
+        long as the hook returns something else than planned. Export can't tell
+        whether the difference would show, so such a seek answers 500 even when
+        its frame would have matched live. Nothing else is compared: when only
+        the length, the targets or the values of an animation differ, the seek
+        answers 200 and the frame can differ from live. Choose from the data
+        instead.
       </p>
       <p>
         When export combines writes, an ordinary target gets the time of the

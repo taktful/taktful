@@ -141,9 +141,11 @@
     </li>
     <li>
       One object draws one output for as long as it is in use. Make it once, in
-      the graphic's setup, instead of in a hook. If one of a hook's objects is
-      left failed in export and the hook picks another, the seeks answer 500,
-      also when the other has the same canvas.
+      the graphic's setup, instead of in a hook. When a hook makes a new object
+      for the same output each time it runs, export can show another picture
+      than live after a seek back. If one of a hook's objects is left failed in
+      export and the hook picks another, the seeks answer 500, also when the
+      other has the same canvas.
     </li>
   </ul>
   <p>
