@@ -869,12 +869,27 @@ export function nonRealTime<D extends GraphicDescriptor>(
     /** What the walk recorded at each on-air candidate (test mode). */
     walkRecs: Map<Segment<T>, WalkRec>;
     /**
-     * The ends of takeouts that animate drawers, after the time sought, until
-     * a frame at or after one is shown (item 402). A build has to perform those
-     * takeouts too: the walk doesn't write their ends (writeEnd), and a target
-     * that no frame has drawn stays as setup left it.
+     * The ends of takeouts that animate drawers, in time order. One is owed
+     * until a frame at or after it is shown: a build has to perform that
+     * takeout too. The walk doesn't write the ends after the time sought
+     * (writeEnd), and a target that no frame has drawn stays as setup left it
+     * (item 402). A seek back to before an end makes it owed again: the
+     * target can be drawn for an earlier end then, and shows that one's time
+     * until this one is performed (item 416).
      */
-    owed: { at: number; takeout: Segment<T>; drawers: object[] }[];
+    ends: TakeoutEnd[];
+  };
+  /**
+   * `drawers`: the numbers of the targets (drawerNumbers), as the plan would
+   * keep every target a hook has made. `shows`: whether the takeout still
+   * shows on any of them at its end, and undefined if asking threw.
+   */
+  type TakeoutEnd = {
+    at: number;
+    takeout: Segment<T>;
+    drawers: number[];
+    shows: boolean | undefined;
+    owed: boolean;
   };
   /** Where a rewind enters an on-air candidate. */
   type MarkRec = {
@@ -1358,9 +1373,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
   };
   /** A frame was drawn at `ms`, and what the takeouts before it left shows. */
   const settleOwed = (plan: Current, w: Walk, ms: number) => {
-    const left = w.owed.filter((o) => o.at > ms);
-    if (left.length === w.owed.length) return;
-    w.owed = left;
+    const settled = w.ends.filter((e) => e.owed && e.at <= ms);
+    if (settled.length === 0) return;
+    for (const end of settled) end.owed = false;
     // The build started early enough to perform those takeouts, and has
     // performed the resets since. With the takeouts settled the next build
     // may start later: unless the base moves along, the next frame starts the
@@ -1369,19 +1384,77 @@ export function nonRealTime<D extends GraphicDescriptor>(
   };
   /**
    * The last step a build to `ms` may start at, so that it performs the
-   * takeouts the walk owes it (Walk.owed): the latest of each drawer.
+   * takeouts it owes (Walk.ends): the latest of each drawer.
    */
   const owedFrom = (w: Walk, ms: number) => {
     let from = Infinity;
-    const seen = new Set<object>();
-    for (let i = w.owed.length - 1; i >= 0; i--) {
-      const { at, takeout, drawers } = w.owed[i]!;
-      if (at > ms || drawers.every((d) => seen.has(d))) continue;
+    const seen = new Set<number>();
+    for (let i = w.ends.length - 1; i >= 0; i--) {
+      const { at, takeout, drawers, owed } = w.ends[i]!;
+      if (!owed || at > ms || drawers.every((d) => seen.has(d))) continue;
       from = w.stepOf.get(takeout) ?? from;
       for (const d of drawers) seen.add(d);
     }
     return from;
   };
+  /**
+   * The ends owed for `ms` that the build performed before a seek back, which
+   * left its steps in place.
+   */
+  const passedOwed = (plan: Current, w: Walk, ms: number) => {
+    if (plan.handed) return [];
+    const built = w.steps[plan.cursor! - 1]?.at ?? -Infinity;
+    return w.ends.filter((e) => e.owed && e.at <= Math.min(ms, built));
+  };
+  /**
+   * The ends of takeouts performed again in the steps built. An earlier
+   * takeout can have left its target at rest, and the write of the reset
+   * would find it unchanged. So each takeout is written once more just before
+   * its end, which puts back what it shows then. Not one this build started
+   * after, as a later takeout animates the same targets, nor one that has let
+   * go of all its targets by its end.
+   *
+   * False when the build has to start over and perform the takeouts at their
+   * own times. One that was skipped has no time before its end. Another may
+   * not show on a target just before its end, as it sets it at the end only,
+   * or has let go of it, and the target would be told that time. No frame has
+   * that time, so an ease or a setter that throws there must not fail the
+   * seek either.
+   */
+  const endsAgain = (ends: TakeoutEnd[]): boolean => {
+    const p = programOf();
+    const again = ends.filter(
+      ({ takeout, shows }) => placed.has(takeout) && shows !== false
+    );
+    // The targets of this build's takeout, not the numbers the end was
+    // recorded with: a hook can make new targets each time it runs.
+    const allShow = ({ at, takeout, shows }: TakeoutEnd) => {
+      if (!shows) return false;
+      const placement = placed.get(takeout)!;
+      const shown = p.presentOn(placement, justBefore(at, takeout));
+      return drawersOf(placement).every((d) => shown.includes(d));
+    };
+    if (!again.every((end) => attempt(() => allShow(end)))) return false;
+    for (const { at, takeout } of again) {
+      const wrote = attempt(() => {
+        p.write(justBefore(at, takeout));
+        return true;
+      });
+      if (!wrote) return false;
+      p.write(at);
+    }
+    return true;
+  };
+  /** What `run` answers, and undefined if it throws. */
+  const attempt = <R>(run: () => R): R | undefined => {
+    try {
+      return run();
+    } catch {
+      return undefined;
+    }
+  };
+  const justBefore = (end: number, { start }: Segment<T>) =>
+    end - Math.min(0.001, (end - start) / 2);
   /**
    * The latest start-over candidate at or before `ms`, no later than the step
    * `last`, that counts; -1.
@@ -2041,23 +2114,46 @@ export function nonRealTime<D extends GraphicDescriptor>(
           .targetsOf(p)
           .filter((t) => drawTarget in t)
       : [];
+  const drawerNumbers = new WeakMap<object, number>();
+  let drawerCount = 0;
+  const drawerNumber = (drawer: object) => {
+    let n = drawerNumbers.get(drawer);
+    if (n === undefined) drawerNumbers.set(drawer, (n = drawerCount++));
+    return n;
+  };
   /**
    * The end of a takeout that animates a target that draws itself, written
    * before the reset after it (item 402). Live has written the takeout by
    * then, so the reset changes the target back and it is drawn at rest. A
    * build that skipped the frames of the takeout would find the target
    * unchanged, and leave setup's picture on it. The write draws nothing.
-   * A walk past the time sought notes the takeout for a later build instead:
-   * written there, the target would be drawn at rest for the frame, which
-   * comes before the takeout's end.
+   * A walk past the time sought leaves the takeout owed to a later build
+   * instead: written there, the target would be drawn at rest for the frame,
+   * which comes before the takeout's end.
    */
   const writeEnd = (takeout: Segment<T> | undefined) => {
     const p = takeout && placed.get(takeout);
     const drawers = p ? drawersOf(p) : [];
     if (!takeout || drawers.length === 0) return;
-    if (walking && active && now() > walkSeek) {
-      active.owed.push({ at: now(), takeout, drawers });
-    } else fresh();
+    const ahead = walking && now() > walkSeek;
+    const w = active ?? current?.walk;
+    if (w && !w.ends.some((e) => e.takeout === takeout)) {
+      // Nothing resets after the schedule's last takeout, so the walk doesn't
+      // get to its end. The build that does records it.
+      const at = now();
+      const shows = attempt(() => {
+        const shown = programOf().presentOn(p!, at);
+        return drawers.some((d) => shown.includes(d));
+      });
+      w.ends.push({
+        at,
+        takeout,
+        drawers: drawers.map(drawerNumber),
+        shows,
+        owed: ahead || !walking,
+      });
+    }
+    if (!ahead) fresh();
   };
   /**
    * The takeout of the retake `segment` is part of, when it was placed: the
@@ -2999,7 +3095,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       deadOrder: [],
       live: undefined,
       walkRecs: new Map(),
-      owed: [],
+      ends: [],
     } satisfies Walk);
     return w;
   };
@@ -4277,6 +4373,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const before = phase;
     phase = 'build';
     let drop: { error: unknown } | undefined;
+    for (const end of w.ends) if (end.at > ms) end.owed = true;
     try {
       for (;;) {
         // 1. The latest candidate at or before ms; -1, the load. 'check'
@@ -4287,6 +4384,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         const load = replay || fromLoad();
         const last = owedFrom(w, ms);
         const s = load ? -1 : resetAt(plan, w, ms, last);
+        const passed = plan.cursor === undefined ? [] : passedOwed(plan, w, ms);
         let entered = -1;
         try {
           if (
@@ -4294,7 +4392,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
             renderedAt > ms ||
             s !== plan.base ||
             replay ||
-            reorders(w, ms)
+            reorders(w, ms) ||
+            // Forward again over takeouts this build has performed.
+            !endsAgain(passed)
           ) {
             builtAt = -Infinity;
             const r = load ? undefined : markAt(plan, w, ms, s, last);
