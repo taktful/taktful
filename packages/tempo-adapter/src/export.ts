@@ -432,32 +432,6 @@ function canvasError(id: string, failure: unknown, el?: Element): Error {
   );
 }
 
-/**
- * A media element a bound target draws that is not on the graphic's stage:
- * the seek check could not wait for its frame, so the seek fails, naming it.
- * Found from the program's targets, by the media target's brand
- * (`mediaOf`), not from the page or a target's shape; a disposed
- * media target draws nothing and is skipped (item 224). Unreachable since
- * item 370, as placeNow() keeps no placement that binds a media target;
- * removed with item 371.
- */
-function checkMediaOnStage(
-  targets: readonly object[],
-  stage: Node,
-  id: string
-): void {
-  const scope = scopeOf(stage) as unknown as Node;
-  for (const t of targets) {
-    const media = mediaOf(t);
-    if (!media || scope.contains(media.el)) continue;
-    const { el, name } = media;
-    const where = el.isConnected ? 'outside the graphic' : 'not in the page';
-    throw new Error(
-      `tempo: a media target of "${id}" draws ${tagOf(el, name)}, which is ${where}: export waits only for elements on the graphic's stage. Put the element in the stage.`
-    );
-  }
-}
-
 /** The brand every media target carries (`true`), across copies of tempo. */
 const MEDIA = Symbol.for('tempo.media');
 
@@ -469,11 +443,11 @@ interface FoundMedia {
 }
 
 /**
- * A media target's element, which the checkpoints judge it by (§7,
- * "Memory"): a target with the media target's brand, live while its
- * `element` carries the target's own verdict key. `null` for a media
- * target disposed (its element's key is no longer its own: it never draws
- * again), undefined for any other object, whatever its shape. The element
+ * A live media target's element, for which an export refuses it: a target
+ * with the media target's brand, live while its `element` carries the
+ * target's own verdict key. `null` for a media target disposed (its
+ * element's key is no longer its own: it never draws again), which a step
+ * can bind, undefined for any other object, whatever its shape. The element
  * may be another document's (a same-origin iframe's `<video>`, which
  * createMedia() takes), so it is told by its key, not by this window's
  * `Element`; a disposed one by its name. Never throws, and so asks no `instanceof`
@@ -559,10 +533,10 @@ function refuseMediaOnStage(stage: Node, id: string): void {
 const SHADER = Symbol.for('tempo.shader');
 
 /**
- * A shader's canvas, which the checkpoints judge it by (§7, "Memory"), as
- * a media target's element: a target with the shader's brand, `true` while
- * it is live, `false` once disposed. `null` for a shader disposed (it never
- * draws again), undefined for any other object, whatever its shape.
+ * A shader's canvas, which the checkpoints judge it by (§7, "Memory"): a
+ * target with the shader's brand, `true` while it is live, `false` once
+ * disposed. `null` for a shader disposed (it never draws again), undefined
+ * for any other object, whatever its shape.
  */
 function shaderCanvasOf(t: object): Element | null | undefined {
   const brand = (t as Record<symbol, unknown>)[SHADER];
@@ -575,21 +549,19 @@ function shaderCanvasOf(t: object): Element | null | undefined {
 }
 
 /**
- * The element a target that is not a node is judged by: a media target's
- * video, or a shader's canvas; `null` for either disposed, undefined for
- * any other object.
+ * The element a target that is not a node is judged by: a shader's canvas.
+ * `null` for a disposed shader or media target, undefined for any other
+ * object. The program keeps no live media target: placeNow() refuses it.
  */
 function elementOf(t: object): Element | null | undefined {
-  const media = mediaOf(t);
-  if (media === undefined) return shaderCanvasOf(t);
-  return media && media.el;
+  return mediaOf(t) === undefined ? shaderCanvasOf(t) : null;
 }
 
 /**
  * Whether a target a kept loop animates is not shown (item 150, item 224,
- * item 223): an element out of the page, or a media target or a shader
- * disposed or whose element is out of the page. Any other target is taken
- * as shown.
+ * item 223): an element out of the page, a disposed media target, or a
+ * shader disposed or whose canvas is out of the page. Any other target is
+ * taken as shown.
  */
 function notShown(t: object): boolean {
   if (t instanceof Element) return !t.isConnected;
@@ -615,9 +587,7 @@ function keptName(t: object): string {
     typeof Element !== 'undefined' && el instanceof Element
       ? ` of ${nodeName(el)}`
       : '';
-  return mediaOf(t) === null
-    ? `the media target${of} (disposed)`
-    : `the media target${of}`;
+  return `the media target${of} (disposed)`;
 }
 
 /** The outstanding failure a canvas's getter gives, read once. */
@@ -2183,10 +2153,10 @@ export function nonRealTime<D extends GraphicDescriptor>(
   /**
    * Where a target stands: its path of child positions from the stage,
    * crossing from a shadow root to its host (`s`), or `-` out of the page.
-   * A media target stands where its element does, a shader where its
-   * canvas does, either at `x` once disposed. Undefined for any other
-   * target that is not a node, or a node in the page that no path joins to
-   * the stage: the rewind cannot check it.
+   * A shader stands where its canvas does; a disposed shader or media
+   * target stands at `x`. Undefined for any other target that is not a
+   * node, or a node in the page that no path joins to the stage: the rewind
+   * cannot check it.
    */
   const placeOf = (
     target: object,
@@ -2271,8 +2241,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
   };
   /**
    * The positions (in targets()) of the bound targets out of the page;
-   * undefined when one is neither a node, a media target nor a shader. A
-   * media target or a shader is never among them: a write reaches every
+   * undefined when one is neither a node, a disposed media target nor a
+   * shader. The last two are never among them: a write reaches every
    * target that is not a node, so the rewind's first write reaches it as
    * the marking history's did.
    */
@@ -2289,11 +2259,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
     return out;
   };
   /**
-   * Right after a step: whether a bound target is neither a node, a media
-   * target nor a shader, or is out of the page (a media target or a
-   * shader: its element, while it is not disposed), so the step's mark
-   * goes; the first one found decides, so a dead candidate pays for no
-   * target's place (§7, "Memory").
+   * Right after a step: whether a bound target is neither a node, a
+   * disposed media target nor a shader, or is out of the page (a shader:
+   * its canvas, while it is not disposed), so the step's mark goes; the
+   * first one found decides, so a dead candidate pays for no target's place
+   * (§7, "Memory").
    */
   const someOut = (targets: readonly object[]): 'none' | 'out' | undefined => {
     for (const t of targets) {
@@ -4536,14 +4506,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * After a seek's draw, in its turn (§7, "The seek check", step 1): the
    * verdicts captured for the keyed canvases, or undefined.
    */
-  const checkCanvases = () => {
-    checkMediaOnStage(
-      programOf().targets(),
-      graphic.stage,
-      graphic.descriptor.id
-    );
-    return checkCanvasesNow(graphic.stage, graphic.descriptor.id);
-  };
+  const checkCanvases = () =>
+    checkCanvasesNow(graphic.stage, graphic.descriptor.id);
 
   /**
    * After a seek's draw, with the check on (item 150, keptCheck): a seek to `ms` fails
@@ -4569,7 +4533,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
       const id = graphic.descriptor.id;
       const see =
         'See https://taktful.github.io/taktful/#/tempo-graphics/stage-watch.';
-      // Its targets are elements, media targets and shaders (notShown).
+      // Its targets are elements, disposed media targets and shaders
+      // (notShown).
       const elements = targets.some((t) => t instanceof Element);
       if (elements && targets.every((t) => t instanceof Element)) {
         throw new KeptLoopError(
@@ -4581,7 +4546,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       const parts = [
         elements && 'each element it animates was out of the page',
         targets.some((t) => mediaOf(t) !== undefined) &&
-          'each media target it animates was disposed or its element out of the page',
+          'each media target it animates was disposed',
         targets.some((t) => shaderCanvasOf(t) !== undefined) &&
           'each shader it animates was disposed or its canvas out of the page',
       ].filter(Boolean);
