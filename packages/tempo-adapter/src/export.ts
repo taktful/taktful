@@ -849,9 +849,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
      */
     /**
      * On-air candidates whose step the walk performed without a usable
-     * mark (a target that is neither a node, a media target nor a shader, a
-     * bound target out of the page after the step, a media target or a
-     * shader whose element is, a step that threw or was refused): they do not count
+     * mark (a target that is neither a node, a disposed media target nor a
+     * shader, a bound target out of the page after the step, a shader whose
+     * element is, a step that threw or was refused): they do not count
      * for where planning stops, or for a rewind. Emptied when a
      * miss turns the plan's on-air candidates off: nothing reads it then.
      */
@@ -2430,7 +2430,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     const p = programOf();
     const out = outOfPage(p.targets());
-    // A target that is neither a node, a media target nor a shader: no mark.
+    // A target that is neither a node, a disposed media target nor a shader:
+    // no mark.
     if (out === undefined) {
       return;
     }
