@@ -147,6 +147,15 @@ class AdapterBugError extends StageWatchError {
 }
 
 /**
+ * What a build throws when a hook answers otherwise than when export planned
+ * (item 401): the plan's times and loops are for the other answer. A seek
+ * error, so never a drop: no other start is tried.
+ */
+class PlanMismatchError extends SeekError {
+  override name = 'PlanMismatchError';
+}
+
+/**
  * What a seek in the test mode throws after its draw when a loop an update
  * kept is animating, at the time sought, elements of which none is in the
  * page (item 150). Not the stage watch's: it fails that seek only, and is
@@ -1593,6 +1602,49 @@ export function nonRealTime<D extends GraphicDescriptor>(
     onAirs = [];
     for (const p of all) programOf().release(p, { at: now() });
   };
+  /**
+   * What the hooks of each planned segment answered in the walk, by what is
+   * compared: the plan's steps hold the same segments, so a build finds the
+   * answers its own are compared with (item 401). Whether update() answered
+   * an update in place, its loop policy, and whether each hook returned an
+   * animation. Not how long one is: a hook can answer another length and the
+   * frame still be live's.
+   */
+  const planned = new WeakMap<Segment<T>, Map<string, string>>();
+  /**
+   * A hook's answer, noted in the walk and compared in a build, before its
+   * animation is bound. In the step a rewind entered a
+   * difference is a miss: the hook ran before a page live doesn't have there,
+   * and the replay compares it again.
+   */
+  const compare = (
+    segment: Segment<T>,
+    what: string,
+    answer: string,
+    rewound = false
+  ) => {
+    let answers = planned.get(segment);
+    if (phase === 'plan') {
+      if (!answers) planned.set(segment, (answers = new Map()));
+      answers.set(what, answer);
+      return;
+    }
+    const before = answers?.get(what);
+    if (before === undefined || before === answer) return;
+    if (rewound) throw new RewindMiss('refused');
+    throw new PlanMismatchError(
+      `tempo: ${what} of "${graphic.descriptor.id}" at ${now()} ms returned ${answer}, but ${before} when export planned the schedule; what a hook returns must depend on its data alone`
+    );
+  };
+  /** The hook `segment` calls, for compare(). */
+  const hookName = ({ kind, id }: Segment<T>): string =>
+    kind === 'updateOut'
+      ? 'update().out()'
+      : kind === 'updateIn'
+        ? 'update().in()'
+        : kind === 'custom'
+          ? `actions.${id}()`
+          : `${kind}()`;
   /** The hook's loop let go of. */
   const releaseLoop = () => {
     if (!loop) return;
@@ -1604,15 +1656,18 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * onAir()s run on), a new one placed. In the step a rewind entered
    * (`rewound`), a bind that throws or is refused is a miss.
    */
-  const startLoop = (data: T, rewound = false) => {
+  const startLoop = (segment: Segment<T>, rewound = false) => {
     releaseLoop();
-    if (!hooks().whileOnAir) return;
+    const none = () =>
+      compare(segment, 'whileOnAir()', 'no animation', rewound);
+    if (!hooks().whileOnAir) return none();
     fresh();
     const anim = refusedAs('whileOnAir()', () =>
-      user(() => hooks().whileOnAir?.(data))
+      user(() => hooks().whileOnAir?.(segment.data))
     );
     assertNotPromise(anim, `whileOnAir() of "${graphic.descriptor.id}"`);
-    if (anim === undefined || anim === null) return;
+    if (anim === undefined || anim === null) return none();
+    compare(segment, 'whileOnAir()', 'an animation', rewound);
     loop = placeOnAir('whileOnAir()', anim, rewound);
   };
   /**
@@ -1661,19 +1716,25 @@ export function nonRealTime<D extends GraphicDescriptor>(
     segment: Segment<T>,
     rewound: boolean
   ): Placed | undefined => {
-    const update = updateOf(segment.update!);
+    const update = inPlace(segment, rewound);
     const where = `update() of "${graphic.descriptor.id}"`;
     const mode = update ? whileOnAirOf(update, where) : 'restart';
-    if (mode === 'restart') startLoop(segment.data, rewound);
+    compare(segment, 'whileOnAir of update()', `'${mode}'`, rewound);
+    if (mode === 'restart') startLoop(segment, rewound);
     else if (mode === 'stop') releaseLoop();
     else noteKeptOut();
-    if (!update?.onAir) return undefined;
+    const none = () => {
+      compare(segment, 'update().onAir()', 'no animation', rewound);
+      return undefined;
+    };
+    if (!update?.onAir) return none();
     fresh();
     const anim = refusedAs('update().onAir()', () =>
       user(() => update.onAir!())
     );
     assertNotPromise(anim, `update().onAir() of "${graphic.descriptor.id}"`);
-    if (anim === undefined || anim === null) return undefined;
+    if (anim === undefined || anim === null) return none();
+    compare(segment, 'update().onAir()', 'an animation', rewound);
     const p = placeOnAir('update().onAir()', anim, rewound);
     onAirs = [...onAirs, p];
     return p;
@@ -1702,16 +1763,33 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
   };
 
-  const updateOf = (update: { prev: T; next: T }) => {
+  const updateOf = (segment: Segment<T>) => {
+    const update = segment.update!;
     if (!updates.has(update)) {
       const result = user(() => hooks().update?.(update.prev, update.next));
-      // A bad whileOnAir fails before out(), as live.
+      // A bad whileOnAir fails before out(), as live. One that differs from
+      // the plan's fails there too, not once out() has ended.
       if (result) {
-        whileOnAirOf(result, `update() of "${graphic.descriptor.id}"`);
+        const where = `update() of "${graphic.descriptor.id}"`;
+        const mode = whileOnAirOf(result, where);
+        if (segment.kind === 'updateOut') {
+          compare(segment, 'whileOnAir of update()', `'${mode}'`);
+        }
       }
       updates.set(update, result);
     }
     return updates.get(update);
+  };
+
+  /**
+   * updateOf() for a half of an update planned in place: update() may
+   * return nothing in a build, which asks for a retake.
+   */
+  const inPlace = (segment: Segment<T>, rewound = false) => {
+    const update = updateOf(segment);
+    const answer = update ? 'an update in place' : 'no update in place';
+    compare(segment, 'update()', answer, rewound);
+    return update;
   };
 
   /**
@@ -1784,7 +1862,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
           );
         case 'updateOut':
         case 'updateIn': {
-          const update = updateOf(segment.update!);
+          const update = inPlace(segment);
           return user(() =>
             segment.kind === 'updateOut' ? update?.out?.() : update?.in?.()
           );
@@ -1936,6 +2014,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
       return refusedAfterRender(segment);
     }
     if (anim === FAILED_START) return 'cut';
+    // Before the bind, which can refuse an animation the plan doesn't have.
+    const answer = anim === undefined ? 'no animation' : 'an animation';
+    compare(segment, hookName(segment), answer, rewound);
     if (anim !== undefined) {
       const bound = anim;
       let p: Placed | null;
@@ -1976,7 +2057,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     if (segment.kind === 'updateIn') afterStep(segment, entered);
     // The loop is built before a skipped take is finished, as live, where
     // the queue finishes the take once its action has built both.
-    if (segment.kind === 'take') startLoop(segment.data);
+    if (segment.kind === 'take') startLoop(segment);
     // Skipped, or cut short before it started: at its end at once.
     if (segment.skip) finish(segment);
     return anim === undefined ? undefined : duration(anim);
