@@ -2,6 +2,7 @@
 // for, and puts targets back to build again. Neither draws: a target that
 // draws itself is drawn before a hook, render() or a bind runs, and for the
 // frame. What a canvas shows is compared with live.
+import { UnsupportedError } from '@taktful/core';
 import {
   drawEachWrite,
   drawFailure,
@@ -75,6 +76,8 @@ const canvas = () => {
   return c;
 };
 
+type Canvas = ReturnType<typeof canvas>;
+
 const lin = (d: Drawer, from: number, v: number, more = {}): Animation =>
   fromTo(d, { v: from }, { v, duration: 400, ease: 'linear', ...more });
 const update = (t: number, text: string): Step => [
@@ -143,6 +146,34 @@ const seeks = async (
   return out;
 };
 
+/** Shows `value@time of the draw`, then setter calls/draws. */
+const counted =
+  (more: (d: Drawer, plain: Drawer) => ReturnType<Hooks>): Make =>
+  () => {
+    let shown = 'setup';
+    let draws = 0;
+    const calls = [0, 0];
+    const setter = (n: number, v: number) => ({
+      get v() {
+        return v;
+      },
+      set v(next: number) {
+        v = next;
+        calls[n]!++;
+      },
+    });
+    const plain = setter(1, 0);
+    const d = Object.defineProperty(setter(0, 7), drawTarget, {
+      value({ time }: DrawInfo) {
+        draws++;
+        shown = `${d.v}@${time}`;
+      },
+    });
+    return {
+      hooks: () => more(d, plain),
+      picture: () => `${shown} ${calls[0]}/${draws}, plain ${calls[1]}`,
+    };
+  };
 const flashes: Step[] = [
   [0, 'playAction'],
   custom(1100, 'flash'),
@@ -928,6 +959,743 @@ describe.each(plannings)('%s planning', (planning, characteristics) => {
       [1700, 200, '5'],
       [1060, 200, '7'],
     ]);
+  });
+
+  // Item 402. A build doesn't draw the takeout's frames, so nothing shows that
+  // the reset after it changed the target back: the takeout's end is written
+  // first, and the target is drawn at rest, as live has it.
+  describe('a stop whose takeout animates a target', () => {
+    const base: Step[] = [
+      [0, 'playAction'],
+      [1000, 'stopAction'],
+    ];
+    const orders = [
+      [1600],
+      [1400],
+      [1600, 1700],
+      [500, 1600],
+      [1200, 1600],
+      [1600, 1200, 1600],
+    ];
+    const over = (d: Drawer) =>
+      to(d, { v: 5, duration: 200, iterations: Infinity });
+    const graphics: [string, (c: Canvas) => Hooks, Step[]?][] = [
+      [
+        'one target',
+        (c) => {
+          const d = c.drawer();
+          return () => ({ takeout: () => lin(d, 1, 5) });
+        },
+      ],
+      [
+        'drawn after every write',
+        (c) => {
+          const d = c.drawer('', { each: true });
+          return () => ({ takeout: () => lin(d, 1, 5) });
+        },
+      ],
+      [
+        'that ends at its own value',
+        (c) => {
+          const d = c.drawer();
+          return () => ({ takeout: () => lin(d, 1, 7) });
+        },
+      ],
+      [
+        'skipped',
+        (c) => {
+          const d = c.drawer();
+          return () => ({ takeout: () => lin(d, 1, 5) });
+        },
+        [
+          [0, 'playAction'],
+          [1000, 'stopAction', { skipAnimation: true }],
+        ],
+      ],
+      [
+        'over a loop on the same canvas',
+        (c) => {
+          const [a, b] = [c.drawer('a'), c.drawer('b')];
+          return () => ({
+            whileOnAir: () => over(a),
+            takeout: () => lin(b, 1, 5),
+          });
+        },
+      ],
+      [
+        'over a loop drawn after every write',
+        (c) => {
+          const [a, b] = [c.drawer('a', { each: true }), c.drawer('b')];
+          return () => ({
+            whileOnAir: () => over(a),
+            takeout: () => lin(b, 1, 5),
+          });
+        },
+      ],
+      [
+        'two targets on one canvas',
+        (c) => {
+          const [a, b] = [c.drawer('a'), c.drawer('b')];
+          return () => ({
+            takeout: () =>
+              timeline()
+                .add(lin(a, 1, 5), 100)
+                .add(lin(b, 1, 5), 0),
+          });
+        },
+      ],
+    ];
+    test.each(graphics)(
+      '%s: the frames after it show what live shows',
+      async (name, hooks, steps = base) => {
+        const make: Make = () => {
+          const c = canvas();
+          return { hooks: hooks(c), picture: () => c.shown };
+        };
+        for (const times of orders) {
+          // Not after a seek back into the takeout: which of two targets on
+          // one canvas draws last there differs from live, as it did.
+          if (name.includes('loop drawn after') && times.length > 2) continue;
+          const live = await liveAt(make, steps, times);
+          expect(await seeks(make, steps, characteristics, times)).toEqual(
+            times.map((t, k) => [t, 200, live[k]])
+          );
+        }
+      }
+    );
+
+    const both = counted((d, plain) => ({
+      takeout: () =>
+        timeline()
+          .add(lin(d, 1, 5), 0)
+          .add(lin(plain, 1, 4), 0),
+    }));
+
+    test('one more write of the takeout, and one draw, at the time it ended', async () => {
+      expect(await liveAt(both, base, [1800])).toEqual([
+        '7@1400 22/22, plain 22',
+      ]);
+      // Whole planning draws it for the hooks it runs first, as it binds.
+      expect(await seeks(both, base, characteristics, [1800])).toEqual([
+        [1800, 200, whole ? '7@1400 4/2, plain 4' : '7@1400 2/1, plain 2'],
+      ]);
+      expect(await seeks(both, base, characteristics, [800, 1800])).toEqual([
+        [800, 200, 'setup 0/0, plain 0'],
+        [1800, 200, '7@1400 2/1, plain 2'],
+      ]);
+    });
+
+    // The build has performed the reset already, and only draws there again.
+    test('forward again after a seek back into it: drawn at its end', async () => {
+      const got = await seeks(both, base, characteristics, [1800, 1300, 1800]);
+      expect(got.map(([, , shown]) => shown.split(' ')[0])).toEqual([
+        '7@1400',
+        '4@1300',
+        '7@1400',
+      ]);
+    });
+
+    test("a takeout without one isn't written again", async () => {
+      const make = counted((d, plain) => ({
+        take: () => lin(d, 1, 5),
+        takeout: () => lin(plain, 1, 4),
+      }));
+      const got = await seeks(make, base, characteristics, [900, 1800]);
+      expect(got.map(([, , shown]) => shown.split('plain ')[1])).toEqual([
+        '0',
+        '0',
+      ]);
+    });
+
+    // Planned ahead of the first frame: a build that starts at the later
+    // render has no takeout to put back.
+    test('a data change off air after it, in the plan of an earlier frame', async () => {
+      const make: Make = () => {
+        const c = canvas();
+        const d = c.drawer();
+        return {
+          hooks: () => ({ takeout: () => lin(d, 1, 5) }),
+          picture: () => c.shown,
+        };
+      };
+      const steps: Step[] = [
+        ...base,
+        update(1700, 'New'),
+        [2000, 'playAction'],
+      ];
+      for (const times of [
+        [900, 3000],
+        [900, 1600, 3000],
+        [900, 1800],
+      ]) {
+        const live = await liveAt(make, steps, times);
+        expect(live).toEqual(['setup', ...times.slice(1).map(() => '7')]);
+        expect(await seeks(make, steps, characteristics, times)).toEqual(
+          times.map((t, k) => [t, 200, live[k]])
+        );
+      }
+      // Played with data while on air: the update later has the same data.
+      const again: Step[] = [
+        [0, 'playAction'],
+        [1000, 'playAction', { data: { text: 'New' } }],
+        [2000, 'stopAction'],
+        update(2600, 'Newer'),
+      ];
+      const live = await liveAt(make, again, [500, 2800]);
+      expect(await seeks(make, again, characteristics, [500, 2800])).toEqual([
+        [500, 200, live[0]],
+        [2800, 200, live[1]],
+      ]);
+    });
+
+    test('once a frame has shown it at rest, a long seek starts late again', async () => {
+      const renders = async (times: number[]) => {
+        let count = 0;
+        const make: Make = () => {
+          const c = canvas();
+          const d = c.drawer();
+          return {
+            hooks: () => ({
+              render: () => void count++,
+              takeout: () => lin(d, 1, 5),
+            }),
+            picture: () => c.shown,
+          };
+        };
+        const steps = [
+          ...base,
+          ...[1, 2, 3, 4, 5].map((n) => update(1700 + 100 * n, `${n}`)),
+        ];
+        const seek = await exported(make, steps, characteristics);
+        // Planned to the end first.
+        for (const t of [900, ...times]) await seek(t);
+        count = 0;
+        expect(await seek(3000)).toEqual([3000, 200, '7']);
+        return count;
+      };
+      // Whole planning has walked past the takeout at the first seek, and
+      // performs it again unless a frame has shown its end. By default only
+      // the last seek plans that far. The test mode always starts from the
+      // load, and plans too.
+      // The frame at 1400, its last, is one that has.
+      expect([
+        await renders([]),
+        await renders([1400]),
+        await renders([1600]),
+      ]).toEqual(
+        { default: [5, 5, 5], whole: [5, 1, 1], check: [11, 11, 11] }[planning]
+      );
+    });
+
+    // It has its own value then, though live still shows setup's picture: a
+    // picture once drawn can't be taken back. The docs say so.
+    test('a seek back to before it, once a frame has shown it at rest: at rest', async () => {
+      const make: Make = () => {
+        const c = canvas();
+        const d = c.drawer();
+        return {
+          hooks: () => ({ takeout: () => lin(d, 1, 5) }),
+          picture: () => c.shown,
+        };
+      };
+      const times = [1600, 500];
+      expect(await liveAt(make, base, times)).toEqual(['7', 'setup']);
+      expect(await seeks(make, base, characteristics, times)).toEqual([
+        [1600, 200, '7'],
+        [500, 200, '7'],
+      ]);
+    });
+
+    // Whole planning runs the last take() for this frame too. The takeout's
+    // end isn't written for it, as the frame comes before that: the target
+    // would be drawn, and show its own value from then on.
+    test("a frame before it, planned past the next take after an update in place: setup's picture", async () => {
+      const make: Make = () => {
+        const c = canvas();
+        const d = c.drawer();
+        return {
+          hooks: () => ({
+            update: () => ({}),
+            takeout: () => lin(d, 1, 5),
+          }),
+          picture: () => c.shown,
+        };
+      };
+      const steps: Step[] = [
+        [0, 'playAction'],
+        update(500, 'new'),
+        [2000, 'stopAction'],
+        [2600, 'playAction'],
+      ];
+      expect(await liveAt(make, steps, [300])).toEqual(['setup']);
+      expect(await seeks(make, steps, characteristics, [300])).toEqual([
+        [300, 200, 'setup'],
+      ]);
+    });
+
+    const twice: Step[] = [
+      [0, 'playAction'],
+      [1000, 'stopAction'],
+      [2000, 'playAction'],
+      [3000, 'stopAction'],
+      update(3700, 'New'),
+    ];
+    const only = counted((d) => ({ takeout: () => lin(d, 1, 5) }));
+
+    // A frame after the first shows the target at rest, which leaves the
+    // second still to perform.
+    test('two stops: each is performed, whatever frame came before', async () => {
+      const first = (shown?: string) => shown!.split(' ')[0];
+      for (const times of [
+        [300, 1800, 4000],
+        [1800, 4000],
+        [300, 4000],
+        [300, 1800, 2500, 4000],
+        [4000],
+      ]) {
+        const live = await liveAt(only, twice, times);
+        expect(first(live.at(-1))).toBe('7@3400');
+        const got = await seeks(only, twice, characteristics, times);
+        expect(
+          got.map(([t, status, shown]) => [t, status, first(shown)])
+        ).toEqual(times.map((t, k) => [t, 200, first(live[k])]));
+      }
+    });
+
+    test('two stops, the second of which cannot draw its end: 500', async () => {
+      const make: Make = () => {
+        let shown = 'setup';
+        const d = {
+          v: 7,
+          [drawTarget]({ time }: DrawInfo) {
+            if (time === 3400) throw new RangeError('radius');
+            shown = `${d.v}`;
+          },
+        };
+        return {
+          hooks: () => ({ takeout: () => lin(d, 1, 5) }),
+          picture: () => shown,
+        };
+      };
+      for (const times of [[4000], [1800, 4000], [300, 1800, 4000]]) {
+        const got = await seeks(make, twice, characteristics, times);
+        expect(got.at(-1)![1]).toBe(500);
+      }
+    });
+  });
+
+  // An update that plays the takeout and a new take resets between them. Its
+  // takeout's end is written before that reset, as a stop's is.
+  describe('a retake whose takeout animates a target', () => {
+    const base: Step[] = [
+      [0, 'playAction'],
+      update(1000, 'b'),
+      [3000, 'stopAction'],
+    ];
+    const orders = [
+      [1800],
+      [1400],
+      [800, 1800],
+      [1200, 1800],
+      [1800, 2700],
+      [1800, 1200, 1800],
+      [1800, 3200, 3600],
+      [3600],
+    ];
+    const refuse = (text: unknown) => {
+      if (text === 'b') throw new UnsupportedError('b');
+    };
+    const drawn: [string, Traits][] = [
+      ['ordinary', {}],
+      ['drawn after every write', { each: true }],
+    ];
+    const graphics: [string, (c: Canvas, d: Drawer) => Hooks, Step[]?][] = [
+      [
+        'alone',
+        (_, d) => () => ({ update: nothing, takeout: () => lin(d, 1, 5) }),
+      ],
+      [
+        'and a take on another target',
+        (_, d) => {
+          const box = { v: 0 };
+          return () => ({
+            update: nothing,
+            take: () => lin(box, 0, 100),
+            takeout: () => lin(d, 1, 5),
+          });
+        },
+      ],
+      // Off air after them: the reset is the cut's to perform in a build.
+      [
+        'whose take() refuses',
+        (_, d) => () => ({
+          update: nothing,
+          take: (_step, { text }) => void refuse(text),
+          takeout: () => lin(d, 1, 5),
+        }),
+        base.slice(0, 2),
+      ],
+      [
+        'whose render() refuses',
+        (_, d) => () => ({
+          update: nothing,
+          render: ({ text }) => refuse(text),
+          takeout: () => lin(d, 1, 5),
+        }),
+        base.slice(0, 2),
+      ],
+    ];
+    test.each(
+      drawn.flatMap(([kind, traits]) =>
+        graphics.map(
+          ([name, hooks, steps]) => [name, kind, traits, hooks, steps] as const
+        )
+      )
+    )(
+      '%s, %s: the frames after it show what live shows',
+      async (name, _kind, traits, hooks, steps = base) => {
+        const refuses = name.includes('refuses');
+        const make: Make = () => {
+          const c = canvas();
+          return {
+            hooks: hooks(c, c.drawer('', traits)),
+            picture: () => c.shown,
+          };
+        };
+        for (const times of orders) {
+          const live = await liveAt(make, steps, times);
+          expect(live.at(-1)).toBe('7');
+          const answer = (t: number) => (refuses && t >= 1400 ? 400 : 200);
+          expect(await seeks(make, steps, characteristics, times)).toEqual(
+            times.map((t, k) => [t, answer(t), live[k]])
+          );
+        }
+      }
+    );
+
+    test('one more write of the takeout, and one draw, at the time it ended', async () => {
+      const make = counted((d, plain) => ({
+        update: nothing,
+        takeout: () =>
+          timeline()
+            .add(lin(d, 1, 5), 0)
+            .add(lin(plain, 1, 4), 0),
+      }));
+      expect(await liveAt(make, base, [1800])).toEqual([
+        '7@1400 22/22, plain 22',
+      ]);
+      // The test mode draws it for a hook it runs first.
+      expect(await seeks(make, base, characteristics, [1800])).toEqual([
+        [
+          1800,
+          200,
+          planning === 'check' ? '7@1400 4/2, plain 4' : '7@1400 2/1, plain 2',
+        ],
+      ]);
+      // The frame at 800 writes nothing of the takeout planned after it.
+      expect(await seeks(make, base, characteristics, [800, 1800])).toEqual([
+        [800, 200, 'setup 0/0, plain 0'],
+        [1800, 200, '7@1400 2/1, plain 2'],
+      ]);
+    });
+
+    // The reset draws what the take left. No later build has to start at that
+    // take for it, so a long seek starts late.
+    test('a retake without a takeout, after a take that animated the target', async () => {
+      const steps: Step[] = [
+        [0, 'playAction'],
+        update(1000, 'b'),
+        ...[1, 2, 3, 4].map((n) => update(1500 + 100 * n, `${n}`)),
+      ];
+      let renders = 0;
+      const make: Make = () => {
+        const c = canvas();
+        const d = c.drawer();
+        return {
+          hooks: () => ({
+            render: () => void renders++,
+            update: nothing,
+            takeout: nothing,
+            take: (_step, { text }) =>
+              text === 'b' || Number(text) ? undefined : lin(d, 1, 5),
+          }),
+          picture: () => c.shown,
+        };
+      };
+      const times = [900, 3000];
+      const live = await liveAt(make, steps, times);
+      expect(live).toEqual(['5', '7']);
+      const seek = await exported(make, steps, characteristics);
+      expect(await seek(900)).toEqual([900, 200, '5']);
+      renders = 0;
+      expect(await seek(3000)).toEqual([3000, 200, '7']);
+      expect(renders).toBe({ default: 5, whole: 1, check: 11 }[planning]);
+    });
+
+    test('two retakes: each is performed, whatever frame came before', async () => {
+      const steps: Step[] = [
+        [0, 'playAction'],
+        update(1000, 'b'),
+        update(3000, 'c'),
+      ];
+      const make = counted((d) => ({
+        update: nothing,
+        takeout: () => lin(d, 1, 5),
+      }));
+      const first = (shown?: string) => shown!.split(' ')[0];
+      for (const times of [
+        [300, 1800, 4000],
+        [1800, 4000],
+        [300, 4000],
+        [4000],
+      ]) {
+        const live = await liveAt(make, steps, times);
+        expect(first(live.at(-1))).toBe('7@3400');
+        const got = await seeks(make, steps, characteristics, times);
+        expect(got.map(([, status]) => status)).toEqual(times.map(() => 200));
+        expect(got.map(([, , shown]) => first(shown))).toEqual(live.map(first));
+      }
+    });
+
+    // Planning goes on past the frame, as an update in place before the
+    // retake makes it do by default too. The end of a takeout after the frame
+    // isn't written there: the target would have changed, and be drawn at
+    // rest before the takeout has begun.
+    describe('the frames before it, after an update in place', () => {
+      const inPlace: Step[] = [
+        [0, 'playAction'],
+        update(500, 'a'),
+        update(1000, 'b'),
+      ];
+      const flashing: Step[] = [
+        ...inPlace.slice(0, 2),
+        custom(700, 'flash'),
+        inPlace[2]!,
+      ];
+      const wait: O = { whileAnimating: 'wait' };
+      const late = (d: Drawer) =>
+        timeline().add(to(d, { v: 5, duration: 400, ease: 'linear' }), 300);
+      const make =
+        (
+          takeout: (d: Drawer) => Animation,
+          {
+            traits,
+            options,
+            take,
+          }: {
+            traits?: Traits;
+            options?: O;
+            take?: boolean;
+          } = {}
+        ): Make =>
+        () => {
+          const c = canvas();
+          const d = c.drawer('', traits);
+          const box = { v: 0 };
+          return {
+            hooks: () => ({
+              update: (_, { text }) => (text === 'b' ? undefined : {}),
+              ...(take && { take: () => lin(box as Drawer, 0, 1) }),
+              takeout: () => takeout(d),
+              actions: {
+                flash: () => lin(box as Drawer, 0, 1, { duration: 600 }),
+                nothing,
+              },
+            }),
+            picture: () => c.shown,
+            options,
+          };
+        };
+      const full = (d: Drawer) => lin(d, 1, 5);
+      const traits: Traits = { fails: (v) => v === 7 };
+      const cases: [string, Make, Step[], number[][]][] = [
+        [
+          'a takeout that animates it late',
+          make(late),
+          inPlace,
+          [[900], [1000], [1100], [440, 1100], [1100, 1200]],
+        ],
+        ['and a take', make(late, { take: true }), inPlace, [[900], [1100]]],
+        [
+          'a retake that waits',
+          make(late, { options: wait }),
+          inPlace,
+          [[900], [1040], [1100], [440, 1100], [700, 1100]],
+        ],
+        [
+          'a retake behind an action',
+          make(full, { options: wait }),
+          flashing,
+          [[1100], [440, 1100], [1200]],
+        ],
+        [
+          'a target that cannot be drawn at rest',
+          make(late, { traits }),
+          inPlace,
+          [[900], [1100], [440, 1100], [1100, 1100]],
+        ],
+        [
+          'one that cannot, behind an action',
+          make(full, { traits, options: wait }),
+          flashing,
+          [[1100], [440, 1100], [1100, 1100]],
+        ],
+      ];
+      test.each(cases)(
+        "%s: setup's picture, as live",
+        async (_name, make, steps, orders) => {
+          for (const times of orders) {
+            const live = await liveAt(make, steps, times);
+            expect(live).toEqual(times.map(() => 'setup'));
+            expect(await seeks(make, steps, characteristics, times)).toEqual(
+              times.map((t) => [t, 200, 'setup'])
+            );
+          }
+        }
+      );
+
+      test.each([0, 160])(
+        'a forward export, the target animated %i ms into the takeout',
+        async (delay) => {
+          const forward = make((d) =>
+            timeline().add(
+              to(d, { v: 5, duration: 200, ease: 'linear' }),
+              delay
+            )
+          );
+          const steps: Step[] = [...inPlace, [3000, 'stopAction']];
+          const times = Array.from({ length: 90 }, (_, k) => 40 * (k + 1));
+          const live = await liveAt(forward, steps, times);
+          expect(new Set(live.slice(0, 24))).toEqual(new Set(['setup']));
+          expect(live.at(-1)).toBe('7');
+          expect(await seeks(forward, steps, characteristics, times)).toEqual(
+            times.map((t, k) => [t, 200, live[k]])
+          );
+        }
+      );
+    });
+
+    // The build that performs the takeout starts at a reset before it. Once a
+    // frame has shown the takeout's end, the next goes on from that build:
+    // started over at the retake's reset, it would run take() once more, and
+    // draw the loop's target again, which still holds its first value.
+    test('a forward export past it: take() runs, and a target that holds still is drawn, no extra time', async () => {
+      const takes: number[] = [];
+      const draws: string[] = [];
+      let frame = 0;
+      const make: Make = () => {
+        const shown = { loop: 'setup', out: 'setup' };
+        const drawer = (name: 'loop' | 'out', v: number): Drawer => {
+          const d = {
+            v,
+            [drawTarget]({ time }: DrawInfo) {
+              shown[name] = `${d.v}@${time}`;
+              if (name === 'loop') draws.push(`${frame}: ${shown.loop}`);
+            },
+          };
+          return d;
+        };
+        const loop = drawer('loop', 1);
+        const out = drawer('out', 7);
+        return {
+          hooks: () => ({
+            update: nothing,
+            take: () => void takes.push(frame),
+            takeout: () => lin(out, 1, 5),
+            whileOnAir: () =>
+              timeline().add(lin(loop, 1, 5, { iterations: Infinity }), 160),
+          }),
+          picture: () => `${shown.loop}, ${shown.out}`,
+        };
+      };
+      const steps = base.slice(0, 2);
+      const times = Array.from({ length: 60 }, (_, k) => 40 * (k + 1));
+      const live = await liveAt(make, steps, times);
+      takes.length = draws.length = 0;
+      const seek = await exported(make, steps, characteristics);
+      for (const [k, t] of times.entries()) {
+        frame = t;
+        const got = await seek(t);
+        // Until the loop starts, its target has the time of the first frame.
+        if (t > 160) expect(got).toEqual([t, 200, live[k]]);
+      }
+      expect(takes).toEqual(
+        {
+          default: [40, 1000, 1000, 1400],
+          whole: [40, 40, 40, 1400],
+          check: [40, 40, 1000, 1000, 1400],
+        }[planning]
+      );
+      // The loop is let go of at 1400, and starts again from 1560.
+      expect(draws.filter((d) => /^1(4|5[0-5])/.test(d))).toEqual([
+        '1400: 1@1400',
+        '1400: 1@1400',
+      ]);
+    });
+
+    // A hook that reads the plan has export plan to the end, by default too.
+    describe('two retakes, the plan read by take()', () => {
+      const steps: Step[] = [
+        [0, 'playAction'],
+        update(1000, 'b'),
+        update(3000, 'c'),
+      ];
+      const make =
+        ({ fails, each }: { fails?: boolean; each?: boolean }): Make =>
+        () => {
+          let shown = 'setup';
+          const d = {
+            v: 7,
+            [drawTarget]({ time }: DrawInfo) {
+              if (fails && time === 3400) throw new RangeError('radius');
+              shown = `${d.v}@${time}`;
+            },
+            ...(each && { [drawEachWrite]: true as const }),
+          };
+          return {
+            hooks: (_, g) => ({
+              update: nothing,
+              take: () => void g.planned({}),
+              takeout: () => lin(d, 1, 5),
+            }),
+            picture: () => shown,
+          };
+        };
+
+      test('the first shows its own end', async () => {
+        const times = [1800, 4000];
+        expect(await liveAt(make({}), steps, times)).toEqual([
+          '7@1400',
+          '7@3400',
+        ]);
+        for (const fails of [false, true]) {
+          const got = await seeks(
+            make({ fails }),
+            steps,
+            characteristics,
+            times
+          );
+          expect(got[0]).toEqual([1800, 200, '7@1400']);
+          if (fails) expect(got[1]![1]).toBe(500);
+          else expect(got[1]).toEqual([4000, 200, '7@3400']);
+        }
+      });
+
+      // Pins what export does today; live shows 7@1400 at 1800. Reading the
+      // plan runs the whole schedule's hooks at the first frame. The first
+      // reset has drawn the target by then, so the second draws it too, before
+      // it is due: one of the early draws in docs/pages/non-real-time.html.
+      // Planned at a frame before the first takeout, the target isn't drawn.
+      test('a target drawn after every write that fails at the second: a first seek between them answers 500', async () => {
+        const failing = make({ fails: true, each: true });
+        const statuses = async (times: number[]) =>
+          (await seeks(failing, steps, characteristics, times)).map(
+            ([, status]) => status
+          );
+        expect(await statuses([1800, 1800])).toEqual([500, 500]);
+        expect(await statuses([300, 1800, 4000])).toEqual([200, 200, 500]);
+      });
+    });
   });
 });
 

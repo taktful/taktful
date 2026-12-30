@@ -730,7 +730,7 @@ describe.each(plannings)('%s', (planning, characteristics) => {
   // is what it shows there. The answer depends on what this graphic has drawn.
   // Once the fault clears, retrying the put-back draws the baseline even
   // with no binding. The next hook can safely read it.
-  test('a target put back that cannot be drawn: no stale picture', async () => {
+  test('a target put back that cannot be drawn: no stale picture, and 500 on a first seek past the takeout, whose reset draws it', async () => {
     const make = async (bad: () => (v: number) => boolean) => {
       const on = canvas();
       const d = painter(on, (v) => bad()(v));
@@ -758,12 +758,18 @@ describe.each(plannings)('%s', (planning, characteristics) => {
       '900: 200 7',
     ]);
     bad = seven;
-    for (const t of [900, 1500, 2300]) {
+    // Before the takeout nothing draws it. After it the reset does, on the
+    // first seek too (item 402).
+    const early = await make(() => bad);
+    expect(await answers(early.x, early.on, [900])).toEqual([
+      '900: 200 initial',
+    ]);
+    expect(early.on.calls).toBe(0);
+    for (const t of [1500, 2300]) {
       const fresh = await make(() => bad);
       expect(await answers(fresh.x, fresh.on, [t])).toEqual([
-        `${t}: 200 initial`,
+        `${t}: 500 initial`,
       ]);
-      expect(fresh.on.calls).toBe(0);
     }
   });
 
@@ -909,7 +915,7 @@ describe.each(plannings)('%s', (planning, characteristics) => {
       return { x, on };
     };
 
-    test('and never can: an error from its first draw on', async () => {
+    test('and never can: an error from its first draw on, also when a first seek past the takeout draws only the reset', async () => {
       const { x, on } = await make(() => true, false);
       expect(await answers(x, on, [500, 999])).toEqual([
         '500: 200 initial',
@@ -923,7 +929,7 @@ describe.each(plannings)('%s', (planning, characteristics) => {
       }
       const fresh = await make(() => true, false);
       expect(await answers(fresh.x, fresh.on, [2300])).toEqual([
-        '2300: 200 initial',
+        '2300: 500 initial',
       ]);
     });
 

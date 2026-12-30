@@ -1,6 +1,7 @@
 import type { DataOf, GraphicDescriptor } from '@taktful/schema';
 import {
   createProgram,
+  drawTarget,
   duration,
   type Animation,
   type Mark,
@@ -887,6 +888,13 @@ export function nonRealTime<D extends GraphicDescriptor>(
     live: { n: number; list: number[] } | undefined;
     /** What the walk recorded at each on-air candidate (test mode). */
     walkRecs: Map<Segment<T>, WalkRec>;
+    /**
+     * The ends of takeouts that animate drawers, after the time sought, until
+     * a frame at or after one is shown (item 402). A build has to perform those
+     * takeouts too: the walk doesn't write their ends (writeEnd), and a target
+     * that no frame has drawn stays as setup left it.
+     */
+    owed: { at: number; takeout: Segment<T>; drawers: object[] }[];
   };
   /** Where a rewind enters an on-air candidate. */
   type MarkRec = {
@@ -931,11 +939,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
     cursor: number | undefined;
     /** Last frame built with this schedule, including before a restart. */
     previousFrame: number;
+    /** The build goes on from the walk's page, and no frame came since. */
+    handed: boolean;
     /** Where the build started: a candidate's position, or -1 the load. */
     start: number;
     /**
      * The start-over candidate (or -1, the load) at or before the build's
      * entry: a forward build that would pass a later one starts over there.
+     * Moved past the entry when a frame settles a takeout (settleOwed).
      */
     base: number;
     /**
@@ -1322,6 +1333,23 @@ export function nonRealTime<D extends GraphicDescriptor>(
     w.resetSteps.length > 0 &&
     w.steps[w.resetSteps[0]!]!.at <= ms;
   /**
+   * The time of the latest reset in the steps built so far that is after the
+   * last frame and at or before `ms`: a seek back came before it.
+   */
+  const resetAhead = (plan: Current, w: Walk, ms: number) => {
+    if (plan.handed) return undefined;
+    let low = 0;
+    let high = w.resetSteps.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const pos = w.resetSteps[mid]!;
+      if (pos < plan.cursor! && w.steps[pos]!.at <= ms) low = mid + 1;
+      else high = mid;
+    }
+    const at = low > 0 ? w.steps[w.resetSteps[low - 1]!]!.at : -Infinity;
+    return at > plan.previousFrame ? at : undefined;
+  };
+  /**
    * A takeout can hold a take whose drawer a later render has closed.
    * After the reset, writing back or entering at an update would put the
    * next take back over it. Replay the take before that render instead.
@@ -1348,9 +1376,38 @@ export function nonRealTime<D extends GraphicDescriptor>(
         (last?.kind === 'segment' && last.segment.kind === 'cut'))
     );
   };
-  /** The latest start-over candidate at or before `ms` that counts; -1. */
-  const resetAt = (plan: Current, w: Walk, ms: number) => {
-    const cut = cutoffOf(plan, w);
+  /** A frame was drawn at `ms`, and what the takeouts before it left shows. */
+  const settleOwed = (plan: Current, w: Walk, ms: number) => {
+    const left = w.owed.filter((o) => o.at > ms);
+    if (left.length === w.owed.length) return;
+    w.owed = left;
+    // The build started early enough to perform those takeouts, and has
+    // performed the resets since. With the takeouts settled the next build
+    // may start later: unless the base moves along, the next frame starts the
+    // build over there.
+    if (!fromLoad()) plan.base = resetAt(plan, w, ms);
+  };
+  /**
+   * The last step a build to `ms` may start at, so that it performs the
+   * takeouts the walk owes it (Walk.owed): the latest of each drawer.
+   */
+  const owedFrom = (w: Walk, ms: number) => {
+    let from = Infinity;
+    const seen = new Set<object>();
+    for (let i = w.owed.length - 1; i >= 0; i--) {
+      const { at, takeout, drawers } = w.owed[i]!;
+      if (at > ms || drawers.every((d) => seen.has(d))) continue;
+      from = w.stepOf.get(takeout) ?? from;
+      for (const d of drawers) seen.add(d);
+    }
+    return from;
+  };
+  /**
+   * The latest start-over candidate at or before `ms`, no later than the step
+   * `last`, that counts; -1.
+   */
+  const resetAt = (plan: Current, w: Walk, ms: number, last = Infinity) => {
+    const cut = Math.min(cutoffOf(plan, w), last + 1);
     let low = 0;
     let high = w.resets.length;
     while (low < high) {
@@ -1363,9 +1420,15 @@ export function nonRealTime<D extends GraphicDescriptor>(
   };
   /**
    * The latest mark at an on-air candidate that counts, at or before `ms`
-   * and after the start-over candidate `after`.
+   * and after the start-over candidate `after`; no later than the step `last`.
    */
-  const markAt = (plan: Current, w: Walk, ms: number, after: number) => {
+  const markAt = (
+    plan: Current,
+    w: Walk,
+    ms: number,
+    after: number,
+    last: number
+  ) => {
     if (plan.onAirOff) return undefined;
     const cut = cutoffOf(plan, w);
     for (let j = plan.marks.length - 1; j >= 0; j--) {
@@ -1375,7 +1438,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       const pos = w.stepOf.get(rec.segment);
       if (pos === undefined) continue;
       const step = w.steps[pos]!;
-      if (step.at > ms) continue;
+      if (step.at > ms || pos > last) continue;
       if (pos <= after) return undefined;
       if (pos < cut && w.onAir.has(pos) && !w.dead.has(rec.segment)) {
         return { rec, pos };
@@ -1795,6 +1858,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       // known to show whether it does.
       if (segment.afterReset && resetBefore !== update) {
         stopLoop();
+        writeEnd(takeoutOf(segment));
         graphic.withData(update!.next, () => graphic.reset());
       }
       // Then the refused half's data, on air, in place over the loop too. The
@@ -1821,6 +1885,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     let emptyAt: ResetHandle | undefined;
     if (segment.kind === 'take' && segment.update && !entered) {
       stopLoop();
+      writeEnd(takeoutOf(segment));
       graphic.withData(segment.update.next, () => graphic.reset());
       retakeReset = segment.update;
       // With new data a candidate of the first kind (§7), once its take is
@@ -1917,6 +1982,39 @@ export function nonRealTime<D extends GraphicDescriptor>(
     return anim === undefined ? undefined : duration(anim);
   };
 
+  /** The targets `p` animates that draw themselves. */
+  const drawersOf = (p: Placed) =>
+    programOf().hasDrawers
+      ? programOf()
+          .targetsOf(p)
+          .filter((t) => drawTarget in t)
+      : [];
+  /**
+   * The end of a takeout that animates a target that draws itself, written
+   * before the reset after it (item 402). Live has written the takeout by
+   * then, so the reset changes the target back and it is drawn at rest. A
+   * build that skipped the frames of the takeout would find the target
+   * unchanged, and leave setup's picture on it. The write draws nothing.
+   * A walk past the time sought notes the takeout for a later build instead:
+   * written there, the target would be drawn at rest for the frame, which
+   * comes before the takeout's end.
+   */
+  const writeEnd = (takeout: Segment<T> | undefined) => {
+    const p = takeout && placed.get(takeout);
+    const drawers = p ? drawersOf(p) : [];
+    if (!takeout || drawers.length === 0) return;
+    if (walking && active && now() > walkSeek) {
+      active.owed.push({ at: now(), takeout, drawers });
+    } else fresh();
+  };
+  /**
+   * The takeout of the retake `segment` is part of, when it was placed: the
+   * last one, as the reset between the two halves comes before the take.
+   */
+  const takeoutOf = ({ update }: Segment<T>) => {
+    const last = placedOrder.at(-1);
+    return last?.update === update ? last : undefined;
+  };
   /**
    * After a takeout: the loop let go of, and the rest state, in the
    * takeout's on-air state and step, as live, where `#exit()` resets
@@ -1926,6 +2024,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     graphic.setFrameState(takeout.onAirBefore, takeout.stepBefore);
     const released = loop || onAirs.length;
     stopLoop();
+    writeEnd(takeout);
     // Live writes as it lets go of the loop before the reset, so a
     // drawer the release put back gets its extra draw after the others.
     // When rebuilding across a takeout a previous frame already showed,
@@ -2848,6 +2947,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       deadOrder: [],
       live: undefined,
       walkRecs: new Map(),
+      owed: [],
     } satisfies Walk);
     return w;
   };
@@ -3473,6 +3573,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         walk: undefined,
         cursor: undefined,
         previousFrame: -Infinity,
+        handed: false,
         start: -1,
         base: -1,
         marks: [],
@@ -3559,8 +3660,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
       (performed?.at ?? -Infinity) <= ms
     ) {
       plan.cursor = w.steps.length - (rests ? 1 : 0);
+      plan.handed = true;
       plan.start = -1;
-      plan.base = fromLoad() ? -1 : resetAt(plan, w, ms);
+      plan.base = fromLoad() ? -1 : resetAt(plan, w, ms, owedFrom(w, ms));
     }
   };
 
@@ -4131,7 +4233,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
         // and the latest on-air one after it that has a mark.
         const replay = held(w, ms);
         const load = replay || fromLoad();
-        const s = load ? -1 : resetAt(plan, w, ms);
+        const last = owedFrom(w, ms);
+        const s = load ? -1 : resetAt(plan, w, ms, last);
         let entered = -1;
         try {
           if (
@@ -4142,7 +4245,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
             reorders(w, ms)
           ) {
             builtAt = -Infinity;
-            const r = load ? undefined : markAt(plan, w, ms, s);
+            const r = load ? undefined : markAt(plan, w, ms, s, last);
             plan.cursor = undefined;
             if (r) {
               // A rewind: the program as it was before the candidate.
@@ -4173,6 +4276,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
                 },
               });
             }
+          } else if (programOf().hasDrawers) {
+            // Forward again over a reset this build has performed: written at
+            // its time first, which is when a drawer it puts back is drawn.
+            const at = resetAhead(plan, w, ms);
+            if (at !== undefined) programOf().write(at);
           }
           // 2. Build forward.
           const rebuilding =
@@ -4558,12 +4666,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
           // and the build stand.
           phase = 'draw';
           plan.previousFrame = builtAt = ms;
+          plan.handed = false;
           programOf().write(ms);
           programOf().drawPending();
           // A target that failed, here or on the way, and wasn't drawn since:
           // the frame may show part of its picture, or an old one.
           const undrawn = programOf().leftFailed();
           if (undrawn) throw undrawn;
+          settleOwed(plan, plan.walk!, ms);
           const state = plan.walk!.planner.stateAt(ms);
           graphic.setFrameState(state.onAir, state.step);
           phase = undefined;

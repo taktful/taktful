@@ -638,6 +638,12 @@ const random = (seed: number, wait: boolean, outage?: () => boolean) => {
   const reorders = chance(0.5);
   // Its hooks animate to a value the first canvas decides.
   const reads = chance(0.3);
+  // The texts whose updates play the takeout and a new take. Fixed for the
+  // seed: an update() that chooses from the canvas can answer otherwise when
+  // it runs again, and export refuses that (item 401, plan-answers.test.ts).
+  const retakes: string[] = wait
+    ? [[], ['second'], ['first'], [], ['first', 'second']][seed % 5]!
+    : [];
 
   const graphic = (make: Make, read: Read): Hooks => {
     // The same faults in the twin, as it makes the same draws.
@@ -676,10 +682,13 @@ const random = (seed: number, wait: boolean, outage?: () => boolean) => {
       take: () => animate('take'),
       takeout: () => animate('takeout'),
       whileOnAir: () => animate('loop', { iterations: Infinity }),
-      update: () =>
-        wait && read().length % 2 === 0
+      update: (_, { text }) => {
+        // Recorded for the comparison with the twin; it decides nothing.
+        if (wait) read();
+        return retakes.includes(text)
           ? undefined
-          : { in: () => animate('update') },
+          : { in: () => animate('update') };
+      },
       actions: wait
         ? {
             flash: () =>
@@ -699,8 +708,9 @@ const waiting: Step[] = [
   ...schedule.slice(3),
 ];
 
-// The reader decides what to animate and how long another action waits.
-// A failed draw must not influence either decision, even on the next seek.
+// The reader decides how long another action waits, and in some graphics what
+// they animate to. A failed draw must not influence either, even on the next
+// seek.
 describe('a failed draw before a waiting action', () => {
   const run = async (seed: number, characteristics: Characteristics) => {
     const { graphic, seeks } = random(seed, true);
@@ -733,17 +743,18 @@ describe('a failed draw before a waiting action', () => {
       t: 1040,
       status: 500,
       reads: ['setup', 'setup', '2:5', '2:5', '2:5'],
-      healthy: '2:22 + 1:22@3100 | first:13.333333333333334 | second:7',
+      healthy: '2:5 | first:8 | second:7',
     });
     // The new walk starts with the values put back, not the shared
-    // error's redraw at 2200. Every successful picture includes both actions.
+    // error's redraw at 2200.
     expect(frames[1]!.reads[0]).toBe('2:22 + 1:22@1440');
+    // The three that fail do so for a draw; the healthy graphic answers 200.
     expect(frames.slice(1).map((f) => [f.t, f.shown])).toEqual([
-      [1440, '2:1.8 | first:100 | second:100'],
-      [1100, '2:21 | first:100 | second:0'],
-      [300, '2:21 | first:7 | second:7'],
-      [2200, '2:3 | first:100 | second:7'],
-      [2400, '2:21 | first:7 | second:7'],
+      [1440, undefined],
+      [1100, '2:5 | first:20 | second:7'],
+      [300, '2:22 | first:7 | second:7'],
+      [2200, undefined],
+      [2400, undefined],
     ]);
   });
 
