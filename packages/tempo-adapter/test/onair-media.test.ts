@@ -185,7 +185,7 @@ describe('a disposed media target (item 371)', () => {
       expect(await graphic.goToTime({ timestamp: 1000 })).toEqual({
         statusCode: 500,
         statusMessage:
-          'tempo: at 1000 ms the whileOnAir() loop of "media-kept" is animating the media target of video (disposed), and none of its targets is shown: the update in place at 610 ms kept the loop (whileOnAir: \'keep\'), and after its render() each media target it animates was disposed or its element out of the page. ' +
+          'tempo: at 1000 ms the whileOnAir() loop of "media-kept" is animating the media target of video (disposed), and none of its targets is shown: the update in place at 610 ms kept the loop (whileOnAir: \'keep\'), and after its render() each media target it animates was disposed. ' +
           "Leave whileOnAir out (or 'restart') to build the loop again over the new targets, or have render() keep them. " +
           'See https://taktful.github.io/taktful/#/tempo-graphics/stage-watch.',
       });
