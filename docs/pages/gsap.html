@@ -297,6 +297,22 @@
       Its <code>to()</code> tweens start from what was on screen when they first
       played. To start from what is on screen now, build it in the hook.
     </li>
+    <li>
+      After a seek failed because a setter threw, it draws the right frames once
+      the setter works again, if <code>rest()</code> declares the values it
+      starts from. Without them, when the setter throws again as the failed draw
+      is undone, the page keeps the value the draw got to, and later frames can
+      show it or start from it. Build these in the hook: one with
+      <code>repeatRefresh</code>, which can draw other values after a throw in a
+      repeat; one that the hook itself draws part way or to its end (with
+      <code>progress()</code>, or <code>restart()</code> and a negative
+      <code>delay</code>), whose tweens can start from the wrong values; one
+      with <code>yoyo</code> and a <code>from()</code> with
+      <code>immediateRender: false</code>, which can draw one wrong frame if the
+      setter throws again as the failed draw is undone; and one where a
+      <code>to()</code> starts from a value that a <code>startAt</code>,
+      <code>from()</code> or <code>fromTo()</code> in it draws.
+    </li>
   </ul>
   <h3>Delays and positions</h3>
   <ul>

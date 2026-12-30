@@ -486,6 +486,19 @@
       animations made later elsewhere on the page.
     </li>
     <li>
+      With the GSAP adapter, a timeline that a hook returns every time, with the
+      values it starts from in <code>rest()</code>, draws the right frames in
+      export after a setter threw the first time it was drawn. Before, once the
+      setter worked again, seeks answered 200, but the tweens after the throw,
+      and the later steps of <code>keyframes</code>, could start from the wrong
+      values, and a <code>startAt</code> or <code>fromTo()</code> could end at
+      its first values (<a href="#/gsap/kept">Timelines kept between hooks</a>).
+      Two such timelines also draw the right frames now without a throw, where
+      their tweens could start from the wrong values: one with
+      <code>repeat</code> and <code>yoyo</code> that ends where it starts, and
+      one returned reversed that a later hook plays forwards.
+    </li>
+    <li>
       With the tempo adapter, export draws what live shows when an update is
       refused on air and the old data's <code>render()</code> refuses too. If
       the new data rendered before <code>in()</code> or the take refused, and
