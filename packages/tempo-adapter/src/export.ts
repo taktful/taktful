@@ -387,11 +387,12 @@ function scopeOf(stage: Node): ParentNode {
 /**
  * The canvases and media elements of the graphic's shadow root: the ones
  * `frame()` reads (a media target's verdicts are on its element). In an
- * export the media here is a `<video>` or `<audio>` with no target, which has
- * no verdict to wait for, or that of a target made on the stage after the
- * load. Once such a clip has data the seek waits for its first frame, and it
- * fails if the clip or its seek does: also a seek to a time before the step
- * that made the target, once planning has reached that step.
+ * export the media here is a `<video>` or `<audio>` with no target or a
+ * disposed one, which has no verdict to wait for, or that of a live target
+ * made on the stage after the load. Once such a clip has data the seek waits
+ * for its first frame, and it fails if the clip or its seek does: also a seek
+ * to a time before the step that made the target, once planning has reached
+ * that step.
  */
 function canvasesOf(stage: Node): Element[] {
   return [...scopeOf(stage).querySelectorAll('canvas, video, audio')];
