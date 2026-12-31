@@ -1660,46 +1660,6 @@ describe.each(plannings)('%s planning', (planning, characteristics) => {
         }
       );
 
-      // The start-over that performs the takeout again shows a fault every
-      // start-over has: a target of rest() is told the frame's time, where
-      // live tells it the reset's.
-      test('a target of rest(), when the takeouts set another at the end: not drawn at the reset yet', async () => {
-        const make: Make = () => {
-          const shown = { d: 'setup', f: 'setup' };
-          const drawer = (name: 'd' | 'f', v: number): Drawer => {
-            const d = {
-              v,
-              [drawTarget]({ time }: DrawInfo) {
-                shown[name] = `${name}${d.v}@${time}`;
-              },
-            };
-            return d;
-          };
-          const [d, f] = [drawer('d', 7), drawer('f', 3)];
-          return {
-            hooks: () => ({
-              rest: () => to(f, { v: 4, duration: 0 }),
-              takeout: () =>
-                timeline()
-                  .add(to({ x: 0 }, { x: 1, duration: 400 }), 0)
-                  .add(set(d, { v: 5 }), 400),
-            }),
-            picture: () => `${shown.d} ${shown.f}`,
-          };
-        };
-        const steps = twice.slice(0, -1);
-        const times = [4000, 1800, 4000];
-        expect((await liveAt(make, steps, times)).at(-1)).toBe(
-          'd7@3400 f4@3400'
-        );
-        const got = await seeks(make, steps, characteristics, times);
-        expect(got.at(-1)).toEqual([4000, 200, 'd7@3400 f4@4000']);
-        // The same when it is sought first.
-        expect(await seeks(make, steps, characteristics, [4000])).toEqual([
-          [4000, 200, 'd7@3400 f4@4000'],
-        ]);
-      });
-
       test.each<[string, (own: Drawer) => Animation]>([
         [
           'let go before their end',
@@ -3031,3 +2991,411 @@ test('random updates and waiting actions measure the drawn page', async () => {
     }
   }
 });
+
+// Item 424. Live writes before a bind and after it. Export left the write
+// after it to the next step or the frame, which told a target that time.
+describe.each(plannings)(
+  "%s planning: what a step's bind sets is drawn at the step's time",
+  (planning, characteristics) => {
+    interface Own {
+      v: number;
+      each?: boolean;
+      /** The setter throws at this value. */
+      bad?: number;
+      /** The draw throws at this value. */
+      badDraw?: number;
+    }
+    type Named = Record<'d' | 'f' | 'l', Drawer>;
+    interface Page {
+      /** The last thing drawn, as on a shared canvas. */
+      last: string;
+      /** What each target's own canvas shows. */
+      own: Record<string, string>;
+    }
+    const page = (owns: Partial<Record<keyof Named, Partial<Own>>> = {}) => {
+      const shown: Page = { last: 'setup', own: {} };
+      const named = {} as Named;
+      const defaults = { d: 7, f: 3, l: 1 };
+      for (const name of ['d', 'f', 'l'] as const) {
+        const own: Own = { v: defaults[name], ...owns[name] };
+        shown.own[name] = 'setup';
+        const target = {
+          get v() {
+            return own.v;
+          },
+          set v(next: number) {
+            if (next === own.bad) throw new RangeError('setter');
+            own.v = next;
+          },
+          [drawTarget]({ time }: DrawInfo) {
+            if (own.v === own.badDraw) throw new RangeError('draw');
+            shown.own[name] = `${+own.v.toFixed(4)}@${time}`;
+            shown.last = name;
+          },
+          ...(own.each && { [drawEachWrite]: true as const }),
+        };
+        named[name] = target;
+      }
+      return {
+        ...named,
+        picture: () =>
+          `${Object.entries(shown.own)
+            .map(([name, what]) => `${name}${what}`)
+            .join(' ')}, last ${shown.last}`,
+      };
+    };
+    type Owns = Parameters<typeof page>[0];
+    const graphic =
+      (hooks: (p: Named) => ReturnType<Hooks>, owns?: Owns): Make =>
+      () => {
+        const p = page(owns);
+        return { hooks: () => hooks(p), picture: p.picture };
+      };
+    const plain = () => to({ x: 0 }, { x: 1, duration: 400 });
+    const restF = (p: Named) => () => to(p.f, { v: 4, duration: 0 });
+    const endless = (d: Drawer) => lin(d, 2, 5, { iterations: Infinity });
+
+    const twoStops: Step[] = [
+      [0, 'playAction'],
+      [1000, 'stopAction'],
+      [2000, 'playAction'],
+      [3000, 'stopAction'],
+    ];
+    const withUpdate = [...twoStops, update(3700, 'New')];
+    const skip = ([t, type, params]: Step): Step => [
+      t,
+      type,
+      { ...params, skipAnimation: true },
+    ];
+    const skipped = withUpdate.map(skip);
+    const updates: Step[] = [
+      [0, 'playAction'],
+      update(1000, 'a'),
+      update(2000, 'b'),
+      [3000, 'stopAction'],
+    ];
+    const actions: Step[] = [
+      [0, 'playAction'],
+      custom(1000, 'flash'),
+      [2000, 'stopAction'],
+      [2600, 'playAction'],
+      custom(3000, 'flash'),
+    ];
+    const actionTwice: Step[] = [
+      [0, 'playAction'],
+      custom(1000, 'flash'),
+      custom(2000, 'flash'),
+    ];
+    const stops = [withUpdate, skipped];
+    const forward = [[4000], [2500], [1500], [1800, 3200, 4000]];
+    /**
+     * Each order's frames as live, on a graphic of its own. Of an order that
+     * goes back, the frames at its first time: the other tells a target that
+     * going back put back the frame's time.
+     */
+    const asLive = async (make: Make, steps: Step[], orders: number[][]) => {
+      for (const times of orders) {
+        const live = await liveAt(make, steps, times);
+        const back = times.some((t, k) => t < (times[k - 1] ?? 0));
+        const checked = ([t]: Seek) => !back || t === times[0];
+        expect(
+          (await seeks(make, steps, characteristics, times)).filter(checked),
+          `${times}`
+        ).toEqual(
+          times.map((t, k): Seek => [t, 200, live[k]!]).filter(checked)
+        );
+      }
+    };
+    const andBack = [
+      ...forward,
+      [4000, 1800, 4000, 1800, 4000],
+      [2500, 1500, 2500],
+    ];
+
+    test('rest(), after a takeout that sets another target at its end', async () => {
+      const make = graphic((p) => ({
+        rest: restF(p),
+        takeout: () =>
+          timeline()
+            .add(plain(), 0)
+            .add(set(p.d, { v: 5 }), 400),
+      }));
+      const [shown] = await liveAt(make, twoStops, [4000]);
+      expect(shown).toBe('d7@3400 f4@3400 lsetup, last f');
+      await asLive(make, twoStops, andBack);
+    });
+
+    // Each step's binds end at once, so every draw is a step's own.
+    const settled: [
+      name: string,
+      hooks: (p: Named) => ReturnType<Hooks>,
+      schedules: Step[][],
+      orders?: number[][],
+    ][] = [
+      [
+        'rest(), after a takeout of a plain object',
+        (p) => ({ rest: restF(p), takeout: plain, update: nothing }),
+        [...stops, updates],
+        andBack,
+      ],
+      [
+        'rest(), after a zero-length takeout of the same target',
+        (p) => ({
+          rest: restF(p),
+          takeout: () => set(p.f, { v: 6 }),
+          update: nothing,
+        }),
+        [...stops, updates],
+        andBack,
+      ],
+      [
+        'a zero-length take and takeout, with a reset() hook',
+        (p) => ({
+          reset: nothing,
+          take: () => set(p.d, { v: 5 }),
+          takeout: () => set(p.f, { v: 6 }),
+          update: nothing,
+        }),
+        [...stops, updates],
+      ],
+      [
+        'a take and its loop',
+        (p) => ({
+          take: () => set(p.d, { v: 5 }),
+          whileOnAir: () => set(p.l, { v: 5 }),
+          takeout: () => set(p.f, { v: 6 }),
+          update: nothing,
+        }),
+        [...stops, updates],
+      ],
+      [
+        'a skipped take, its loop and the rest state',
+        (p) => ({
+          rest: restF(p),
+          take: () => lin(p.d, 0, 6),
+          whileOnAir: () => set(p.l, { v: 5 }),
+          takeout: () => lin(p.d, 1, 5),
+        }),
+        [skipped],
+      ],
+      [
+        'a skipped take without a loop',
+        (p) => ({ take: () => lin(p.d, 0, 6), takeout: plain }),
+        [skipped],
+      ],
+      [
+        'the halves of an update in place, its loop and its onAir()',
+        (p) => ({
+          take: () => set(p.d, { v: 5 }),
+          whileOnAir: () => set(p.l, { v: 5 }),
+          update: (_prev, next) => ({
+            out: () => set(p.f, { v: next.text === 'a' ? 1 : 2 }),
+            onAir: () => set(p.l, { v: 8 }),
+            in: () => set(p.d, { v: next.text === 'a' ? 8 : 9 }),
+          }),
+        }),
+        [updates.slice(0, -1)],
+      ],
+      [
+        'a custom action',
+        (p) => ({
+          take: plain,
+          actions: { flash: () => set(p.d, { v: 5 }), nothing },
+          takeout: plain,
+        }),
+        [actions],
+      ],
+    ];
+    test.each(settled)(
+      '%s',
+      async (_name, hooks, schedules, orders = forward) => {
+        for (const steps of schedules)
+          await asLive(graphic(hooks), steps, orders);
+      }
+    );
+
+    // The second step starts from another value and ends where the first left
+    // the target: live writes both, so the target is drawn again.
+    test.each<[string, (p: Named) => ReturnType<Hooks>, Step[]]>([
+      [
+        'updates in place',
+        (p) => ({ update: () => ({ in: () => lin(p.f, 1, 6) }) }),
+        updates.slice(0, -1).map(skip),
+      ],
+      [
+        'updates in place beside a loop',
+        (p) => ({
+          whileOnAir: () => endless(p.l),
+          update: () => ({ whileOnAir: 'keep', in: () => lin(p.f, 1, 6) }),
+        }),
+        updates.slice(0, -1).map(skip),
+      ],
+      [
+        'custom actions',
+        (p) => ({ actions: { flash: () => lin(p.f, 1, 6), nothing } }),
+        actionTwice.map(skip),
+      ],
+    ])('two skipped %s to the same value', async (_name, hooks, steps) => {
+      const make = graphic(hooks);
+      const [shown] = await liveAt(make, steps, [2100]);
+      expect(shown).toContain('f6@2000');
+      await asLive(make, steps, [[1500], [2100], [1500, 2100, 2600]]);
+    });
+
+    test('targets that draw on each write', async () => {
+      const each = { each: true };
+      const make = graphic(settled[0]![1], { d: each, f: each, l: each });
+      await asLive(make, withUpdate, forward);
+    });
+
+    test('a frame before the step keeps the picture from setup', async () => {
+      const make = graphic((p) => ({
+        take: plain,
+        takeout: () => set(p.d, { v: 5 }),
+      }));
+      const [shown] = await liveAt(make, twoStops, [300]);
+      expect(shown).toBe('dsetup fsetup lsetup, last setup');
+      await asLive(make, twoStops, [[300], [300, 900, 1020]]);
+    });
+
+    // A loop comes back to its first value. Written at its start, that value
+    // would be old when the frame has it again, and wouldn't be drawn.
+    test.each([0, 300])(
+      'a loop delayed %i ms, sought where an iteration starts',
+      async (delay) => {
+        const make = graphic((p) => ({
+          take: () => set(p.d, { v: 5 }),
+          whileOnAir: () => timeline().add(endless(p.l), delay),
+          takeout: plain,
+        }));
+        const time = 2000 + delay + 400;
+        const [shown] = await liveAt(make, twoStops, [time]);
+        expect(shown).toBe(`d5@2000 fsetup l2@${time}, last l`);
+        await asLive(make, twoStops, [[time]]);
+        await asLive(make, twoStops.map(skip), [[time]]);
+      }
+    );
+
+    // The counts from before item 424: the write is only for a step the frame
+    // has come to, outside the load, and only where a draw can tell its time.
+    test.each<
+      [
+        string,
+        number,
+        Step[],
+        (d: Drawer, f: Drawer) => ReturnType<Hooks>,
+        boolean,
+        string,
+      ]
+    >([
+      [
+        'a step after the frame',
+        300,
+        [[0, 'playAction'], custom(1000, 'flash')],
+        (d) => ({
+          take: plain,
+          actions: { flash: () => set(d, { v: 6 }), nothing },
+        }),
+        true,
+        '0 draws, 0 writes',
+      ],
+      [
+        'the load',
+        300,
+        [[1000, 'playAction'], custom(2000, 'flash')],
+        (d, f) => ({
+          rest: () => to(f, { v: 4, duration: 0 }),
+          take: plain,
+          takeout: () => set(d, { v: 6 }),
+          actions: { flash: nothing, nothing },
+        }),
+        true,
+        planning === 'whole' ? '5 draws, 5 writes' : '3 draws, 3 writes',
+      ],
+      [
+        'a graphic without drawers',
+        1000,
+        [[0, 'playAction'], custom(1000, 'flash')],
+        (d, f) => ({
+          rest: () => to(f, { v: 4, duration: 0 }),
+          take: () => set(d, { v: 5 }),
+          takeout: plain,
+          actions: { flash: () => set(d, { v: 6 }), nothing },
+        }),
+        false,
+        '0 draws, 9 writes',
+      ],
+    ])(
+      'no more writes for %s',
+      async (_name, time, steps, hooks, drawn, expected) => {
+        let draws = 0;
+        let writes = 0;
+        const target = (v: number) => ({
+          get v() {
+            return v;
+          },
+          set v(next: number) {
+            writes++;
+            v = next;
+          },
+          ...(drawn && { [drawTarget]: () => void draws++ }),
+        });
+        const make: Make = () => {
+          const d = target(7) as Drawer;
+          const f = target(3) as Drawer;
+          return { hooks: () => hooks(d, f), picture: () => '' };
+        };
+        const seek = await exported(make, steps, characteristics);
+        expect((await seek(time))[1]).toBe(200);
+        expect(`${draws} draws, ${writes} writes`).toBe(expected);
+      }
+    );
+
+    test('an update off the air renders over the rest state', async () => {
+      const read: string[] = [];
+      let runs = 0;
+      const make: Make = () => {
+        const p = page();
+        return {
+          hooks: () => ({
+            render: ({ text }) => void read.push(`${text} ${p.f.v}`),
+            rest: () => (runs++, restF(p)()),
+            takeout: plain,
+          }),
+          picture: p.picture,
+        };
+      };
+      const [shown] = await liveAt(make, withUpdate, [4000]);
+      expect(read.at(-1)).toBe('New 4');
+      const seek = await exported(make, withUpdate, characteristics);
+      read.length = 0;
+      expect(await seek(4000)).toEqual([4000, 200, shown]);
+      expect(read.at(-1)).toBe('New 4');
+      runs = 0;
+      expect(await seek(4000)).toEqual([4000, 200, shown]);
+      expect(runs).toBe(0);
+    });
+
+    test.each([
+      ['a setter', { bad: 6 }],
+      ['a draw', { badDraw: 6 }],
+    ])(
+      '%s that throws at what an action sets: the frames before it answer',
+      async (_name, own) => {
+        const make = graphic(
+          (p) => ({
+            take: plain,
+            actions: { flash: () => set(p.f, { v: 6 }), nothing },
+          }),
+          { f: own }
+        );
+        const seek = await exported(make, flashes, characteristics);
+        // Whole planning has drawn for the stop, which comes after the action.
+        const before = planning === 'whole' && 'badDraw' in own ? 500 : 200;
+        for (const t of [300, 1080]) expect((await seek(t))[1]).toBe(before);
+        for (const t of [1200, 2000]) expect((await seek(t))[1]).toBe(500);
+        expect((await seek(300))[1]).toBe(before);
+      }
+    );
+  }
+);

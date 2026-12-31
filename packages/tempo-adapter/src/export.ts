@@ -1148,6 +1148,25 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * an `update()`, or the write that starts an `after`).
    */
   const fresh = () => programOf().write(now());
+  /** The last placement of the build or the walk. */
+  let lastBound: Placed | undefined;
+  /**
+   * What a step's last bind set, written at the step's time, as live writes
+   * after a bind too (item 424). Without it a later step or the frame writes
+   * it first, and a target that draws itself is drawn at that time. The write
+   * draws nothing. Only the last placement can still need it: placing another
+   * writes the ones before it first. One that still plays is left to the
+   * frames: its first value can come back, and a frame that finds it
+   * unchanged wouldn't draw it. A `skipped` step's own animation doesn't play
+   * on, so both its first value and its end are written.
+   */
+  const writeSettled = (skipped?: Placed) => {
+    if (!lastBound) return;
+    if (lastBound.duration !== 0 && lastBound !== skipped) return;
+    if (now() === LOAD_TIME || !programOf().hasDrawers) return;
+    if (walking && now() > walkSeek) return;
+    fresh();
+  };
 
   /** The refusal of the last bind place() answered null for. */
   let bindRefusal: UnsupportedError | undefined;
@@ -1192,6 +1211,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       );
     }
     placedSinceReset = true;
+    lastBound = p;
     return p;
   };
   /**
@@ -2186,8 +2206,15 @@ export function nonRealTime<D extends GraphicDescriptor>(
     // The loop is built before a skipped take is finished, as live, where
     // the queue finishes the take once its action has built both.
     if (segment.kind === 'take') startLoop(segment);
-    // Skipped, or cut short before it started: at its end at once.
-    if (segment.skip) finish(segment);
+    // Skipped, or cut short before it started: at its end at once. Its first
+    // value is written before, as live: an earlier step can have left the
+    // target at the end value, and the end alone would change nothing.
+    const skipped = segment.skip ? placed.get(segment) : undefined;
+    writeSettled(skipped);
+    if (segment.skip) {
+      finish(segment);
+      writeSettled(skipped);
+    }
     return anim === undefined ? undefined : duration(anim);
   };
 
@@ -4830,6 +4857,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       if (anim && place(anim, true) === null) {
         throw new Error(`rest() of "${graphic.descriptor.id}" did not bind`);
       }
+      writeSettled();
     },
     /**
      * A call to `graphic.planned()` or `stateAt()` during a seek (§7, a read
