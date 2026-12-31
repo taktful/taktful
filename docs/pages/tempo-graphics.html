@@ -142,11 +142,33 @@
     action left it. Later seeks reuse what that build placed, forward or back. A
     seek builds again from a checkpoint, and calls the hooks of the actions
     after it again, only after a seek back past a render, a seek past a later
-    checkpoint, or a new schedule; actions before that checkpoint keep what they
-    were placed with. So a hook that measures the page must not depend on
-    changes the host makes to the page between seeks. A take that measures a
-    container the host hides for one seek and shows for the next can keep the
-    measurement from the hidden one.
+    checkpoint or a new schedule, or when takeouts share a target that draws
+    itself (below); actions before that checkpoint keep what they were placed
+    with. So a hook that measures the page must not depend on changes the host
+    makes to the page between seeks. A take that measures a container the host
+    hides for one seek and shows for the next can keep the measurement from the
+    hidden one.
+  </p>
+  <p>
+    When two takeouts animate the same
+    <a href="#/utilities/draw-target">target that draws itself</a>, a seek back
+    from a frame in or after the second can build again to draw the target at
+    the time the first left it. That calls the hooks again. The seeks after it
+    reuse the new build, but these can call the hooks again each time:
+  </p>
+  <ul>
+    <li>
+      A seek back from the second takeout, or from after it, when an update has
+      rendered between the two.
+    </li>
+    <li>
+      A seek, back or forward, to a frame in the second takeout where a target
+      of that takeout is still in its delay.
+    </li>
+  </ul>
+  <p>
+    A hook that throws when it runs again fails that seek with 500, even if it
+    ran without an error before and even if the seek back succeeded.
   </p>
   <h3>Every export needs</h3>
   <ul>
