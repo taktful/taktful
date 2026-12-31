@@ -213,11 +213,15 @@
       the adapter's instead of yours. Calling it runs yours.
     </li>
     <li>
-      Live, a returned timeline that runs backwards and is skipped to its start
-      is taken off GSAP's root, unless it is paused. GSAP alone leaves it there,
-      and its next frame writes the timeline's start values again. One without a
-      length, such as an empty one, is taken off too when its own
-      <code>onComplete</code> calls the action.
+      Live, a returned timeline that runs backwards is taken off GSAP's root
+      when it is skipped to its start, and when it ends by itself in a frame
+      that lands on its start exactly, unless it is paused. GSAP alone leaves it
+      there, and its next frame writes the timeline's start values again. One
+      that ends by itself also stays there if it has
+      <code>repeat: Infinity</code>, or if its own
+      <code>onReverseComplete</code> holds it at <code>timeScale(0)</code> or
+      gives it more to play. One without a length, such as an empty one, is
+      taken off too when its own <code>onComplete</code> calls the action.
     </li>
     <li>
       An error in a seek goes to the code that seeks: with
