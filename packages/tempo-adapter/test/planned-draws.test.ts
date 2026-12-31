@@ -1397,8 +1397,7 @@ describe.each(plannings)('%s planning', (planning, characteristics) => {
         }
       );
 
-      // Only a build gets to the end of the schedule's last takeout. The
-      // frames before the last seek aren't compared: 1800 is drawn at 1800.
+      // Only a build gets to the end of the schedule's last takeout.
       test('by way of the second takeout, the last step: drawn at its end', async () => {
         const steps = twice.slice(0, -1);
         const times = [4000, 3200, 1800, 4000];
@@ -1773,6 +1772,653 @@ describe.each(plannings)('%s planning', (planning, characteristics) => {
         expect(await seek(4500)).toEqual([4500, 200, '7']);
         // The test mode's build goes on through the three updates.
         expect(renders).toBe(planning === 'check' ? 3 : 1);
+      });
+    });
+
+    // Item 419. The second takeout drew the target after the first's end, so
+    // the first is performed again for a frame between them.
+    describe('back to between two stops', () => {
+      const first = (shown?: string) => shown!.split(' ')[0];
+      const last = twice.slice(0, -1);
+      const skipped: Step[] = [
+        ...twice.slice(0, 3),
+        [3000, 'stopAction', { skipAnimation: true }],
+      ];
+      const thrice: Step[] = [
+        ...last,
+        [4000, 'playAction'],
+        [5000, 'stopAction'],
+      ];
+      /**
+       * Named targets, each shown as `name value@time of the draw`: on a
+       * canvas each (`picture`), and on one they share (`painted`).
+       */
+      const named = (own: Record<string, number>) => {
+        let last = 'setup';
+        const shown: Record<string, string> = {};
+        const drawers = Object.entries(own).map(([name, v]): Drawer => {
+          shown[name] = `${name} setup`;
+          const d = {
+            v,
+            [drawTarget]({ time }: DrawInfo) {
+              last = shown[name] = `${name}${d.v}@${time}`;
+            },
+          };
+          return d;
+        });
+        return {
+          drawers,
+          picture: () => Object.values(shown).join(' '),
+          painted: () => last,
+        };
+      };
+
+      test.each<[string, Step[], number[], string[]]>([
+        ['from after the second', last, [4000, 1800], ['7@3400', '7@1400']],
+        [
+          'by way of the second',
+          last,
+          [4000, 3200, 1800],
+          ['7@3400', '3@3200', '7@1400'],
+        ],
+        ['from in the second', last, [3200, 1800], ['3@3200', '7@1400']],
+        ['from its start', last, [3000, 1800], ['1@3000', '7@1400']],
+        [
+          'from its end to the end of the first',
+          last,
+          [3400, 1400],
+          ['7@3400', '7@1400'],
+        ],
+        [
+          'from after the second to its end, and to the end of the first',
+          last,
+          [4000, 3400, 1400],
+          ['7@3400', '7@3400', '7@1400'],
+        ],
+        [
+          'by way of the first',
+          last,
+          [4000, 1200, 1800],
+          ['7@3400', '3@1200', '7@1400'],
+        ],
+        [
+          'again and again',
+          last,
+          [4000, 1800, 4000, 1800, 3200, 1800, 1600, 3400, 1400, 4000, 1900],
+          [
+            '7@3400',
+            '7@1400',
+            '7@3400',
+            '7@1400',
+            '3@3200',
+            '7@1400',
+            '7@1400',
+            '7@3400',
+            '7@1400',
+            '7@3400',
+            '7@1400',
+          ],
+        ],
+        [
+          'when the second is skipped',
+          skipped,
+          [4000, 1800],
+          ['7@3000', '7@1400'],
+        ],
+        [
+          'with a data change after the second',
+          twice,
+          [4000, 1800, 3200, 1800],
+          ['7@3400', '7@1400', '3@3200', '7@1400'],
+        ],
+        // 3900 is built from the data change before it, so the program holds
+        // neither takeout. 1800 could be too, from the one at 1600.
+        [
+          'from a frame that started after both',
+          [
+            ...twice.slice(0, 2),
+            update(1600, '0'),
+            ...twice.slice(2),
+            update(4100, '1'),
+          ],
+          [4500, 3900, 1800],
+          ['7@3400', '7@3400', '7@1400'],
+        ],
+        [
+          'with three stops',
+          thrice,
+          [6000, 3800, 1800, 5200, 3800, 3200, 1800],
+          [
+            '7@5400',
+            '7@3400',
+            '7@1400',
+            '3@5200',
+            '7@3400',
+            '3@3200',
+            '7@1400',
+          ],
+        ],
+      ])(
+        '%s: drawn at the end of the takeout before the frame',
+        async (_, steps, times, shown) => {
+          expect((await liveAt(only, steps, times)).map(first)).toEqual(shown);
+          const got = await seeks(only, steps, characteristics, times);
+          expect(got.map(([t, status, s]) => [t, status, first(s)])).toEqual(
+            times.map((t, k) => [t, 200, shown[k]])
+          );
+        }
+      );
+
+      test('two targets, one of which the second takeout animates: each its own time', async () => {
+        for (const text of ['a', 'b']) {
+          const make: Make = () => {
+            const {
+              drawers: [a, b],
+              picture,
+            } = named({ a: 7, b: 8 });
+            return {
+              hooks: () => ({
+                takeout: (data) => {
+                  const animations = timeline();
+                  if (data.text !== 'b') animations.add(lin(a!, 1, 5), 0);
+                  if (data.text !== 'a') animations.add(lin(b!, 1, 5), 0);
+                  return animations;
+                },
+              }),
+              picture,
+            };
+          };
+          const steps = [
+            ...last.slice(0, 2),
+            update(1900, text),
+            ...last.slice(2),
+          ];
+          for (const times of [
+            [4000, 1800, 4000, 1800],
+            [4000, 3200, 1800],
+          ]) {
+            const live = await liveAt(make, steps, times);
+            expect(live.at(-1)).toBe('a7@1400 b8@1400');
+            expect(live[0]).toBe(
+              text === 'a' ? 'a7@3400 b8@1400' : 'a7@1400 b8@3400'
+            );
+            expect(await seeks(make, steps, characteristics, times)).toEqual(
+              times.map((t, k) => [t, 200, live[k]])
+            );
+          }
+        }
+      });
+
+      // The first take leaves b at 6 until the first takeout's end, which is
+      // performed for a. Performed alone, it would draw b then.
+      test('another target a takeout between them animates: its own time', async () => {
+        const make: Make = () => {
+          const {
+            drawers: [a, b],
+            picture,
+          } = named({ a: 7, b: 8 });
+          return {
+            hooks: () => ({
+              update: () => ({}),
+              take: (_, { text }) => lin(text === 'b' ? { v: 0 } : b!, 0, 6),
+              takeout: ({ text }) => lin(text === 'b' ? b! : a!, 1, 5),
+            }),
+            picture,
+          };
+        };
+        // The frame is after both updates: before one, the build starts over.
+        const steps: Step[] = [
+          ...last.slice(0, 3),
+          update(2500, 'b'),
+          ...thrice.slice(3, 5),
+          update(4500, 'a'),
+          ...thrice.slice(5),
+        ];
+        for (const times of [
+          [6000, 4700],
+          [6000, 4700, 5200, 4700],
+        ]) {
+          const live = await liveAt(make, steps, times);
+          expect(live.at(-1)).toBe('a7@1400 b8@3400');
+          const got = await seeks(make, steps, characteristics, times);
+          expect(got).toEqual(times.map((t, k) => [t, 200, live[k]]));
+        }
+      });
+
+      // Live has not drawn b yet at 2700. Export has no picture of setup's to
+      // go back to, but draws it for a time a frame can have.
+      test('a target only the second takeout animates: not drawn for a time just before the first end', async () => {
+        const make: Make = () => {
+          const {
+            drawers: [a, b],
+            picture,
+          } = named({ a: 7, b: 8 });
+          return {
+            hooks: () => ({
+              update: () => ({}),
+              takeout: ({ text }) =>
+                text === 'b'
+                  ? timeline()
+                      .add(lin(a!, 1, 5), 0)
+                      .add(lin(b!, 1, 5), 0)
+                  : lin(a!, 1, 5),
+            }),
+            picture,
+          };
+        };
+        const steps = [
+          ...last.slice(0, 3),
+          update(2500, 'b'),
+          ...last.slice(3),
+        ];
+        const got = await seeks(make, steps, characteristics, [3200, 2700]);
+        expect(got.map(([, status]) => status)).toEqual([200, 200]);
+        const [a, b] = got[1]![2].split(/ (?=b)/);
+        expect(a).toBe('a7@1400');
+        expect(b).toMatch(/^b8@\d+$/);
+      });
+
+      test('a target that can no longer be drawn at the first end: 500', async () => {
+        for (const before of [[4000], [3200], [4000, 3200]]) {
+          let armed = false;
+          const make: Make = () => {
+            let shown = 'setup';
+            const d = {
+              v: 7,
+              [drawTarget]({ time }: DrawInfo) {
+                if (armed && time === 1400) throw new RangeError('radius');
+                shown = `${d.v}@${time}`;
+              },
+            };
+            return {
+              hooks: () => ({ takeout: () => lin(d, 1, 5) }),
+              picture: () => shown,
+            };
+          };
+          const seek = await exported(make, last, characteristics);
+          for (const t of before) expect((await seek(t))[1]).toBe(200);
+          armed = true;
+          expect((await seek(1800))[1]).toBe(500);
+          expect((await seek(1800))[1]).toBe(500);
+          armed = false;
+          expect(await seek(1800)).toEqual([1800, 200, '7@1400']);
+          expect(await seek(4000)).toEqual([4000, 200, '7@3400']);
+        }
+      });
+
+      // The build that went past the second takeout holds it in whole
+      // planning and the test mode. That alone doesn't owe the first again.
+      test("the frames after it don't perform the first again", async () => {
+        for (const before of [
+          [4000, 1800],
+          [3200, 1800],
+        ]) {
+          const seek = await exported(only, last, characteristics);
+          let shown = '';
+          for (const t of before) [, , shown] = await seek(t);
+          expect(first(shown)).toBe('7@1400');
+          for (const t of [1820, 1900, 1700, 1600])
+            expect(await seek(t)).toEqual([t, 200, shown]);
+        }
+      });
+
+      // By default the build starts over, and draws the first on its way.
+      test.skipIf(planning === 'default')(
+        'only the latest before the frame is performed again',
+        async () => {
+          // Just before an end the target is almost at 5.
+          let ends = 0;
+          const make: Make = () => {
+            let v = 7;
+            const d = {
+              get v() {
+                return v;
+              },
+              set v(next: number) {
+                v = next;
+                if (next > 4.99 && next < 5) ends++;
+              },
+              [drawTarget]: nothing,
+            };
+            return {
+              hooks: () => ({ takeout: () => lin(d, 1, 5) }),
+              picture: () => '',
+            };
+          };
+          const seek = await exported(make, thrice, characteristics);
+          await seek(6000);
+          ends = 0;
+          expect((await seek(3800))[1]).toBe(200);
+          expect(ends).toBe(1);
+        }
+      );
+
+      test('no hook runs again while the program holds the first', async () => {
+        const ran: string[] = [];
+        const make: Make = () => {
+          const { drawers, picture } = named({ a: 7 });
+          return {
+            hooks: () => ({
+              take: () => void ran.push('take'),
+              takeout: () => {
+                ran.push('takeout');
+                return lin(drawers[0]!, 1, 5);
+              },
+            }),
+            picture,
+          };
+        };
+        const seek = await exported(make, last, characteristics);
+        await seek(4000);
+        ran.length = 0;
+        expect(await seek(1800)).toEqual([1800, 200, 'a7@1400']);
+        // By default planning has let go of it, and the build starts over.
+        expect(ran).toEqual(planning === 'default' ? ['take', 'takeout'] : []);
+      });
+
+      // The program can hold a takeout whose drawer a later render closed.
+      // The write just before its end would draw that one again.
+      describe('a drawer that a later render closes is not drawn again', () => {
+        /** Drawer a, and b, which a render of other data closes. */
+        const closing =
+          (own: Partial<Hooks>, state: { closed: number }): Make =>
+          () => {
+            let shown = '';
+            const {
+              drawers: [a],
+              picture,
+            } = named({ a: 7 });
+            const makeB = (text: string) => {
+              shown = `b-${text} setup`;
+              const b = {
+                v: 8,
+                open: true,
+                [drawTarget]({ time }: DrawInfo) {
+                  if (!b.open) {
+                    state.closed++;
+                    throw new Error('closed');
+                  }
+                  shown = `b-${text} ${b.v}@${time}`;
+                },
+              };
+              return b;
+            };
+            let text: string | undefined;
+            let b: ReturnType<typeof makeB> | undefined;
+            return {
+              hooks: () => ({
+                ...own,
+                update: nothing,
+                render: (data) => {
+                  if (data.text === text) return;
+                  if (b) b.open = false;
+                  b = makeB((text = data.text));
+                },
+                takeout: (data) =>
+                  data.text === 'b'
+                    ? lin(a!, 1, 5)
+                    : timeline()
+                        .add(lin(a!, 1, 5), 0)
+                        .add(lin(b!, 1, 5), 0),
+              }),
+              picture: () => `${picture()} ${shown}`,
+            };
+          };
+        const between = [
+          ...last.slice(0, 2),
+          update(1900, 'b'),
+          ...last.slice(2),
+        ];
+        // An update that plays the takeout renders at its end.
+        const atEnd: Step[] = [
+          [0, 'playAction'],
+          update(800, 'b'),
+          [1300, 'stopAction'],
+          [1900, 'playAction'],
+        ];
+        test.each<[string, Partial<Hooks>]>([
+          ['', {}],
+          [', without checkpoints', { checkpoints: false }],
+        ])('at 1900 or at its end%s', async (_, own) => {
+          for (const [steps, times] of [
+            [between, [4000, 3200, 2800, 2820, 4000]],
+            [between, [4000, 2800, 2820, 4000]],
+            [atEnd, [1760, 1280, 1760]],
+            [atEnd, [1760, 1320, 1280]],
+          ] as const) {
+            const state = { closed: 0 };
+            const make = closing(own, state);
+            const live = await liveAt(make, steps, [...times]);
+            expect(state.closed).toBe(0);
+            const got = await seeks(make, steps, characteristics, [...times]);
+            expect(got).toEqual(times.map((t, k) => [t, 200, live[k]]));
+            expect(state.closed).toBe(0);
+          }
+        });
+      });
+
+      // The first end performed again and the later takeout written over it
+      // would draw e too, which is at the same value: last, over d, and told
+      // the frame's time.
+      test('a target the later takeout has not come to is not drawn for the frame', async () => {
+        const make =
+          (shared: boolean): Make =>
+          () => {
+            const {
+              drawers: [d, e],
+              picture,
+              painted,
+            } = named({ d: 7, e: 8 });
+            return {
+              hooks: () => ({
+                update: nothing,
+                takeout: () =>
+                  timeline()
+                    .add(to(d!, { v: 5, duration: 400, ease: 'linear' }), 0)
+                    .add(to(e!, { v: 2, duration: 200, ease: 'linear' }), 100),
+              }),
+              picture: shared ? painted : picture,
+            };
+          };
+        const stops: Step[] = [
+          [0, 'playAction'],
+          [800, 'stopAction'],
+          [1200, 'playAction'],
+          [1300, 'stopAction'],
+          [1900, 'playAction'],
+        ];
+        const retake: Step[] = [
+          [0, 'playAction'],
+          update(800, 'b'),
+          ...stops.slice(3),
+        ];
+        for (const [steps, times, painted, own] of [
+          [stops, [1760, 1320], 'd6.9@1320', 'd6.9@1320 e8@1200'],
+          [stops, [1760, 1280, 1300], 'd7@1300', 'd7@1300 e8@1200'],
+          [stops, [1760, 1280, 1320], 'd6.9@1320', 'd6.9@1320 e8@1200'],
+          [stops, [1760, 1320, 1280, 1320], 'd6.9@1320', 'd6.9@1320 e8@1200'],
+          [stops, [1760, 700, 1320], 'd6.9@1320', 'd6.9@1320 e8@1200'],
+          [retake, [1760, 1280, 1320], 'd6.9@1320', 'd6.9@1320 e8@1200'],
+          [last, [4000, 3080], 'd6.6@3080', 'd6.6@3080 e8@1400'],
+          [last, [3080, 1800, 3080], 'd6.6@3080', 'd6.6@3080 e8@1400'],
+        ] as const)
+          for (const [shared, shown] of [
+            [true, painted],
+            [false, own],
+          ] as const) {
+            const live = await liveAt(make(shared), steps, [...times]);
+            expect(live.at(-1)).toBe(shown);
+            const got = await seeks(make(shared), steps, characteristics, [
+              ...times,
+            ]);
+            expect(got.at(-1)).toEqual([times.at(-1), 200, shown]);
+          }
+      });
+
+      // That start-over is for the frames before the later takeout comes to
+      // its target, once. The others go on in the program.
+      test.skipIf(planning === 'default')(
+        'back and forth past a delayed target: hooks run again only for a frame in the delay',
+        async () => {
+          let takeouts = 0;
+          const make: Make = () => {
+            const {
+              drawers: [d, e],
+              picture,
+            } = named({ d: 7, e: 8 });
+            return {
+              hooks: () => ({
+                takeout: () => {
+                  takeouts++;
+                  return timeline()
+                    .add(lin(d!, 7, 5), 0)
+                    .add(to(e!, { v: 2, duration: 200 }), 100);
+                },
+              }),
+              picture,
+            };
+          };
+          const seek = await exported(make, last, characteristics);
+          await seek(4000);
+          takeouts = 0;
+          for (const t of [1800, 4000, 1800, 3200, 1800, 3400, 1800])
+            expect((await seek(t))[1]).toBe(200);
+          expect(takeouts).toBe(0);
+          expect((await seek(3080))[1]).toBe(200);
+          expect(takeouts).toBeGreaterThan(0);
+          takeouts = 0;
+          for (const t of [3060, 3040, 3080, 3200])
+            expect((await seek(t))[1]).toBe(200);
+          expect(takeouts).toBe(0);
+        }
+      );
+
+      // A takeout placed after the first end was performed again is bound
+      // after it, as in live, and its frames go on in the program. A build
+      // that starts over there would draw f, the take's own target, for the
+      // frame it reaches.
+      // The counts are those before item 419. The test mode builds again at
+      // every candidate.
+      test.each<
+        [string, Step[], number[], string[], Record<string, object | undefined>]
+      >([
+        [
+          'the second',
+          last,
+          [1800, 800, 2400, 3000, 3020],
+          ['d1@3000 e8@1400 f6@2400', 'd1.2@3020 e8@1400 f6@2400'],
+          {
+            default: { take: 2, takeout: 2 },
+            whole: { take: 4, takeout: 4 },
+          },
+        ],
+        [
+          'the third',
+          thrice,
+          [4000, 1800, 4400, 5060, 5080],
+          ['d1.6@5060 e8@3400 f6@4400', 'd1.8@5080 e8@3400 f6@4400'],
+          {
+            default: { take: 6, takeout: 5 },
+            whole: { take: 6, takeout: 6 },
+          },
+        ],
+      ])(
+        "in a delay of a takeout placed since, %s: no hook runs again, and the take's target keeps its time",
+        async (_, steps, times, shown, counts) => {
+          const ran = { take: 0, takeout: 0 };
+          const make: Make = () => {
+            const {
+              drawers: [d, e, f],
+              picture,
+            } = named({ d: 7, e: 8, f: 3 });
+            return {
+              hooks: () => ({
+                take: () => {
+                  ran.take++;
+                  return lin(f!, 0, 6);
+                },
+                takeout: () => {
+                  ran.takeout++;
+                  return timeline()
+                    .add(lin(d!, 1, 5), 0)
+                    .add(to(e!, { v: 2, duration: 200, ease: 'linear' }), 100);
+                },
+              }),
+              picture,
+            };
+          };
+          const live = await liveAt(make, steps, times);
+          expect(live.slice(-2)).toEqual(shown);
+          Object.assign(ran, { take: 0, takeout: 0 });
+          const got = await seeks(make, steps, characteristics, times);
+          expect(got.slice(-2)).toEqual(
+            times.slice(-2).map((t, k) => [t, 200, shown[k]])
+          );
+          expect(ran).toEqual(counts[planning] ?? ran);
+        }
+      );
+
+      // A documented limitation, not the picture wanted (non-real-time.html,
+      // on a target that draws itself): once export has drawn the target for
+      // a later frame, it can't give setup's picture back.
+      test("before any takeout: the target keeps a later draw, where live shows setup's picture", async () => {
+        for (const [times, shown] of [
+          [[1400, 800], '7@1400'],
+          [[4000, 800], '7@3400'],
+          [[4000, 1800, 800], '7@1400'],
+        ] as const) {
+          const live = await liveAt(only, last, [...times]);
+          expect(first(live.at(-1))).toBe('setup');
+          const got = await seeks(only, last, characteristics, [...times]);
+          expect(got.at(-1)!.slice(0, 2)).toEqual([800, 200]);
+          expect(first(got.at(-1)![2])).toBe(shown);
+        }
+      });
+
+      // The counts are those before item 419.
+      test('an export forward performs no takeout again', async () => {
+        const ran = { render: 0, take: 0, takeout: 0 };
+        const make: Make = () => {
+          const { hooks, picture } = only();
+          return {
+            hooks: (...given) => {
+              const own = hooks(...given);
+              return {
+                ...own,
+                render: () => void ran.render++,
+                take: () => void ran.take++,
+                takeout: (...args) => {
+                  ran.takeout++;
+                  return own.takeout!(...args);
+                },
+              };
+            },
+            picture,
+          };
+        };
+        const times = Array.from({ length: 300 }, (_, k) => 20 * (k + 1));
+        const live = await liveAt(make, thrice, times);
+        Object.assign(ran, { render: 0, take: 0, takeout: 0 });
+        const got = await seeks(make, thrice, characteristics, times);
+        expect(got.map(([t, status, s]) => [t, status, first(s)])).toEqual(
+          times.map((t, k) => [t, 200, first(live[k])])
+        );
+        expect([ran, got.at(-1)![2]]).toEqual(
+          {
+            default: [
+              { render: 3, take: 4, takeout: 4 },
+              '7@5400 66/63, plain 0',
+            ],
+            whole: [
+              { render: 3, take: 6, takeout: 6 },
+              '7@5400 66/63, plain 0',
+            ],
+            check: [
+              { render: 7, take: 14, takeout: 12 },
+              '7@5400 78/69, plain 0',
+            ],
+          }[planning]
+        );
       });
     });
   });

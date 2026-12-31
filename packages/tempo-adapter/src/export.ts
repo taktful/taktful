@@ -875,7 +875,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
      * (writeEnd), and a target that no frame has drawn stays as setup left it
      * (item 402). A seek back to before an end makes it owed again: the
      * target can be drawn for an earlier end then, and shows that one's time
-     * until this one is performed (item 416).
+     * until this one is performed (item 416). It can make an end before it
+     * owed again too (oweAgain).
      */
     ends: TakeoutEnd[];
   };
@@ -1051,6 +1052,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
   let shown: string | undefined;
   /** The latest time a render ran at in this build. */
   let renderedAt = -Infinity;
+  /**
+   * The takeouts that were placed already when the end of one before them was
+   * performed again in this build (endsAgain).
+   */
+  const early = new Set<Placed>();
   let loop: Placed | undefined;
   /** In-place updates' onAir()s, in the order placed (as #onAirs live). */
   let onAirs: Placed[] = [];
@@ -1371,6 +1377,42 @@ export function nonRealTime<D extends GraphicDescriptor>(
         (last?.kind === 'segment' && last.segment.kind === 'cut'))
     );
   };
+  /**
+   * The ends a build to `ms` makes owed again: those after it, and after a
+   * seek back also the latest one before it of each target that a takeout
+   * after it has animated since. That one drew the target, with its own end's
+   * time or the time of a frame in it (item 419). The ends between the first
+   * of those and `ms` come along: performing one end writes every target, and
+   * would leave the others with its time.
+   *
+   * A takeout the last frame had not reached yet has drawn nothing. The
+   * program can hold one: without this limit, every frame forward from a seek
+   * back would perform the end before it again.
+   */
+  const oweAgain = (plan: Current, w: Walk, ms: number) => {
+    let first = Infinity;
+    if (ms < plan.previousFrame) {
+      const reused = new Set<number>();
+      for (const { at, drawers, owed } of w.ends)
+        if (at > ms && !owed) for (const d of drawers) reused.add(d);
+      for (const segment of placedOrder)
+        if (
+          segment.kind === 'takeout' &&
+          segment.start > ms &&
+          segment.start <= plan.previousFrame
+        )
+          for (const d of drawersOf(placed.get(segment)!))
+            reused.add(drawerNumber(d));
+      for (let i = w.ends.length - 1; i >= 0 && reused.size > 0; i--) {
+        const { at, drawers } = w.ends[i]!;
+        if (at > ms) continue;
+        for (const d of drawers) if (reused.delete(d)) first = i;
+      }
+    }
+    w.ends.forEach((end, i) => {
+      if (end.at > ms || i >= first) end.owed = true;
+    });
+  };
   /** A frame was drawn at `ms`, and what the takeouts before it left shows. */
   const settleOwed = (plan: Current, w: Walk, ms: number) => {
     const settled = w.ends.filter((e) => e.owed && e.at <= ms);
@@ -1410,22 +1452,34 @@ export function nonRealTime<D extends GraphicDescriptor>(
    * The ends of takeouts performed again in the steps built. An earlier
    * takeout can have left its target at rest, and the write of the reset
    * would find it unchanged. So each takeout is written once more just before
-   * its end, which puts back what it shows then. Not one this build started
-   * after, as a later takeout animates the same targets, nor one that has let
-   * go of all its targets by its end.
+   * its end, which puts back what it shows then. Not one that has let go of
+   * all its targets by its end.
+   *
+   * After a seek back the end's own time is written first: a target that only
+   * the later frame had changed is put back then, and not just before.
    *
    * False when the build has to start over and perform the takeouts at their
-   * own times. One that was skipped has no time before its end. Another may
-   * not show on a target just before its end, as it sets it at the end only,
-   * or has let go of it, and the target would be told that time. No frame has
-   * that time, so an ease or a setter that throws there must not fail the
-   * seek either.
+   * own times. After a seek back, a render at the end or since can have closed
+   * a drawer that the takeout animates, and the write just before the end
+   * would draw it again.
+   * The program may not hold one any more: a walk empties it at a reset, and
+   * hands its page to the build. One that was skipped has no time before its
+   * end. Another may not show on a target just before its end, as it sets it
+   * at the end only, or has let go of it, and the target would be told that
+   * time. No frame has that time, so an ease or a setter that throws there
+   * must not fail the seek either. And the frame may be in a takeout after
+   * them (drawsAtRest).
    */
-  const endsAgain = (ends: TakeoutEnd[]): boolean => {
+  const endsAgain = (
+    plan: Current,
+    ends: TakeoutEnd[],
+    ms: number
+  ): boolean => {
     const p = programOf();
-    const again = ends.filter(
-      ({ takeout, shows }) => placed.has(takeout) && shows !== false
-    );
+    const again = ends.filter(({ shows }) => shows !== false);
+    const passed = again.filter(({ at }) => plan.previousFrame > at);
+    if (passed.some(({ at }) => at <= renderedAt)) return false;
+    if (!again.every(({ takeout }) => placed.has(takeout))) return false;
     // The targets of this build's takeout, not the numbers the end was
     // recorded with: a hook can make new targets each time it runs.
     const allShow = ({ at, takeout, shows }: TakeoutEnd) => {
@@ -1435,8 +1489,14 @@ export function nonRealTime<D extends GraphicDescriptor>(
       return drawersOf(placement).every((d) => shown.includes(d));
     };
     if (!again.every((end) => attempt(() => allShow(end)))) return false;
+    const from = Math.min(...again.map(({ at }) => at));
+    for (const segment of placedOrder)
+      if (segment.kind === 'takeout' && segment.start >= from)
+        early.add(placed.get(segment)!);
+    if (drawsAtRest(plan, ms)) return false;
     for (const { at, takeout } of again) {
       const wrote = attempt(() => {
+        if (plan.previousFrame > at) p.write(at);
         p.write(justBefore(at, takeout));
         return true;
       });
@@ -1445,6 +1505,30 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     return true;
   };
+  /**
+   * The frame at `ms` would draw a target at rest once more, over the others
+   * on a canvas they share. It is in a takeout that does not show on the
+   * target yet, or any more, and was placed before an earlier takeout's end
+   * was performed again (`early`): the write finds the target as the earlier
+   * one left it, and puts back the value it has. In a build that starts over,
+   * the later takeout is bound after that end, as in live. One placed since is
+   * bound after it already.
+   */
+  const drawsAtRest = (plan: Current, ms: number) =>
+    early.size > 0 &&
+    attempt(() =>
+      placedOrder.some((segment) => {
+        const placement = placed.get(segment)!;
+        if (
+          !early.has(placement) ||
+          segment.start > ms ||
+          plan.walk!.ends.some((e) => e.takeout === segment && e.at <= ms)
+        )
+          return false;
+        const shown = programOf().presentOn(placement, ms);
+        return drawersOf(placement).some((d) => !shown.includes(d));
+      })
+    ) === true;
   /** What `run` answers, and undefined if it throws. */
   const attempt = <R>(run: () => R): R | undefined => {
     try {
@@ -2622,6 +2706,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     entering = new Set(targets.filter((_, i) => !out.has(i)));
     shown = undefined;
     renderedAt = -Infinity;
+    early.clear();
     placedSinceReset = true;
     plan.rewound = true;
   };
@@ -2647,6 +2732,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     shown = undefined;
     updates = new Map();
     renderedAt = -Infinity;
+    early.clear();
     placedSinceReset = false;
   };
 
@@ -4374,7 +4460,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const before = phase;
     phase = 'build';
     let drop: { error: unknown } | undefined;
-    for (const end of w.ends) if (end.at > ms) end.owed = true;
+    oweAgain(plan, w, ms);
     try {
       for (;;) {
         // 1. The latest candidate at or before ms; -1, the load. 'check'
@@ -4394,8 +4480,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
             s !== plan.base ||
             replay ||
             reorders(w, ms) ||
-            // Forward again over takeouts this build has performed.
-            !endsAgain(passed)
+            // Forward again over takeouts this build has performed, or back
+            // to between two of them.
+            !endsAgain(plan, passed, ms)
           ) {
             builtAt = -Infinity;
             const r = load ? undefined : markAt(plan, w, ms, s, last);
