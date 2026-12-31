@@ -727,15 +727,21 @@ describe('unchanged', () => {
     ],
   ])('one %s: plays on, and ends once', async (_, stall, make) => {
     const { alone, handed, state, see } = twice(make);
+    /** GSAP leaves one that ends at 0 exactly on its root; not here (item 407). */
+    const gsaps = () => {
+      const seen = see(alone);
+      const atZero = state.ended && alone.timeline.reversed() && !seen.time;
+      return atZero ? { ...seen, parent: false } : seen;
+    };
     await frames(5);
     await frames(1, stall);
     expect(state.ended).toBe(false);
     for (let i = 0; i < 20; i++) {
       await frames(1);
-      expect(see(handed)).toEqual(see(alone));
+      expect(see(handed)).toEqual(gsaps());
     }
     await frames(250);
-    expect(see(handed)).toEqual(see(alone));
+    expect(see(handed)).toEqual(gsaps());
     expect(state.ended).toBe(true);
     expect(handed.log.filter((call) => /comp|rev/.test(call))).toHaveLength(1);
   });
@@ -829,7 +835,7 @@ describe('unchanged', () => {
     expect(made.timeline.parent).toBeNull();
   });
 
-  test('every one that GSAP ends itself, but that one skipped back to its start leaves the root, as the next frame would write its start values; every other one ends', async () => {
+  test('every one that GSAP ends itself, but that one skipped back to its start leaves the root, as the next frame would write its start values, and so does one that ends at 0 exactly; every other one ends', async () => {
     /** On the same clock: GSAP alone, handed over, and as short frames end it. */
     const make = (
       at: Record<'repeat' | 'duration' | 'repeatDelay', number> &
@@ -904,6 +910,17 @@ describe('unchanged', () => {
                     const gsaps = see(alone);
                     if (how === 'finish' && back) {
                       expect(gsaps.parent, name).toBe(true);
+                      gsaps.parent = false;
+                    } else if (back && gsaps.parent) {
+                      // Its last frame landed on 0 exactly. GSAP leaves it on
+                      // its root, and the next frame draws it once more, with
+                      // an onUpdate. The adapter takes it off (item 407).
+                      expect(gsaps.time, name).toBe(0);
+                      expect(gsaps.log.slice(-2), name).toEqual([
+                        'end',
+                        'update',
+                      ]);
+                      gsaps.log.pop();
                       gsaps.parent = false;
                     }
                     expect(see(handed), name).toEqual(gsaps);

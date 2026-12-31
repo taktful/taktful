@@ -150,6 +150,8 @@ const report = (error: unknown) => {
 interface Inner {
   render(time: number, muted?: boolean, force?: boolean): unknown;
   totalTime(...args: unknown[]): unknown;
+  /** Where the one around it has it now, also before its start. */
+  rawTime(wrapRepeats?: boolean): number;
   /** Where it was last drawn: in this iteration, and in all. */
   _time: number;
   _tTime: number;
@@ -163,6 +165,13 @@ interface Inner {
   _lock: number;
   /** Set in a seek, which passes the markers of addPause(). */
   _forcing: number;
+  /** Its own `onUpdate`, as GSAP calls it. */
+  _onUpdate?: unknown;
+  /**
+   * The tween with its start values, if it has one. Its `ratio` is 1 once they
+   * are drawn, and 0 once what was there before them is put back.
+   */
+  _startAt?: { ratio: number } | 0;
   /** What then() left, which GSAP calls each time it has ended it. */
   _prom?: (() => void) | 0;
   /** The context it was made in. GSAP reads it as it calls a callback of its. */
@@ -721,6 +730,90 @@ const guardFrame = (timeline: Timeline) => {
   };
 
   /**
+   * Whether a frame has ended it at 0 exactly, backwards, and GSAP has left it
+   * on its root (item 407). GSAP's next frame would draw it before its start,
+   * over a reset too, and leave it there still. That draw is part of its end:
+   * it puts back what was there before a `.set()` at 0, or a fromTo() with
+   * `immediateRender: false`, as when a frame passes 0. So it is made as this
+   * frame returns, without callbacks, since they have run. Only if GSAP's next
+   * frame would make it: not for one that is paused, or that a callback holds
+   * at timeScale(0), itself or with the root. One with `repeat: Infinity` is
+   * left: GSAP plays it on from there.
+   */
+  const restsAtStart = () => {
+    const { globalTimeline: root } = gsap;
+    if (!over || timeline.totalTime() || timeline.parent !== root) return false;
+    if (timeline.repeat() === Infinity) return false;
+    // Below 0 while it runs backwards, and 0 while it is held, though reversed()
+    // can be true then.
+    const { _ts: speed } = inner;
+    if (speed >= 0 || (root as unknown as Inner)._ts <= 0) return false;
+    // Where the root has it now, as GSAP reckons it: past 0 if a callback gave it
+    // a later start or more repeats, and GSAP plays that. GSAP rounds a start to
+    // 1e-7, and with `repeat: -1` it is 1e10 off.
+    const at = (root.time() - timeline.startTime()) * speed;
+    return at + timeline.totalDuration() < 1e-4;
+  };
+
+  /** Sets `key` of `it`, and returns what undoes that. */
+  const swap = <K extends 'render' | 'rawTime'>(
+    it: Inner,
+    key: K,
+    value: Inner[K]
+  ) => {
+    const own = Object.getOwnPropertyDescriptor(it, key);
+    it[key] = value;
+    return () => {
+      if (own) Object.defineProperty(it, key, own);
+      else delete (it as Partial<Inner>)[key];
+    };
+  };
+
+  /**
+   * Runs `draw`, a draw at `at`, before its start, without callbacks, so that
+   * it leaves what GSAP's next frame would. Three things differ from a frame:
+   *
+   * - Without callbacks, GSAP puts a tween back to what was there before it only
+   *   if it has no `onUpdate`. In a frame it does it for one that has, if its
+   *   start values are drawn and not put back since. So `onUpdate` is taken off
+   *   such a tween meanwhile. They aren't put back twice, though the timeline
+   *   runs back again, and those of a from() without a `startAt` are never
+   *   drawn: such a tween keeps its `onUpdate`, and stays at its start.
+   * - Without callbacks, GSAP doesn't note that one without a length is at 0
+   *   when it draws it there, which it does on the way to before its start in a
+   *   timeline without a length that repeats. Such a timeline with a yoyo and an
+   *   odd `repeat` ends at 0 in a frame, and GSAP doesn't draw a set() in it
+   *   when the timeline plays again. So it is noted here, before and after
+   *   the draw (GSAP notes it before for a timeline and after for a tween).
+   * - The root's clock still has the timeline at 0. GSAP asks it whether a tween
+   *   without a length at 0 is before its start.
+   */
+  const asInFrame = (at: number, draw: (at: number) => void) => {
+    const undo = [swap(inner, 'rawTime', () => at)];
+    for (const each of allIn(timeline)) {
+      const it = each as unknown as Inner;
+      const { render, _onUpdate: call, _startAt: start } = it;
+      if (!each.duration()) {
+        const drawn: Inner['render'] = function (this: Inner, time, ...rest) {
+          if (!time && this._zTime < 0) this._zTime = 0;
+          render.call(this, time, ...rest);
+          if (!time && this._zTime === 1e-8) this._zTime = 0;
+          return this;
+        };
+        undo.push(swap(it, 'render', drawn));
+      } else if (call && start && start.ratio) {
+        it._onUpdate = 0;
+        undo.push(() => void (it._onUpdate ||= call));
+      }
+    }
+    try {
+      draw(at);
+    } finally {
+      for (const putBack of undo) putBack();
+    }
+  };
+
+  /**
    * To be called before a draw. What it returns says after the draw whether
    * that moved it to its end (its start, if it runs backwards itself) and GSAP
    * left it there without ending it: then the time to draw it at once more.
@@ -1098,6 +1191,10 @@ const guardFrame = (timeline: Timeline) => {
         const off = !timeline.parent && !frames.killed.has(timeline);
         const ended = over || off;
         if (olderInside && ended && isThere()) settleAll();
+        if (!inside && restsAtStart()) {
+          asInFrame(-1e-3, (at) => closeAt(at, true));
+          leaveStart();
+        }
         return this;
       }
       if (!atEnd()) {
