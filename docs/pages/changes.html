@@ -647,6 +647,17 @@
       500, where it answered 200.
     </li>
     <li>
+      With the tempo adapter, a target that draws itself gets the time of the
+      step that set it when <code>rest()</code> or a step returns a zero-length
+      animation, or when a step is skipped to its end, as live does. Before,
+      export could give it the time of the next step or of the frame sought. On
+      a shared canvas it could then be drawn over a target that live draws
+      later. A skipped step can still get the later time when the graphic has an
+      <code>onAir()</code> or <code>whileOnAir()</code> animation that isn't
+      zero-length. If the target can't be set to a skipped step's first value,
+      the seek now answers 500, as live does, where it answered 200.
+    </li>
+    <li>
       With the tempo adapter, a seek answers 500 when a hook that export runs
       again returns something else than when export planned: an animation or
       none, an object from <code>update()</code> or none, or another
