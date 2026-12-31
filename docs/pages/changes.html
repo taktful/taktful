@@ -416,6 +416,17 @@
         >What the adapter does to the page's GSAP</a
       >).
     </li>
+    <li>
+      With the GSAP adapter, live, a returned timeline that runs backwards, such
+      as <code>takeout: () => timeline.reverse()</code>, is no longer drawn
+      after it has ended in a frame that lands on its start exactly. Before, the
+      next frame wrote its start values once more: over the rest state after a
+      stop, so the graphic could be on air again, and over the new data after an
+      update. That frame's extra <code>onUpdate</code> is gone too (<a
+        href="#/gsap/page-gsap"
+        >What the adapter does to the page's GSAP</a
+      >).
+    </li>
   </ul>
 
   <h3>Non-real-time export</h3>
