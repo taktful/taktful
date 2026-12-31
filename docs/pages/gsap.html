@@ -193,14 +193,24 @@
       where it ended, without playing the end of that round again. After a stop
       it can still come back on air: when the added part is long or whole rounds
       are left, when it was made longer before it had ended, or when it is in a
-      timeline of the page without <code>smoothChildTiming</code>. What is added
-      isn't played if it is a <code>.call()</code> or a
-      <code>.set()</code> without a length, added to one that has ended and
-      doesn't repeat: GSAP leaves that out, in a callback or not. A callback
-      that pauses the timeline doesn't hold it: it has ended, and stays paused
-      at its end. If the callback both adds to it and pauses it, the action can
-      wait until it is resumed. A tween or timeline in it that the callback
-      seeks after the call can be put back at its end.
+      timeline of the page without <code>smoothChildTiming</code>.
+      <code>gsap.timeline()</code> leaves that off unless you set it. In such a
+      timeline of the page, one skipped before its end plays on: the action
+      answers, then the page's timeline plays the rest of it and ends it a
+      second time, so its <code>onComplete</code> runs twice. An action called
+      outside a callback does the same. What is added isn't played if it is a
+      <code>.call()</code> or a <code>.set()</code> without a length, added to
+      one that has ended and doesn't repeat: GSAP leaves that out, in a callback
+      or not. A callback that pauses the timeline doesn't hold it: it has ended,
+      and stays paused at its end. If the callback both adds to it and pauses
+      it, the action can wait until it is resumed. A tween or timeline in it
+      that the callback seeks after the call can be put back at its end.
+    </li>
+    <li>
+      Live, while a returned timeline is being drawn,
+      <code>timeline.vars.onComplete</code> and
+      <code>timeline.eventCallback('onComplete')</code> can give a function of
+      the adapter's instead of yours. Calling it runs yours.
     </li>
     <li>
       Live, a returned timeline that runs backwards and is skipped to its start
@@ -328,7 +338,17 @@
     </li>
     <li>
       Its <code>to()</code> tweens start from what was on screen when they first
-      played. To start from what is on screen now, build it in the hook.
+      played. To start from what is on screen now, build it in the hook. Don't
+      move it part way and call <code>invalidate()</code>, as in
+      <code>timeline.progress(0.5).invalidate().play()</code>: in non-real time
+      its tweens can then start from other values than live.
+    </li>
+    <li>
+      Live, each play adds a waiter to it, and they are never removed. After
+      about 11,000 plays its end reports a <code>RangeError</code> to the page,
+      and the action still answers 200. With <code>skipAnimation</code> the
+      action answers 500 instead and the graphic isn't shown, and the page gets
+      no report.
     </li>
     <li>
       After a seek failed because a setter threw, it draws the right frames once
@@ -337,14 +357,16 @@
       is undone, the page keeps the value the draw got to, and later frames can
       show it or start from it. Build these in the hook: one with
       <code>repeatRefresh</code>, which can draw other values after a throw in a
-      repeat; one that the hook itself draws part way or to its end (with
-      <code>progress()</code>, or <code>restart()</code> and a negative
-      <code>delay</code>), whose tweens can start from the wrong values; one
-      with <code>yoyo</code> and a <code>from()</code> with
-      <code>immediateRender: false</code>, which can draw one wrong frame if the
-      setter throws again as the failed draw is undone; and one where a
-      <code>to()</code> starts from a value that a <code>startAt</code>,
-      <code>from()</code> or <code>fromTo()</code> in it draws.
+      repeat (built in the hook, its frames can still differ from live: see
+      <a href="#/gsap/nrt">Non-real time</a>); one that the hook itself draws
+      part way or to its end (with <code>progress()</code>, or
+      <code>restart()</code> and a negative <code>delay</code>), whose tweens
+      can start from the wrong values; one with <code>yoyo</code> and a
+      <code>from()</code> with <code>immediateRender: false</code>, which can
+      draw one wrong frame if the setter throws again as the failed draw is
+      undone; and one where a <code>to()</code> starts from a value that a
+      <code>startAt</code>, <code>from()</code> or <code>fromTo()</code> in it
+      draws.
     </li>
   </ul>
   <h3>Delays and positions</h3>
@@ -429,6 +451,20 @@
       straight into the tween reads it at the frame sought. If the function
       reads a property another tween moves, the result can depend on which frame
       you sought first. Use a fixed value when the frames must match.
+    </li>
+    <li>
+      With <code>repeatRefresh</code>, live reads a tween's values again each
+      forward repeat, its start values too, but not on the return legs of a
+      <code>yoyo</code>. Set on a timeline, it does so for the tweens in it.
+      Export draws a frame with one seek and doesn't read them for the rounds it
+      passes over. So a relative value, a function or <code>random()</code> can
+      give other frames than live, and so can a fixed value in a
+      <code>to()</code> or a <code>from()</code>. The frames can depend on the
+      seeks before, whether the timeline is kept or built in the hook. When they
+      must match, give fixed values in a <code>fromTo()</code>. For a relative
+      value without <code>yoyo</code>, write the rounds out as tweens: four
+      <code>.to(box, { x: '+=5' })</code> in place of one with
+      <code>repeat: 3</code>.
     </li>
     <li>
       Callbacks in a timeline (<code>.call()</code>, <code>onComplete</code>)
