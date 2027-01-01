@@ -161,6 +161,12 @@ interface Inner {
   _zTime: number;
   /** 0 once GSAP has ended it. */
   _act: unknown;
+  /** Falsy until GSAP draws it: false at first, and 0 after invalidate(). */
+  _initted: unknown;
+  /** In a tween, the first of the values it draws: made anew after invalidate(). */
+  _pt?: unknown;
+  /** Set while GSAP is to reckon its length again, as it is read. */
+  _dirty: unknown;
   /** Set while GSAP draws a repeat; it ends nothing while it is. */
   _lock: number;
   /** Set in a seek, which passes the markers of addPause(). */
@@ -184,6 +190,52 @@ interface Read {
   by?: object | false;
   /** The one before it: GSAP may draw others between the reading and the call. */
   before?: Read;
+}
+
+/** A place in a timeline that repeats: the round, from 0, and the time in it. */
+interface Place {
+  round: number;
+  at: number;
+}
+/** What is kept of a finish() called in a draw, until that draw returns. */
+interface Asked {
+  /** It ran backwards then. */
+  back: boolean;
+  /** Its length then. */
+  total: number;
+  /** Where it ended, forward. None if its rounds have no length. */
+  place?: Place;
+  /** Where the last call would end it: one made longer since goes on there. */
+  next?: Place;
+  /** Its startTime() as that finish() has sought it. */
+  start?: number;
+  /** What was added to it last, as it was last sought to its end. */
+  last?: unknown;
+  /**
+   * Its children then. Of each its startTime(), how long it lasts at its speed,
+   * and the first of the values it draws, if it had been drawn.
+   */
+  children: Map<
+    gsap.core.Animation,
+    { at: number; lasts: number; first?: unknown }
+  >;
+  /** A callback has set its startTime() since. */
+  moved?: boolean;
+  /**
+   * What had been added to it last, as play() sought it since. If that is newer
+   * than `last`, that seek didn't draw it: GSAP hadn't marked it to be drawn
+   * again, as it was held when that was added.
+   */
+  still?: unknown;
+  /** A seek left it longer since, as when something is added to it. */
+  grew?: boolean;
+  /**
+   * A seek drew it at its end since, while it was shorter, or ended elsewhere
+   * than where it had ended.
+   */
+  shown?: boolean;
+  /** It is drawn at its new end, whatever else is done to it. */
+  again?: boolean;
 }
 
 /** What guardFrames() keeps: one for all copies of this module. */
@@ -221,13 +273,8 @@ interface Frames {
   /**
    * The timelines whose finish() was called in the draw they are in. Until that
    * draw returns, or a callback moves the timeline off that end or kills it.
-   * With each, whether it ran backwards then, its length, and the round (from 0)
-   * and the time in that at which it ends forward, if its rounds have a length.
    */
-  asked: Map<
-    object,
-    { back: boolean; total: number; place?: { round: number; at: number } }
-  >;
+  asked: Map<object, Asked>;
 }
 // Once for each GSAP, as revert() below: copies of this module that share one
 // guard a timeline once, and their handles all settle. A later copy that keeps
@@ -330,6 +377,8 @@ const guardSeek = (animation: gsap.core.Animation) => {
     if (args.length === 0) return totalTime.call(this);
     const { drawn, sought, moved, ending } = frames;
     const found = pageState();
+    // Before the call: a callback in it may add something.
+    const had = (animation as Timeline).recent?.();
     Object.assign(frames, {
       drawn: undefined,
       sought: animation,
@@ -343,6 +392,26 @@ const guardSeek = (animation: gsap.core.Animation) => {
       throw error;
     } finally {
       Object.assign(frames, { drawn, sought, moved, ending });
+      // Not before the call: reading the length changes what GSAP does in it.
+      const asked = frames.asked.get(animation);
+      if (asked) {
+        asked.start ??= animation.startTime();
+        // play() seeks with two arguments, and an add() with one, before it marks
+        // it.
+        if (args.length > 1) asked.still = had;
+        // Turned round since, it is on the root again outside a draw, also if it is
+        // turned back after.
+        if (
+          animation.reversed() !== asked.back &&
+          animation.parent === gsap.globalTimeline
+        ) {
+          asked.again = true;
+        }
+        // Nor while GSAP is to reckon it again, as when a child was changed.
+        if (!inner._dirty && animation.totalDuration() > asked.total + 1e-6) {
+          asked.grew = true;
+        }
+      }
     }
   };
 };
@@ -376,6 +445,15 @@ const guardFrame = (timeline: Timeline) => {
   let called = false;
   /** It is being drawn: a draw from here on is made inside that one. */
   let inDraw = false;
+  /**
+   * In this draw, before a finish() in it, a callback put it on the root, moved it
+   * with a seek, invalidated it, or gave its rounds another length. Outside a draw
+   * the same calls can leave it at its end, so that finish() does nothing there,
+   * or end it once more.
+   */
+  let placed = false;
+  /** Its length as that draw began. */
+  let lasted = 0;
   /**
    * It is at its end, or was put there by a callback's finish(), and hasn't
    * ended: the next frame ends it if it is there still, though that frame
@@ -416,6 +494,34 @@ const guardFrame = (timeline: Timeline) => {
     if (!inDraw) over = true;
     if (settled) settled();
   };
+  // GSAP gives it a parent again as a callback puts it on the root. Noted here:
+  // the rest of the draw around that callback leaves no trace of it. Not in a
+  // seek of its own, where GSAP does that itself, as for a play().
+  let { parent: around } = timeline;
+  /** It is in another timeline, or was before it was taken out of that. */
+  let hosted = !!around && around !== gsap.globalTimeline;
+  Object.defineProperty(timeline, 'parent', {
+    configurable: true,
+    enumerable: true,
+    get: () => around,
+    set(next: typeof around) {
+      around = next;
+      const asked = frames.asked.get(timeline);
+      if (next === gsap.globalTimeline && frames.moved !== timeline) {
+        if (asked) asked.again = true;
+        else if (inDraw) placed ||= hosted;
+      }
+      if (next) hosted = next !== gsap.globalTimeline;
+    },
+  });
+  // A start that is the same leaves no trace either, and puts it on the root again
+  // outside a draw.
+  const { startTime } = timeline;
+  timeline.startTime = function (this: Timeline, ...args: [number?]) {
+    const asked = frames.asked.get(timeline);
+    if (args.length && asked) asked.moved = true;
+    return (startTime as (...args: [number?]) => never).apply(this, args);
+  } as Timeline['startTime'];
   // To call a callback, GSAP reads these first. So a reading from before that
   // nothing has claimed isn't for this one: a callback looked it up, say.
   let { vars: current } = timeline;
@@ -671,6 +777,26 @@ const guardFrame = (timeline: Timeline) => {
     };
     return noting('onComplete', note, () => plain.apply(this, args));
   };
+  /** Something in it was invalidated, and hasn't been drawn since. */
+  const isUnset = () =>
+    (timeline.getChildren?.(false) ?? []).some(
+      (child) => (child as unknown as Inner)._initted === 0
+    );
+  /**
+   * Whether one of these was taken out, moved or invalidated, or lasts longer or
+   * shorter. Outside a draw it is off the root once it has ended. There GSAP
+   * doesn't tell it that a child lasts otherwise, and killTweensOf() doesn't find
+   * its children. And drawn where it ended, before a child that starts later now,
+   * it would put back what was there before that one.
+   */
+  const changed = (children: Asked['children']) =>
+    [...children].some(
+      ([child, { at, first, lasts }]) =>
+        child.parent !== timeline ||
+        Math.abs(child.startTime() - at) > 1e-6 ||
+        Math.abs(child.totalDuration() / child.timeScale() - lasts) > 1e-6 ||
+        (!!first && (child as unknown as Inner)._pt !== first)
+    );
   /** closeAsked() draws it at its end now. */
   let closing = false;
   /**
@@ -682,20 +808,68 @@ const guardFrame = (timeline: Timeline) => {
   frames.finish.set(timeline, () => {
     const { skipped } = frames;
     const back = timeline.reversed();
+    const was = frames.asked.get(timeline);
     if (inDraw) {
       const total = timeline.totalDuration();
       const length = timeline.duration();
       const round = timeline.repeat();
       const at = timeline.yoyo() && round % 2 ? 0 : length;
       const place = length ? { round, at } : undefined;
-      frames.asked.set(timeline, { back, total, place });
+      // A graphic may return a tween, which has no recent() or getChildren().
+      const last = timeline.recent?.();
+      // In place of an earlier call's, without what was noted since that one.
+      // But if it is as long as at that call, this one draws nothing: it is still
+      // at the place where that one left it, also if its yoyo has changed since.
+      // Unless it grew in between, or was drawn at its new end.
+      const still =
+        was &&
+        was.back === back &&
+        !was.grew &&
+        !was.shown &&
+        Math.abs(was.total - total) < 1e-6;
+      if (!still) {
+        const children: Asked['children'] = new Map();
+        for (const child of timeline.getChildren?.(false) ?? []) {
+          const { _initted, _pt } = child as unknown as Inner;
+          const first = _initted ? _pt : undefined;
+          children.set(child, {
+            at: child.startTime(),
+            first,
+            lasts: child.totalDuration() / child.timeScale(),
+          });
+        }
+        // Or it is at its end only as its rounds are shorter now: this seek won't
+        // draw it there.
+        placed ||= isUnset() || (Math.abs(length - lasted) > 1e-6 && isThere());
+        // With more rounds than at an earlier call, and GSAP hasn't ended it yet.
+        // Outside a draw that call had, and this seek goes on from there. Which
+        // round that is in, and so where this one ends, is up to rounding.
+        const more = !!was?.place && round > was.place.round;
+        // In another timeline this seek ends it once more, or that timeline does.
+        const again = !!was?.again || placed || more || (!!was && hosted);
+        frames.asked.set(timeline, { back, total, place, children, again });
+      }
+      const asked = frames.asked.get(timeline)!;
+      asked.next = place && { ...place };
+      // In its own onComplete, as GSAP ends it in a seek. That is made in a draw
+      // also when the seek isn't: between frames the calls after this one leave it
+      // where they should already.
+      if (over && (closing || frames.sought === timeline)) asked.again = true;
+      // Outside a draw this seek would end it once more, at its new end.
+      if (was && changed(was.children)) asked.again = true;
+      asked.last = last;
     }
     // It is on its way there. With repeatRefresh, GSAP would end it in this
     // seek, and again in the draw around it.
     if (closing) return;
+    const asked = frames.asked.get(timeline);
+    const there = over || isThere();
     frames.skipped = timeline;
     try {
       timeline.totalProgress(back ? 0 : 1);
+      // Where it is: one that was at its end already is not drawn, also if its
+      // yoyo has changed since.
+      if (there && asked?.place) asked.place.at = timeline.time();
       // For one without a length that does nothing: it is at 0 already. So it
       // is drawn before its start, as GSAP's next frame would.
       if (back && !inDraw && !timeline.totalDuration()) {
@@ -905,9 +1079,9 @@ const guardFrame = (timeline: Timeline) => {
     });
 
   /**
-   * The total time at which it is at `at` in that round, and at which that
-   * round starts, as long as it is now and as often as it repeats now: in its
-   * last round, if it has fewer.
+   * The total time at which it is at `at` in that round, its time in the round
+   * then, and the total time at which the round starts, as long as it is now and
+   * as often as it repeats now: in its last round, if it has fewer.
    */
   const placeOf = ({ round, at }: { round: number; at: number }) => {
     const length = timeline.duration();
@@ -921,7 +1095,7 @@ const guardFrame = (timeline: Timeline) => {
     // time, and how many rounds that is, to 1e-7.
     const start = nth * cycle;
     const end = start + (within || (nth && 2e-7 * Math.max(1, cycle)));
-    return { start, end };
+    return { start, end, into };
   };
 
   /**
@@ -955,29 +1129,130 @@ const guardFrame = (timeline: Timeline) => {
    * callback has killed or turned round since. Forward, one that a callback
    * made longer plays what was added. It is drawn at the place in a round where
    * it ended, if something in it has strayed or the next frame would play that
-   * round up to there again. One that a callback paused is ended, as finish()
-   * and then pause() end it outside a draw, unless it was made longer too.
-   * What began to wait for its end after it had ended is told, if it stays at
-   * its end now: no later frame ends it.
+   * round up to there again. One that a callback gave fewer rounds or another
+   * yoyo stays where it ended too, if it ends elsewhere now. One that a callback
+   * paused is ended, as finish() and then pause() end it outside a draw, unless
+   * it was made longer too. What began to wait for its end after it had ended is
+   * told, if it stays at its end now: no later frame ends it.
    * `drawAt` returns false for a draw that threw. Returns whether it has ended,
    * or threw; if not, or if it plays again, it is as if not asked.
    */
   const closeAsked = (drawAt: (at: number, silent: boolean) => boolean) => {
     const { _forcing } = inner;
     let swept = false;
+    let fresh = false;
     try {
       for (let i = 0; i < 4; i++) {
         const asked = frames.asked.get(timeline);
         if (!asked || timeline.reversed() !== asked.back) break;
-        const { back, total, place } = asked;
-        const longer = !back && timeline.totalDuration() > total + 1e-6;
+        const { back, total } = asked;
+        const now = timeline.totalDuration();
+        const longer = !back && now > total + 1e-6;
+        const place = longer ? asked.next : asked.place;
         const ended = over;
         if (!ended && (longer || !timeline.parent)) break;
+        // Its rounds were cut, or its yoyo changed, and it ends elsewhere now than
+        // where it ended: it stays there, once GSAP has ended it. Not one that
+        // something was added to before the cut, which plays that (a yoyo that
+        // ended at its start doesn't), nor one drawn at its new end since, nor
+        // one with a child that is longer now: there it would be part way
+        // through it. Nor one with a child that runs backwards. One that repeated
+        // for ever had no last round to stay in.
+        const { grew, shown } = asked;
+        const length = timeline.duration();
+        const repeats = timeline.repeat();
+        const flips = timeline.yoyo() && repeats % 2 !== 0;
+        const endsAt = flips ? 0 : length;
+        const children = timeline.getChildren?.(false) ?? [];
+        const added = timeline.recent?.() !== asked.last;
+        const marked = timeline.recent?.() !== asked.still;
+        const newer = children.filter((child) => !asked.children.has(child));
+        // Drawn where it ended, these would look otherwise than outside a draw, or
+        // a later call would end them more or less often:
+        // - one put on the root again, or another one in Asked's `again`;
+        // - one with a child that was changed or invalidated. Its draw at its end
+        //   sets that up again, and a later resume() would end it once more;
+        // - one that is held, with a child that was sought;
+        // - one with several things added, if one has its start drawn at once, as
+        //   from() has: drawn again, it would hide the later ones;
+        // - one that ends at its start now, with something without a length, as a
+        //   call(), where it ended: it is drawn just before that.
+        fresh ||=
+          !!asked.again ||
+          changed(asked.children) ||
+          isUnset() ||
+          (ended && !swept && !inner._ts && strayed().length > 0) ||
+          (newer.length > 1 &&
+            newer.some(({ vars }) => vars.immediateRender)) ||
+          children.some(
+            (child) =>
+              !child.duration() &&
+              flips &&
+              !!place &&
+              child.startTime() > place.at - 1e-6
+          );
+        // And GSAP, or a later call, may draw these at their new end anyway:
+        // - one with repeatRefresh, whose rounds don't look the same;
+        // - on the root, one that a callback moved, also to where it was. Or one
+        //   with something added and fewer rounds, each as long as before, if it
+        //   ends at its start now: a later .to() draws it there;
+        // - one moved from another timeline to the root;
+        // - in another timeline, which draws it in the next frame: one that is
+        //   shorter, or has a later start, or a new yoyo with a repeatDelay or with
+        //   something added. Or one as long with another number of repeats: its
+        //   rounds have another length then. Or one that had ended at its start, if
+        //   that timeline ends with it: only rounding says whether a later .to()
+        //   plays. What is in that timeline is asked: reading its length can move
+        //   it, and then a later finish() doesn't call onComplete.
+        const { parent } = timeline;
+        const starts = timeline.startTime();
+        const redrawn =
+          !!timeline.vars.repeatRefresh ||
+          fresh ||
+          (parent
+            ? parent === gsap.globalTimeline ||
+              now < total - 1e-6 ||
+              (!!asked.moved &&
+                (parent.time() - starts) * timeline.timeScale() < now - 1e-6) ||
+              repeats !== place?.round ||
+              (flips && (added || timeline.repeatDelay() > 0)) ||
+              (!place.at &&
+                !parent
+                  .getChildren?.(false)
+                  .some((each) => each.endTime() > timeline.endTime() + 1e-6))
+            : asked.moved ||
+              Math.abs(starts - (asked.start ?? starts)) > 1e-6 ||
+              (added &&
+                now < total - 1e-6 &&
+                length <= (place?.at ?? 0) + 1e-6));
+        const cut =
+          !longer &&
+          !back &&
+          ended &&
+          !grew &&
+          !shown &&
+          !redrawn &&
+          !!place &&
+          place.round >= 0 &&
+          place.round < Infinity &&
+          Math.abs(Math.min(place.at, length) - endsAt) > 1e-6 &&
+          !children.some(
+            (child) =>
+              child.reversed() ||
+              (child.startTime() < place.at - 1e-6 &&
+                child.startTime() + child.totalDuration() / child.timeScale() >
+                  place.at + 1e-6)
+          );
+        const stays = longer || cut;
+        const { start, end, into } =
+          stays && place
+            ? placeOf(place)
+            : { start: 0, end: total, into: undefined };
         const astray = ended && !swept ? strayed() : [];
+        // GSAP leaves its time past its end if it is shorter now.
+        const elsewhere =
+          cut && Math.abs(Math.min(timeline.time(), length) - into!) > 1e-6;
         let drawn = true;
-        // Longer now, it may be part way through a round where its end was.
-        const { start, end } =
-          longer && place ? placeOf(place) : { start: 0, end: total };
         // Its end was in that round, before that place: the next frame would play
         // what is between them. Held, it isn't played (`_ts` is 0).
         const early = total > start + 1e-6 && end > total + 1e-6;
@@ -987,7 +1262,7 @@ const guardFrame = (timeline: Timeline) => {
           !ended ||
           !(longer || isThere(back)) ||
           astray.length ||
-          (moves && !swept)
+          ((moves || elsewhere) && !swept)
         ) {
           stepOff();
           // Those between it and one of these may be at their ends already.
@@ -1009,7 +1284,18 @@ const guardFrame = (timeline: Timeline) => {
           // Drawn there, it plays on from there, or else from where its end was,
           // with the rounds that are left, as if it hadn't been drawn again.
           if (moves) timeline.totalTime(timeline.totalTime(), true);
-          else if (longer && place) inner._tTime = total;
+          else if (into !== undefined) inner._tTime = total;
+          if (cut) {
+            // As the same calls leave it outside a draw: a later resume() draws
+            // it at its new end, without callbacks. That is how it does so when
+            // it is at its length, and GSAP hasn't marked it as not fully drawn.
+            // One that something was added to stays where it ended, or a later .to()
+            // would have it play on from its old end. GSAP marks that one, unless
+            // it was held then.
+            const at = added ? into : 0;
+            inner._time = at || (into ? length : 0);
+            inner._zTime = at && marked ? -1e-8 : total;
+          }
           if (drawn) continue;
         }
         // Played again since, by its own onComplete, and left at its end at a
@@ -1050,7 +1336,8 @@ const guardFrame = (timeline: Timeline) => {
     const found = pageState();
     if (!inFrame(muted)) {
       const inside = inDraw;
-      if (frames.moved === timeline) {
+      const own = frames.moved === timeline;
+      if (own) {
         frames.moved = undefined;
         // A callback's seek or restart(), after a finish() of its own. Not the
         // seek to where it is that GSAP makes as something is added to it.
@@ -1059,6 +1346,20 @@ const guardFrame = (timeline: Timeline) => {
         const end = asked && !asked.back ? Math.min(asked.total, now) : 0;
         if (Math.abs(Math.max(0, Math.min(time, now)) - end) > 1e-6) {
           frames.asked.delete(timeline);
+        } else if (asked) {
+          // Less than that before its end, as by rounding from a progress(1): a
+          // later finish() ends it again.
+          if (time < end) asked.again = true;
+          asked.last = timeline.recent?.();
+          const flips = timeline.yoyo() && timeline.repeat() % 2 !== 0;
+          const endsAt = flips ? 0 : timeline.duration();
+          const { place } = asked;
+          if (
+            now < asked.total - 1e-6 ||
+            (place && Math.abs(place.at - endsAt) > 1e-6)
+          ) {
+            asked.shown = true;
+          }
         }
       }
       // In a handle's finish(), also one in it. Not when a callback called that
@@ -1100,9 +1401,15 @@ const guardFrame = (timeline: Timeline) => {
           Object.assign(frames, { sought, skipped, drawn, ending });
         }
       };
+      const before = timeline.totalTime();
+      const first = inside && own && !frames.asked.has(timeline);
+      if (!inside) lasted = timeline.duration();
       inDraw = true;
       try {
         render.call(this, time, muted, force);
+        if (first && !frames.asked.has(timeline)) {
+          placed ||= Math.abs(timeline.totalTime() - before) > 1e-6;
+        }
         const closed = !inside && close();
         const again = left && !closed ? left() : undefined;
         if (again !== undefined) {
@@ -1124,6 +1431,7 @@ const guardFrame = (timeline: Timeline) => {
         throw error;
       } finally {
         inDraw = inside;
+        if (!inside) placed = false;
       }
     }
     const draw = (silent: boolean | undefined, at = time) => {
@@ -1159,6 +1467,7 @@ const guardFrame = (timeline: Timeline) => {
     const left = watchEnd(time, true);
     const inside = inDraw;
     if (!inside && !isThere()) over = false;
+    if (!inside) lasted = timeline.duration();
     inDraw = true;
     try {
       draw(muted);
@@ -1245,6 +1554,7 @@ const guardFrame = (timeline: Timeline) => {
       inDraw = inside;
       // Of a finish() in the draws after an error. No test needs it.
       if (!inside) frames.asked.delete(timeline);
+      if (!inside) placed = false;
     }
   };
 };
