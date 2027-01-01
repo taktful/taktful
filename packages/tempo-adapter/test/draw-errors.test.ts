@@ -2128,8 +2128,8 @@ describe.each(plannings)('%s', (planning, characteristics) => {
       );
       expect((await x.seek(2300)).statusCode).toBe(200);
       expect(reports()).toEqual([
-        // Planning draws the take at the stop, and the frame fails too.
-        expect.stringContaining('failed to draw at 1000 ms'),
+        // Planning draws the take's end, and the frame fails too.
+        expect.stringContaining('failed to draw at 400 ms'),
       ]);
     });
 
