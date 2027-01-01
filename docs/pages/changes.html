@@ -658,6 +658,19 @@
       the seek now answers 500, as live does, where it answered 200.
     </li>
     <li>
+      With the tempo adapter, when an animation of a target that draws itself
+      ends before the next step or the frame sought, the target now gets the
+      time the animation ended, as live does. Before, a seek that skipped the
+      animation gave it the next step's time or the frame's, and on a shared
+      canvas it could be drawn over a target that live draws later. It can still
+      get the later time, for example when a <code>whileOnAir()</code>,
+      <code>onAir()</code> or <code>rest()</code> animation of such a target
+      plays on past that end. A forward export can change only where a whole
+      animation fits between two frames. When the target can't be drawn, the
+      logged error can name an earlier time than before: the animation's end,
+      not the next step.
+    </li>
+    <li>
       With the tempo adapter, a seek answers 500 when a hook that export runs
       again returns something else than when export planned: an animation or
       none, an object from <code>update()</code> or none, or another
