@@ -671,6 +671,15 @@
       not the next step.
     </li>
     <li>
+      With the tempo adapter, a seek back to after an earlier stop could draw a
+      <code>whileOnAir()</code> or <code>onAir()</code> animation's target over
+      one that the reset after <code>takeout()</code> changes. On a shared
+      canvas the wrong one was then on top, though each had the right values.
+      When that reset leaves the animation's target alone and nothing places it
+      again at the same time, export now draws it before the targets the reset
+      changes, as live does.
+    </li>
+    <li>
       With the tempo adapter, a seek answers 500 when a hook that export runs
       again returns something else than when export planned: an animation or
       none, an object from <code>update()</code> or none, or another
