@@ -3276,6 +3276,223 @@ describe.each(plannings)(
       }
     );
 
+    // An animation that ended before the next step, or the frame, with no
+    // frame in it: its target is told its end, as live's last frame of it is.
+    describe('an animation that ended before the next step', () => {
+      const frames = async (
+        make: Make,
+        steps: Step[],
+        orders: number[][],
+        part = /.+/
+      ) => {
+        const only = (shown?: string) => part.exec(shown!)?.[0];
+        for (const times of orders) {
+          const live = await liveAt(make, steps, times);
+          expect(
+            (await seeks(make, steps, characteristics, times)).map(
+              ([t, status, shown]) => [t, status, only(shown)]
+            ),
+            `${times}`
+          ).toEqual(times.map((t, k) => [t, 200, only(live[k])]));
+        }
+      };
+      const take = (p: Named) => ({
+        take: () => lin(p.f, 0, 6),
+        takeout: () =>
+          timeline()
+            .add(lin(p.d, 0, 4), 0)
+            .add(to(p.l, { v: 2, duration: 200, ease: 'linear' }), 100),
+        update: nothing,
+      });
+
+      test('a take, before a stop', async () => {
+        const make = graphic(take);
+        const [shown] = await liveAt(make, twoStops, [3060]);
+        expect(shown).toContain('f6@2400');
+        await frames(make, twoStops, [
+          [3060],
+          [3400, 3060],
+          [2400, 4000, 3060],
+          // Back, after a frame inside the take.
+          [2100, 4000, 3060],
+          // Forward, with the whole take between two frames.
+          [1900, 3100, 3200],
+        ]);
+      });
+
+      test('a take, before a custom action', async () => {
+        const make = graphic((p) => ({
+          take: () => lin(p.f, 0, 6),
+          actions: { flash: () => set(p.d, { v: 5 }), nothing },
+        }));
+        const [shown] = await liveAt(make, actionTwice, [1500]);
+        expect(shown).toBe('d5@1000 f6@400 lsetup, last d');
+        await frames(make, actionTwice, [[1500], [2500]]);
+        await frames(make, actionTwice, [[600]], /f\S+/);
+      });
+
+      // 'check' builds from the load and writes the last frame again on the
+      // way. That frame comes before the take's end: it drew `f` at its end.
+      test('a frame sought back in it, before a stop', async () => {
+        const make = graphic((p) => ({
+          take: () =>
+            timeline()
+              .add(lin(p.f, 3, 5, { duration: 200 }), 0)
+              .add(to({ v: 0 }, { v: 8, duration: 600 }), 0),
+          takeout: () => lin(p.l, 1, 3),
+        }));
+        const times = [900, 100, 200, 1040];
+        const live = await liveAt(make, twoStops, times);
+        expect(live[3]).toBe('dsetup f5@200 l1.2@1040, last l');
+        const drawn = await seeks(make, twoStops, characteristics, times);
+        // The first seek skips `f`'s end, before the take's.
+        expect(drawn.slice(1).map(([, , shown]) => shown)).toEqual(
+          live.slice(1)
+        );
+      });
+
+      test('rest(), before a play', async () => {
+        const make = graphic((p) => ({
+          rest: () => lin(p.f, 1, 4),
+          take: () => set(p.d, { v: 5 }),
+          takeout: plain,
+        }));
+        const [shown] = await liveAt(make, twoStops, [2100]);
+        expect(shown).toContain('f4@1800');
+        await asLive(make, twoStops, [[1900], [2100]]);
+      });
+
+      // The load's own time is internal. No target is told an end counted
+      // from it: the first frame, or the play, draws what rest() left.
+      test('rest() at the load', async () => {
+        const make = graphic((p) => ({
+          rest: () => lin(p.f, 1, 5, { duration: 200 }),
+          take: () => set(p.d, { v: 5 }),
+          takeout: plain,
+        }));
+        const every = Array.from({ length: 31 }, (_, k) => 20 * k);
+        for (const start of [0, 400])
+          for (const times of [[600], [500, 440], every]) {
+            const got = await seeks(
+              make,
+              [[start, 'playAction']],
+              characteristics,
+              times
+            );
+            for (const [t, status, shown] of got) {
+              const first = Math.min(times[0]!, start);
+              const told = planning === 'check' && t >= start ? start : first;
+              expect([t, status, /f\S+/.exec(shown)?.[0]]).toEqual([
+                t,
+                200,
+                `f5@${told}`,
+              ]);
+            }
+          }
+      });
+
+      // The write is of the whole program. One iteration after it, a loop has
+      // the value it had there, and wouldn't be drawn.
+      test.each<[string, Step[], number[], (p: Named) => ReturnType<Hooks>]>([
+        [
+          'the loop',
+          actionTwice,
+          [1700, 2700],
+          (p) => ({ whileOnAir: () => endless(p.l) }),
+        ],
+        [
+          'an onAir() that plays on',
+          [[0, 'playAction'], update(400, 'a'), custom(1000, 'flash')],
+          [1700, 2100],
+          (p) => ({ update: () => ({ onAir: () => endless(p.l) }) }),
+        ],
+        [
+          "rest()'s animation",
+          [[0, 'playAction'], [1000, 'stopAction'], custom(2000, 'flash')],
+          [2700, 3100],
+          (p) => ({ takeout: plain, rest: () => endless(p.l) }),
+        ],
+      ])('a loop beside it: %s', async (_name, steps, times, hooks) => {
+        const make = graphic((p) => ({
+          ...hooks(p),
+          actions: { flash: () => lin(p.f, 0, 6, { duration: 300 }), nothing },
+        }));
+        const orders = times.map((t) => [t]);
+        await frames(make, steps, orders, /l[\d.]+@\d+/);
+      });
+
+      // The action finishes the take, so nothing plays on beside it.
+      test('an action, after a take that never ends', async () => {
+        const make = graphic((p) => ({
+          take: () => endless(p.l),
+          actions: { flash: () => lin(p.f, 0, 6, { duration: 300 }), nothing },
+        }));
+        const [shown] = await liveAt(make, actionTwice, [1700]);
+        expect(shown).toBe('dsetup f6@1300 l3.5@1000, last f');
+        await frames(make, actionTwice, [[1700]]);
+      });
+
+      test("a loop beside it on a target that doesn't draw itself", async () => {
+        const make = graphic((p) => ({
+          whileOnAir: () =>
+            to({ x: 0 }, { x: 1, duration: 400, iterations: Infinity }),
+          actions: { flash: () => lin(p.f, 0, 6, { duration: 300 }), nothing },
+        }));
+        const [shown] = await liveAt(make, actionTwice, [1700]);
+        expect(shown).toBe('dsetup f6@1300 lsetup, last f');
+        await frames(make, actionTwice, [[1700]]);
+      });
+
+      // The loop's value at the end of the action at 1000, 2.75, is one no
+      // other write has.
+      test.each<[string, 'f' | 'plain', number]>([
+        ['no target that draws itself', 'plain', 1650],
+        ['an end the seek comes before', 'f', 1150],
+      ])('nothing is written for %s', async (_name, played, at) => {
+        const written: number[] = [];
+        const make = graphic((p) => {
+          let v = 0;
+          const loop = {
+            get v() {
+              return v;
+            },
+            set v(next: number) {
+              written.push((v = next));
+            },
+          };
+          const target = played === 'f' ? p.f : { v: 0 };
+          return {
+            whileOnAir: () => endless(loop),
+            actions: {
+              flash: () => lin(target, 0, 6, { duration: 300 }),
+              nothing,
+            },
+          };
+        });
+        await seeks(make, actionTwice, characteristics, [at]);
+        expect(written).toContain(3.5);
+        expect(written).not.toContain(2.75);
+      });
+
+      // The take ends between two frames, at 2410. The first frame after it
+      // draws its end, and no later build tells the target another time.
+      test('a forward export with frames in it', async () => {
+        const make = graphic((p) => ({
+          ...take(p),
+          take: () => lin(p.f, 0, 6, { duration: 410 }),
+        }));
+        const every = Array.from({ length: 35 }, (_, k) => 2300 + 20 * k);
+        const drawn = await seeks(make, twoStops, characteristics, every);
+        expect(
+          drawn
+            .filter(([t]) => t > 2400)
+            .map(([t, status, shown]) => [t, status, /f\S+/.exec(shown!)?.[0]])
+        ).toEqual(
+          every.filter((t) => t > 2400).map((t) => [t, 200, 'f6@2420'])
+        );
+      });
+    });
+
     // The counts from before item 424: the write is only for a step the frame
     // has come to, outside the load, and only where a draw can tell its time.
     test.each<

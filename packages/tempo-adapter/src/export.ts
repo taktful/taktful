@@ -908,6 +908,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
      */
     loop: Placed | undefined;
     onAirs: Placed[];
+    rested: Placed | undefined;
     /** Whether the first half asked update(), and what it returned. */
     asked: boolean;
     update: InPlaceUpdate<Animation> | undefined;
@@ -935,6 +936,12 @@ export function nonRealTime<D extends GraphicDescriptor>(
     cursor: number | undefined;
     /** Last frame built with this schedule, including before a restart. */
     previousFrame: number;
+    /**
+     * The ends of the animations a frame was drawn in before its end, since
+     * the last seek back (writeEnded). Another animation with the same end is
+     * not written either: it is left to the frames.
+     */
+    framed: Set<number>;
     /** The build goes on from the walk's page, and no frame came since. */
     handed: boolean;
     /** Where the build started: a candidate's position, or -1 the load. */
@@ -1167,6 +1174,47 @@ export function nonRealTime<D extends GraphicDescriptor>(
     if (walking && now() > walkSeek) return;
     fresh();
   };
+  /** The last placement, while it has a length and its end isn't written. */
+  let ending: Placed | undefined;
+  /** What the period's rest() placed. */
+  let rested: Placed | undefined;
+  /**
+   * The last placement's end, written when it comes before `before`, the next
+   * step or the frame (item 424). Live has a frame there. A build that skipped
+   * it would write the end value at the later time, and a target that draws
+   * itself would be drawn at that time. The write draws nothing.
+   *
+   * It writes the whole program, so not while anything else still plays on a
+   * target that draws itself: a later frame can find a loop at the value it
+   * had here, and wouldn't draw it. An earlier step's animation doesn't: the
+   * step that placed the last one finished it. A frame drawn in the animation
+   * leaves the end to the frames, so a forward export with frames there
+   * doesn't change. An end after the frame sought, and one where no target
+   * draws itself, need no write. Nor does one that rest() placed at the load:
+   * its end is counted from the load's internal time.
+   */
+  const writeEnded = (before: number) => {
+    const p = ending;
+    if (!p) return;
+    const end = p.at + p.duration;
+    if (end >= before) return;
+    ending = undefined;
+    if (p.at === LOAD_TIME) return;
+    if (walking && end > walkSeek) return;
+    if (current?.framed.has(end)) return;
+    if (drawersOf(p).length === 0) return;
+    const others = [...onAirs, loop, rested];
+    if (others.some((q) => q && q !== p && playsPast(q, end))) return;
+    programOf().write(end);
+  };
+  /** Whether `p` still plays after `at`, on a target that draws itself. */
+  const playsPast = (p: Placed, at: number) =>
+    p.at + p.duration > at &&
+    attempt(() =>
+      programOf()
+        .presentOn(p, at)
+        .some((t) => drawTarget in t)
+    ) !== false;
 
   /** The refusal of the last bind place() answered null for. */
   let bindRefusal: UnsupportedError | undefined;
@@ -1212,6 +1260,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     }
     placedSinceReset = true;
     lastBound = p;
+    ending = p.duration > 0 ? p : undefined;
     return p;
   };
   /**
@@ -2577,6 +2626,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       loop,
       // One spent by the mark's time shows nothing, released or not.
       onAirs: onAirs.filter((p) => programOf().spentAt(p) >= segment.start),
+      rested,
       asked: updates.has(segment.update),
       update: updates.get(segment.update),
       out,
@@ -2714,6 +2764,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     keptOut.length = rec.keptOut;
     loop = rec.loop;
     onAirs = rec.onAirs;
+    rested = rec.rested;
+    ending = undefined;
     updates = new Map(
       rec.asked && rec.segment.update ? [[rec.segment.update, rec.update]] : []
     );
@@ -2756,6 +2808,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
     placed.clear();
     loop = undefined;
     onAirs = [];
+    rested = undefined;
+    ending = undefined;
     shown = undefined;
     updates = new Map();
     renderedAt = -Infinity;
@@ -2815,6 +2869,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
     const end = takeout.start + takeout.duration;
     if (end > upTo) return;
     w.pending = undefined;
+    writeEnded(end);
     time = end;
     leave(takeout);
   };
@@ -2915,6 +2970,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
   const emptyAtFirstKind = (at: number) => {
     if (!emptiesAt(at)) return;
     walkKept = false;
+    rested = undefined;
+    ending = undefined;
     const p = programOf();
     p.restore();
     p.truncate();
@@ -3006,6 +3063,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         continue;
       }
       flush(w, c.at);
+      writeEnded(c.at);
       time = c.at;
       const key = JSON.stringify(c.next);
       if (!segmentSinceReset && key !== shown) emptyAtFirstKind(c.at);
@@ -3070,6 +3128,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         // noting all of it.
         if (w.unprepared.length > 0) return 0;
         flush(w, segment.start);
+        writeEnded(segment.start);
         time = segment.start;
         // A candidate of the first kind (§7): never an update's second half,
         // whose result its first half asked for; a retake's take empties
@@ -3113,6 +3172,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
       },
       (segment, at) => {
         passData(w, at);
+        writeEnded(at);
         time = at;
         finish(segment);
       },
@@ -3136,6 +3196,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         }
         if (w.unprepared.length > 0) return;
         flush(w, at);
+        writeEnded(at);
         time = at;
         graphic.setFrameState(state.onAir, state.step);
         try {
@@ -3835,6 +3896,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         walk: undefined,
         cursor: undefined,
         previousFrame: -Infinity,
+        framed: new Set(),
         handed: false,
         start: -1,
         base: -1,
@@ -4029,6 +4091,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
 
   /** The step built; for a segment, segmentStart's answer. */
   const perform = (step: Step, entered: boolean) => {
+    writeEnded(step.at);
     time = step.at;
     switch (step.kind) {
       case 'segment': {
@@ -4562,13 +4625,17 @@ export function nonRealTime<D extends GraphicDescriptor>(
             // When the test mode rebuilds a forward seek, include the last
             // frame between events. Otherwise a loop back at the same value
             // can lose the change (and its draw time) at the next event.
+            // An animation's end is written in order with it, before or after.
             if (
               rebuilding &&
               i > 0 &&
               w.steps[i - 1]!.at < plan.previousFrame &&
               plan.previousFrame < step.at
-            )
+            ) {
+              writeEnded(plan.previousFrame);
               programOf().write(plan.previousFrame);
+            }
+            writeEnded(step.at);
             performing = step;
             performedAny = true;
             if (check) {
@@ -4805,6 +4872,8 @@ export function nonRealTime<D extends GraphicDescriptor>(
       if (time === undefined) return;
       loop = undefined;
       onAirs = [];
+      rested = undefined;
+      ending = undefined;
       // The marks stay across the reset while the program holds their
       // period (§5.6, "Across a reset"), unless
       // the graphic has a rest() or reset() key here (a rest animation or a
@@ -4854,9 +4923,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
       if (time === undefined || !hooks().rest) return;
       fresh();
       const anim = user(() => hooks().rest?.());
-      if (anim && place(anim, true) === null) {
+      const p = anim && place(anim, true);
+      if (p === null) {
         throw new Error(`rest() of "${graphic.descriptor.id}" did not bind`);
       }
+      rested = p;
       writeSettled();
     },
     /**
@@ -4895,6 +4966,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
         else watch?.check();
         if (!repeats) programOf().seekTo(ms);
         program?.retryDraws();
+        if (current && ms < current.previousFrame) current.framed.clear();
         for (;;) {
           try {
             await planTo(ms);
@@ -4928,6 +5000,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
           // 3. Draw. What throws here is the frame's own failure: the plan
           // and the build stand.
           phase = 'draw';
+          writeEnded(ms);
+          if (ending && ending.at <= ms && ms < ending.at + ending.duration)
+            plan.framed.add(ending.at + ending.duration);
           plan.previousFrame = builtAt = ms;
           plan.handed = false;
           programOf().write(ms);
