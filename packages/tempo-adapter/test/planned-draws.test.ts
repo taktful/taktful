@@ -3616,3 +3616,392 @@ describe.each(plannings)(
     );
   }
 );
+
+// Item 447. At a takeout's end live lets go of the loop, writes, and then
+// resets: a target the take or the takeout animated is changed again by the
+// reset, and is drawn after the loop's. A build that goes back to before the
+// end performs both in one write, and draws the targets the reset left alone first.
+describe.each(plannings)(
+  '%s planning: an end performed again draws first the targets its reset left alone',
+  (planning, characteristics) => {
+    type Names = Record<'d' | 'e' | 'f' | 'k' | 'l' | 'q' | 'r', Drawer>;
+    interface Trouble {
+      /** What a target reports as its last draw's failure. */
+      failures: Record<string, Error>;
+      /** The targets whose draw throws. */
+      broken: Set<string>;
+    }
+    /** A graphic whose targets share a canvas, and the order they lie in. */
+    const graphic =
+      (
+        hooks: (n: Names, trouble: Trouble) => ReturnType<Hooks>,
+        own: Partial<Record<keyof Names, number>> = { e: 8, f: 3, r: 1 }
+      ): Make =>
+      () => {
+        const shown: Record<string, string> = {};
+        const failures: Trouble['failures'] = {};
+        const broken: Trouble['broken'] = new Set();
+        const order = new Set<string>();
+        const named = Object.entries(own).map(([name, v]) => {
+          shown[name] = 'setup';
+          const target = {
+            v,
+            [drawTarget]({ time }: DrawInfo) {
+              if (broken.has(name)) throw new RangeError('draw');
+              delete failures[name];
+              shown[name] = `${+target.v.toFixed(4)}@${time}`;
+              order.delete(name);
+              order.add(name);
+            },
+            get [drawFailure]() {
+              return failures[name];
+            },
+          };
+          return [name, target];
+        });
+        const n = Object.fromEntries(named) as Names;
+        return {
+          hooks: () => hooks(n, { failures, broken }),
+          picture: () =>
+            `${Object.entries(shown)
+              .map(([name, what]) => name + what)
+              .join(' ')}, order ${[...order].join('')}`,
+        };
+      };
+    const L = { ease: 'linear' as const };
+    const endless = (d: Drawer) =>
+      lin(d, 0, 6, { duration: 600, iterations: Infinity });
+    const take = ({ e, f }: Names) =>
+      timeline()
+        .add(lin(e, 0, 3), 0)
+        .add(to(f, { v: 5, duration: 100, ...L }), 0);
+    const base = (n: Names): ReturnType<Hooks> => ({
+      update: nothing,
+      take: () => take(n),
+      whileOnAir: () => endless(n.r),
+      takeout: () => lin(n.e, 1, 5),
+    });
+    const loop = graphic(base);
+
+    const stops = (...plays: number[]) =>
+      plays.flatMap((t): Step[] => [
+        [t, 'playAction'],
+        [t + 1000, 'stopAction'],
+      ]);
+    const three = stops(0, 2000, 4000);
+
+    /** The frames at `checked`, by default all, are as live. */
+    const asLive = async (
+      make: Make,
+      steps: Step[],
+      times: number[],
+      checked = times
+    ) => {
+      const live = await liveAt(make, steps, times);
+      const at = ([t]: Seek) => checked.includes(t);
+      expect(
+        (await seeks(make, steps, characteristics, times)).filter(at),
+        `${times}`
+      ).toEqual(times.map((t, k): Seek => [t, 200, live[k]!]).filter(at));
+    };
+
+    test('a loop let go of at the end', async () => {
+      const [shown] = await liveAt(loop, three, [1800]);
+      expect(shown).toBe('e8@1400 f3@1400 r1@1400, order ref');
+      await asLive(loop, three, [3700, 1800]);
+      await asLive(loop, three, [2700, 4700, 3800, 1800, 2700], [1800]);
+      await asLive(loop, three, [5600, 3800, 1800, 5600]);
+    });
+
+    test('going back and forth', async () => {
+      const times = [3700, 1800, 3700, 1800, 1420, 3700, 1800, 3700];
+      await asLive(loop, three, times);
+      // Back into the takeout: its end is ahead again.
+      await asLive(loop, three, [3700, 1300, 1800, 1300, 1800], [3700, 1800]);
+    });
+
+    test('at the end exactly, and at the frames around it', async () => {
+      await asLive(loop, three, [3700, 1400, 1420]);
+      await asLive(loop, three, [3700, 1380, 1400, 1380, 1420], [1400, 1420]);
+      await asLive(loop, three, [3400, 1400, 3400, 1400]);
+    });
+
+    test('an onAir() of an update let go of at the end', async () => {
+      const make = graphic((n) => ({
+        ...base(n),
+        whileOnAir: undefined,
+        update: () => ({ onAir: () => endless(n.r) }),
+      }));
+      const steps: Step[] = [
+        [0, 'playAction'],
+        update(600, 'b'),
+        [1000, 'stopAction'],
+        ...stops(2000, 4000),
+      ];
+      const [shown] = await liveAt(make, steps, [1800]);
+      expect(shown).toBe('e8@1400 f3@1400 r1@1400, order ref');
+      // Back to after the update: no render since, so the build goes on.
+      await asLive(make, steps, [1800, 900, 1440, 980, 1400], [1440, 1400]);
+      await asLive(make, steps, [3700, 1800, 3700, 1800, 5600, 1800]);
+    });
+
+    test.each<[string, 'e' | 'f']>([
+      ['the takeout', 'e'],
+      ['the take', 'f'],
+    ])('a loop on the target of %s', async (_, name) => {
+      const make = graphic((n) => ({
+        ...base(n),
+        whileOnAir: () => endless(n[name]),
+      }));
+      await asLive(make, three, [3700, 1800, 3700, 1800]);
+    });
+
+    // The reset changes the loop's target too, and the write that performs
+    // both draws it where live does. The first time does not (open).
+    test('a loop on a target the takeout animates with another', async () => {
+      const make = graphic(
+        ({ d, f, r }) => ({
+          update: nothing,
+          take: () =>
+            timeline()
+              .add(to(d, { v: 1, duration: 400, ...L }), 100)
+              .add(to(r, { v: 8, duration: 400, ...L }), 0)
+              .add(to(f, { v: 7, duration: 400, ...L }), 100),
+          whileOnAir: () =>
+            lin(f, 2, 5, { duration: 300, iterations: Infinity }),
+          takeout: () =>
+            timeline()
+              .add(to(f, { v: 1, duration: 100, ...L }), 100)
+              .add(lin(d, 2, 8), 0),
+        }),
+        { d: 8, r: 3, f: 7 }
+      );
+      const steps: Step[] = [
+        [0, 'playAction'],
+        [600, 'stopAction'],
+        [1000, 'playAction'],
+        [2000, 'stopAction'],
+      ];
+      await asLive(make, steps, [2460, 2060, 2520, 1840, 2480], [2480]);
+    });
+
+    test('no loop', async () => {
+      const make = graphic((n) => ({ ...base(n), whileOnAir: undefined }));
+      await asLive(make, three, [3700, 1800, 3700, 1800]);
+    });
+
+    // With a target drawn after every write, the loop is let go of in a write
+    // of its own though the takeout gives no animation to record it for.
+    test('a takeout() that gives nothing, and a target drawn after every write', async () => {
+      const make: Make = () => {
+        const c = canvas();
+        const r = c.drawer('r', { own: 1 });
+        const e = c.drawer('e', { own: 8, each: true });
+        return {
+          hooks: () => ({
+            update: nothing,
+            take: () => lin(e, 0, 3),
+            takeout: nothing,
+            whileOnAir: () => endless(r),
+          }),
+          picture: () => c.shown,
+        };
+      };
+      await asLive(make, stops(0, 2000), [1800, 2700, 1800, 3700, 1800]);
+    });
+
+    // rest() and the next take are bound at the time of the reset, and the
+    // write that performs the end again shows them too.
+    test('rest() and a play at the end', async () => {
+      const resting = graphic((n) => ({
+        ...base(n),
+        rest: () => to(n.r, { v: 4, duration: 0 }),
+      }));
+      await asLive(resting, three, [3700, 1800, 3700, 1800]);
+      const steps = [...stops(0), ...stops(1400), ...stops(3000)];
+      await asLive(loop, steps, [4700, 1400, 4700, 1400], [1400]);
+    });
+
+    // It leaves the order of the other targets alone.
+    test('a rest() on a target of its own', async () => {
+      const make = graphic(
+        (n) => ({ ...base(n), rest: () => set(n.q, { v: 9 }) }),
+        { e: 8, f: 3, r: 1, q: 4 }
+      );
+      const [shown] = await liveAt(make, three, [1800]);
+      expect(shown).toBe('e8@1400 f3@1400 r1@1400 q9@1400, order refq');
+      await asLive(make, three, [3700, 1800, 3700, 1800]);
+      await asLive(make, three, [1800, 1300, 1800], [1800]);
+    });
+
+    // The next take has no length, so its loop too starts at the time of the
+    // reset: the targets let go of are changed again there, and stay last.
+    test('a play at the end that starts the loop again', async () => {
+      const make = graphic(
+        ({ d, e, f, l, r }) => ({
+          update: nothing,
+          take: () => set(e, { v: 2 }),
+          whileOnAir: () => timeline().add(endless(r), 0).add(endless(l), 0),
+          takeout: () => to(f, { v: 5, duration: 400, ...L }),
+          rest: () => set(d, { v: 4 }),
+        }),
+        { f: 7, d: 7, e: 7, l: 3, r: 1 }
+      );
+      const steps: Step[] = [
+        [200, 'playAction'],
+        [700, 'stopAction'],
+        ...stops(1100),
+        [3100, 'playAction'],
+      ];
+      const [shown] = await liveAt(make, steps, [1100]);
+      expect(shown).toBe(
+        'f7@1100 d4@1100 e2@1100 l0@1100 r0@1100, order fderl'
+      );
+      await asLive(make, steps, [3480, 1100, 3480, 1100], [1100]);
+    });
+
+    // A rest() writes again after the reset, whether or not it animates.
+    test('a rest() that gives nothing', async () => {
+      const make = graphic((n) => ({ ...base(n), rest: nothing }));
+      await asLive(make, three, [3700, 1800, 3700, 1800]);
+    });
+
+    test('a retake', async () => {
+      const make = graphic((n) => ({ ...base(n), update: undefined }));
+      const steps: Step[] = [
+        [0, 'playAction'],
+        update(1000, 'b'),
+        [2400, 'stopAction'],
+        [4000, 'playAction'],
+      ];
+      await asLive(make, steps, [4600, 1400, 4600, 1400, 3200], [1400]);
+    });
+
+    test('a reset() of its own', async () => {
+      const make = graphic((n) => ({ ...base(n), reset: nothing }));
+      await asLive(make, three, [3700, 1800, 3700, 1800]);
+    });
+
+    test('after a draw that failed', async () => {
+      const pages: Trouble[] = [];
+      const make = graphic((n, trouble) => (pages.push(trouble), base(n)));
+      const [live] = await liveAt(make, three, [1800]);
+      const seek = await exported(make, three, characteristics);
+      const { failures, broken } = pages.at(-1)!;
+      await seek(3700);
+      for (const name of ['r', 'e', 'f'] as const) {
+        // It says so after the draw, and is drawn again for the next frame.
+        expect(await seek(1800)).toEqual([1800, 200, live]);
+        failures[name] = new Error('context lost');
+        expect((await seek(1800))[1]).toBe(200);
+        delete failures[name];
+        await seek(3700);
+        expect(await seek(1800)).toEqual([1800, 200, live]);
+        // It throws as the end is performed again.
+        await seek(3700);
+        broken.add(name);
+        expect((await seek(1800))[1]).toBe(500);
+        broken.clear();
+        expect(await seek(1800)).toEqual([1800, 200, live]);
+        await seek(3700);
+      }
+    });
+
+    test('a drawer that a render closes', async () => {
+      let closed = 0;
+      const make: Make = () => {
+        let b = { v: 8, open: true };
+        let shown = '';
+        let text: string | undefined;
+        const inner = graphic((n) => ({
+          ...base(n),
+          render: (data) => {
+            if (data.text === text) return;
+            text = data.text;
+            b.open = false;
+            const own = {
+              v: 8,
+              open: true,
+              [drawTarget]({ time }: DrawInfo) {
+                if (!own.open) {
+                  closed++;
+                  throw new Error('closed');
+                }
+                shown = `${text} ${own.v}@${time}`;
+              },
+            };
+            b = own;
+          },
+          takeout: () =>
+            timeline()
+              .add(lin(n.e, 1, 5), 0)
+              .add(lin(b, 1, 5), 0),
+        }))();
+        return { ...inner, picture: () => `${inner.picture()} ${shown}` };
+      };
+      const between = [...stops(0), update(1900, 'b'), ...stops(2000)];
+      await asLive(make, between, [3700, 1800, 3700, 1800]);
+      await asLive(make, between, [3700, 2800, 1800, 3700], [3700, 1800]);
+      expect(closed).toBe(0);
+    });
+
+    // Item 441: going back within the last takeout. Starting over there for
+    // an end already performed moves these frames.
+    test('no end is performed again within a takeout', async () => {
+      const own = { d: 7, f: 3, l: 1, k: 9 };
+      const late = graphic(
+        ({ d, f, k, l }) => ({
+          update: nothing,
+          take: () => to(k, { v: 6, duration: 400, ...L }),
+          takeout: () =>
+            timeline()
+              .add(to(d, { v: 2, duration: 200, ...L }), 0)
+              .add(to(f, { v: 5, duration: 400, ...L }), 100)
+              .add(to(l, { v: 3, duration: 400, ...L }), 300),
+        }),
+        own
+      );
+      expect(
+        await seeks(late, stops(0, 2000), characteristics, [3200, 3300, 3280])
+      ).toEqual([
+        [3200, 200, 'd2@3200 f3.5@3200 l1@1700 k6@2400, order lkdf'],
+        [3300, 200, 'd2@3200 f4@3300 l1@3300 k6@2400, order kdfl'],
+        // Open: live shows l1@1700, with f on top.
+        [3280, 200, 'd2@3200 f3.9@3280 l1@3280 k6@2400, order kdfl'],
+      ]);
+      const onD = (d: Drawer, duration: number, more = {}) =>
+        fromTo(d, { v: 1 }, { v: 2, duration, ...L, ...more });
+      const looped = graphic(
+        ({ d, f, k, l }) => ({
+          update: nothing,
+          take: () =>
+            timeline()
+              .add(onD(d, 400), 0)
+              .add(to(k, { v: 2, duration: 600, ...L }), 100)
+              .add(to(k, { v: 2, duration: 200, iterations: 2, ...L }), 0),
+          whileOnAir: () => onD(d, 600, { iterations: Infinity }),
+          takeout: () =>
+            timeline()
+              .add(to(d, { v: 8, duration: 200, ...L }), 200)
+              .add(to(f, { v: 2, duration: 400, ...L }), 100)
+              .add(to(l, { v: 8, duration: 100, ...L }), 0),
+        }),
+        own
+      );
+      const steps: Step[] = [
+        [0, 'playAction'],
+        [300, 'stopAction'],
+        [1300, 'playAction', { skipAnimation: true }],
+        [1800, 'stopAction'],
+        ...stops(2000),
+      ];
+      expect(await seeks(looped, steps, characteristics, [3220, 3140])).toEqual(
+        [
+          // Open: live shows l8@3100 k2@2700, with f on top, at both.
+          [3220, 200, 'd1.7@3220 f2.7@3220 l8@3220 k2@3000, order kdfl'],
+          [3140, 200, 'd1.9@3140 f2.9@3140 l8@3220 k2@3000, order kldf'],
+        ]
+      );
+    });
+  }
+);

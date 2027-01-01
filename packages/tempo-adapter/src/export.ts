@@ -1571,6 +1571,9 @@ export function nonRealTime<D extends GraphicDescriptor>(
       });
       if (!wrote) return false;
       p.write(at);
+      // That did the end and the reset in one.
+      const end = settledAt.get(placed.get(takeout)!);
+      if (end) p.drawFirstAtReset(end.reset, end.first);
     }
     return true;
   };
@@ -2324,6 +2327,19 @@ export function nonRealTime<D extends GraphicDescriptor>(
     return last?.update === update ? last : undefined;
   };
   /**
+   * By a takeout's placement: the reset at its end, and the targets that the
+   * writes before it changed and the reset did not, such as a loop's that
+   * had its rest value once let go of. Live draws them before those the
+   * reset changed. A build that performs the end again does both in one
+   * write, in the order bound (item 447).
+   */
+  const settledAt = new WeakMap<
+    Placed,
+    { reset: ResetHandle; first: ReadonlySet<object> }
+  >();
+  /** While leave() resets: its takeout, and the last write before its end. */
+  let leaving: { placement: Placed; write: number } | undefined;
+  /**
    * After a takeout: the loop let go of, and the rest state, in the
    * takeout's on-air state and step, as live, where `#exit()` resets
    * before the graphic goes off air.
@@ -2331,6 +2347,7 @@ export function nonRealTime<D extends GraphicDescriptor>(
   const leave = (takeout: Planned) => {
     graphic.setFrameState(takeout.onAirBefore, takeout.stepBefore);
     const released = loop || onAirs.length;
+    const write = programOf().lastWrite;
     stopLoop();
     writeEnd(takeout);
     // Live writes as it lets go of the loop before the reset, so a
@@ -2344,7 +2361,15 @@ export function nonRealTime<D extends GraphicDescriptor>(
         (takeout.start <= previousFrame && previousFrame < now()))
     )
       fresh();
-    graphic.reset();
+    const placement = placed.get(takeout);
+    // `released` only limits the change to an end that lets go of something.
+    // No graphic was found that is drawn differently without it.
+    if (released && placement) leaving = { placement, write };
+    try {
+      graphic.reset();
+    } finally {
+      leaving = undefined;
+    }
   };
 
   const finish = (segment: Segment<T>) => {
@@ -4897,6 +4922,11 @@ export function nonRealTime<D extends GraphicDescriptor>(
       if (current) current.rewound = false;
       periodCount++;
       lastReset = programOf().reset({ at: time });
+      if (leaving) {
+        const first = programOf().settledSince(leaving.write);
+        if (first.size > 0)
+          settledAt.set(leaving.placement, { reset: lastReset, first });
+      }
       periodStart = programOf().mark().entries;
       placedSinceReset = false;
       // A reset() hook writes the page outside a render: its call counts

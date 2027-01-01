@@ -11,7 +11,9 @@ import {
   drawFailure,
   drawTarget,
   fromTo,
+  set,
   type DrawInfo,
+  type Program,
 } from '../src/index.ts';
 import { FakeClock } from './support/fake-clock.ts';
 
@@ -203,6 +205,126 @@ describe('deferDraws', () => {
     p.write(50);
     p.drawPending();
     expect([v, taken()]).toEqual([7, []]);
+  });
+
+  // Item 447. A host that writes a reset again does in one write what it did
+  // in two, a loop let go of and then the reset.
+  describe('a reset written again draws first what it did not change', () => {
+    /** Two animations to 100, `r` let go of there, and the reset there. */
+    const ended = () => {
+      const { make, taken } = drawers();
+      const [e, f, r] = [make('e', 8), make('f', 3), make('r', 1)];
+      const p = deferred();
+      p.place(lin(f, 4, 5), { at: 0 });
+      const loop = p.place(lin(r, 4, 6), { at: 0 });
+      p.place(lin(e, 1, 5), { at: 0 });
+      p.write(50);
+      p.drawPending();
+      taken();
+      const before = p.lastWrite;
+      p.release(loop, { at: 100 });
+      p.write(100);
+      const reset = p.reset({ at: 100 });
+      const first = p.settledSince(before);
+      const drawn = () => {
+        p.drawPending();
+        return taken();
+      };
+      const again = (at = 100) => {
+        drawn();
+        p.write(50);
+        p.write(at);
+      };
+      return { p, reset, first, before, again, drawn, make, e, f, r };
+    };
+    const bound = ['f=3@100', 'r=1@100', 'e=8@100'];
+    const live = ['r=1@100', 'f=3@100', 'e=8@100'];
+
+    test('the targets writes changed before the reset and it did not', () => {
+      const { p, first, before, drawn, r } = ended();
+      expect([...first]).toEqual([r]);
+      expect([...p.settledSince(p.lastWrite)]).toEqual([]);
+      expect(drawn()).toEqual(live);
+      // Once drawn there is none.
+      expect([...p.settledSince(before)]).toEqual([]);
+    });
+
+    test('in one write they come in the order bound, or first', () => {
+      const { p, reset, first, again, drawn } = ended();
+      again();
+      expect(drawn()).toEqual(bound);
+      again();
+      p.drawFirstAtReset(reset, first);
+      expect(drawn()).toEqual(live);
+    });
+
+    test('a target an earlier write changed keeps its place and its time', () => {
+      const { p, reset, first, drawn, make } = ended();
+      p.place(set(make('g'), { v: 2 }), { at: 200 });
+      drawn();
+      p.write(200);
+      p.write(50);
+      p.write(100);
+      p.drawFirstAtReset(reset, first);
+      expect(drawn()).toEqual(['g=0@50', ...live]);
+    });
+
+    test('not at another time', () => {
+      const { p, reset, first, again, drawn } = ended();
+      again(120);
+      p.drawFirstAtReset(reset, first);
+      expect(drawn()).toEqual(['f=3@120', 'r=1@120', 'e=8@120']);
+    });
+
+    test('not a target placed again at the time of the reset', () => {
+      for (const [at, shown] of [
+        [100, ['e=8@100', 'r=1@100', 'f=4@100']],
+        // One placed later is not in the write.
+        [200, ['f=3@100', 'e=8@100', 'r=1@100']],
+      ] as const) {
+        const { p, reset, again, drawn, e, f } = ended();
+        p.place(lin(f, 4, 6), { at });
+        again();
+        p.drawFirstAtReset(reset, new Set([e, f]));
+        expect(drawn()).toEqual(shown);
+      }
+    });
+
+    test.each<[string, (p: Program, at: number) => void]>([
+      ['a second reset', (p, at) => p.reset({ at })],
+      [
+        'a control',
+        (p, at) => p.cancel(p.place(lin({ v: 0 }, 0, 1), { at }), { at }),
+      ],
+    ])('not with %s after it at the same time', (_, enter) => {
+      for (const [at, shown] of [
+        [100, bound],
+        [200, live],
+      ] as const) {
+        const { p, reset, first, again, drawn } = ended();
+        enter(p, at);
+        again();
+        p.drawFirstAtReset(reset, first);
+        expect(drawn()).toEqual(shown);
+      }
+    });
+
+    test('not once the reset was dropped', () => {
+      const { p, reset, first, drawn, f, r } = ended();
+      p.truncate();
+      p.place(lin(f, 1, 5), { at: 0 });
+      p.place(lin(r, 1, 5), { at: 0 });
+      drawn();
+      p.write(50);
+      p.write(100);
+      p.drawFirstAtReset(reset, first);
+      expect(drawn()).toEqual(['f=5@100', 'r=5@100']);
+    });
+
+    test('a program that draws each write has none', () => {
+      const p = createProgram();
+      expect([p.lastWrite, p.settledSince(-1).size]).toEqual([0, 0]);
+    });
   });
 
   test('hasDrawers: once a target that draws itself was bound', () => {
