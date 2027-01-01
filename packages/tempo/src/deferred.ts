@@ -130,6 +130,28 @@ export class DeferredDraws {
     return w;
   }
 
+  /** The number of the last write. */
+  get lastWrite(): number {
+    return this.#write;
+  }
+
+  /** The targets that writes after `write` changed and the last one did not. */
+  settledSince(write: number): Set<object> {
+    const out = new Set<object>();
+    for (const [target, w] of this.#waiting)
+      if (w.write > write && w.write !== this.#write) out.add(target);
+    return out;
+  }
+
+  /** Of the targets the last write changed, draw those in `first` first. */
+  drawFirst(first: ReadonlySet<object>): void {
+    for (const [target, w] of [...this.#waiting]) {
+      if (w.write !== this.#write || first.has(target)) continue;
+      this.#waiting.delete(target);
+      this.#waiting.set(target, w);
+    }
+  }
+
   drew(target: object): void {
     this.#drawn.add(target);
   }

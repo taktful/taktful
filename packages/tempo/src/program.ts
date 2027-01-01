@@ -2892,6 +2892,40 @@ export class Program {
     this.#doDraw(last === this.#loadTime ? this.#sought : last);
   }
 
+  /** @internal With `deferDraws`: the number of the last write. */
+  get lastWrite(): number {
+    return this.#core.writer.deferred?.lastWrite ?? 0;
+  }
+
+  /**
+   * @internal With `deferDraws`: the targets that draw themselves that
+   * writes after `write` changed and the last one did not.
+   */
+  settledSince(write: number): ReadonlySet<object> {
+    return this.#core.writer.deferred?.settledSince(write) ?? new Set();
+  }
+
+  /**
+   * @internal The last write was at the reset `r`, and did in one what other
+   * writes and then `r` did when it was appended: of the targets it changed,
+   * draw `first`, those `r` did not change, before the others. One placed
+   * again after `r` at the same time stays: that placement changed it last.
+   * Nothing when the write shows something else than `r`: `r` was dropped, or
+   * a control or another reset came after it at the same time.
+   */
+  drawFirstAtReset(r: ResetHandle, first: ReadonlySet<object>): void {
+    const { entries, writer } = this.#core;
+    const i = entries.lastIndexOf(r as Reset);
+    if (i < 0 || entries[i]!.at !== this.#lastWritten) return;
+    const own = new Set(first);
+    for (const e of entries.slice(i + 1)) {
+      if (e.at > this.#lastWritten) break;
+      if (e.kind !== 'place') return;
+      for (const target of targetsOf(e)) own.delete(target);
+    }
+    writer.deferred?.drawFirst(own);
+  }
+
   /** Puts back every written channel's baseline and forgets what was written. */
   restore(): void {
     this.#core.notBinding('restore');
