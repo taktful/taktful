@@ -427,6 +427,38 @@
         >What the adapter does to the page's GSAP</a
       >).
     </li>
+    <li>
+      With the GSAP adapter, live, a callback of a returned timeline can call an
+      action with <code>skipAnimation</code> and then give the timeline fewer
+      repeats or change its <code>yoyo</code>. A timeline with a finite number
+      of repeats that the callback doesn't make longer now stays on the picture
+      where it ended, as it does when the same calls come from outside a
+      callback. Before, it could be drawn once more, at the end it has with the
+      new repeats: a yoyo that had ended at its start showed its end instead.
+      What the callback added to the timeline before the cut still plays. A
+      later <code>pause()</code> and <code>play()</code> draw the timeline at
+      its new end, as before. A later <code>.to()</code> can play other parts of
+      the timeline than before, or none. Both can call
+      <code>onComplete</code> another number of times than before: nearly always
+      as often as when the same calls come from outside a callback. Nothing is
+      different with <code>repeatRefresh</code>, with a child that runs
+      backwards, or when the callback also invalidates the timeline or puts it
+      on GSAP's global one again. The same goes when the callback also removes,
+      kills or invalidates a tween in it, or gives that another start, length,
+      speed or number of repeats, and when it seeks or invalidates the timeline
+      before the action. It goes for a change to a yoyo that ends at its start,
+      with a <code>call()</code> or <code>set()</code> at the end of the
+      timeline. It also goes for a timeline directly on GSAP's global one, when
+      the callback also sets its <code>startTime()</code>, turns it with
+      <code>reverse()</code>, or adds something within the length of a yoyo that
+      ended at its end and that fewer repeats make end at its start. In another
+      timeline, only some changes of <code>yoyo</code> are different, and not
+      one to <code>true</code> with a <code>repeatDelay</code> or with something
+      added, nor one to a yoyo that had ended at its start if the other timeline
+      ends with it (<a href="#/gsap/page-gsap"
+        >What the adapter does to the page's GSAP</a
+      >).
+    </li>
   </ul>
 
   <h3>Non-real-time export</h3>
