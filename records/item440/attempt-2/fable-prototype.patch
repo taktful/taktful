@@ -1,0 +1,227 @@
+--- v-main.ts
++++ v-x.ts
+@@ -280,6 +280,19 @@
+  * 398). So as that draw returns, before any promise job, the timeline is drawn
+  * at its end again (closeAsked()).
+  */
++/** Thrown to leave a draw that a finish() in it has made stale. */
++const UNWIND = Symbol('unwind');
++/** Those that a finish() ended in a draw of theirs that hasn't returned yet. */
++const unwinding = new Map<object, number>();
++/** Counts those ends: a draw that began before one is stale after it. */
++let ends = 0;
++/** Whether one that `animation` is in, or itself, ended since `since`. */
++const staleAbove = (animation: gsap.core.Animation | null, since: number) => {
++  for (let up = animation; up; up = up.parent) {
++    if ((unwinding.get(up) ?? 0) > since) return true;
++  }
++  return false;
++};
+ const guardFrames = (timeline: Timeline) => {
+   guardSeek(timeline);
+   guardFrame(timeline);
+@@ -308,9 +321,11 @@
+   const { render } = inner;
+   inner.render = function (this: Inner, time, muted, force) {
+     const found = pageState();
++    const since = ends;
+     try {
+-      return render.call(this, time, muted, force);
++      render.call(this, time, muted, force);
+     } catch (error) {
++      if (error === UNWIND) throw error;
+       thenBack(tween);
+       putBackTo(found);
+       // Only the timeline in its last draw sends it to the page: a seek of
+@@ -319,6 +334,9 @@
+       report(error);
+       return this;
+     }
++    // Its callback has returned: what GSAP would go on to draw is stale.
++    if (unwinding.size && staleAbove(tween.parent, since)) throw UNWIND;
++    return this;
+   };
+ };
+ const guardSeek = (animation: gsap.core.Animation) => {
+@@ -658,6 +676,17 @@
+       frames.read = read;
+     }
+   };
++  // Probe only: its own callbacks that GSAP goes on drawing after. A build
++  // would do this as noting() does, without replacing what the vars hold.
++  for (const name of ['onRepeat', 'onStart', 'onUpdate'] as const) {
++    const own = timeline.vars[name] as gsap.Callback | undefined;
++    if (typeof own !== 'function') continue;
++    timeline.vars[name] = function (this: unknown, ...args: unknown[]) {
++      const since = ends;
++      own.apply(this, args);
++      if (staleAbove(timeline, since)) throw UNWIND;
++    };
++  }
+   const { render: plain } = inner;
+   /**
+    * GSAP has ended it as it calls its own onComplete, also if that throws and
+@@ -673,6 +702,14 @@
+   };
+   /** closeAsked() draws it at its end now. */
+   let closing = false;
++  /** A finish() in a draw of it ends it now. */
++  let endingNow = false;
++  /** Such a finish() was called, and its seek hasn't drawn it yet. */
++  let asksNow = false;
++  /** Its seek has ended it. */
++  let endedNow = false;
++  /** What a frame drew as it began to draw this one: `frames.drawn` then. */
++  let around: object | undefined;
+   /**
+    * In closeAsked()'s draw its own onReverseComplete has run. Drawn at 0 exactly
+    * it stays active: an error of that one's looks like a tween's, after which it
+@@ -682,7 +719,9 @@
+   frames.finish.set(timeline, () => {
+     const { skipped } = frames;
+     const back = timeline.reversed();
+-    if (inDraw) {
++    // Not in its own onComplete: GSAP has ended it, and does nothing after that.
++    const now = inDraw && !back && !closing && !over;
++    if (inDraw && !now) {
+       const total = timeline.totalDuration();
+       const length = timeline.duration();
+       const round = timeline.repeat();
+@@ -694,6 +733,7 @@
+     // seek, and again in the draw around it.
+     if (closing) return;
+     frames.skipped = timeline;
++    asksNow = now;
+     try {
+       timeline.totalProgress(back ? 0 : 1);
+       // For one without a length that does nothing: it is at 0 already. So it
+@@ -706,6 +746,10 @@
+       frames.asked.delete(timeline);
+       throw error;
+     } finally {
++      asksNow = false;
++      // After the seek's guard has put this back.
++      if (endedNow && frames.drawn === timeline) frames.drawn = around as never;
++      endedNow = false;
+       frames.skipped = skipped;
+       if (!inDraw) leaveStart();
+     }
+@@ -1048,8 +1092,9 @@
+
+   inner.render = function (this: Inner, time, muted, force) {
+     const found = pageState();
++    const since = ends;
+     if (!inFrame(muted)) {
+-      const inside = inDraw;
++      let inside = inDraw;
+       if (frames.moved === timeline) {
+         frames.moved = undefined;
+         // A callback's seek or restart(), after a finish() of its own. Not the
+@@ -1066,8 +1111,11 @@
+       // this. Ended here, it would stay at the next round's first frame. The
+       // draw around this one ends it.
+       const finishing = !!frames.skipped && frames.skipped === frames.sought;
+-      const left = !inside && finishing && watchEnd(time, false);
+-      if (!inside) due = false;
++      // A finish() in a draw of it, forward: ended here, as outside a draw.
++      const early = asksNow && inside && finishing && !endingNow;
++      asksNow = false;
++      const left = (!inside || early) && finishing && watchEnd(time, false);
++      if (!inside || early) due = false;
+       else if (finishing) due = true;
+       // No test needs it: the next frame does the same. It takes a restart()
+       // and a seek over a repeat before that one to tell.
+@@ -1102,16 +1150,40 @@
+       };
+       inDraw = true;
+       try {
++        if (early) {
++          endingNow = true;
++          inner._lock = 0;
++        }
+         render.call(this, time, muted, force);
++        if (inside && !early && staleAbove(timeline, since)) throw UNWIND;
+         const closed = !inside && close();
+         const again = left && !closed ? left() : undefined;
+         if (again !== undefined) {
+           stepOff();
+           render.call(this, again, muted, force);
+-          close();
++          if (!early) close();
++        }
++        if (early) {
++          if (!over && isThere(false) && timeline.parent && !timeline.paused()) {
++            stepOff();
++            render.call(this, timeline.totalDuration(), muted, force);
++          }
++          unwinding.set(timeline, ++ends);
++          // The draw it was in is left: from here on it isn't being drawn, so
++          // that what the callback calls next does what it does outside one.
++          inside = false;
++          endedNow = true;
+         }
+         return this;
+       } catch (error) {
++        if (error === UNWIND) {
++          if (inside || !unwinding.has(timeline)) throw error;
++          unwinding.delete(timeline);
++          inner._lock = 0;
++          putBackTo(found);
++          if (staleAbove(timeline.parent, since)) throw error;
++          return this;
++        }
+         thenBack(timeline);
+         putBackTo(found);
+         try {
+@@ -1124,6 +1196,7 @@
+         throw error;
+       } finally {
+         inDraw = inside;
++        if (early) endingNow = false;
+       }
+     }
+     const draw = (silent: boolean | undefined, at = time) => {
+@@ -1131,6 +1204,14 @@
+         render.call(this, at, silent, force);
+         return true;
+       } catch (error) {
++        if (error === UNWIND) throw error;
++        // It ended in this draw, at a finish(): what a callback throws after
++        // that goes to the page, and the draw is left as it is.
++        if ((unwinding.get(timeline) ?? 0) > since) {
++          putBackTo(found);
++          report(error);
++          throw UNWIND;
++        }
+         failed = true;
+         called = thenBack(timeline) || called;
+         putBackTo(found);
+@@ -1141,9 +1222,11 @@
+     // Caught here too, GSAP goes on with the repeat.
+     if (frames.drawn === timeline) {
+       draw(muted);
++      if (staleAbove(timeline, since)) throw UNWIND;
+       return this;
+     }
+     const outer = frames.drawn;
++    around = outer;
+     frames.drawn = timeline;
+     failed = called = told = false;
+     frames.killed.delete(timeline);
+@@ -1161,7 +1244,15 @@
+     if (!inside && !isThere()) over = false;
+     inDraw = true;
+     try {
+-      draw(muted);
++      try {
++        draw(muted);
++      } catch (error) {
++        if (error !== UNWIND || inside || !unwinding.has(timeline)) throw error;
++        inner._lock = 0;
++        putBackTo(found);
++        if (staleAbove(timeline.parent, since)) throw error;
++      }
++      unwinding.delete(timeline);
+       const closeAt = (at: number, silent: boolean) => {
+         time = at;
+         failed = false;
