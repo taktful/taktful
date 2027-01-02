@@ -204,7 +204,19 @@
       or not. A callback that pauses the timeline doesn't hold it: it has ended,
       and stays paused at its end. If the callback both adds to it and pauses
       it, the action can wait until it is resumed. A tween or timeline in it
-      that the callback seeks after the call can be put back at its end.
+      that the callback seeks after the call can be put back at its end. If the
+      callback calls the action and then gives the timeline fewer repeats or
+      another <code>yoyo</code>, the timeline can be drawn at its new end, which
+      can be the other end of a yoyo, and a later <code>.to()</code> can play
+      the end of the last round again. Outside a callback, the action and the
+      change leave the timeline where it ended. To keep that end in a callback,
+      make the change once the action has answered:
+      <code
+        >graphic.updateAction({ data }).then(() =&gt; void
+        timeline.yoyo(false))</code
+      >. Anything added to the timeline must wait until after the change too. A
+      later <code>.to()</code> then does what it does outside a callback. This
+      doesn't always hold for a timeline in a playing timeline of the page.
     </li>
     <li>
       Live, while a returned timeline is being drawn,
